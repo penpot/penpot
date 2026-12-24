@@ -13,6 +13,7 @@
   never runs it: it freezes what the job will do, and the work belongs to the
   runner."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
@@ -206,6 +207,8 @@
     ;; synchronously and before the upload is assembled; the handler
     ;; checks it again before writing
     (projects/check-edition-permissions! cfg profile-id project-id)
+    (when (some? (:version given))
+      (bfc/check-import-version (:version given)))
 
     (quotes/check! cfg {::quotes/id ::quotes/import-jobs-per-profile
                         ::quotes/profile-id profile-id})

@@ -8436,9 +8436,10 @@ File:
         revn: number;
         features: string[] | null;
         pages: Page[];
+        export(options: FileExportOptions): Promise<Uint8Array<ArrayBufferLike>>;
         export(
-            exportType: "penpot" | "zip",
-            libraryExportType?:
+            format: "penpot" | "zip",
+            exportType?:
                 | "include-libraries"
                 | "merge-libraries"
                 | "detach-libraries"
@@ -8508,30 +8509,49 @@ File:
         List all the pages for the current file
     Methods:
       export: |-
-        ```
-        export(
-            exportType: "penpot" | "zip",
-            libraryExportType?:
-                | "include-libraries"
-                | "merge-libraries"
-                | "detach-libraries"
-                | "link-later",
-        ): Promise<Uint8Array<ArrayBufferLike>>
-        ```
+        * ```
+          export(options: FileExportOptions): Promise<Uint8Array<ArrayBufferLike>>
+          ```
 
-        Export the current file to an archive.
+          Export the current file to an archive. Pass an options map to choose
+          the format, the linked-library mode and the package layout. All fields
+          are optional; `variant` defaults to the instance configuration (`'compact'`).
+          `exportType` also accepts `libraryExportType` as a legacy alias.
 
-        Parameters
+          Parameters
 
-        * exportType: "penpot" | "zip"
-        * libraryExportType: "include-libraries" | "merge-libraries" | "detach-libraries" | "link-later"
+          * options: FileExportOptions
 
-        Returns Promise<Uint8Array<ArrayBufferLike>>
+          Returns Promise<Uint8Array<ArrayBufferLike>>
 
-        Example
-        ```
-        const exportedData = await file.export('penpot', 'include-libraries');
-        ```
+          Example
+          ```
+          const exportedData = await file.export({
+            format: 'penpot',
+            exportType: 'include-libraries',
+            variant: 'compact',
+          });
+          ```
+        * ```
+          export(
+              format: "penpot" | "zip",
+              exportType?:
+                  | "include-libraries"
+                  | "merge-libraries"
+                  | "detach-libraries"
+                  | "link-later",
+          ): Promise<Uint8Array<ArrayBufferLike>>
+          ```
+
+          Deprecated: use the options-map overload instead. `'zip'` is an alias
+          of `'penpot'`; both produce a `.penpot` v3 file.
+
+          Parameters
+
+          * format: "penpot" | "zip"
+          * exportType: "include-libraries" | "merge-libraries" | "detach-libraries" | "link-later"
+
+          Returns Promise<Uint8Array<ArrayBufferLike>>
       findVersions: |-
         ```
         findVersions(criteria?: { createdBy: User }): Promise<FileVersion[]>
@@ -8706,6 +8726,62 @@ File:
         const sharedKeys = shape.getSharedPluginDataKeys('exampleNamespace');
         console.log(sharedKeys);
         ```
+FileExportOptions:
+  overview: |-
+    Interface FileExportOptions
+    ===========================
+
+    Options for the options-map overload of `File.export`.
+
+    ```
+    interface FileExportOptions {
+        format?: "penpot" | "zip";
+        exportType?:
+            | "include-libraries"
+            | "merge-libraries"
+            | "detach-libraries"
+            | "link-later";
+        variant?: "compact" | "compact-zstd" | "verbose";
+    }
+    ```
+
+    Referenced by: File
+  members:
+    Properties:
+      format: |-
+        ```
+        format?: "penpot" | "zip"
+        ```
+
+        Type of file to generate. `'zip'` is an alias of `'penpot'`; both produce
+        a `.penpot` v3 file. Defaults to `'penpot'`.
+      exportType: |-
+        ```
+        exportType?:
+            | "include-libraries"
+            | "merge-libraries"
+            | "detach-libraries"
+            | "link-later"
+        ```
+
+        What to do with the linked libraries of the file when exporting it.
+        Defaults to `'include-libraries'`.
+
+        * `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
+        * `'merge-libraries'` will add all the assets into the main file and only one file will be imported
+        * `'detach-libraries'` will unlink all the external assets and no libraries will be imported
+        * `'link-later'` will preserve component metadata so instances can be relinked on import
+      variant: |-
+        ```
+        variant?: "compact" | "compact-zstd" | "verbose"
+        ```
+
+        Layout of the exported package. Defaults to the instance configuration
+        (`'compact'`).
+
+        * `'compact'` writes chunked pages and packed collections (manifest version 2)
+        * `'compact-zstd'` writes the chunks as zstd frames (manifest version 3)
+        * `'verbose'` writes one JSON entry per shape and per collection object (manifest version 1)
 FileValidationError:
   overview: |-
     Interface FileValidationError

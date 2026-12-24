@@ -58,6 +58,17 @@
     (t/is (not (str/includes? body "storage-object-id")))
     (t/is (not (str/includes? body "storage_object_id")))))
 
+(t/deftest debug-import-rejects-v1-by-default
+  (let [profile (th/create-profile* 1)
+        path    (th/tempfile "backend_tests/test_files/template.penpot")
+        cause   (try
+                  (debug/import-handler
+                   th/*system*
+                   {:params {:file {:path path}}
+                    :app.http.session/profile-id (:id profile)})
+                  nil
+                  (catch Throwable error error))]
+    (t/is (th/ex-of-code? cause :binfile-v1-disabled))))
 (defn- track-output-close
   [closed]
   (let [open-output io/output-stream]

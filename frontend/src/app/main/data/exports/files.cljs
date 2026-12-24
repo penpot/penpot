@@ -22,9 +22,6 @@
 (def valid-types
   (d/ordered-set :include-libraries :merge-libraries :detach-libraries :link-later))
 
-(def valid-formats
-  #{:binfile-v1 :binfile-v3})
-
 (def ^:private schema:export-file-param
   [:map {:title "FileParam"}
    [:id ::sm/uuid]
@@ -40,25 +37,30 @@
   (sm/check-fn schema:export-files))
 
 ;; Longest wait for the pending changes of the downloaded files to be saved.
+(def valid-variants
+  #{:verbose :compact :compact-zstd})
+
 (def save-wait-timeout-ms 10000)
 
 (defn- export-variant
-  "The layout of the package the backend writes, or nil for the default one.
-  `:compact` and `:compact-zstd` are behind flags because a package in those
-  layouts only opens in an importer that reads them; the zstd layout wins when
-  both flags are on."
+  "The layout of the package the backend writes, or nil when no layout is
+  requested. `:compact` is enabled by default; `:compact-zstd` is optional
+  and wins when enabled. Both layouts only open in an importer that reads
+  them, so `disable-binfile-v3-compact` suppresses the parameter during a
+  mixed deployment."
   []
   (cond
     (contains? cf/flags :binfile-v3-compact-zstd) :compact-zstd
     (contains? cf/flags :binfile-v3-compact)      :compact))
 
 (defn- export-params
-  "The params of one export job. The variant is only sent when a flag asks for
-  another layout: the default is the backend's own, and the params schema of an
-  older deployment is closed and does not know the key, so sending it always
-  would break every export with the flags off during a mixed deployment."
-  [type file]
-  (let [variant (export-variant)]
+  "The params of one export job. An explicit `variant` wins over the flag
+  default; otherwise the variant is only sent when the compact flags ask
+  for one. The params schema of an older deployment is closed and does not
+  know the key, so `disable-binfile-v3-compact` keeps mixed deployments
+  working while the new backend still defaults to `:compact`."
+  [type file variant]
+  (let [variant (or variant (export-variant))]
     (cond-> {:file-ids    #{(:id file)}
              :export-type type}
       (some? variant)
@@ -116,11 +118,11 @@
   `on-job` is an optional callback invoked with `{:job-id ... :file-id
   ...}` for the created job, so the caller can track it per file and
   cancel it while it runs."
-  [ws-conn type file on-job on-create-start on-create-error]
+  [ws-conn type file on-job on-create-start on-create-error & {:keys [variant]}]
   (when (fn? on-create-start)
     (on-create-start (:id file)))
   (->> (rp/cmd! :create-export-binfile-job
-                {:params (export-params type file)})
+                {:params (export-params type file variant)})
        (rx/catch (fn [cause]
                    (when (fn? on-create-error)
                      (on-create-error (:id file) cause))
@@ -180,9 +182,10 @@
    request and with the file id and cause when that request fails. A creation failure
   can be ambiguous: the server may have created a job without returning
   its id."
-  [& {:keys [type files on-job on-create-start on-create-error can-start]}]
+  [& {:keys [type files on-job on-create-start on-create-error can-start variant]}]
   (assert (check-export-files files) "expected a sequence of files")
   (assert (valid-types type) "expected valid export type")
+  (assert (or (nil? variant) (contains? valid-variants variant)) "expected valid variant")
 
   (let [ws-conn (:ws-conn @st/state)]
     (rx/concat
@@ -190,7 +193,8 @@
      (->> (rx/from files)
           (rx/mapcat (fn [file]
                        (if (or (nil? can-start) (can-start))
-                         (export-file ws-conn type file on-job on-create-start on-create-error)
+                         (export-file ws-conn type file on-job on-create-start on-create-error
+                                      :variant variant)
                          (rx/empty))))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;

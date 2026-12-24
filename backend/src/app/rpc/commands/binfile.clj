@@ -204,6 +204,8 @@
                       :binfile-v1 1
                       :binfile-v3 3))
 
+        _       (bfc/check-import-version version)
+
         manifest
         (case (int version)
           1 nil

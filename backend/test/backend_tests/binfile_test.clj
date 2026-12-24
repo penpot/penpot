@@ -6584,6 +6584,7 @@
        (bfc/export-cfg th/*system*
                        {:file-ids    #{imported-id}
                         :export-type :detach-libraries
+                        :variant     :verbose
                         :output      (io/output-stream output2)}))
 
       (let [manifest2 (v3/get-manifest th/*system* output2)
@@ -6593,7 +6594,7 @@
                           (assoc ::bfc/team-id (:default-team-id profile))
                           (assoc ::bfc/input output2)
                           (v3/import-files!))]
-        (t/is (= 1 (:version manifest2)) "a re-export without variant is normal")
+        (t/is (= 1 (:version manifest2)) "a verbose re-export marks version 1")
         (t/is (= 1 (count (:file-ids result2))))
         (t/is (every? uuid? (:file-ids result2)))
 
@@ -7051,6 +7052,7 @@
       (v3/export-files!
        (bfc/export-cfg th/*system* {:file-ids #{file-id}
                                     :export-type :detach-libraries
+                                    :variant     :verbose
                                     :output (io/output-stream output)}))
       (t/is (not (contains? (:features (first (:files (v3/get-manifest th/*system* output))))
                             cfeat/binfile-compact-feature))))))
@@ -7911,8 +7913,9 @@
 
   (t/is (= :compact (::bfc/variant (bfc/export-cfg th/*system* {:variant :compact}))))
   (t/is (= :compact-zstd (::bfc/variant (bfc/export-cfg th/*system* {:variant :compact-zstd}))))
-  (t/is (= :verbose (::bfc/variant (bfc/export-cfg th/*system* {})))
-        "the default is the verbose layout"))
+  (t/is (= :verbose (::bfc/variant (bfc/export-cfg th/*system* {:variant :verbose}))))
+  (t/is (= :compact (::bfc/variant (bfc/export-cfg th/*system* {})))
+        "the default is the compact layout"))
 
 ;; --- COMPRESSED CHUNKS
 
@@ -8279,6 +8282,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{(:id file)}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream verbose)}))
 
     (let [data (with-open [zip (ZipFile. (fs/file verbose))]
@@ -8447,6 +8451,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{(:id file)}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream packed)}))
 
     (let [path (->> (zip-entry-names packed)
@@ -8549,6 +8554,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{(:id file)}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream packed)}))
 
     (let [path (->> (zip-entry-names packed)
@@ -8669,6 +8675,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2 (pc/chunk-path file-id page-id 0)
@@ -8727,6 +8734,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (rewrite-json-entry output output2 path #(assoc % :chunks 1))
@@ -8755,6 +8763,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2 path {:chunks 0})
@@ -8781,6 +8790,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2 "objects.json" {:chunks 0})
@@ -8806,6 +8816,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2 "foobar.json" {:hello "world"})
@@ -8830,6 +8841,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2
@@ -8858,6 +8870,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{file-id}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream output)}))
 
     (add-json-entry output output2 "objects/chunks/0.json"
@@ -9349,6 +9362,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{(:id file)}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream packed)}))
 
     (let [path (->> (zip-entry-names packed)
@@ -9382,6 +9396,7 @@
      (bfc/export-cfg th/*system*
                      {:file-ids    #{(:id file)}
                       :export-type :detach-libraries
+                      :variant     :verbose
                       :output      (io/output-stream packed)}))
 
     (rewrite-json-entry packed output path #(assoc % :id (str (uuid/next))))

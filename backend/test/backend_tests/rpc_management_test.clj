@@ -17,6 +17,7 @@
    [app.http :as http]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.management :as management]
+   [app.setup.templates :as tmpl]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :refer [configure-storage-backend]]
@@ -785,22 +786,46 @@
         (t/is (= (:library-file-id item1) (:id file2)))))))
 
 (t/deftest clone-template
-  (let [prof    (th/create-profile* 1 {:is-active true})
-        data    {::th/type :clone-template
-                 ::rpc/profile-id (:id prof)
-                 :project-id (:default-project-id prof)
-                 :template-id "test"}
+  (binding [cf/flags (conj cf/flags :binfile-v1)]
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          data    {::th/type :clone-template
+                   ::rpc/profile-id (:id prof)
+                   :project-id (:default-project-id prof)
+                   :template-id "test"}
 
-        out     (th/command! data)]
-    ;; (th/print-result! out)
+          out     (th/command! data)]
+      ;; (th/print-result! out)
 
-    (t/is (nil? (:error out)))
-    (let [result (:result out)]
-      (t/is (fn? result))
+      (t/is (nil? (:error out)))
+      (let [result (:result out)]
+        (t/is (fn? result))
 
-      (let [events (th/consume-sse result)]
-        (t/is (= 5 (count events)))
-        (t/is (= :end (first (last events))))))))
+        (let [events (th/consume-sse result)]
+          (t/is (= 5 (count events)))
+          (t/is (= :end (first (last events)))))))))
+
+(t/deftest clone-template-rejects-v1-template-by-default
+  (let [prof   (th/create-profile* 1 {:is-active true})
+        out    (th/command! {::th/type :clone-template
+                             ::rpc/profile-id (:id prof)
+                             :project-id (:default-project-id prof)
+                             :template-id "test"})
+        events (th/consume-sse (:result out))]
+    (t/is (= :error (first (last events))))
+    (t/is (= :binfile-v1-disabled (:code (second (last events)))))))
+
+(t/deftest clone-template-accepts-v3-template-by-default
+  (with-redefs [tmpl/get-template-stream
+                (fn [_ _] (io/input-stream
+                           (io/resource "backend_tests/test_files/svg-attrs-camel-case.penpot")))]
+    (let [prof   (th/create-profile* 1 {:is-active true})
+          out    (th/command! {::th/type :clone-template
+                               ::rpc/profile-id (:id prof)
+                               :project-id (:default-project-id prof)
+                               :template-id "test"})
+          events (th/consume-sse (:result out))]
+      (t/is (nil? (:error out)))
+      (t/is (= :end (first (last events)))))))
 
 (t/deftest get-list-of-buitin-templates
   (let [prof (th/create-profile* 1 {:is-active true})
@@ -818,7 +843,7 @@
   ;; The per-file `create-file` events are built by hand, so they do not pass
   ;; through the generic resolver: the command must copy the team id itself.
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
-    (th/with-audit-config (conj cf/flags :nexus)
+    (th/with-audit-config (conj cf/flags :nexus :binfile-v1)
       (let [prof    (th/create-profile* 1 {:is-active true})
             team    (th/create-team* 1 {:profile-id (:id prof)})
             project (th/create-project* 1 {:profile-id (:id prof)

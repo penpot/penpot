@@ -223,15 +223,20 @@
     ;; Shows the "link later" option on the files export modal.
     :export-link-later
 
+    ;; Opt-in import of deprecated binfile-v1 packages, including built-in
+    ;; templates. Disabled by default; enable it only for instances that
+    ;; still need to read v1 artifacts.
+    :binfile-v1
+
     ;; Compact binfile-v3 export: the frontend asks for one JSON entry
     ;; per page with every shape of the page inside, instead of one JSON
-    ;; entry per shape. Off by default: a version 2 package only opens
-    ;; in an importer that reads it.
+    ;; entry per shape. On by default; a version 2 package only opens
+    ;; in an importer that reads it, so disable it during rolling upgrades.
     :binfile-v3-compact
 
     ;; The same compact layout with the chunks written as zstd frames
-    ;; (manifest version 3). When both compact flags are on this one
-    ;; wins. Off by default for the same reason as the plain one.
+    ;; (manifest version 3). When this flag is on it wins over the plain
+    ;; compact layout. Off by default.
     :binfile-v3-compact-zstd})
 
 (def all-flags
@@ -241,7 +246,7 @@
   "Flags with default configuration"
   [:enable-registration
    :enable-login-with-password
-   :enable-export-file-v3
+   :enable-binfile-v3-compact
    :enable-frontend-svgo
    :enable-exporter-svgo
    :enable-backend-svgo

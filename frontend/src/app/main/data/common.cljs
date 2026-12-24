@@ -141,7 +141,7 @@
   (sm/check-fn schema:export-files))
 
 (def valid-export-formats
-  #{:binfile-v1 :binfile-v3 :legacy-zip})
+  #{:binfile-v3 :legacy-zip})
 
 (defn export-files
   [files format]

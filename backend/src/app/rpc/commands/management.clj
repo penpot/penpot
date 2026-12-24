@@ -489,6 +489,7 @@
                                     :min-age "30m")
 
         format   (bfc/parse-file-format template)
+        _        (bfc/check-import-version (if (= format :binfile-v3) 3 1))
         team     (teams/get-team pool
                                  :profile-id profile-id
                                  :project-id project-id)

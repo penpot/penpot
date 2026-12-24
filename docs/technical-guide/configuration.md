@@ -1272,6 +1272,16 @@ PENPOT_HTTP_SERVER_WORKER_CONNECTIONS: 2048
 
 The container refuses to start if either value is not valid.
 
+## Binary file formats
+
+Penpot exports `binfile-v3` packages only; the `enable-export-file-v3` flag no longer exists. The compact layout is the default on both the frontend and the backend when no layout is requested.
+
+- `enable-binfile-v1`: accepts legacy `binfile-v1` imports, including built-in v1 templates. Disabled by default; set it on both the frontend and backend for instances that still need to read v1 packages.
+- `disable-binfile-v3-compact`: stops the frontend from sending the compact layout parameter. The backend still writes compact packages by default, so this flag cannot restore the old verbose layout.
+- `enable-binfile-v3-compact-zstd`: writes compact chunks as zstd frames (manifest version 3). Off by default; it wins when enabled.
+
+See the [file format contract](/technical-guide/developer/data-model/penpot-file-format.md) for package compatibility and upgrade requirements.
+
 ## Other flags
 
 There are other flags that are useful for a more customized Penpot experience. This section has the list of the flags meant

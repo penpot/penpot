@@ -2606,13 +2606,12 @@
   `:detach-libraries` (treat assets as basic objects),
   `:link-later` (preserve component metadata for relinking on import).
 
-  `::bfc/variant` determines the layout of the package: `:verbose`
-  writes one JSON entry per shape and is the default; `:compact` embeds
-  every shape of a page in chunked entries, packs the components,
+  `::bfc/variant` determines the layout of the package: `:compact`
+  embeds every shape of a page in chunked entries, packs the components,
   colors, typographies, media descriptors, thumbnails and storage
-  objects of a file into one entry per family, and marks the manifest
-  with version 2, which is what the frontend asks for while the
-  `binfile-v3-compact` flag is on; `:compact-<codec>` (today
+  objects of a file into one entry per family, marks the manifest with
+  version 2, and is the default; `:verbose` writes one JSON entry per
+  shape; `:compact-<codec>` (today
   `:compact-zstd`) does the same but writes the chunks and the packed
   families as frames of that codec, and marks the manifest with version
   3. The importer reads all of them and detects the codec of each entry

@@ -20,7 +20,7 @@ The `.penpot` format (version 3) uses a ZIP container with JSON files for metada
 
 | Version | Description | Status |
 |---------|-------------|--------|
-| v1 | Custom binary format | Deprecated |
+| v1 | Custom binary format | Deprecated; imports off by default, opt in with `enable-binfile-v1` |
 | v2 | SQLite-based format | Removed (never released) |
 | v3 | ZIP + JSON format | **Current** |
 
@@ -100,7 +100,7 @@ The `manifest.json` file is the root of the archive and contains metadata about 
 
 New exports with manifest version `2` or `3` add `binfile/compact-v1` to each file's manifest features. This package-only signal makes older importers that check supported features reject the package instead of silently importing incomplete files. The signal is not written to the exported file's own features or persisted on import. Compact packages generated before this signal was added remain readable by the new importer but do not gain this protection on older installations.
 
-Upgrade every RPC server and `binfile` worker before enabling compact export flags: older workers reject the `:variant` job parameter. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
+Compact is the default export layout for both the frontend and the backend when no `:variant` is requested. `disable-binfile-v3-compact` only stops the frontend from sending `:variant :compact`; it does not restore the verbose backend default. Upgrade every RPC server and `binfile` worker before deploying this default: older workers reject the `:variant` job parameter, and older importers reject compact packages through the `binfile/compact-v1` signal. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
 
 ### Example
 
@@ -642,7 +642,7 @@ cat /tmp/penpot-inspect/files/*/pages/*/*.json | jq .
 
 For an interactive way to explore a `.penpot` file, try the [**Penpot file inspector**](/technical-guide/developer/data-model/penpot-file-inspector/). It runs entirely in your browser, displays a collapsible file tree, syntax-highlighted JSON, image previews, and clickable cross-references between shapes, components, colors, and media.
 
-It reads packages in the verbose layout (manifest version `1`), which is the one without a compact variant: one JSON entry per shape and one per object of every family. A package exported with a compact layout (manifest versions `2` and `3`) keeps the shapes in `chunks/{i}.json` JSONL entries and the families in a header plus their chunks, which the inspector does not read, so it shows no shapes and no assets for them. To inspect a compact package, unzip it and read the chunks: a version `2` package keeps them as plain `chunks/{i}.json`, one JSON value per line; a version `3` package keeps them as `chunks/{i}.json.{codec}` frames (today `.json.zstd`), which must be decompressed first (`zstd -d` or `unzstd`) — see [Codecs](#codecs). Importing the package into Penpot works for both.
+It reads packages in the verbose layout (manifest version `1`), which is the one without a compact variant: one JSON entry per shape and one per object of every family. A package exported with a compact layout (manifest versions `2` and `3`) keeps the shapes in `chunks/{i}.json` JSONL entries and the families in a header plus their chunks, which the inspector does not read, so it shows no shapes and no assets for them. Default Penpot exports are compact, so the inspector needs a package written with `:variant :verbose`. To inspect a compact package, unzip it and read the chunks: a version `2` package keeps them as plain `chunks/{i}.json`, one JSON value per line; a version `3` package keeps them as `chunks/{i}.json.{codec}` frames (today `.json.zstd`), which must be decompressed first (`zstd -d` or `unzstd`) — see [Codecs](#codecs). Importing the package into Penpot works for both.
 
 ### Quick Inspection Script
 

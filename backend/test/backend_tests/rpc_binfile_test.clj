@@ -224,3 +224,30 @@
       (t/is (= 1 (count audit-events)))
       (t/is (= "failed" (-> event :props :status)))
       (t/is (not (contains? (:props event) :file-ids))))))
+
+(t/deftest import-binfile-rejects-v1-by-default
+  (with-mocks [mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          path    (th/tempfile "backend_tests/test_files/template.penpot")
+          out     (th/multipart-command!
+                   {::th/type :import-binfile
+                    ::rpc/profile-id (:id profile)
+                    :project-id (:default-project-id profile)
+                    :name "imported"
+                    :file {:filename "imported.penpot"
+                           :size (fs/size path)
+                           :path path
+                           :mtype "application/octet-stream"}})]
+      (t/is (th/ex-of-code? (:error out) :binfile-v1-disabled))
+      (t/is (empty? (:call-args-list @mock))))))
+
+(t/deftest create-import-binfile-job-rejects-v1-by-default
+  (let [profile (th/create-profile* 1 {:is-active true})
+        out     (th/command!
+                 {::th/type :create-import-binfile-job
+                  ::rpc/profile-id (:id profile)
+                  :params {:project-id (:default-project-id profile)
+                           :name "imported"
+                           :version 1}
+                  :upload-id (uuid/random)})]
+    (t/is (th/ex-of-code? (:error out) :binfile-v1-disabled))))
