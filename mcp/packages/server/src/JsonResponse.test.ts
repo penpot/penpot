@@ -118,7 +118,11 @@ for (const protocol of ["2025-03-26", MODERN_PROTOCOL]) {
                         jsonrpc: "2.0",
                         id,
                         method: "tools/call",
-                        params: { name: "execute_code", arguments: { code }, ...fields.params },
+                        params: {
+                            name: "execute_code",
+                            arguments: { code, sessionId: owner ?? "alice" },
+                            ...fields.params,
+                        },
                     }),
                     signal: AbortSignal.timeout(5000),
                 });
@@ -240,7 +244,7 @@ test("default SSE shutdown delivers the unknown outcome of a pending tool call",
                 jsonrpc: "2.0",
                 id: 7,
                 method: "tools/call",
-                params: { name: "execute_code", arguments: { code: "__hold__" } },
+                params: { name: "execute_code", arguments: { code: "__hold__", sessionId: "alice" } },
             }),
             signal: AbortSignal.timeout(5000),
         });

@@ -1,5 +1,5 @@
-You have access to Penpot tools in order to interact with a Penpot design project directly.
-As a precondition, the user must connect the Penpot design project to the MCP server using the Penpot MCP Plugin.
+You have access to Penpot tools in order to interact with Penpot directly.
+As a precondition, a Penpot webapp that is connected to the MCP server is required.
 
 # Executing Code
 
@@ -15,6 +15,17 @@ This is the full list of types/interfaces in the Penpot API: $api_types
 
 You use the `storage` object extensively to store data and utility functions you define across tool calls.
 This allows you to inspect intermediate results while still being able to build on them in subsequent code executions.
+
+# Sessions
+
+* Code execution requires a Penpot session. Select a session deliberately and pass its sessionId to the respective tools.
+* When choosing a session, do not use one with previous agent activity without the user's approval. Once selected, continue using that session.
+* Two agents must never share a Penpot instance (reported times since last agent usage are informational and do not establish whether an agent has finished).
+
+Current sessions:
+$current_session_info
+
+To obtain up-to-date session info later, use the `list_sessions` tool.
 
 ## Asynchronous Updates
 
@@ -514,5 +525,6 @@ Only rename teams or rename, move, delete or restore projects and files when the
 If `penpotMgmt` is `null`, file management is unavailable and only the file that is open in Penpot can be used;
 ask the user to open another file if needed.
 
+$dynamic_instructions
 --
 You have hereby read the 'Penpot High-Level Overview' and need not use a tool to read it again.

@@ -1,7 +1,7 @@
 import Redis from "ioredis";
-import { PluginTaskRequest, PluginTaskResponse, PenpotSession } from "@penpot/mcp-common";
+import { PluginTaskRequest, PluginTaskResponse } from "@penpot/mcp-common";
 import { createLogger } from "./logger";
-import { penpotSessionSchema } from "./PenpotSessionSchema";
+import { discoveredPenpotSessionSchema, type DiscoveredPenpotSession } from "./PenpotSessionSchema";
 import { z } from "zod";
 
 /** Query for the user's sessions held by each subscribed MCP instance. */
@@ -12,7 +12,7 @@ export interface SessionDiscoveryRequest {
 /** One MCP instance's current sessions for the queried user. */
 export interface SessionDiscoveryResponse {
     instanceId: string;
-    sessions: PenpotSession[];
+    sessions: DiscoveredPenpotSession[];
 }
 
 /** Announcement that an MCP instance holds a new connection for a Penpot session. */
@@ -31,7 +31,7 @@ const sessionClaimSchema = z.object({
 
 const discoveryResponseSchema = z.object({
     instanceId: z.string().min(1),
-    sessions: z.array(penpotSessionSchema),
+    sessions: z.array(discoveredPenpotSessionSchema),
 });
 
 /**

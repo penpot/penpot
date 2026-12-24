@@ -67,7 +67,7 @@
 (mf/defc help-info-menu*
   {::mf/private true
    ::mf/wrap [mf/memo]}
-  [{:keys [layout on-close]}]
+  [{:keys [layout on-close mcp]}]
   (let [nav-to-helpc-center
         (mf/use-fn
          (fn []
@@ -117,7 +117,7 @@
         (features/active-feature? @st/state "plugins/runtime")
 
         mcp-enabled?
-        (contains? cf/flags :mcp)
+        (mcp/menu-visible? mcp)
 
         show-shortcuts
         (mf/use-fn
@@ -819,13 +819,10 @@
   {::mf/private true}
   [{:keys [on-close mcp]}]
   (let [plugins-enabled? (features/use-feature "plugins/runtime")
-        has-valid-token? (get mcp :token-valid)
-        enabled?         (get mcp :enabled)
-
         conn-status      (get mcp :connection-status)
         connected?       (= conn-status "connected")
 
-        show-enabled?    (and enabled? has-valid-token?)
+        show-enabled?    (mcp/connection-controls-visible? mcp)
 
         on-nav-to-integrations
         (mf/use-fn
@@ -866,7 +863,7 @@
                         :on-close on-close}
 
 
-     (when (and show-enabled? has-valid-token?)
+     (when show-enabled?
        [:> dropdown-menu-item* {:id          "mcp-menu-toggle-mcp-plugin"
                                 :class       (stl/css :base-menu-item :submenu-item)
                                 :on-click    on-toggle-mcp-plugin
@@ -1083,7 +1080,7 @@
          [:> icon* {:icon-id i/arrow-right
                     :class (stl/css :item-arrow)}]])
 
-      (when (contains? cf/flags :mcp)
+      (when (mcp/menu-visible? mcp)
         (let [enabled?         (get mcp :enabled)
               conn-status      (get mcp :connection-status)
               has-valid-token? (get mcp :token-valid)
@@ -1094,7 +1091,7 @@
 
               active?          (and enabled? connected?)
               failed?          (or (and enabled? error?)
-                                   (not has-valid-token?))]
+                                   (not (or (:local mcp) has-valid-token?)))]
 
           [:> dropdown-menu-item* {:class (stl/css :base-menu-item :menu-item)
                                    :on-click    on-menu-click
@@ -1162,6 +1159,7 @@
 
        :help-info
        [:> help-info-menu* {:layout layout
-                            :on-close close-sub-menu}]
+                            :on-close close-sub-menu
+                            :mcp mcp}]
 
        nil)]))

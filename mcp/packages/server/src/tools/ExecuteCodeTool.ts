@@ -24,7 +24,7 @@ export class ExecuteCodeArgs {
      */
     code!: string;
 
-    sessionId?: string;
+    sessionId!: string;
 }
 
 /**

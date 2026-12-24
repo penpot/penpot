@@ -68,6 +68,10 @@ if (cliArgs[0] === "client-setup") {
   }
 }
 else {
+  // Opt-in only: normal launches retain their existing behaviour.
+  if (cliArgs.includes("--desktop")) {
+    process.env.PENPOT_MCP_DESKTOP = "true";
+  }
   // regular case: run bootstrap, building and starting the servers
 
   // get runtime root
@@ -83,7 +87,8 @@ else {
 
   // run the bootstrap command
   try {
-    execSync(`npx -y pnpm@${pnpmVersion()} run bootstrap`, { cwd: root, stdio: "inherit" });
+    const desktopOption = process.env.PENPOT_MCP_DESKTOP === "true" ? " --desktop" : "";
+    execSync(`npx -y pnpm@${pnpmVersion()} run bootstrap${desktopOption}`, { cwd: root, stdio: "inherit" });
   } catch (error) {
     process.exit(error.status ?? 1);
   }

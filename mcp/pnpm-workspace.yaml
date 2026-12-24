@@ -22,6 +22,7 @@ packages:
   - "packages/server"
   - "packages/plugin"
   - "packages/browser-extension"
+  - "packages/desktop"
 
 overrides:
   '@hono/node-server@<2.0.5': ^2.0.5

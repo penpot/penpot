@@ -86,6 +86,7 @@
    [frontend-tests.helpers-shapes-test]
    [frontend-tests.helpers.async-test]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.host-test]
    [frontend-tests.logic.bool-move-test]
    [frontend-tests.logic.comp-remove-swap-slots-test]
    [frontend-tests.logic.comp-watcher-test]
@@ -421,6 +422,7 @@
    'frontend-tests.fonts-test
    'frontend-tests.helpers-shapes-test
    'frontend-tests.helpers.async-test
+   'frontend-tests.host-test
    'frontend-tests.logic.bool-move-test
    'frontend-tests.logic.comp-remove-swap-slots-test
    'frontend-tests.logic.comp-watcher-test

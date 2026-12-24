@@ -21,4 +21,6 @@ export interface PenpotConnection extends PluginLivenessState {
     readonly heartbeatRequestInterval: NodeJS.Timeout;
     /** whether initialization and dispatch subscriptions have completed. */
     ready: boolean;
+    /** Last task sent to this session, as an ISO timestamp; null means no locally recorded use. */
+    lastUsedAt: string | null;
 }
