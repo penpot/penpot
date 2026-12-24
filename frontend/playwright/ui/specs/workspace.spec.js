@@ -703,10 +703,7 @@ test("Bug 14250 - User with viewer role can select a locked board with a grid", 
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockRPC("get-teams", "get-teams-role-viewer.json");
-  await workspacePage.mockRPC(
-    /get\-file\?/,
-    "workspace/get-file-14250.json",
-  );
+  await workspacePage.mockGetFile("workspace/get-file-14250.json");
 
   await workspacePage.goToWorkspace();
 
