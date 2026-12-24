@@ -154,8 +154,19 @@
     (rx/to-observable result)))
 
 (defn clear!
+  "Discards the pending requests: their `result` subjects end without a
+  value. Work that already started is not cancelled and keeps delivering
+  its result."
   [queue]
-  (-> queue
-      (cancel-process!)
-      (obj/set! "items" #js [])
-      (obj/set! "time" 0)))
+  (let [items     (unchecked-get queue "items")
+        discarded (.slice ^js items 0)]
+    (cancel-process! queue)
+    (obj/set! queue "items" #js [])
+    (obj/set! queue "time" 0)
+
+    ;; Notify after detaching the items: a completion callback may enqueue
+    ;; new work, which must not merge into a discarded item or be cleared.
+    (dotimes [index (alength ^js discarded)]
+      (rx/end! (unchecked-get (aget ^js discarded index) "result")))
+
+    queue))
