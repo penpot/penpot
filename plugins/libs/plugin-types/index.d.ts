@@ -1968,10 +1968,7 @@ export interface FileExportOptions {
    * - `'link-later'` will preserve component metadata so instances can be relinked on import
    */
   exportType?:
-    | 'include-libraries'
-    | 'merge-libraries'
-    | 'detach-libraries'
-    | 'link-later';
+    'include-libraries' | 'merge-libraries' | 'detach-libraries' | 'link-later';
   /**
    * Layout of the exported package. Defaults to the instance configuration
    * (`'compact'`).
