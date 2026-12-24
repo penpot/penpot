@@ -59,6 +59,17 @@
 
 ;; --- SCHEMA
 
+(def ^:private schema:update-file-change
+  ;; Newer clients send this marker with local edits. It is not a file change
+  ;; and must never reach the processor, the change log or other clients.
+  (conj cpc/schema:change
+        [:validate-shapes
+         [:map {:title "ValidateShapesChange"}
+          [:type [:= :validate-shapes]]
+          [:page-id ::sm/uuid]
+          [:shape-ids [:vector ::sm/uuid]]
+          [:context :string]]]))
+
 (def ^:private
   schema:update-file
   [:map {:title "update-file"}
@@ -67,10 +78,10 @@
    [:revn {:min 0} ::sm/int]
    [:vern {:min 0} ::sm/int]
    [:features {:optional true} ::cfeat/features]
-   [:changes {:optional true} [:vector cpc/schema:change]]
+   [:changes {:optional true} [:vector schema:update-file-change]]
    [:changes-with-metadata {:optional true}
     [:vector [:map
-              [:changes [:vector cpc/schema:change]]
+              [:changes [:vector schema:update-file-change]]
               [:commit-id {:optional true} ::sm/uuid]
               [:hint-origin {:optional true} :keyword]
               [:hint-events {:optional true} [:vector [:string {:max 250}]]]]]]
@@ -168,6 +179,10 @@
   [errors]
   (into [] (keep :code) errors))
 
+(defn- discard-client-validation
+  [changes]
+  (into [] (remove #(= :validate-shapes (:type %))) changes))
+
 ;; If features are specified from params and the final feature
 ;; set is different than the persisted one, update it on the
 ;; database.
@@ -201,9 +216,14 @@
                      (cfeat/check-client-features! (:features params))
                      (cfeat/check-file-features! (:features file)))
 
+        ;; Keep the commit groups, even if a group only held a marker.
+        changes-with-metadata
+        (when (some? changes-with-metadata)
+          (mapv #(update % :changes discard-client-validation) changes-with-metadata))
+
         changes  (if changes-with-metadata
                    (->> changes-with-metadata (mapcat :changes) vec)
-                   (vec changes))
+                   (discard-client-validation changes))
 
         ;; Saved commit by commit only when every group names its commit
         commits  (when (and (seq changes-with-metadata)
