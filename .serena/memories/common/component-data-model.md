@@ -39,6 +39,9 @@ Copying a newer swap out of its copy is allowed: `ctf/get-advanced-refs` points 
 
 This version still writes swaps and text overrides in its own form, also in files that a newer version converted. So `upsert-migrations!` in `app.features.file-migrations` leaves the newer conversion (`0045-convert-component-overrides`) as not applied on every save, and a newer version runs it again. The id must match the one the newer version uses, and that migration must be safe to run on a converted file.
 
+- Accepted rollback limit: a copy with `:geometry-group` (for example, its own rotation) but no `:flip-group` can still await a flip from its main. If this version saves that file, even for an unrelated edit, the newer conversion can mistake the pending difference for a flip override. The copy then keeps its previous flip when it syncs. A read that does not persist the file leaves the migration record intact.
+- An open tab from the newer version can send `:validate-shapes` with its save. `update-file` accepts it at the request boundary in both `:changes` and `:changes-with-metadata` and discards it before applying, storing or broadcasting changes. The server still validates the resulting file, and the marker does not change commit boundaries or rejection behavior.
+
 ## Swap slots and positional matching
 
 - A swap slot (stored via `ctk/set-swap-slot`, a `:touched` group `swap-slot-<uuid>`) marks a copy sub-head that was SWAPPED to another component; `compare-children` then pairs it to the main child by slot instead of by `shape-ref`.
