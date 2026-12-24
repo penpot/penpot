@@ -1305,7 +1305,8 @@
       (>= level max-levels)
       max-levels
 
-      (some? (ctk/get-swap-slot current))
+      (or (some? (ctk/get-swap-slot current))
+          (ctk/newer-swap? current))
       level
 
       :else
@@ -1334,6 +1335,27 @@
             [level slot]
             (recur (inc level) ref ref-container)))))))
 
+(defn inherits-newer-overrides?
+  "Whether the copy `head`, or a shape inside it, takes overrides that a newer
+   version wrote in an outer main, above the main of `head`. This happens when
+   `head` is nested in another copy."
+  [container libraries head]
+  (let [base-id     (:id (find-remote-shape container libraries head))
+        under-base? (fn [{:keys [objects]} shape]
+                      (some #(= base-id (:id %))
+                            (cfh/get-parents-with-self objects (:id shape))))
+        inherits?   (fn [shape]
+                      (loop [current   shape
+                             container container]
+                        (when-let [ref (find-ref-shape nil container libraries current
+                                                       :include-deleted? true
+                                                       :with-context? true)]
+                          (let [ref-container (:container (meta ref))]
+                            (when-not (under-base? ref-container ref)
+                              (or (ctk/newer-touched? ref)
+                                  (recur ref ref-container)))))))]
+    (boolean (some inherits? (cfh/get-children-with-self (:objects container) (:id head))))))
+
 (defn get-touched-from-ref-chain-until-target-ref
   "Returns a set with the :touched of all the items on the shape
    ref chain until target-ref, including itself"
@@ -1360,29 +1382,60 @@
                       [(:id shape) outer-swap]))))
           (cfh/get-children (:objects container) (:id head)))))
 
+(defn- get-newer-swap-ref
+  "The new :shape-ref and :touched of a head advanced by `level-delta` levels
+   past `swapped`, the shape of its ref chain that a newer version swapped. Such
+   a swap keeps the ref at the replaced shape. The copied head (`copied?`) is no
+   longer a swap, so it takes the root of its own component. A head inside it
+   still is, so it follows the replaced shape. Returns nil if the new ref cannot
+   be found."
+  [file container libraries shape level-delta swapped copied?]
+  (let [new-shape-ref
+        (if copied?
+          (when-let [component-file (find-component-file file libraries (:component-file shape))]
+            (when-let [component (ctkl/get-component (:data component-file) (:component-id shape) true)]
+              (:id (get-component-root (:data component-file) component))))
+          (advance-shape-ref file container libraries shape level-delta
+                             :include-deleted? true))]
+    (when (some? new-shape-ref)
+      {:shape-ref new-shape-ref
+       :touched   (cond-> (get-touched-from-ref-chain-until-target-ref
+                           container libraries shape (:id swapped)
+                           :remove-slots? copied?)
+                    copied?
+                    (disj :swap-group))})))
+
 (defn get-advanced-refs
   "Map from id to the new :shape-ref and :touched of `shape` and its children,
    advanced by `level-delta` levels in the ref chain. A nested head swapped in
    one of the levels dropped advances only up to there, as the swap already
-   points it to the swapped-in main. The swap slots of the chain are removed
-   only for the head `head-id`. A shape whose ref does not change, or whose
-   chain cannot be resolved (e.g. a missing library), is left out."
+   points it to the swapped-in main; if a newer version swapped it, only its
+   children stop there (see `get-newer-swap-ref`). The swap slots of the chain
+   are removed only for the head `head-id`. A shape whose ref does not change,
+   or whose chain cannot be resolved (e.g. a missing library), is left out."
   [file container libraries head-id level-delta shape]
-  (let [level-delta (if (ctk/instance-head? shape)
-                      (get-swap-level container libraries shape level-delta)
-                      level-delta)]
-    (if (pos? level-delta)
-      (let [new-shape-ref (advance-shape-ref file container libraries shape level-delta
-                                             :include-deleted? true)
-            refs          (if (and (some? new-shape-ref)
-                                   (not= new-shape-ref (:shape-ref shape)))
-                            {(:id shape)
-                             {:shape-ref new-shape-ref
-                              :touched   (get-touched-from-ref-chain-until-target-ref
-                                          container libraries shape new-shape-ref
-                                          :remove-slots? (= (:id shape) head-id))}}
-                            {})]
-        (reduce #(merge %1 (get-advanced-refs file container libraries head-id level-delta
+  (let [copied?    (= (:id shape) head-id)
+        swap-level (if (ctk/instance-head? shape)
+                     (get-swap-level container libraries shape level-delta)
+                     level-delta)
+        swapped    (when (< swap-level level-delta)
+                     (-> (get-ref-chain-until-target-ref container libraries shape nil)
+                         (nth swap-level)))
+        newer?     (and (some? swapped) (ctk/newer-swap? swapped))]
+    (if (or (pos? swap-level) newer?)
+      (let [new-ref (if newer?
+                      (get-newer-swap-ref file container libraries shape level-delta swapped copied?)
+                      (when-let [new-shape-ref (advance-shape-ref file container libraries shape swap-level
+                                                                  :include-deleted? true)]
+                        {:shape-ref new-shape-ref
+                         :touched   (get-touched-from-ref-chain-until-target-ref
+                                     container libraries shape new-shape-ref
+                                     :remove-slots? copied?)}))
+            refs    (if (and (some? new-ref)
+                             (not= (:shape-ref new-ref) (:shape-ref shape)))
+                      {(:id shape) new-ref}
+                      {})]
+        (reduce #(merge %1 (get-advanced-refs file container libraries head-id swap-level
                                               (get (:objects container) %2)))
                 refs
                 (:shapes shape)))

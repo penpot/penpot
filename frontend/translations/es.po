@@ -1690,6 +1690,10 @@ msgstr ""
 "No se puede conectar con el servidor. Comprueba tu conexión e inténtalo de "
 "nuevo."
 
+#: src/app/main/data/cutover.cljs
+msgid "errors.cutover-operation-paused"
+msgstr "Esta acción no está disponible mientras se actualiza Penpot. Inténtalo más tarde."
+
 #: src/app/main/errors.cljs:1028
 msgid "errors.deprecated"
 msgstr ""
@@ -1985,6 +1989,10 @@ msgstr ""
 "Esta página tiene datos dañados que no se pueden reparar automáticamente, "
 "así que sus cambios no se pueden guardar y se han deshecho. Contacta con "
 "soporte."
+
+#: src/app/main/errors.cljs
+msgid "errors.save-reload-required"
+msgstr "Recarga la página para seguir editando. Puedes perder los cambios sin guardar."
 
 #: src/app/main/data/persistence.cljs:609
 msgid "errors.save-retrying"
@@ -6875,6 +6883,10 @@ msgstr "Elegir color de la pantalla"
 msgid "workspace.colorpicker.color-tokens"
 msgstr "Tokens de color"
 
+#: src/app/main/data/workspace/libraries.cljs
+msgid "workspace.component.newer-copy"
+msgstr "Esta copia se editó en una versión más reciente de Penpot. Esta acción volverá a estar disponible tras la próxima actualización."
+
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:519
 msgid "workspace.component.swap.loop-error"
 msgstr "Los componentes no pueden anidarse dentro de sí mismos."
@@ -10393,7 +10405,7 @@ msgstr "Restaurar versión"
 msgid "workspace.versions.button.save"
 msgstr "Guardar versión"
 
-#: src/app/main/data/workspace/versions.cljs:93
+#: src/app/main/data/workspace/versions.cljs:100
 msgid "workspace.versions.create-failed-unsaved"
 msgstr "No se ha creado la versión porque tus cambios no se han podido guardar."
 
@@ -10437,7 +10449,7 @@ msgstr "Versión sin nombre"
 msgid "workspace.versions.repair.version"
 msgstr "Antes de la reparación automática, %s"
 
-#: src/app/main/data/workspace/versions.cljs:253
+#: src/app/main/data/workspace/versions.cljs:270
 msgid "workspace.versions.restore-warning"
 msgstr "¿Quieres restaurar esta versión?"
 
@@ -10448,6 +10460,12 @@ msgstr "Acciones"
 #: src/app/main/ui/workspace/sidebar.cljs:256
 msgid "workspace.versions.tab.history"
 msgstr "Histórico"
+
+#: src/app/main/data/workspace/versions.cljs:74
+msgid "workspace.versions.temporarily-unavailable"
+msgstr ""
+"Por ahora no se pueden hacer cambios en las versiones del archivo. "
+"Inténtalo más tarde."
 
 #: src/app/main/ui/ds/product/milestone.cljs:84, src/app/main/ui/ds/product/milestone_group.cljs:91
 msgid "workspace.versions.version-menu"

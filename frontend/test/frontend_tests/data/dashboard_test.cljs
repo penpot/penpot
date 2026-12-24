@@ -6,6 +6,7 @@
 
 (ns frontend-tests.data.dashboard-test
   (:require
+   [app.common.transit :as transit]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.common :as dcm]
@@ -18,6 +19,7 @@
    [app.main.router :as rt]
    [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n]
+   [app.util.sse :as sse]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
@@ -615,3 +617,140 @@
 (t/deftest search-files-requires-a-team-id
   (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
   (t/is (thrown? js/Error (dd/search {:team-id nil :search-term "logo"}))))
+
+(t/deftest ^:async unpublishing-keeps-the-dashboard-library-until-confirmed
+  (let [file-id (uuid/next)
+        file    {:id file-id :is-shared true}
+        initial {:files {file-id file} :recent-files {file-id file} :shared-files {file-id file}}
+        store   (ptk/store {:state initial})
+        answer  (rx/subject)
+        sent    (atom nil)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command params]
+                             (reset! sent [command params])
+                             (->> answer (rx/take 1) (rx/observe-on :async))))}
+       (ptk/emit! store (dd/set-file-shared {:id file-id :is-shared false}))
+       (await (async/wait-for #(some? @sent) "the unpublish request"))
+       (t/is (= [:set-file-shared {:id file-id :is-shared false}] @sent))
+       (t/is (= initial @store))
+
+       (rx/push! answer nil)
+       (await (async/wait-for #(false? (get-in @store [:files file-id :is-shared]))
+                              "the confirmed unpublish"))
+       (t/is (false? (get-in @store [:recent-files file-id :is-shared])))
+       (t/is (not (contains? (:shared-files @store) file-id)))))))
+
+(t/deftest ^:async blocked-project-deletion-keeps-the-project
+  (let [project {:id (uuid/next) :team-id (uuid/next)}
+        initial {:projects {(:id project) project}}
+        errors  (atom [])
+        store   (ptk/store {:state initial :on-error #(swap! errors conj %)})
+        cause   (ex-info "Cutover operation is paused" {:type :restriction :code :cutover-operation-paused})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [_ _] (->> (rx/throw cause) (rx/observe-on :async))))}
+       (ptk/emit! store (dd/delete-project project))
+       (await (async/wait-for #(seq @errors) "the rejected project deletion"))
+       (t/is (= [cause] @errors))
+       (t/is (= initial @store))))))
+
+(t/deftest ^:async deleting-a-file-updates-the-dashboard-only-after-confirmation
+  (let [project-id (uuid/next)
+        file-id    (uuid/next)
+        file       {:id file-id :project-id project-id}
+        initial    {:files {file-id file} :projects {project-id {:count 1}}
+                    :selected-files (list file-id) :selected-project project-id}
+        store      (ptk/store {:state initial})
+        answer     (rx/subject)
+        sent       (atom nil)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [command params]
+                             (reset! sent [command params])
+                             (->> answer (rx/take 1) (rx/observe-on :async))))
+        i18n/tr (fn ([key] key) ([key & _] key))}
+       (ptk/emit! store (dd/delete-dashboard-files [file]))
+       (await (async/wait-for #(some? @sent) "the file deletion request"))
+       (t/is (= [:delete-file {:id file-id}] @sent))
+       (t/is (= initial @store))
+
+       (rx/push! answer nil)
+       (await (async/wait-for #(:notification @store) "the deletion confirmation"))
+       (t/is (empty? (:files @store)))
+       (t/is (= 0 (get-in @store [:projects project-id :count])))
+       (t/is (nil? (:selected-files @store)))
+       (t/is (= :success (get-in @store [:notification :level])))))))
+
+(t/deftest ^:async the-cutover-flag-blocks-dashboard-deletion-before-any-request
+  (let [project-id (uuid/next)
+        regular    {:id (uuid/next) :project-id project-id}
+        library    {:id (uuid/next) :project-id project-id :is-shared true}
+        initial    {:files {(:id regular) regular (:id library) library}
+                    :shared-files {(:id library) library}
+                    :projects {project-id {:count 2}}
+                    :selected-files #{(:id regular) (:id library)}}
+        store      (ptk/store {:state initial})
+        requests   (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags #{:pause-file-history}
+        rp/cmd! (mock/stub (fn [command params]
+                             (swap! requests conj [command params])
+                             (rx/empty)))
+        i18n/tr (fn ([key] key) ([key & _] key))}
+       (ptk/emit! store (dd/delete-dashboard-files [regular library]))
+       (await (async/wait-for #(:notification @store) "the blocked deletion warning"))
+       (t/is (= initial (dissoc @store :notification)))
+       (t/is (empty? @requests))
+       (t/is (= :warning (get-in @store [:notification :level])))
+       (t/is (= "errors.cutover-operation-paused" (get-in @store [:notification :content])))))))
+
+(t/deftest ^:async paused-permanent-deletion-keeps-the-file-in-trash
+  (let [team-id (uuid/next)
+        file-id (uuid/next)
+        file    {:id file-id :name "Shared library"}
+        store   (ptk/store {:state {:deleted-files {file-id file}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [command _]
+                   (t/is (= ::sse/permanently-delete-team-files command))
+                   (let [data   (transit/encode-str {:type :restriction :code :cutover-operation-paused})
+                         source (js/ReadableStream.
+                                 #js {:start (fn [^js controller]
+                                               (.enqueue controller #js {:event "error" :data data})
+                                               (.close controller))})]
+                     (sse/read-stream source transit/decode-str))))
+        i18n/tr (fn ([key] key) ([key & _] key))}
+       (ptk/emit! store (dd/delete-files-immediately {:team-id team-id :ids #{file-id}}))
+       (await (async/wait-for #(:notification @store) "the SSE deletion warning"))
+       (t/is (= {file-id file} (:deleted-files @store)))
+       (t/is (nil? (:progress @store)))
+       (t/is (= :warning (get-in @store [:notification :level])))
+       (t/is (= "errors.cutover-operation-paused" (get-in @store [:notification :content])))))))
+
+(t/deftest ^:async paused-trash-restore-keeps-the-file-in-trash
+  (let [team-id (uuid/next)
+        file-id (uuid/next)
+        file    {:id file-id :name "Design"}
+        store   (ptk/store {:state {:deleted-files {file-id file}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [command params]
+                   (t/is (= [::sse/restore-deleted-team-files {:team-id team-id :ids #{file-id}}]
+                            [command params]))
+                   (let [data   (transit/encode-str {:type :restriction :code :cutover-operation-paused})
+                         source (js/ReadableStream.
+                                 #js {:start (fn [^js controller]
+                                               (.enqueue controller #js {:event "error" :data data})
+                                               (.close controller))})]
+                     (sse/read-stream source transit/decode-str))))
+        i18n/tr (fn ([key] key) ([key & _] key))}
+       (ptk/emit! store (dd/restore-files-immediately {:team-id team-id :ids #{file-id}}))
+       (await (async/wait-for #(:notification @store) "the paused restore warning"))
+       (t/is (= {file-id file} (:deleted-files @store)))
+       (t/is (nil? (:progress @store)))
+       (t/is (= :warning (get-in @store [:notification :level])))
+       (t/is (= "errors.cutover-operation-paused" (get-in @store [:notification :content])))))))

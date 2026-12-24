@@ -637,6 +637,17 @@
                                             libraries
                                             current-file-id)))))))))
 
+(defn has-newer-copies?
+  "Whether the file has copies of components of the given library that a sync
+  skips because a newer version wrote their overrides."
+  [file-data library-id]
+  (boolean
+   (some (fn [{:keys [objects]}]
+           (some #(and (ctk/uses-library-components? % library-id)
+                       (ctn/newer-copy? objects %))
+                 (vals objects)))
+         (ctf/object-containers-seq file-data))))
+
 (defn- generate-sync-container
   "Generate changes to synchronize all shapes in a particular container (a page
   or a component) that use assets of the given type in the given library."
@@ -871,17 +882,179 @@
 ;;         is different than the one in the near component (Shape-2-2-1)
 ;;         but it's not touched.
 
+(defn- find-near-main
+  "The nearest copy head around `shape` whose main has the shape that `shape`
+  refers to, with that main: `:root-inst`, `:root-main`, `:component`, `:library` (the data
+  of its file) and `:container` (where the main is)."
+  [file libraries container shape]
+  (some (fn [head]
+          (let [library   (:data (ctf/find-component-file file libraries (:component-file head)))
+                component (when (some? library)
+                            (ctkl/get-component library (:component-id head) true))]
+            (when (and (some? component)
+                       (some? (ctf/get-ref-shape library component shape)))
+              {:root-inst head
+               :root-main (ctf/get-component-root library component)
+               :component component
+               :library library
+               :container (ctf/get-component-container library component)})))
+        (reverse (ctn/get-parent-copy-heads (:objects container) shape))))
+
+(defn- follow-newer-copy-head
+  "Generate changes to make a nested head of a copy that the sync skips follow
+  the shape it refers to, if the main swapped or detached it. If that changes
+  its content, it gets the one of the main."
+  [changes file libraries container head-id]
+  (let [container (assoc container :objects (pcb/get-objects changes))
+        head      (ctn/get-shape container head-id)
+        near-main (when (some? head)
+                    (find-near-main file libraries container head))
+        ref-shape (when (some? near-main)
+                    (ctn/get-shape (:container near-main) (:shape-ref head)))
+        detached? (and (some? ref-shape)
+                       (not (ctk/instance-head? ref-shape)))
+        swapped?  (and (some? ref-shape)
+                       (not detached?)
+                       (not (ctk/newer-swap? head))
+                       (or (not= (:component-id head) (:component-id ref-shape))
+                           (not= (:component-file head) (:component-file ref-shape))))]
+    (if-not (or detached? swapped?)
+      changes
+      (let [changes   (-> changes
+                          (pcb/update-shapes [head-id]
+                                             #(if detached?
+                                                (-> (ctk/unhead-shape %)
+                                                    (d/update-when :touched disj :swap-group))
+                                                (assoc %
+                                                       :component-id (:component-id ref-shape)
+                                                       :component-file (:component-file ref-shape)))
+                                             {:ignore-touched true})
+                          (pcb/apply-changes-local))
+            container (assoc container :objects (pcb/get-objects changes))
+            {:keys [root-inst root-main component library]} near-main]
+        (if (and detached? (not (ctk/newer-swap? head)))
+          changes
+          (cond-> (generate-sync-shape-direct-recursive changes container
+                                                        (ctn/get-shape container head-id)
+                                                        component library file libraries ref-shape
+                                                        root-inst root-main false false nil)
+            ;; The step above fills the cells only if the head was a grid before it
+            (ctsl/grid-layout? ref-shape)
+            (update-grid-copy-attrs head-id ref-shape library component true)
+
+            :always
+            (pcb/apply-changes-local)))))))
+
+(defn- lost-swap?
+  "Whether the main around `shape`, a swap of this version, no longer has the
+  shape it replaced. It can't be known if that main is missing."
+  [file libraries container shape]
+  (let [parent    (ctn/get-shape container (:parent-id shape))
+        ;; The content of a newer swap comes from the main of its component, not
+        ;; from the shape that the swap refers to
+        parent    (cond-> parent
+                    (ctk/newer-swap? parent)
+                    (assoc :shape-ref
+                           (:main-instance-id
+                            (ctf/resolve-component parent file libraries :include-deleted? true))))
+        near-main (find-near-main file libraries container parent)
+        container (:container near-main)
+        slot      (ctk/get-swap-slot shape)
+        replaced? #(or (= slot (:id %))
+                       (= slot (ctf/find-swap-slot % container file libraries)))]
+    (and (some? near-main)
+         ;; The replaced shape is almost always in the same parent, and looking
+         ;; for the slot of every shape of the main is slow
+         (not-any? replaced? (ctn/get-direct-children container
+                                                      (ctn/get-shape container (:shape-ref parent))))
+         (not-any? replaced? (cfh/get-children (:objects container)
+                                               (:id (:root-main near-main)))))))
+
+(defn- lost-ref?
+  "Whether the main no longer has the shape that `shape` refers to, or replaced.
+  It can't be known when the library of a component around it is missing."
+  [file libraries container shape]
+  (and (some? (:shape-ref shape))
+       (if (some? (ctk/get-swap-slot shape))
+         (lost-swap? file libraries container shape)
+         (nil? (ctf/find-ref-shape file container libraries shape :include-deleted? true)))
+       (every? #(some? (ctf/resolve-component % file libraries :include-deleted? true))
+               (ctn/get-parent-heads (:objects container) shape))))
+
+(defn- remove-lost-shapes
+  "Generate changes to remove from the children of a copy, at any depth, the
+  shapes that its main no longer has."
+  [changes file libraries container shape-id]
+  (reduce (fn [changes child-id]
+            (let [child (ctn/get-shape container child-id)]
+              (if (lost-ref? file libraries container child)
+                (remove-shape changes child container true)
+                (remove-lost-shapes changes file libraries container child-id))))
+          changes
+          (:shapes (ctn/get-shape container shape-id))))
+
+(defn- stale-grid?
+  "Whether the cells of the grid have shapes that aren't its children any more."
+  [shape]
+  (and (ctsl/grid-layout? shape)
+       (let [child? (set (:shapes shape))]
+         (not-every? child? (mapcat :shapes (vals (:layout-grid-cells shape)))))))
+
+(defn- generate-sync-newer-copy
+  "Generate changes to make a copy that the sync skips (see `ctn/newer-copy?`)
+  follow its main only where it would be invalid: the nested heads that the main
+  swapped or detached and the shapes that it no longer has. The rest stays as it
+  is until a newer version syncs it."
+  [changes file libraries container shape-inst]
+  (let [head-ids (->> (cfh/get-children (:objects container) (:id shape-inst))
+                      (filter ctk/subcopy-head?)
+                      (map :id))
+        changes  (reduce #(follow-newer-copy-head %1 file libraries container %2)
+                         changes
+                         head-ids)
+        changes  (-> changes
+                     (remove-lost-shapes file libraries
+                                         (assoc container :objects (pcb/get-objects changes))
+                                         (:id shape-inst))
+                     (pcb/apply-changes-local))
+        grid-ids (->> (cfh/get-children-with-self (pcb/get-objects changes) (:id shape-inst))
+                      (filter stale-grid?)
+                      (map :id))]
+    (-> changes
+        (pcb/update-shapes grid-ids ctsl/assign-cells {:ignore-touched true :with-objects? true})
+        (pcb/apply-changes-local))))
+
 (defn generate-sync-shape-direct
   "Generate changes to synchronize one shape that is the root of a component
-  instance, and all its children, from the given component."
+  instance, and all its children, from the given component. In a copy with
+  overrides written by a newer version, a sync only does what keeps it valid
+  (see `generate-sync-newer-copy`) and a reset does nothing."
   [changes file libraries container shape-id reset?]
   (shape-log :debug shape-id container
              :msg "Sync shape direct" :shape-inst (str shape-id) :reset? reset?)
   (let [shape-inst (ctn/get-shape container shape-id)
         library    (dm/get-in libraries [(:component-file shape-inst) :data])
         component  (ctkl/get-component library (:component-id shape-inst) true)]
-    (if (and (ctk/in-component-copy? shape-inst)
-             (or (ctf/direct-copy? shape-inst component container nil libraries) reset?)) ; In a normal sync, we don't want to sync remote mains, only direct/near
+    (cond
+      ;; In a normal sync, we don't want to sync remote mains, only direct/near.
+      ;; A newer swap refers to the shape it replaces, but it's near its own main.
+      (not (and (ctk/in-component-copy? shape-inst)
+                (or reset?
+                    (ctk/newer-swap? shape-inst)
+                    (ctf/direct-copy? shape-inst component container nil libraries))))
+      changes
+
+      (ctn/newer-copy? (:objects container) shape-inst)
+      (if reset?
+        changes
+        (let [changes (generate-sync-newer-copy changes file libraries container shape-inst)
+              objects (pcb/get-objects changes)]
+          ;; Without its newer overrides, the copy syncs as any other
+          (if (ctn/newer-copy? objects shape-inst)
+            changes
+            (recur changes file libraries (assoc container :objects objects) shape-id reset?))))
+
+      :else
       (let [shape-main (when component
                          (if reset?
                            ;; the reset is against the ref-shape, not against the original shape of the component
@@ -910,8 +1083,7 @@
 
           ;; If the component is not found, because the master component has been
           ;; deleted or the library unlinked, do nothing.
-          changes))
-      changes)))
+          changes)))))
 
 (defn- find-main-container
   "Find the container that has the main shape.
@@ -1201,12 +1373,14 @@
 
 (defn generate-sync-shape-inverse
   "Generate changes to update the component a shape is linked to, from
-  the values in the shape and all its children."
+  the values in the shape and all its children. A copy with overrides written
+  by a newer version generates no changes."
   [changes file libraries container shape-id]
   (shape-log :debug shape-id container :msg "Sync shape inverse" :shape (str shape-id))
   (let [shape-inst     (ctn/get-shape container shape-id)
         library        (dm/get-in libraries [(:component-file shape-inst) :data])
-        component      (ctkl/get-component library (:component-id shape-inst))
+        component      (when-not (ctn/newer-copy? (:objects container) shape-inst)
+                         (ctkl/get-component library (:component-id shape-inst)))
 
         shape-main     (when component
                          (ctf/find-remote-shape container libraries shape-inst))
@@ -1467,7 +1641,7 @@
 
               :else
               (if inverse?
-                (let [is-main? (ctk/is-main-of? child-inst child-main')]
+                (let [is-main? (ctk/is-main-of? child-main' child-inst)]
                   (recur (next children-inst)
                          (remove #(= (:id %) (:id child-main')) children-main)
                          (cond-> changes
@@ -1477,7 +1651,7 @@
                            (swapped-cb child-inst child-main')
                            :always
                            (moved-cb child-inst child-main'))))
-                (let [is-main? (ctk/is-main-of? child-inst' child-main)]
+                (let [is-main? (ctk/is-main-of? child-main child-inst')]
                   (recur (remove #(= (:id %) (:id child-inst')) children-inst)
                          (next children-main)
                          (cond-> changes
@@ -1496,7 +1670,9 @@
                        " "
                        (pretty-uuid (:id component-shape))))
   (let [component-parent-shape (ctn/get-shape component-page (:parent-id component-shape))
-        parent-shape           (d/seek #(ctk/is-main-of? component-parent-shape %)
+        ;; A newer swap refers to the shape it replaces, but has other content
+        parent-shape           (d/seek #(and (ctk/is-main-of? component-parent-shape %)
+                                             (not (ctk/newer-swap? %)))
                                        (cfh/get-children-with-self (:objects container)
                                                                    (:id root-instance)))
         all-parents            (into [(:id parent-shape)]
@@ -1974,6 +2150,14 @@
         (pcb/apply-changes-local))))
 
 
+(defn- text-fits?
+  "Whether the paragraphs and runs of `main-content` have a place for all the
+  text of `content`. A newer version marks the ones added in a copy only as
+  `:text-content-text`."
+  [content main-content]
+  (= (txt/content->text content)
+     (txt/content->text (txt/copy-text-keys content main-content))))
+
 (defn- text-change-value
   [touched-content   ;; The :content of the copy text before updating
    untouched-content ;; The :content of the main component
@@ -1995,7 +2179,9 @@
       (and (touched :text-content-text) (touched :text-content-attribute))
       touched-content
 
-      (touched :text-content-structure)
+      (or (touched :text-content-structure)
+          (and (touched :text-content-text)
+               (not (text-fits? touched-content untouched-content))))
       ;; Special case for adding or removing paragraphs:
       ;; If the structure has been touched, but the attrs don't,
       ;; and both have uniform attributes, we keep the touched-content structure and
@@ -2348,6 +2534,16 @@
       ;; the overrides and keep the content of the current-shape
       (touched :text-content-structure)
       current-content
+
+      ;; When the text has paragraphs or runs that current-content doesn't,
+      ;; and we can keep it, we keep the whole previous-content, with the
+      ;; attrs of the current-content if both are uniform
+      (and (touched :text-content-text)
+           can-keep-text?
+           (not (text-fits? prev-content current-content)))
+      (if (and curr-unif-style? prev-unif-style?)
+        (txt/copy-attrs-keys prev-content current-attrs)
+        prev-content)
 
       ;; When there is a change on :text-content-text,
       ;; and and we can keep it, we copy the texts from
@@ -3172,15 +3368,21 @@
     changes))
 
 (defn generate-reset-component
+  "Generate changes to reset the overrides of a copy, and its swap if it has
+  one. A reset that would change overrides written by a newer version (see
+  `ctn/resets-newer-copy?`) generates no changes."
   [changes file-full libraries container id]
   (let [objects    (:objects container)
-        swap-slot  (-> (ctn/get-shape container id)
-                       (ctk/get-swap-slot))
+        shape      (ctn/get-shape container id)
+        newer?     (ctn/resets-newer-copy? objects shape)
+        swap-slot  (when-not newer?
+                     (ctk/get-swap-slot shape))
         changes
-        (-> changes
-            (pcb/with-container container)
-            (pcb/with-objects objects)
-            (generate-sync-shape-direct file-full libraries container id true))]
+        (cond-> (-> changes
+                    (pcb/with-container container)
+                    (pcb/with-objects objects))
+          (not newer?)
+          (generate-sync-shape-direct file-full libraries container id true))]
 
     ;; If the shape has been swapped, the reset also have to undo the swap. As the
     ;; shape has been reset and it's not touched now, by the sync above, if we

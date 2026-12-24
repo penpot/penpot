@@ -466,6 +466,21 @@
               (await (message (.moveTo (management/project-proxy plugin-id project)
                                        (management/team-proxy plugin-id team)))))))))
 
+(t/deftest ^:async paused-file-deletion-rejects-the-plugin-promise-with-the-backend-code
+  (let [state (atom (assoc dashboard :files {file-id file} :projects {project-id project}))
+        cause (ex-info "Cutover operation is paused" {:type :restriction :code :cutover-operation-paused})]
+    (await
+     (mock/with-mocks*
+       {st/state state
+        st/emit! (emit-stub state (atom []))
+        rp/cmd! (mock/stub (fn [_ _] (->> (rx/throw cause) (rx/observe-on :async))))}
+       (let [file* (management/file-proxy plugin-id file)
+             error (await (.catch (.remove file*) identity))]
+         (t/is (= "restriction" (obj/get error "type")))
+         (t/is (= "cutover-operation-paused" (obj/get error "code")))
+         (t/is (= file (get-in @state [:files file-id])))
+         (t/is (= 2 (get-in @state [:projects project-id :count]))))))))
+
 (t/deftest ^:async file-count-stays-at-its-listing-snapshot-after-creation-and-deletion
   (let [state (atom (assoc dashboard :projects {project-id project}))]
     (await

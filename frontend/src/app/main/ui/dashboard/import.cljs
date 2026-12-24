@@ -240,9 +240,10 @@
                              (imp/upload-done? entry))
 
         ;; a file can be dropped while the wizard has not started yet: once
-        ;; the import runs, its entries are committed
+        ;; the import runs, its entries are committed. The last file to
+        ;; import stays, whatever files failed their analysis
         can-be-deleted? (and import-ready?
-                             (> (count entries) 1))
+                             (> (count (imp/importable-entries entries)) 1))
 
         is-shared?      (:shared entry)
         subtitle        (imp/format-file-size (:size entry))
@@ -698,7 +699,7 @@
     [:div {:class (stl/css :modal-body)}
      [:> import-phase-header* {:status status
                                :step step
-                               :entries entries
+                               :entries (imp/importable-entries entries)
                                :template template}]
      (when ambiguous-creation
        [:> context-notification* {:level :warning}
@@ -708,6 +709,12 @@
         {:level :warning
          :class (stl/css :context-notification-error)}
         (tr "dashboard.import.import-warning")])
+
+     ;; the import goes on without the files that failed the check
+     (when (and (= :import-ready status)
+                (some #(= :analyze-error (:status %)) entries))
+       [:> context-notification* {:level :warning}
+        (tr "dashboard.import.import-error.message2")])
 
      (when (= :import-success status)
        [:*
@@ -1184,17 +1191,19 @@
         (imp/ready-to-import? entries analysis-ended?)
         (reset! status* :import-ready)
 
-        (and (seq entries)
-             (every? #(= :import-success (:status %)) entries))
-        (reset! status* (if (seq resolution)
-                          (if (seq (filter has-unresolved? (vals resolution)))
-                            :library-resolution
-                            :library-summary)
-                          :import-success))
-        (and (seq entries)
-             (and (every? #(contains? #{:import-error :import-success} (:status %)) entries)
-                  (some #(= :import-error (:status %)) entries)))
-        (reset! status* :import-error)))
+        :else
+        (case (imp/import-outcome entries)
+          :import-success
+          (reset! status* (if (seq resolution)
+                            (if (seq (filter has-unresolved? (vals resolution)))
+                              :library-resolution
+                              :library-summary)
+                            :import-success))
+
+          :import-error
+          (reset! status* :import-error)
+
+          nil)))
 
     ;; Run analyze operation on component mount
     (mf/with-effect []

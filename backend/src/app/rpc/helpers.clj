@@ -9,9 +9,18 @@
   (:refer-clojure :exclude [with-meta])
   (:require
    [app.common.data.macros :as dm]
+   [app.common.exceptions :as ex]
+   [app.features.file-changes :as fchg]
    [app.http :as-alias http]
    [app.rpc :as-alias rpc]
    [yetti.response :as yres]))
+
+(defn check-cutover-operation
+  []
+  (when (fchg/writes-paused?)
+    (ex/raise :type :restriction
+              :code :cutover-operation-paused
+              :hint "This operation is temporarily unavailable")))
 
 ;; A utilty wrapper object for wrap service responses that does not
 ;; implements the IObj interface that make possible attach metadata to

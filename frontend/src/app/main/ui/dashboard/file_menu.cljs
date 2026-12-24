@@ -140,9 +140,7 @@
 
         on-delete-accept
         (fn [_]
-          (apply st/emit! (map dd/delete-file files))
-          (st/emit! (ntf/success (tr "dashboard.success-delete-file" (i18n/c file-count)))
-                    (dd/clear-selected-files)))
+          (st/emit! (dd/delete-dashboard-files files)))
 
         on-delete
         (fn []

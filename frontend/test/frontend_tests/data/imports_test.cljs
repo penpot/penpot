@@ -1409,13 +1409,33 @@
     ;; offering the import step here would leave the missing one behind
     (t/is (false? (imp/ready-to-import? [{:status :import-ready}] false))))
 
-  (t/testing "a file that cannot be imported is not ready either"
-    (t/is (false? (imp/ready-to-import? [{:status :import-ready}
+  (t/testing "a file that failed its analysis does not hold the others back"
+    (t/is (true? (imp/ready-to-import? [{:status :import-ready}
+                                        {:status :analyze-error}]
+                                       true))))
+
+  (t/testing "nothing to import when every file failed its analysis"
+    (t/is (false? (imp/ready-to-import? [{:status :analyze-error}
                                          {:status :analyze-error}]
                                         true))))
 
   (t/testing "no files at all is not ready"
     (t/is (false? (imp/ready-to-import? [] true)))))
+
+(t/deftest import-outcome-leaves-out-the-files-that-failed-their-analysis
+  (t/is (= :import-success (imp/import-outcome [{:status :analyze-error}
+                                                {:status :import-success}])))
+  (t/is (= :import-error (imp/import-outcome [{:status :analyze-error}
+                                              {:status :import-success}
+                                              {:status :import-error}])))
+  (t/is (nil? (imp/import-outcome [{:status :analyze-error}]))))
+
+(t/deftest import-outcome-waits-for-every-file
+  (t/is (nil? (imp/import-outcome [{:status :import-success}
+                                   {:status :import-progress}])))
+  (t/is (nil? (imp/import-outcome [{:status :import-error}
+                                   {:status :import-queued}])))
+  (t/is (nil? (imp/import-outcome []))))
 
 (t/deftest import-step-follows-the-wizard-status
   (t/testing "analysis paints the check step"

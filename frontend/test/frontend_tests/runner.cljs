@@ -60,6 +60,7 @@
    [frontend-tests.data.workspace-library-colors-test]
    [frontend-tests.data.workspace-mcp-test]
    [frontend-tests.data.workspace-media-test]
+   [frontend-tests.data.workspace-newer-copies-test]
    [frontend-tests.data.workspace-notifications-test]
    [frontend-tests.data.workspace-pages-test]
    [frontend-tests.data.workspace-path-edition-test]
@@ -393,6 +394,7 @@
    'frontend-tests.data.workspace-libraries-link-test
    'frontend-tests.data.workspace-libraries-load-test
    'frontend-tests.data.workspace-libraries-sync-test
+   'frontend-tests.data.workspace-newer-copies-test
    'frontend-tests.data.workspace-library-colors-test
    'frontend-tests.data.workspace-mcp-test
    'frontend-tests.data.workspace-media-test

@@ -688,16 +688,37 @@
   [status errors?]
   (and (= :analyze status) (not errors?)))
 
+(defn importable-entries
+  "The entries that take part in the import. A file that failed its
+  analysis stays in the wizard with its error, but it is never uploaded."
+  [entries]
+  (filterv #(not= :analyze-error (:status %)) entries))
+
 (defn ready-to-import?
   "Whether the wizard can offer its import step: the analysis is over and
-  every file it found can be imported. A ready file is not enough on its
-  own: until the analysis ends the wizard does not know how many files the
-  dropped containers carry, and the ones still to arrive would never be
-  imported."
+  it found files to import, whatever files failed it. A ready file is not
+  enough on its own: until the analysis ends the wizard does not know how
+  many files the dropped containers carry, and the ones still to arrive
+  would never be imported."
   [entries analysis-ended?]
-  (and analysis-ended?
-       (pos? (count entries))
-       (every? #(= :import-ready (:status %)) entries)))
+  (let [entries (importable-entries entries)]
+    (and analysis-ended?
+         (pos? (count entries))
+         (every? #(= :import-ready (:status %)) entries))))
+
+(defn import-outcome
+  "The outcome of the import once every file in it is over:
+  `:import-success`, or `:import-error` when any of them failed. Nil while
+  a file is still to finish."
+  [entries]
+  (let [statuses (into #{} (map :status) (importable-entries entries))]
+    (cond
+      (= #{:import-success} statuses)
+      :import-success
+
+      (and (contains? statuses :import-error)
+           (every? #{:import-success :import-error} statuses))
+      :import-error)))
 
 (defn import-files
   "Import the entries the wizard analyzed, one job per package.

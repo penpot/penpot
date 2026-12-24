@@ -25,6 +25,8 @@
      (:import
       clojure.lang.Murmur3
       clojure.lang.RT
+      java.nio.ByteBuffer
+      java.nio.charset.StandardCharsets
       java.util.Iterator)))
 
 #?(:clj (set! *warn-on-reflection* true))
@@ -491,13 +493,11 @@
 (defn- do-compact
   [data cache update-fn]
   (let [new-data
-        (persistent!
-         (reduce-kv (fn [data id obj]
-                      (if (nil? obj)
-                        (assoc! data id (t/encode-str (get cache id)))
-                        data))
-                    (transient data)
-                    data))]
+        (reduce-kv (fn [data id obj]
+                     (if (nil? obj)
+                       (assoc data id (t/encode-str (get cache id)))
+                       data))
+                   data data)]
     (update-fn new-data)
     nil))
 
@@ -589,6 +589,21 @@
                       (js/Array.from entries)))))
 
 #?(:clj
+   (defn- read-v3
+     [reader]
+     (let [data (fres/read-object! reader)]
+       (when-not (map? data)
+         (throw (ex-info "Expected a map of ObjectsMap Transit bytes" {})))
+       (let [decoder (.newDecoder StandardCharsets/UTF_8)]
+         ;; This release still uses strings in memory and writes the v2 tag.
+         (from-data
+          (reduce-kv (fn [result id entry]
+                       (when-not (and (bytes? entry) (pos? (alength ^bytes entry)))
+                         (throw (ex-info "Expected nonempty ObjectsMap Transit bytes" {})))
+                       (assoc result id (str (.decode decoder (ByteBuffer/wrap ^bytes entry)))))
+                     data data))))))
+
+#?(:clj
    (fres/add-handlers!
     {:name "penpot/objects-map/v2"
      :class ObjectsMap
@@ -596,7 +611,9 @@
             (fres/write-tag! w n)
             (fres/write-object! w (get-data o)))
      :rfn (fn [r]
-            (-> r fres/read-object! from-data))}))
+            (-> r fres/read-object! from-data))}
+    {:name "penpot/objects-map/v3"
+     :rfn read-v3}))
 
 (t/add-handlers!
  {:id "penpot/objects-map/v2"

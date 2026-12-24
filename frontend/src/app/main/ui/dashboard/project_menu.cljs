@@ -77,10 +77,7 @@
 
         delete-fn
         (fn [_]
-          (let [team-id (:team-id project)]
-            (st/emit! (ntf/success (tr "dashboard.success-delete-project"))
-                      (dd/delete-project project)
-                      (dcm/go-to-dashboard-recent :team-id team-id))))
+          (st/emit! (dd/delete-project project)))
 
         on-delete
         (fn []

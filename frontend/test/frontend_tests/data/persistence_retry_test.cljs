@@ -73,6 +73,50 @@
 (t/deftest ^:async invalid-revision-save-response-preserves-the-queue-as-failed
   (await (check-failed-save-response (rx/of {:revn -1}))))
 
+(defn- check-save-reload-required
+  [answer]
+  (with-persistence
+    (^:async fn [{:keys [file-id requests store tasks]}]
+      (ptk/emit! store (local-commit file-id) ::dps/force-persist)
+      (await (async/wait-for #(= :reload-required (get-in @store [:persistence :error :code]))
+                             "the save requires a reload"))
+      (await (async/wait-for #(= (i18n/tr "errors.save-reload-required") (get-in @store [:notification :content]))
+                             "the reload notice is visible"))
+      (let [notification (:notification @store)]
+        (t/is (nil? (:timeout notification)))
+        (t/is (= [(i18n/tr "labels.reload-page")] (mapv :label (:links notification))))
+        (t/is (fn? (get-in notification [:links 0 :callback]))))
+      (ptk/emit! store (ptk/data-event :app.main.data.workspace/workspace-initialized)
+                 ::dps/force-persist)
+      (await (async/settle))
+      (t/is (= [:update-file] (mapv first @requests)))
+      (t/is (= :error (get-in @store [:persistence :status])))
+      (t/is (= 1 (count (get-in @store [:persistence :queue]))))
+      (t/is (= 0 (get-in @store [:files file-id :revn])) "reload is not a save acknowledgement")
+      (t/is (contains? @tasks :persistence)))
+    (fn [cmd _]
+      (if (= :update-file cmd) answer (rx/subject)))))
+
+(t/deftest ^:async reload-response-halts-without-retrying-or-acknowledging
+  (await (check-save-reload-required (rx/of {:reload true :revn 4 :lagged []}))))
+
+(t/deftest ^:async explicit-v1-refusal-requests-a-manual-reload
+  (await (check-save-reload-required
+          (rp/handle-response {:status 400
+                               :body {:type :validation :code :update-file-v2-required}}))))
+
+(t/deftest ^:async v1-required-code-without-http-400-is-an-ordinary-save-failure
+  (await
+   (with-persistence
+     (^:async fn [{:keys [file-id requests store]}]
+       (ptk/emit! store (local-commit file-id) ::dps/force-persist)
+       (await (async/wait-for #(= :error (get-in @store [:persistence :status])) "ordinary failure"))
+       (t/is (= [:update-file] (mapv first @requests)))
+       (t/is (= :update-file-v2-required (get-in @store [:persistence :error :code]))))
+     (fn [_ _]
+       (rp/handle-response {:status 409
+                            :body {:type :validation :code :update-file-v2-required}})))))
+
 ;; Retry tests.
 ;;
 ;; Production contract under test: a transient save failure keeps the head

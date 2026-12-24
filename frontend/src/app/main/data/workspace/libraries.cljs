@@ -34,6 +34,7 @@
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dc]
    [app.main.data.common :as dcm]
+   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -680,6 +681,12 @@
                   (dwtr/start-move initial-point #{(:id new-shape)}))
                 (dwu/commit-undo-transaction undo-id)))))))
 
+(defn- warn-newer-copy
+  "Tells the user that the action isn't available on a copy whose overrides
+  were written by a newer version."
+  []
+  (ntf/warn (tr "workspace.component.newer-copy")))
+
 (defn detach-component
   "Remove all references to components in the shape with the given id,
   and all its children, at the current page."
@@ -694,10 +701,13 @@
             fdata     (dsh/lookup-file-data state file-id)
             libraries (dsh/lookup-libraries state)
 
-            changes   (-> (pcb/empty-changes it)
-                          (cll/generate-detach-component id fdata page-id libraries))]
+            objects   (dsh/lookup-page-objects state page-id)]
 
-        (rx/of (dch/commit-changes changes))))))
+        (if (ctn/newer-copy? objects (get objects id))
+          (rx/of (warn-newer-copy))
+          (rx/of (dch/commit-changes
+                  (-> (pcb/empty-changes it)
+                      (cll/generate-detach-component id fdata page-id libraries)))))))))
 
 (defn detach-components
   "Remove all references to components in the shapes with the given ids"
@@ -731,7 +741,9 @@
 
             selected-objects (map #(get objects %) selected)
             copies           (filter ctk/in-component-copy? selected-objects)
+            newer?           (some #(ctn/newer-copy? objects %) copies)
             can-detach?      (and (seq copies)
+                                  (not newer?)
                                   (every? #(not (ctn/has-any-copy-parent? objects %)) selected-objects))
 
             changes (when can-detach?
@@ -741,7 +753,9 @@
                        (pcb/empty-changes it)
                        selected))]
 
-        (rx/of (when can-detach?
+        (rx/of (when newer?
+                 (warn-newer-copy))
+               (when can-detach?
                  (dch/commit-changes changes)))))))
 
 (defn go-to-component-file
@@ -898,19 +912,20 @@
             file       (dsh/lookup-file state)
             data       (:data file)
 
-            container  (ctn/get-container data :page page-id)
-            undo-id    (js/Symbol)
+            container  (ctn/get-container data :page page-id)]
 
-            changes
-            (-> (pcb/empty-changes it)
-                (cll/generate-reset-component file libraries container id))]
+        (if (ctn/resets-newer-copy? (:objects container) (ctn/get-shape container id))
+          (rx/of (warn-newer-copy))
+          (let [undo-id (js/Symbol)
+                changes (-> (pcb/empty-changes it)
+                            (cll/generate-reset-component file libraries container id))]
 
-        (log/debug :msg "RESET-COMPONENT finished" :js/rchanges (log-changes
-                                                                 (:redo-changes changes)
-                                                                 file))
-        (rx/of (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id))))))
+            (log/debug :msg "RESET-COMPONENT finished" :js/rchanges (log-changes
+                                                                     (:redo-changes changes)
+                                                                     file))
+            (rx/of (dwu/start-undo-transaction undo-id)
+                   (dch/commit-changes changes)
+                   (dwu/commit-undo-transaction undo-id))))))))
 
 (defn reset-components
   "Cancels all modifications in the shapes with the given ids"
@@ -1029,19 +1044,21 @@
              undo-id         (js/Symbol)
              ;; One undo group for the update and the syncs, in any file
              undo-group      (or undo-group (uuid/next))]
-         (rx/of
-          (dwu/start-undo-transaction undo-id)
-          (update-component shape-id undo-group)
+         (if (ctn/newer-copy? (:objects page) shape)
+           (rx/of (warn-newer-copy))
+           (rx/of
+            (dwu/start-undo-transaction undo-id)
+            (update-component shape-id undo-group)
 
-          ;; These calls are necessary for properly sync thumbnails
-          ;; when a main component does not live in the same page.
-          (update-component-thumbnail-sync state component-id file-id "frame")
-          (update-component-thumbnail-sync state component-id file-id "component")
+            ;; These calls are necessary for properly sync thumbnails
+            ;; when a main component does not live in the same page.
+            (update-component-thumbnail-sync state component-id file-id "frame")
+            (update-component-thumbnail-sync state component-id file-id "component")
 
-          (sync-file current-file-id file-id :components component-id undo-group)
-          (when (not current-file?)
-            (sync-file file-id file-id :components component-id undo-group))
-          (dwu/commit-undo-transaction undo-id)))))))
+            (sync-file current-file-id file-id :components component-id undo-group)
+            (when (not current-file?)
+              (sync-file file-id file-id :components component-id undo-group))
+            (dwu/commit-undo-transaction undo-id))))))))
 
 (defn launch-component-sync
   "Launch a sync of the current file and of the library file of the given component."
@@ -1166,72 +1183,76 @@
          ;; Re-read from live state: sibling swaps / layout can move this head.
          ;; Gone from objects → no-op (do not swap a closed-over stale shape).
          (if-let [shape (get objects (:id shape))]
-           (let [parent      (get objects (:parent-id shape))
+           (if (or (ctn/newer-copy? objects shape)
+                   (and keep-touched?
+                        (ctf/inherits-newer-overrides? (ctn/make-container page :page) libraries shape)))
+             (rx/of (warn-newer-copy))
+             (let [parent      (get objects (:parent-id shape))
 
-                 ldata       (dsh/lookup-file-data state file-id)
-                 orig-shapes (when keep-touched? (cfh/get-children-with-self objects (:id shape)))
+                   ldata       (dsh/lookup-file-data state file-id)
+                   orig-shapes (when keep-touched? (cfh/get-children-with-self objects (:id shape)))
 
-                 ;; If the target parent is a grid layout we need to pass the target cell
-                 target-cell (when (ctsl/grid-layout? parent)
-                               (ctsl/get-cell-by-shape-id parent (:id shape)))
+                   ;; If the target parent is a grid layout we need to pass the target cell
+                   target-cell (when (ctsl/grid-layout? parent)
+                                 (ctsl/get-cell-by-shape-id parent (:id shape)))
 
-                 index (find-shape-index objects (:parent-id shape) (:id shape))
+                   index (find-shape-index objects (:parent-id shape) (:id shape))
 
-                 ;; Store the properties that need to be maintained when the component is swapped
-                 keep-props-values (select-keys shape ctk/swap-keep-attrs)
+                   ;; Store the properties that need to be maintained when the component is swapped
+                   keep-props-values (select-keys shape ctk/swap-keep-attrs)
 
-                 undo-id (js/Symbol)
-                 undo-group (uuid/next)
+                   undo-id (js/Symbol)
+                   undo-group (uuid/next)
 
-                 [new-shape all-parents changes]
-                 (-> (pcb/empty-changes it (:id page))
-                     (pcb/set-undo-group undo-group)
-                     (cll/generate-component-swap objects shape ldata page libraries id-new-component
-                                                  index target-cell keep-props-values keep-touched?))
+                   [new-shape all-parents changes]
+                   (-> (pcb/empty-changes it (:id page))
+                       (pcb/set-undo-group undo-group)
+                       (cll/generate-component-swap objects shape ldata page libraries id-new-component
+                                                    index target-cell keep-props-values keep-touched?))
 
-                 updated-objects  (pcb/get-objects changes)
-                 new-children-ids (cfh/get-children-ids-with-self updated-objects (:id new-shape))
-                 new-text-ids     (->> new-children-ids
-                                       (keep (fn [id]
-                                               (when-let [child (get updated-objects id)]
-                                                 (when (and (cfh/text-shape? child)
-                                                            (not= :fixed (:grow-type child)))
-                                                   id))))
-                                       (vec))
+                   updated-objects  (pcb/get-objects changes)
+                   new-children-ids (cfh/get-children-ids-with-self updated-objects (:id new-shape))
+                   new-text-ids     (->> new-children-ids
+                                         (keep (fn [id]
+                                                 (when-let [child (get updated-objects id)]
+                                                   (when (and (cfh/text-shape? child)
+                                                              (not= :fixed (:grow-type child)))
+                                                     id))))
+                                         (vec))
 
-                 [changes parents-of-swapped]
-                 (if keep-touched?
-                   (clv/generate-keep-touched changes new-shape shape orig-shapes page libraries ldata)
-                   [changes []])
+                   [changes parents-of-swapped]
+                   (if keep-touched?
+                     (clv/generate-keep-touched changes new-shape shape orig-shapes page libraries ldata)
+                     [changes []])
 
-                 ;; A swap inside a main also syncs the copies of that main,
-                 ;; so the commit does not leave them with the old component
-                 {:keys [changes layout-ids events]}
-                 (dwmp/propagate-main-changes state changes (:id page))
+                   ;; A swap inside a main also syncs the copies of that main,
+                   ;; so the commit does not leave them with the old component
+                   {:keys [changes layout-ids events]}
+                   (dwmp/propagate-main-changes state changes (:id page))
 
-                 update-layout-ids (concat all-parents parents-of-swapped new-children-ids layout-ids)]
-             (cond-> (rx/concat
-                      (rx/of
-                       (dwu/start-undo-transaction undo-id)
-                       (dch/commit-changes changes))
-                      events
-                      (rx/of
-                       ;; Make the new instance get the token values from the current file,
-                       ;; not from the component's library
-                       (dwtp/propagate-workspace-tokens {:page-id (:id page) :root-ids [(:id new-shape)]})
-                       (when (and (features/active-feature? state "render-wasm/v1")
-                                  (seq new-text-ids))
-                         (dwwt/resize-wasm-text-all new-text-ids {:skip-component-sync? true}))))
-               (not skip-layout?)
-               (rx/concat (rx/of (ptk/data-event :layout/update
-                                                 {:ids update-layout-ids :undo-group undo-group})))
-               skip-layout?
-               (rx/concat (rx/of (ptk/data-event component-swap-layout-ids-type
-                                                 {:ids update-layout-ids})))
-               true
-               (rx/concat (rx/of (dwu/commit-undo-transaction undo-id)))
-               (not skip-select?)
-               (rx/concat (rx/of (dws/select-shape (:id new-shape) false)))))
+                   update-layout-ids (concat all-parents parents-of-swapped new-children-ids layout-ids)]
+               (cond-> (rx/concat
+                        (rx/of
+                         (dwu/start-undo-transaction undo-id)
+                         (dch/commit-changes changes))
+                        events
+                        (rx/of
+                         ;; Make the new instance get the token values from the current file,
+                         ;; not from the component's library
+                         (dwtp/propagate-workspace-tokens {:page-id (:id page) :root-ids [(:id new-shape)]})
+                         (when (and (features/active-feature? state "render-wasm/v1")
+                                    (seq new-text-ids))
+                           (dwwt/resize-wasm-text-all new-text-ids {:skip-component-sync? true}))))
+                 (not skip-layout?)
+                 (rx/concat (rx/of (ptk/data-event :layout/update
+                                                   {:ids update-layout-ids :undo-group undo-group})))
+                 skip-layout?
+                 (rx/concat (rx/of (ptk/data-event component-swap-layout-ids-type
+                                                   {:ids update-layout-ids})))
+                 true
+                 (rx/concat (rx/of (dwu/commit-undo-transaction undo-id)))
+                 (not skip-select?)
+                 (rx/concat (rx/of (dws/select-shape (:id new-shape) false))))))
            (rx/empty)))))))
 
 (defn component-multi-swap
@@ -1428,7 +1449,8 @@
        ptk/UpdateEvent
        (update [_ state]
          (if (and (not= library-id (:current-file-id state))
-                  (nil? asset-id))
+                  (nil? asset-id)
+                  (not (cll/has-newer-copies? (dsh/lookup-file-data state file-id) library-id)))
            (do (vreset! synced-at (dm/get-in state [:files library-id :synced-at]))
                (d/update-in-when state [:files library-id] assoc :synced-at (ct/now)))
            state))
@@ -1521,8 +1543,11 @@
                        (rx/take-until stopper-s)
                        (rx/mapcat (fn [outcome]
                                     (case outcome
+                                      ;; With skipped copies the library stays pending
                                       ::saved
-                                      (mark-library-synced file-id library-id)
+                                      (if (cll/has-newer-copies? ldata library-id)
+                                        (rx/empty)
+                                        (mark-library-synced file-id library-id))
 
                                       ;; Never saved: the update notice can show again
                                       ;; once the release of the failed save undoes the sync
@@ -1981,22 +2006,26 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (update-in state [:files id] assoc :is-shared is-shared))
+      (if is-shared
+        (update-in state [:files id] assoc :is-shared true)
+        state))
 
     ptk/WatchEvent
     (watch [_ state _]
-      (let [params        {:id id :is-shared is-shared}]
-        (rx/concat
-         (->> (rp/cmd! :set-file-shared params)
-              (rx/ignore))
-         (when is-shared
-           (let [has-variants? (->> (dsh/lookup-file-data state)
-                                    :components
-                                    vals
-                                    (some ctk/is-variant?))]
-             (if has-variants?
-               (rx/of (ev/event {::ev/name "set-file-variants-shared" ::ev/origin "workspace"}))
-               (rx/empty)))))))))
+      (if (and (not is-shared) (cutover/paused?))
+        (rx/of (cutover/paused-notification))
+        (let [request (rp/cmd! :set-file-shared {:id id :is-shared is-shared})]
+          (if is-shared
+            (rx/concat
+             (rx/ignore request)
+             (let [has-variants? (->> (dsh/lookup-file-data state)
+                                      :components
+                                      vals
+                                      (some ctk/is-variant?))]
+               (if has-variants?
+                 (rx/of (ev/event {::ev/name "set-file-variants-shared" ::ev/origin "workspace"}))
+                 (rx/empty))))
+            (rx/map (fn [_] #(d/update-in-when % [:files id] assoc :is-shared false)) request)))))))
 
 ;; --- Link and unlink Files
 
