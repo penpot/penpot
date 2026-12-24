@@ -78,12 +78,14 @@
                     consumer-id]))
 
 (defn- set-cursor-to-event
-  [consumer-id event-name]
-  (th/db-exec! ["UPDATE audit_log_consumer_cursor AS c
-                    SET xid = a.xid, seq = a.seq
-                   FROM audit_log AS a
-                  WHERE c.consumer = ?::smallint AND a.name = ?"
-                consumer-id event-name]))
+  ([consumer-id event-name]
+   (set-cursor-to-event th/*pool* consumer-id event-name))
+  ([cfg consumer-id event-name]
+   (db/exec! cfg ["UPDATE audit_log_consumer_cursor AS c
+                      SET xid = a.xid, seq = a.seq
+                     FROM audit_log AS a
+                    WHERE c.consumer = ?::smallint AND a.name = ?"
+                  consumer-id event-name])))
 
 (defn- unread-count
   "Rows after the cursor of a consumer, whatever their visibility."
@@ -258,11 +260,29 @@
 
 (t/deftest consumer-chunk-omits-the-row-id-by-default
   (let [events (atom [])]
-    (insert-audit-row uuid/zero "event")
-    (with-redefs [cf/flags #{:admin-console}]
-      (consumer/run-pass th/*system* (assoc (recording-consumer events) :depends-on nil)))
-    (t/is (= ["event"] (mapv :name @events)))
-    (t/is (not (contains? (first @events) :id)))))
+    (insert-audit-row uuid/zero "without-id")
+    (with-open [conn (db/open th/*system*)]
+      (try
+        (db/exec! conn ["CREATE TEMP TABLE audit_log AS
+                         SELECT name, type, source, created_at, tracked_at, profile_id,
+                                ip_addr, props, context, xid, seq
+                           FROM public.audit_log
+                          WHERE name = 'without-id'"])
+        (db/exec! conn ["CREATE TEMP TABLE audit_log_consumer_cursor
+                         (LIKE public.audit_log_consumer_cursor INCLUDING ALL)"])
+        ;; Use the fixture session for the real pass and chunk queries.
+        (with-redefs-fn {#'cf/flags #{:admin-console}
+                         #'consumer/with-tick-lock (fn [_ _ f] (f conn))}
+          #(consumer/run-pass th/*system* (assoc (recording-consumer events) :depends-on nil)))
+        (t/is (= ["without-id"] (mapv :name @events)))
+        (t/is (not (contains? (first @events) :id)))
+        (t/is (= (select-keys (first @events) [:xid-text :seq])
+                 (db/exec-one! conn ["SELECT xid::text AS xid_text, seq
+                                        FROM pg_temp.audit_log_consumer_cursor
+                                       WHERE consumer = ?::smallint"
+                                     consumer/admin-console])))
+        (finally
+          (db/exec! conn ["DROP TABLE IF EXISTS pg_temp.audit_log_consumer_cursor, pg_temp.audit_log"]))))))
 
 (t/deftest consumer-rejects-unsupported-extra-columns
   (with-redefs [cf/flags #{}]
@@ -291,6 +311,30 @@
     (t/is (= ["event-1"] (mapv :name @events)))
     (t/is (= (cursor-of consumer/telemetry) (cursor-of consumer/admin-console)))
     (t/is (= 1 (unread-count consumer/admin-console)))))
+
+(t/deftest consumer-reads-the-committed-dependency-without-waiting-for-its-lock
+  (let [events     (atom [])
+        definition (assoc (recording-consumer events) :depends-on consumer/nexus)
+        pass       (volatile! nil)]
+    (insert-audit-row uuid/zero "confirmed")
+    (insert-audit-row uuid/zero "in-progress")
+    (set-cursor-to-event consumer/nexus "confirmed")
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-open [writer (db/open th/*system*)]
+        (try
+          (db/tx-run! {::db/conn writer ::db/rollback true}
+                      (fn [cfg]
+                        (set-cursor-to-event cfg consumer/nexus "in-progress")
+                        (let [job (future (consumer/run-pass th/*system* definition))]
+                          (vreset! pass job)
+                          (t/is (nil? (deref job 5000 ::timeout))
+                                "The pass completes before the dependency's transaction ends"))))
+          (finally
+            ;; On timeout, join the pass after rolling back the writer.
+            (when-let [job @pass]
+              @job)))))
+    (t/is (= ["confirmed"] (mapv :name @events)))
+    (t/is (= (cursor-of consumer/nexus) (cursor-of consumer/admin-console)))))
 
 (t/deftest consumer-waits-when-the-dependency-cursor-is-missing
   (let [events     (atom [])
@@ -1133,20 +1177,46 @@
           (finally
             (consumer/halt thread)))))))
 
-(t/deftest consumer-loop-uses-its-configured-pause-when-retry-omits-one
-  (let [pause      (promise)
-        definition (assoc consumer.nexus/consumer :options {:pause-ms 30000})
-        real-sleep px/sleep]
+(defn- observe-loop-pauses
+  "Script one pass per outcome: nil succeeds, a map supplies retry data."
+  [options outcomes]
+  (let [remaining  (atom (seq outcomes))
+        pauses     (atom [])
+        result     (promise)
+        definition (assoc consumer.nexus/consumer :options options)]
     (with-redefs [consumer/run-pass (fn [_ _]
-                                      (throw (ex-info "try again" {:type ::consumer/retry})))
-                  px/sleep (fn [ms]
-                             (deliver pause ms)
-                             (real-sleep ms))]
+                                      (let [[pending] (swap-vals! remaining next)]
+                                        (when-let [data (first pending)]
+                                          (throw (ex-info "try again" (assoc data :type ::consumer/retry))))))
+                  px/sleep          (fn [ms]
+                                      (let [recorded (swap! pauses conj ms)]
+                                        (when (= (count outcomes) (count recorded))
+                                          (deliver result recorded)
+                                          (throw (InterruptedException.)))))]
       (let [thread (consumer/start-loop {} definition)]
         (try
-          (t/is (= 30000 (deref pause 5000 ::timeout)))
+          (deref result 5000 ::timeout)
           (finally
             (consumer/halt thread)))))))
+
+(t/deftest consumer-loop-uses-a-retry-pause-for-one-iteration
+  (t/is (= [60000 30000 30000]
+           (observe-loop-pauses {:pause-ms 30000} [{:pause-ms 60000} nil {}]))))
+
+(t/deftest consumer-loop-uses-the-framework-pause-when-none-is-specified
+  (t/is (= [5000] (observe-loop-pauses nil [{}]))))
+
+(t/deftest consumer-loop-falls-back-after-a-negative-retry-pause
+  (t/is (= [30000 30000]
+           (observe-loop-pauses {:pause-ms 30000} [{:pause-ms -1} nil]))))
+
+(t/deftest consumer-loop-falls-back-after-an-out-of-range-retry-pause
+  (t/is (= [5000 5000]
+           (observe-loop-pauses nil [{:pause-ms (inc Integer/MAX_VALUE)} nil]))))
+
+(t/deftest consumer-loop-accepts-retry-pauses-at-the-supported-limits
+  (t/is (= [0 Integer/MAX_VALUE]
+           (observe-loop-pauses nil [{:pause-ms 0} {:pause-ms Integer/MAX_VALUE}]))))
 
 (t/deftest consumer-tick-busy-records-only-the-pass-counter
   (let [prof     (th/create-profile* 34 {:is-active true})

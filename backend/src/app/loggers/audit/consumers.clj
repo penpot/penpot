@@ -483,9 +483,10 @@
 
   The pass may throw: the loop logs the failure and keeps going, because a
   consumer that stops on the first refused chunk stops for good. A `::retry`
-  exception may specify `:pause-ms` for this pause. The chunk transaction
-  and tick lock end before the pause begins. Answers the thread, to be
-  interrupted on halt."
+  exception may specify `:pause-ms` for this pause as an integer from zero
+  through `Integer/MAX_VALUE`. A missing or invalid override leaves the
+  normal pause in place. The chunk transaction and tick lock end before
+  the pause begins. Answers the thread, to be interrupted on halt."
   [cfg consumer]
   (check consumer)
   (let [label         (:label consumer)
@@ -506,7 +507,9 @@
                               (catch Throwable cause
                                 (let [{:keys [type pause-ms]} (ex-data cause)]
                                   (if (= ::retry type)
-                                    pause-ms
+                                    (when (and (integer? pause-ms)
+                                               (<= 0 pause-ms Integer/MAX_VALUE))
+                                      pause-ms)
                                     (do
                                       (l/err :hint "consumer pass failed, retrying after the pause"
                                              :consumer label
