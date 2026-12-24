@@ -287,6 +287,104 @@
           (let [threads (th/db-query :comment-thread {:file-id (:id file-1)})]
             (t/is (= 0 (count threads)))))))))
 
+(t/deftest comment-thread-counts-and-earliest-content
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        member   (th/create-profile* 2 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id owner)})
+        _        (th/create-team-role* {:team-id (:id team)
+                                        :profile-id (:id member)
+                                        :role :editor})
+        project  (th/create-project* 1 {:team-id (:id team)
+                                        :profile-id (:id owner)})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:id project)})
+        thread   (th/command! {::th/type :create-comment-thread
+                               ::rpc/profile-id (:id owner)
+                               :file-id (:id file)
+                               :page-id (get-in file [:data :pages 0])
+                               :position (gpt/point 0)
+                               :content "first"
+                               :frame-id uuid/zero})
+        thread-id (get-in thread [:result :id])
+        first-id  (get-in thread [:result :comment-id])
+        second    (th/command! {::th/type :create-comment
+                                ::rpc/profile-id (:id owner)
+                                :thread-id thread-id
+                                :content "second"})
+        third     (th/command! {::th/type :create-comment
+                                ::rpc/profile-id (:id owner)
+                                :thread-id thread-id
+                                :content "third"})]
+    (t/is (th/success? thread))
+    (t/is (th/success? second))
+    (t/is (th/success? third))
+
+    (th/db-exec! ["UPDATE comment_thread SET created_at = '2020-01-01 00:00:00+00' WHERE id = ?" thread-id])
+    (th/db-exec! ["UPDATE comment SET created_at = '2020-01-01 00:00:00+00' WHERE id = ?" first-id])
+    (th/db-exec! ["UPDATE comment SET created_at = '2020-01-02 00:00:00+00' WHERE id = ?" (get-in second [:result :id])])
+    (th/db-exec! ["UPDATE comment SET created_at = '2020-01-03 00:00:00+00' WHERE id = ?" (get-in third [:result :id])])
+    (th/db-exec! ["UPDATE comment_thread_status SET modified_at = '2020-01-02 00:00:00+00' WHERE thread_id = ? AND profile_id = ?" thread-id (:id owner)])
+
+    (t/testing "the status timestamp includes a comment at the boundary"
+      (let [out    (th/command! {::th/type :get-comment-threads
+                                 ::rpc/profile-id (:id owner)
+                                 :file-id (:id file)})
+            result (:result out)
+            row    (first result)]
+        (t/is (th/success? out))
+        (t/is (= 1 (count result)))
+        (t/is (= thread-id (:id row)))
+        (t/is (= "first" (:content row)))
+        (t/is (= 3 (:count-comments row)))
+        (t/is (= 2 (:count-unread-comments row)))))
+
+    (t/testing "a missing status uses the thread creation time"
+      (t/is (nil? (th/db-get :comment-thread-status
+                             {:thread-id thread-id :profile-id (:id member)})))
+      (let [out (th/command! {::th/type :get-comment-thread
+                              ::rpc/profile-id (:id member)
+                              :file-id (:id file)
+                              :id thread-id})
+            row (:result out)]
+        (t/is (th/success? out))
+        (t/is (= "first" (:content row)))
+        (t/is (= 3 (:count-comments row)))
+        (t/is (= 3 (:count-unread-comments row)))))
+
+    (t/testing "the unread thread query returns the same counts and content"
+      (let [out (th/command! {::th/type :get-unread-comment-threads
+                              ::rpc/profile-id (:id owner)
+                              :team-id (:id team)})
+            row (first (:result out))]
+        (t/is (th/success? out))
+        (t/is (= 1 (count (:result out))))
+        (t/is (= thread-id (:id row)))
+        (t/is (= "first" (:content row)))
+        (t/is (= 3 (:count-comments row)))
+        (t/is (= 2 (:count-unread-comments row)))))
+
+    (t/testing "a status after the last comment has no unread comments"
+      (th/db-exec! ["UPDATE comment_thread_status SET modified_at = '2020-01-04 00:00:00+00' WHERE thread_id = ? AND profile_id = ?" thread-id (:id owner)])
+      (let [out (th/command! {::th/type :get-comment-thread
+                              ::rpc/profile-id (:id owner)
+                              :file-id (:id file)
+                              :id thread-id})]
+        (t/is (th/success? out))
+        (t/is (= 0 (get-in out [:result :count-unread-comments]))))
+      (let [out (th/command! {::th/type :get-unread-comment-threads
+                              ::rpc/profile-id (:id owner)
+                              :team-id (:id team)})]
+        (t/is (th/success? out))
+        (t/is (= [] (:result out)))))
+
+    (t/testing "a thread without comments is omitted"
+      (th/db-delete! :comment {:thread-id thread-id})
+      (let [out (th/command! {::th/type :get-comment-threads
+                              ::rpc/profile-id (:id owner)
+                              :file-id (:id file)})]
+        (t/is (th/success? out))
+        (t/is (= [] (:result out)))))))
+
 (t/deftest share-link-who-comment-team-cannot-comment
   (let [owner    (th/create-profile* 1 {:is-active true})
         outsider (th/create-profile* 2 {:is-active true})
