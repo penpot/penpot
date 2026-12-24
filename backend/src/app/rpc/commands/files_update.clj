@@ -168,10 +168,6 @@
   [errors]
   (into [] (keep :code) errors))
 
-(defn- discard-client-validation
-  [changes]
-  (into [] (remove #(= :validate-shapes (:type %))) changes))
-
 ;; If features are specified from params and the final feature
 ;; set is different than the persisted one, update it on the
 ;; database.
@@ -205,14 +201,9 @@
                      (cfeat/check-client-features! (:features params))
                      (cfeat/check-file-features! (:features file)))
 
-        ;; Keep the commit groups, even if a group only held a marker.
-        changes-with-metadata
-        (when (some? changes-with-metadata)
-          (mapv #(update % :changes discard-client-validation) changes-with-metadata))
-
         changes  (if changes-with-metadata
                    (->> changes-with-metadata (mapcat :changes) vec)
-                   (discard-client-validation changes))
+                   (vec changes))
 
         ;; Saved commit by commit only when every group names its commit
         commits  (when (and (seq changes-with-metadata)

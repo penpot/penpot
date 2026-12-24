@@ -6800,10 +6800,6 @@ msgstr "Pick color from screen"
 msgid "workspace.colorpicker.color-tokens"
 msgstr "Color tokens"
 
-#: src/app/main/data/workspace/libraries.cljs
-msgid "workspace.component.newer-copy"
-msgstr "This copy was edited in a newer version of Penpot. This action will be available again after the next update."
-
 #: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:519
 msgid "workspace.component.swap.loop-error"
 msgstr "Components can't be nested inside themselves."

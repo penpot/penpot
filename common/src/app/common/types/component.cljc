@@ -342,34 +342,6 @@
           (fn [touched]
             (into #{} (remove #(str/starts-with? (name %) "swap-slot-") touched)))))
 
-(def newer-touched-groups
-  "Override groups that only newer versions write and this one can't keep."
-  #{:swap-group
-    :flip-group
-    :text-content-family
-    :text-content-weight
-    :text-content-size
-    :text-content-line-height
-    :text-content-spacing
-    :text-content-decoration
-    :text-content-case
-    :text-content-fills
-    :text-content-typography
-    :text-content-align
-    :text-content-direction
-    :text-content-valign})
-
-(defn newer-touched?
-  "Whether the shape has overrides written by a newer version."
-  [shape]
-  (boolean (some newer-touched-groups (:touched shape))))
-
-(defn newer-swap?
-  "Whether the shape was swapped by a newer version, which marks the swap with
-  a group and keeps `:shape-ref` at the replaced shape."
-  [shape]
-  (touched-group? shape :swap-group))
-
 (defn get-deleted-component-root
   [component]
   (if (some? (:main-instance-id component))
@@ -557,9 +529,7 @@
         delta            (gpt/subtract dest-root-pos origin-root-pos)
 
         shape            (gsh/move shape delta)]
-    (if-not (or (touched-group? dest-root :geometry-group)
-                ;; A newer version marks a flip apart from the rest of the geometry
-                (touched-group? dest-root :flip-group))
+    (if-not (touched-group? dest-root :geometry-group)
       shape
       (let [origin-transform (d/nilv (:transform origin-root) (gmt/matrix))
             dest-transform   (d/nilv (:transform dest-root) (gmt/matrix))

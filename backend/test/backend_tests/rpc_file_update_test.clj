@@ -6,20 +6,13 @@
 
 (ns backend-tests.rpc-file-update-test
   (:require
-   [app.binfile.common :as bfc]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
-   [app.common.test-helpers.components :as thc]
-   [app.common.test-helpers.compositions :as tho]
-   [app.common.test-helpers.files :as thf]
-   [app.common.test-helpers.ids-map :as thi]
-   [app.common.test-helpers.shapes :as ths]
    [app.common.uuid :as uuid]
    [app.config :as cf]
-   [app.db :as db]
    [app.loggers.audit :as-alias audit]
    [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
@@ -33,7 +26,7 @@
     (next)))
 
 (t/use-fixtures :once th/state-init)
-(t/use-fixtures :each th/database-reset with-validation thi/test-fixture)
+(t/use-fixtures :each th/database-reset with-validation)
 
 (defn- create-file
   []
@@ -99,122 +92,6 @@
       (let [out (next)]
         {:out out :messages @messages}))))
 
-(defn- client-validation-change
-  [page-id shape-id]
-  {:type :validate-shapes
-   :page-id page-id
-   :shape-ids [shape-id]
-   :context "generate-new-shape-for-swap"})
-
-(t/deftest saves-changes-without-storing-or-broadcasting-client-validation
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        change   (th/add-rect-change page-id shape-id)
-        marker   (client-validation-change page-id shape-id)
-        {:keys [out messages]}
-        (capture-messages
-         #(update-file ctx {:changes-with-metadata [(commit change marker)]}))
-        objects  (get-in (get-file-data ctx) [:pages-index page-id :objects])]
-    (t/is (nil? (:error out)))
-    (t/is (nil? (-> out :result :rejected)))
-    (t/is (contains? objects shape-id))
-    (t/is (= [[change]] (mapv :changes (get-file-changes ctx))))
-    (t/is (= [[change]] (mapv :changes (-> out :result :lagged))))
-    (t/is (= [[change]] (into [] (comp (filter #(= :file-change (:type %)))
-                                       (map :changes)) messages)))))
-
-(t/deftest accepts-client-validation-in-flat-changes
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        change   (th/add-rect-change page-id shape-id)
-        marker   (client-validation-change page-id shape-id)
-        out      (update-file ctx {:changes [change marker]})]
-    (t/is (nil? (:error out)))
-    (t/is (= [[change]] (mapv :changes (get-file-changes ctx))))))
-
-(t/deftest saves-a-swap-in-the-newer-format
-  (let [source     (-> (thf/sample-file nil)
-                       (tho/add-simple-component :star :star-main :star-leaf)
-                       (tho/add-simple-component :heart :heart-main :heart-leaf)
-                       (tho/add-frame :card-main)
-                       (thc/instantiate-component :star :card-star :parent-label :card-main)
-                       (thc/make-component :card :card-main)
-                       (thc/instantiate-component :card :card-copy :children-labels [:copy-star]))
-        file-id    (:id source)
-        page-id    (:id (thf/current-page source))
-        profile    (th/create-profile* 1)
-        profile-id (:id profile)
-        _          (th/create-file* 1 {:id file-id
-                                       :profile-id profile-id
-                                       :project-id (:default-project-id profile)})
-        _          (db/tx-run! th/*system*
-                               (fn [cfg]
-                                 (let [file (bfc/get-file cfg file-id)]
-                                   (bfc/update-file! cfg (assoc file :data (:data source))))))
-        star       (ths/get-shape source :copy-star)
-        leaf       (ths/get-shape source :heart-leaf)
-        heart      (thc/get-component source :heart)
-        heart-head (assoc star :component-id (:id heart) :shapes [] :touched #{:swap-group})
-        heart-leaf (assoc leaf :id (uuid/next) :frame-id (:id star) :parent-id (:id star) :shape-ref (:id leaf))
-        add        (fn [shape]
-                     {:type :add-obj :page-id page-id
-                      :id (:id shape) :obj shape
-                      :parent-id (:parent-id shape) :frame-id (:frame-id shape)
-                      :ignore-touched true})
-        marker     (client-validation-change page-id (:parent-id star))
-        batch      [{:type :del-obj :page-id page-id :id (first (:shapes star)) :ignore-touched true}
-                    {:type :del-obj :page-id page-id :id (:id star) :ignore-touched true}
-                    marker
-                    (add heart-head)
-                    (add heart-leaf)
-                    marker]
-        ctx        {:profile-id profile-id :file-id file-id}
-        out        (update-file ctx {:changes-with-metadata [(apply commit batch)]})
-        objects    (get-in (get-file-data ctx) [:pages-index page-id :objects])
-        saved-head (get objects (:id star))
-        saved-leaf (get objects (:id heart-leaf))]
-    (t/is (nil? (:error out)))
-    (t/is (nil? (-> out :result :rejected)))
-    (t/is (= (:id heart) (:component-id saved-head)))
-    (t/is (= (:shape-ref star) (:shape-ref saved-head)))
-    (t/is (= #{:swap-group} (:touched saved-head)))
-    (t/is (= [(:id heart-leaf)] (:shapes saved-head)))
-    (t/is (= (:id leaf) (:shape-ref saved-leaf)))
-    (t/is (= [(filterv #(not= marker %) batch)] (mapv :changes (get-file-changes ctx))))))
-
-(t/deftest keeps-commit-boundaries-when-client-validation-is-discarded
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        change   (th/add-rect-change page-id shape-id)
-        marker   (client-validation-change page-id shape-id)
-        invalid  (commit (break-parent page-id shape-id) marker)
-        later    (commit (th/add-rect-change page-id (uuid/next)))
-        out      (update-file ctx {:changes-with-metadata [(commit marker)
-                                                           (commit change marker)
-                                                           invalid
-                                                           later]})
-        rejected (-> out :result :rejected)]
-    (t/is (nil? (:error out)))
-    (t/is (= (:commit-id invalid) (:failed-commit-id rejected)))
-    (t/is (= [(:commit-id invalid) (:commit-id later)] (:commit-ids rejected)))
-    (t/is (= [[change]] (mapv :changes (get-file-changes ctx))))))
-
-(t/deftest rejects-a-malformed-client-validation-change
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        marker   (assoc (client-validation-change page-id shape-id) :shape-ids [nil])
-        out      (update-file ctx {:changes [(th/add-rect-change page-id shape-id) marker]})]
-    (t/is (= :params-validation (:code (ex-data (:error out)))))
-    (t/is (empty? (get-file-changes ctx)))))
-
-(t/deftest rejects-an-unknown-change-type
-  (let [{:keys [page-id] :as ctx} (create-file)
-        shape-id (uuid/next)
-        out      (update-file ctx {:changes [(th/add-rect-change page-id shape-id)
-                                             {:type :unknown-change :page-id page-id}]})]
-    (t/is (= :params-validation (:code (ex-data (:error out)))))
-    (t/is (empty? (get-file-changes ctx)))))
-
 (t/deftest saves-the-commits-before-the-first-invalid-one
   (let [{:keys [page-id] :as ctx} (create-file)
         shape-a (uuid/next)
@@ -252,6 +129,35 @@
       (let [file-changes (filter #(= :file-change (:type %)) messages)]
         (t/is (= 1 (count file-changes)))
         (t/is (= (:changes commit1) (:changes (first file-changes))))))))
+
+(t/deftest stores-but-does-not-broadcast-the-validate-shapes-change
+  ;; The frontend-only :validate-shapes change is stored with the revision
+  ;; but stripped from the peer broadcast, where another session would run it
+  ;; against its own libraries and could drop the remote change.
+  (let [{:keys [page-id] :as ctx} (create-file)
+        shape-a  (uuid/next)
+        edit     (th/add-rect-change page-id shape-a)
+        validate {:type :validate-shapes
+                  :page-id page-id
+                  :shape-ids []
+                  :context "test"}
+        commit   (commit edit validate)
+
+        {:keys [out messages]}
+        (capture-messages
+         #(update-file ctx {:changes-with-metadata [commit]}))]
+
+    (t/is (nil? (:error out)))
+
+    (t/testing "the change log keeps the marker"
+      (let [rows (get-file-changes ctx)]
+        (t/is (= 1 (count rows)))
+        (t/is (= [edit validate] (:changes (first rows))))))
+
+    (t/testing "peers get the change without the marker"
+      (let [file-changes (filter #(= :file-change (:type %)) messages)]
+        (t/is (= 1 (count file-changes)))
+        (t/is (= [edit] (:changes (first file-changes))))))))
 
 (t/deftest saves-nothing-when-the-first-commit-is-invalid
   (let [{:keys [page-id] :as ctx} (create-file)
