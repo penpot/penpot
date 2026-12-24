@@ -152,11 +152,11 @@
     :ops [[:text-style 1 2 1] [:update-main 0] [:undo] [:redo]]}
    {:world [1 0] :ops [[:transform 0 3 2 4] [:update-main 0] [:undo] [:redo]]}])
 
-(t/deftest ^:async update-main-preserves-authored-intent-in-the-destination
+(t/deftest ^:async ^:generative update-main-preserves-authored-intent-in-the-destination
   (doseq [program update-main-intent-programs]
     (await (replay program))))
 
-(t/deftest ^:async update-main-intent-rejects-a-reset-dispatched-by-the-editor
+(t/deftest ^:async ^:generative update-main-intent-rejects-a-reset-dispatched-by-the-editor
   (await
    (mock/with-mocks* {rp/cmd! mock/rpc-cmd-mock rx/timer mock/timer-mock}
      (doseq [{:keys [world ops]} update-main-intent-programs]
@@ -185,21 +185,21 @@
            (t/is (= :I9 (:invariant failure)) (pr-str failure))
            (t/is (= :requested-update-main (:phase failure)) (pr-str failure))))))))
 
-(t/deftest ^:async empty-grid-direction-edits-replay-through-the-frontend
+(t/deftest ^:async ^:generative empty-grid-direction-edits-replay-through-the-frontend
   (doseq [depth [0 1]
           scope [nil 1]]
     (await (replay {:world [1 depth {:layout :grid :grid-empty true}]
                     :ops [[:grid-cell 0 0 0 scope] [:grid-direction 0 0 1 scope]
                           [:undo] [:redo]]}))))
 
-(t/deftest ^:async empty-grid-direction-histories-replay-through-the-frontend
+(t/deftest ^:async ^:generative empty-grid-direction-histories-replay-through-the-frontend
   (doseq [depth [0 1]
           tail [[[:grid-direction 0 0 0 1]] [[:update-main 0]] [[:reset 0]]
                 [[:duplicate 0]] [[:detach 0]] [[:add-child 0]]]]
     (await (replay {:world [1 depth {:layout :grid :grid-empty true}]
                     :ops (into [[:grid-direction 0 0 1 1]] (concat tail [[:sync] [:undo] [:redo]]))}))))
 
-(t/deftest ^:async grid-growth-replays-with-independent-cell-expectations
+(t/deftest ^:async ^:generative grid-growth-replays-with-independent-cell-expectations
   (doseq [direction [:row :column]
           turn-copy? [false true]]
     (await (replay {:world [1 0 {:layout :grid :layout-children true :grid-square true}]
@@ -208,7 +208,7 @@
                                       (when turn-copy? [[:grid-direction 0 0 (if (= direction :row) 1 0) 1]])
                                       [[:add-child 0] [:add-child 0] [:sync] [:undo] [:redo]]))}))))
 
-(t/deftest ^:async grid-growth-context-replays-through-structural-and-library-operations
+(t/deftest ^:async ^:generative grid-growth-context-replays-through-structural-and-library-operations
   (doseq [program
           (concat
            (for [tail [[[:duplicate 0] [:undo] [:redo]] [[:update-main 0] [:undo] [:redo]]
@@ -224,17 +224,17 @@
       (await (replay-library-grid-with-source-control program))
       (await (replay program)))))
 
-(t/deftest ^:async source-grid-additions-replay-without-accepting-the-library
+(t/deftest ^:async ^:generative source-grid-additions-replay-without-accepting-the-library
   (await (replay {:world [1 0 {:library true :library-depth 0 :library-grid true :stale-libraries true}]
                   :ops [[:grid-cell 0 0 0 2] [:library-add-child 0] [:library-add-child 0]
                         [:edit 0 1 1 2] [:undo] [:redo]]})))
 
-(t/deftest ^:async accepting-source-grid-growth-keeps-oracle-references-through-undo
+(t/deftest ^:async ^:generative accepting-source-grid-growth-keeps-oracle-references-through-undo
   (await (replay {:world [1 0 {:library true :library-depth 0 :library-grid true :stale-libraries true}]
                   :ops [[:grid-cell 0 0 0 2] [:library-add-child 0] [:library-add-child 0]
                         [:edit 0 1 1 2] [:library-sync] [:undo] [:redo]]})))
 
-(t/deftest ^:async accepted-reference-history-keeps-newer-loaded-sources-independent
+(t/deftest ^:async ^:generative accepted-reference-history-keeps-newer-loaded-sources-independent
   (doseq [ops [[[:library-add-child 0] [:library-sync] [:library-add-child 0]
                 [:library-sync] [:undo] [:undo] [:redo] [:redo]]
                [[:library-add-child 0] [:library-sync] [:edit 0 1 1 2]
@@ -296,7 +296,7 @@
   (await (replay {:world [0 0 {:library true :library-depth 0 :stale-libraries true}]
                   :ops [[:library-edit 0 0 1] [:reset 0] [:undo] [:redo]]})))
 
-(t/deftest ^:async selective-library-swap-and-switch-replay-through-undo-and-redo
+(t/deftest ^:async ^:generative selective-library-swap-and-switch-replay-through-undo-and-redo
   (doseq [kind [:swap :switch]]
     (let [world    [0 0 {:library true :library-depth 0 :library-variants true :stale-libraries true}]
           initial  (cg/world world)
@@ -308,7 +308,7 @@
       (await (replay {:world world
                       :ops [[:library-edit index 0 2] [kind 0] [:undo] [:redo]]})))))
 
-(t/deftest ^:async a-selective-library-reset-in-a-main-refreshes-its-local-images
+(t/deftest ^:async ^:generative a-selective-library-reset-in-a-main-refreshes-its-local-images
   (let [world   [1 0 {:library true :library-depth 0 :stale-libraries true}]
         state   (-> (cg/initial-state world) (cg/step [:nest 0]) cg/settle-state)
         initial (:situation state)
@@ -428,12 +428,12 @@
            (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
        (ftm/uninstall-situation)))))
 
-(t/deftest ^:async accepted-source-child-undo-keeps-backend-parity
+(t/deftest ^:async ^:generative accepted-source-child-undo-keeps-backend-parity
   (await (replay {:world [0 0 {:library true :library-depth 0 :library-grid true :stale-libraries true}]
                   :ops [[:library-add-child 0] [:library-add-child 0] [:library-sync]
                         [:library-undo 0] [:undo] [:library-redo 0] [:redo]]})))
 
-(t/deftest ^:async transitive-library-acceptance-keeps-each-editors-reference-history
+(t/deftest ^:async ^:generative transitive-library-acceptance-keeps-each-editors-reference-history
   (await (replay {:world [0 0 {:library true :library-depth 0 :library-dependency true :stale-libraries true}]
                   :ops [[:library-edit 1 0 1] [:library-sync 0] [:library-accept 0]
                         [:library-sync 0] [:library-undo 0] [:undo]
@@ -481,7 +481,7 @@
   (await (replay {:world [0 0 {:library true :library-depth 0 :stale-libraries true}]
                   :ops [[:edit 0 1 1 2] [:update-main 0] [:undo] [:redo]]})))
 
-(t/deftest ^:async update-main-reference-history-follows-source-and-consumer-edits
+(t/deftest ^:async ^:generative update-main-reference-history-follows-source-and-consumer-edits
   (doseq [depth [0 1]
           grid [false true]
           accept [false true]]
@@ -547,7 +547,7 @@
            (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))))
        (ftm/uninstall-situation)))))
 
-(t/deftest ^:async source-history-checkpoints-legitimate-consumer-writes
+(t/deftest ^:async ^:generative source-history-checkpoints-legitimate-consumer-writes
   (await
    (mock/with-mocks* {rp/cmd! mock/rpc-cmd-mock rx/timer mock/timer-mock}
      (t/is (map? (cg/run {:world [0 0 {:library true :library-depth 0 :stale-libraries true}]
@@ -658,7 +658,7 @@
        (t/is (= 0 (:depth (uc/baseline live))))
        (ftm/uninstall-situation)))))
 
-(t/deftest ^:async source-editors-retain-their-own-undo-and-redo-histories
+(t/deftest ^:async ^:generative source-editors-retain-their-own-undo-and-redo-histories
   (doseq [ops [[[:library-add-child 0] [:library-add-child 0] [:library-undo 0]
                 [:edit 0 1 1 2] [:library-redo 0] [:undo] [:redo]]
                [[:edit 0 1 1 2] [:library-edit 0 0 1] [:undo]
@@ -668,7 +668,7 @@
     (await (replay {:world [1 0 {:library true :library-depth 0 :library-grid true :stale-libraries true}]
                     :ops ops}))))
 
-(t/deftest ^:async two-source-editors-keep-their-histories-separate
+(t/deftest ^:async ^:generative two-source-editors-keep-their-histories-separate
   (await (replay {:world [1 0 {:library true :library-depth 0 :library-dependency true :stale-libraries true}]
                   :ops [[:library-edit 0 0 1] [:library-edit 1 0 2]
                         [:library-undo 0] [:library-undo 1]
@@ -701,7 +701,7 @@
        (t/is (empty? (uc/failures (await (ftm/finish-generated live)))))
        (ftm/uninstall-situation)))))
 
-(t/deftest ^:async authored-grid-histories-use-independent-cell-expectations
+(t/deftest ^:async ^:generative authored-grid-histories-use-independent-cell-expectations
   (doseq [ops [[[:grid-direction 0 0 1 1] [:grid-direction 0 0 1 0]
                 [:grid-direction 0 0 0 0] [:update-main 0]
                 [:grid-direction 0 0 0 1] [:reset 0] [:undo] [:redo]]
@@ -713,11 +713,11 @@
                [[:grid-cell 0 0 0 1] [:detach 0] [:undo] [:redo]]]]
     (await (replay {:world [1 0 {:layout :grid :layout-children true :grid-square true}] :ops ops}))))
 
-(t/deftest ^:async detaching-an-outer-copy-remaps-inherited-grid-cell-intent
+(t/deftest ^:async ^:generative detaching-an-outer-copy-remaps-inherited-grid-cell-intent
   (await (replay {:world [1 1 {:layout :grid :layout-children true :grid-square true}]
                   :ops [[:grid-cell 0 0 0 1] [:detach 0] [:undo] [:redo]]})))
 
-(t/deftest ^:async layout-container-histories-survive-component-operations
+(t/deftest ^:async ^:generative layout-container-histories-survive-component-operations
   (doseq [[property layouts] [[20 [:flex]] [21 [:flex]] [22 [:flex :grid]] [23 [:flex :grid]]
                               [24 [:flex :grid]] [25 [:flex :grid]] [26 [:grid]]]
           layout layouts]
@@ -727,7 +727,7 @@
                           [:style 0 property 0 1] [:reset 0]
                           [:style 0 property 0 1] [:detach 0] [:undo] [:redo]]}))))
 
-(t/deftest ^:async layout-item-histories-survive-component-operations
+(t/deftest ^:async ^:generative layout-item-histories-survive-component-operations
   (doseq [property (range 27 37)
           layout (if (= property 28) [:flex] [:flex :grid])]
     (let [authored (if (= property 27) 0 1)
@@ -738,7 +738,7 @@
                             [:style 0 property other 1] [:reset 0]
                             [:style 0 property other 1] [:detach 0] [:undo] [:redo]]})))))
 
-(t/deftest ^:async hug-sizing-histories-survive-component-operations
+(t/deftest ^:async ^:generative hug-sizing-histories-survive-component-operations
   (doseq [property [29 30] layout [:flex :grid]]
     (await (replay {:world [1 0 {:layout layout :layout-children true :layout-copies true}]
                     :ops [[:style 0 property 2 1] [:style 0 property 2 0] [:undo] [:redo]
@@ -750,12 +750,12 @@
   (await (replay {:world [1 0 {:layout :flex :layout-children true}]
                   :ops [[:add-child 0] [:style 2 35 1 1] [:undo] [:redo]]})))
 
-(t/deftest ^:async nesting-a-copy-alongside-a-hidden-layout-child-stays-settled
+(t/deftest ^:async ^:generative nesting-a-copy-alongside-a-hidden-layout-child-stays-settled
   (await (replay {:world [3 0 {:text true :text-styles true :layout :flex}]
                   :ops [[:delete 9 9 1 2] [:text 5 9 1 3] [:style 3 1 1]
                         [:restore 5 8 1 6] [:nest 5 6 0 2] [:undo] [:redo]]})))
 
-(t/deftest ^:async generated-effects-and-corners-survive-component-operations
+(t/deftest ^:async ^:generative generated-effects-and-corners-survive-component-operations
   (doseq [property (range 14 20)]
     (await (replay {:world [2 1 {:variants true :rich-variants true}]
                     :ops [[:style 0 property 1 1] [:style 1 property 1 0]
@@ -764,24 +764,24 @@
                           [:style 0 property 1 1] [:detach 0]
                           [:undo] [:redo]]}))))
 
-(t/deftest ^:async swapping-a-copy-with-authored-position-constraints-stays-settled
+(t/deftest ^:async ^:generative swapping-a-copy-with-authored-position-constraints-stays-settled
   (await (replay {:world [2 1 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout :flex :layout-copies true}]
                   :ops [[:style 12 9 11 6] [:delete 10 14 10 12] [:swap 17 2 14 5]
                         [:undo] [:redo]]})))
 
-(t/deftest ^:async accepting-a-library-does-not-record-equal-numeric-geometry
+(t/deftest ^:async ^:generative accepting-a-library-does-not-record-equal-numeric-geometry
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:resize 10 2 2 10] [:library-sync 3 1 2 8]
                         [:undo] [:redo]]})))
 
-(t/deftest ^:async nesting-a-swapped-copy-in-a-blocked-main-authors-its-lock
+(t/deftest ^:async ^:generative nesting-a-swapped-copy-in-a-blocked-main-authors-its-lock
   (await (replay {:world [2 0 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout nil :layout-copies true}]
                   :ops [[:style 3 2 1] [:swap 0 0 0 0] [:nest 0 0 0 0]
                         [:undo] [:redo]]})))
 
-(t/deftest ^:async detaching-a-rotated-switched-copy-keeps-nested-placement-stable
+(t/deftest ^:async ^:generative detaching-a-rotated-switched-copy-keeps-nested-placement-stable
   (await (replay {:world [2 0 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout nil :layout-copies true}]
                   :ops [[:duplicate 1 0 0 0] [:duplicate 1 0 0 0] [:switch 3 0 0 0]
@@ -789,12 +789,12 @@
                         [:undo] [:undo] [:undo] [:undo] [:undo]
                         [:redo] [:redo] [:redo] [:redo] [:redo]]})))
 
-(t/deftest ^:async geometry-actions-replay-on-mains-and-copy-descendants
+(t/deftest ^:async ^:generative geometry-actions-replay-on-mains-and-copy-descendants
   (doseq [action (range 6) scope (range 5)]
     (await (replay {:world [2 2]
                     :ops [[:transform 0 action 3 scope] [:undo] [:redo]]}))))
 
-(t/deftest ^:async text-style-units-replay-through-editor-commits
+(t/deftest ^:async ^:generative text-style-units-replay-through-editor-commits
   (doseq [unit (range 12)]
     (await (replay {:world [2 1 {:text true :text-styles true}]
                     :ops [[:text-style 1 unit 1] [:undo] [:redo]]}))))
@@ -808,13 +808,13 @@
                                :text true :layout nil :layout-copies true}]
                   :ops [[:resize 0] [:switch 0] [:swap 0]]})))
 
-(t/deftest ^:async switching-after-a-main-move-and-child-removal-stays-settled
+(t/deftest ^:async ^:generative switching-after-a-main-move-and-child-removal-stays-settled
   (await (replay {:world [2 0 {:library true :variants true :rich-variants true :text true
                                :layout :flex :layout-copies true}]
                   :ops [[:delete 0] [:restore 0] [:transform 4 0 0 0] [:remove-child 8]
                         [:style 5 7 0 0] [:switch 4] [:rotate 0 2 0 0]]})))
 
-(t/deftest ^:async reflecting-a-rotated-nested-copy-settles-descendant-flips
+(t/deftest ^:async ^:generative reflecting-a-rotated-nested-copy-settles-descendant-flips
   (await (replay {:world [2 1 {:text true :layout :grid}]
                   :ops [[:nest 11] [:rotate 1] [:transform 2 16 0 18]]})))
 
@@ -822,18 +822,18 @@
   (await (replay {:world [2 2 {:variants true :variant-diff false}]
                   :ops [[:switch 10] [:switch 0] [:detach 2]]})))
 
-(t/deftest ^:async seeded-programs-replay-through-the-frontend
+(t/deftest ^:async ^:generative seeded-programs-replay-through-the-frontend
   (doseq [seed [712 20261022 1792691]]
     (await (replay (gen/generate cg/program-gen 20 seed)))))
 
 (t/deftest ^:async detach-undo-shrunk-regression
   (await (replay {:world [2 0] :ops [[:edit 0 0 1 1] [:detach 0] [:undo] [:redo]]})))
 
-(t/deftest ^:async structure-programs-replay-through-the-frontend
+(t/deftest ^:async ^:generative structure-programs-replay-through-the-frontend
   (doseq [seed [712 20261022]]
     (await (replay (gen/generate cg/structure-program-gen 10 seed)))))
 
-(t/deftest ^:async moving-a-copy-child-uses-its-own-pre-edit-frame
+(t/deftest ^:async ^:generative moving-a-copy-child-uses-its-own-pre-edit-frame
   (await (replay {:world [2 1]
                   :ops [[:transform 0 3 0 2] [:transform 0 0 2 2] [:undo] [:redo]]})))
 
@@ -844,40 +844,40 @@
 (t/deftest ^:async nesting-restores-default-constraints-on-undo
   (await (replay {:world [2 0] :ops [[:nest 0]]})))
 
-(t/deftest ^:async swap-programs-replay-through-the-frontend
+(t/deftest ^:async ^:generative swap-programs-replay-through-the-frontend
   (doseq [seed [712 20261022]]
     (await (replay (gen/generate cg/swap-program-gen 5 seed)))))
 
-(t/deftest ^:async variant-programs-replay-through-the-frontend
+(t/deftest ^:async ^:generative variant-programs-replay-through-the-frontend
   (doseq [seed [712 20261022]]
     (await (replay (gen/generate cg/variant-program-gen 5 seed)))))
 
-(t/deftest ^:async library-programs-replay-through-the-frontend
+(t/deftest ^:async ^:generative library-programs-replay-through-the-frontend
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:sync 1]]}))
   (await (replay (gen/generate cg/library-program-gen 5 712))))
 
-(t/deftest ^:async inherited-rotation-switch-shrunk-regression
+(t/deftest ^:async ^:generative inherited-rotation-switch-shrunk-regression
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:rotate 0 0 0 0] [:switch 1 0 0 0]]})))
 
-(t/deftest ^:async swapped-subtree-update-main-shrunk-regression
+(t/deftest ^:async ^:generative swapped-subtree-update-main-shrunk-regression
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:resize 0 0 0 0] [:duplicate 0 0 0 0]
                         [:switch 2 0 0 0] [:update-main 2 0 0 0]]})))
 
-(t/deftest ^:async main-head-detach-shrunk-regression
+(t/deftest ^:async ^:generative main-head-detach-shrunk-regression
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 1 0 0 0] [:detach 0 0 0 0] [:delete 0 0 0 0]]})))
 
-(t/deftest ^:async partial-sync-geometry-boundary-shrunk-regression
+(t/deftest ^:async ^:generative partial-sync-geometry-boundary-shrunk-regression
   (await (replay {:world [2 0 {:text true :layout nil}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -886,18 +886,18 @@
                         [:detach 0] [:undo] [:redo] [:undo 0 0 0 0]
                         [:add-child 17 0 0 0] [:rotate 19 0 0 0] [:undo 0 0 0 0]]})))
 
-(t/deftest ^:async update-main-after-nesting-a-rotated-text-copy-undoes-together
+(t/deftest ^:async ^:generative update-main-after-nesting-a-rotated-text-copy-undoes-together
   (await (replay {:world [2 0 {:text true}]
                   :ops [[:duplicate 0] [:nest 0] [:rotate 0 0 0]
                         [:edit 0 0 1 1] [:update-main 0]]})))
 
-(t/deftest ^:async updating-main-then-swapping-a-child-restores-parent-state
+(t/deftest ^:async ^:generative updating-main-then-swapping-a-child-restores-parent-state
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 5 0 0 0] [:update-main 0 0 0 0] [:swap 13 0 0 0]]})))
 
-(t/deftest ^:async swapping-main-subtrees-with-several-children-undoes-their-order
+(t/deftest ^:async ^:generative swapping-main-subtrees-with-several-children-undoes-their-order
   (await (replay {:world [2 2 {:variants true :variant-diff false}]
                   :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                         [:undo] [:redo] [:reset 0] [:edit 0 1 1 1]
@@ -905,7 +905,7 @@
                         [:add-child 1 0 0 0] [:add-child 1 0 0 0]
                         [:swap 0 0 0 0] [:swap 0 0 0 0] [:text 0 0 0 0]]})))
 
-(t/deftest ^:async updating-a-rotated-outer-main-composes-authored-child-orientation
+(t/deftest ^:async ^:generative updating-a-rotated-outer-main-composes-authored-child-orientation
   (await (replay {:world [2 0 {:text true :layout nil}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -915,21 +915,21 @@
                         [:resize 0 0 0 0] [:nest 0 0 0 0] [:rotate 4 0 0 0]
                         [:detach 3 0 0 0] [:update-main 4 0 0 0]]})))
 
-(t/deftest ^:async updating-a-duplicated-switched-copy-restores-the-main-order
+(t/deftest ^:async ^:generative updating-a-duplicated-switched-copy-restores-the-main-order
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 1 0 0 0] [:duplicate 0 0 0 0]
                         [:update-main 0 0 0 0] [:redo 0 0 0 0]]})))
 
-(t/deftest ^:async switching-a-detached-rotated-copy-keeps-its-resize
+(t/deftest ^:async ^:generative switching-a-detached-rotated-copy-keeps-its-resize
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:rotate 1 0 0 0] [:detach 1 0 0 0]
                         [:detach 2 0 0 0] [:resize 2 0 0 0] [:switch 2 0 0 0]]})))
 
-(t/deftest ^:async minimum-size-parent-orientation-does-not-amplify-oracle-drift
+(t/deftest ^:async ^:generative minimum-size-parent-orientation-does-not-amplify-oracle-drift
   (await (replay {:world [3 0 {:text true :layout nil}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -939,7 +939,7 @@
                         [:duplicate 3 0 0 0] [:nest 10 0 0 0] [:rotate 9 0 0 0]
                         [:update-main 7 0 0 0] [:delete 0 0 0 0]]})))
 
-(t/deftest ^:async detaching-a-rotated-parent-inherits-geometry-in-the-copy-frame
+(t/deftest ^:async ^:generative detaching-a-rotated-parent-inherits-geometry-in-the-copy-frame
   (await (replay {:world [2 0 {:text true :layout nil}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -948,25 +948,25 @@
                         [:detach 0] [:undo] [:redo] [:resize 0 0 0 0]
                         [:delete 0 0 0 0] [:rotate 0 0 0 0] [:detach 0 0 0 0]]})))
 
-(t/deftest ^:async switching-a-copy-of-a-swap-keeps-position-overrides-inherited
+(t/deftest ^:async ^:generative switching-a-copy-of-a-swap-keeps-position-overrides-inherited
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 13 0 0 0] [:rotate 0 0 0 0] [:switch 2 0 0 0]]})))
 
-(t/deftest ^:async rotated-swapped-head-keeps-its-position-anchor-with-a-different-content-size
+(t/deftest ^:async ^:generative rotated-swapped-head-keeps-its-position-anchor-with-a-different-content-size
   (await (replay {:world [2 2 {:variants true :variant-diff false}]
                   :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                         [:undo] [:redo] [:reset 0] [:edit 0 1 1 1] [:update-main 0]
                         [:sync 1] [:swap 17 0 0 0] [:resize 0 0 0 0] [:rotate 0 0 0 0]]})))
 
-(t/deftest ^:async pushing-a-swap-keeps-the-orientation-inherited-from-its-position
+(t/deftest ^:async ^:generative pushing-a-swap-keeps-the-orientation-inherited-from-its-position
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:rotate 0 0 0 0] [:swap 13 0 0 0] [:update-main 1 0 0 0]]})))
 
-(t/deftest ^:async resizing-a-copy-of-an-empty-flex-main-keeps-layout-valid
+(t/deftest ^:async ^:generative resizing-a-copy-of-an-empty-flex-main-keeps-layout-valid
   (await (replay {:world [3 0 {:text true :layout :flex}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -975,17 +975,17 @@
                         [:detach 0] [:undo] [:redo] [:remove-child 0 0 0 0]
                         [:reset 0 0 0 0] [:nest 0 0 0 0] [:resize 0 0 0 0]]})))
 
-(t/deftest ^:async updating-a-main-after-successive-rotations-keeps-child-flips
+(t/deftest ^:async ^:generative updating-a-main-after-successive-rotations-keeps-child-flips
   (await (replay {:world [2 1]
                   :ops [[:rotate 1 0 0 0] [:rotate 1 0 1 0] [:update-main 0 0 0 0]]})))
 
-(t/deftest ^:async pushing-a-switched-child-uses-its-parents-pushed-frame
+(t/deftest ^:async ^:generative pushing-a-switched-child-uses-its-parents-pushed-frame
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 5 0 0 0] [:rotate 1 0 0 0] [:update-main 0 0 0 0]]})))
 
-(t/deftest ^:async minimum-size-parent-placement-keeps-fixed-child-dimensions
+(t/deftest ^:async ^:generative minimum-size-parent-placement-keeps-fixed-child-dimensions
   (await (replay {:world [2 0 {:text true :layout nil}]
                   :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                         [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -994,60 +994,60 @@
                         [:detach 0] [:undo] [:redo] [:resize 1 0 0 0]
                         [:nest 2 0 0 0] [:rotate 0 0 3 0] [:edit 0 0 0 0]]})))
 
-(t/deftest ^:async generated-library-pushed-swap-authors-content-against-its-new-position
+(t/deftest ^:async ^:generative generated-library-pushed-swap-authors-content-against-its-new-position
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 2 0 0 0] [:edit 8 0 0 0] [:switch 0 0 0 0]
                         [:update-main 7 0 0 0]]})))
 
-(t/deftest ^:async generated-library-swap-back-syncs-the-near-positions-overrides
+(t/deftest ^:async ^:generative generated-library-swap-back-syncs-the-near-positions-overrides
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 15 0 0 0] [:duplicate 16 0 0 0] [:edit 8 0 0 0]
                         [:switch 4 0 0 0] [:update-main 0 0 0 0]]})))
 
-(t/deftest ^:async generated-library-move-restores-existing-component-nesting-on-undo
+(t/deftest ^:async ^:generative generated-library-move-restores-existing-component-nesting-on-undo
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 5 0 0 0] [:nest 8 0 0 0] [:nest 5 0 0 0]
                         [:restore 0 0 0 0]]})))
 
-(t/deftest ^:async generated-library-authored-child-follows-its-parents-synced-turn
+(t/deftest ^:async ^:generative generated-library-authored-child-follows-its-parents-synced-turn
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:resize 0 0 0 0] [:switch 2 0 0 0] [:rotate 1 0 0 0]
                         [:remove-child 0 0 0 0]]})))
 
-(t/deftest ^:async applying-main-typography-drops-a-mixed-copys-link-without-an-override
+(t/deftest ^:async ^:generative applying-main-typography-drops-a-mixed-copys-link-without-an-override
   (await (replay {:world [2 0 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout nil :layout-copies true}]
                   :ops [[:swap 0 0 0 0] [:text 23 3 1 0] [:text-style 22 8 1]
                         [:undo] [:undo] [:undo] [:redo] [:redo] [:redo]]})))
 
-(t/deftest ^:async typography-ownership-stays-consistent-when-a-variant-changes-size
+(t/deftest ^:async ^:generative typography-ownership-stays-consistent-when-a-variant-changes-size
   (await (replay {:world [2 0 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout nil :layout-copies true}]
                   :ops [[:text-style 4 8 1] [:switch 1 0 0 0]
                         [:undo] [:undo] [:redo] [:redo]]})))
 
-(t/deftest ^:async detaching-after-a-nested-switch-keeps-placement-stable-through-sync
+(t/deftest ^:async ^:generative detaching-after-a-nested-switch-keeps-placement-stable-through-sync
   (await (replay {:world [2 2 {:library true :variants true :rich-variants true
                                :text true :text-styles true :layout :flex :layout-copies true}]
                   :ops [[:nest 7 0 0 0] [:switch 3 0 0 0] [:style 3 7 1] [:detach 6 0 0 0]
                         [:undo] [:undo] [:undo] [:undo] [:redo] [:redo] [:redo] [:redo]]})))
 
-(t/deftest ^:async generated-library-switch-keeps-overrides-from-a-deleted-near-main
+(t/deftest ^:async ^:generative generated-library-switch-keeps-overrides-from-a-deleted-near-main
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:delete 0 0 0 0] [:delete 3 0 0 0] [:resize 0 0 0 0]
                         [:delete 9 0 0 0] [:switch 0 0 0 0]]})))
 
-(t/deftest ^:async switching-an-untouched-rotated-copy-survives-full-sync
+(t/deftest ^:async ^:generative switching-an-untouched-rotated-copy-survives-full-sync
   (await (replay {:world [3 2 {:variants true :variant-diff false}]
                   :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                         [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -1055,7 +1055,7 @@
                         [:nest 3 0 0 0] [:swap 10 0 0 0] [:resize 3 0 0 0]
                         [:update-main 5 0 0 0] [:switch 0 0 0 0] [:detach 0 0 0 0]]})))
 
-(t/deftest ^:async switch-keeps-retained-orientation-together-with-carried-size
+(t/deftest ^:async ^:generative switch-keeps-retained-orientation-together-with-carried-size
   (await (replay {:world [2 2 {:variants true :variant-diff false}]
                   :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                         [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -1063,40 +1063,40 @@
                         [:nest 0 0 0 0] [:detach 0 0 0 0] [:update-main 0 0 0 0]
                         [:switch 0 0 0 0]]})))
 
-(t/deftest ^:async generated-library-duplicate-refuses-an-expanding-component-branch
+(t/deftest ^:async ^:generative generated-library-duplicate-refuses-an-expanding-component-branch
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 5] [:nest 8] [:duplicate 1]]})))
 
-(t/deftest ^:async generated-library-parent-turn-settles-swapped-placement
+(t/deftest ^:async ^:generative generated-library-parent-turn-settles-swapped-placement
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 2 0 0 0] [:resize 0 0 0 0] [:rotate 2 0 0 0]]})))
 
-(t/deftest ^:async generated-library-restored-variant-syncs-its-converted-name
+(t/deftest ^:async ^:generative generated-library-restored-variant-syncs-its-converted-name
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:delete 3 0 0 0] [:delete 1 0 0 0] [:restore 7 0 0 0]
                         [:delete 1 0 0 0] [:restore 0 0 0 0]]})))
 
-(t/deftest ^:async generated-library-switch-inherits-a-swapped-near-mains-authored-fill
+(t/deftest ^:async ^:generative generated-library-switch-inherits-a-swapped-near-mains-authored-fill
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:edit 12 0 0 0] [:nest 10 0 0 0]
                         [:switch 7 0 0 0] [:switch 2 0 0 0]]})))
 
-(t/deftest ^:async generated-library-reset-places-new-children-after-clearing-rotation
+(t/deftest ^:async ^:generative generated-library-reset-places-new-children-after-clearing-rotation
   (await (replay {:world [2 1 {:library true :variants true}]
                   :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                         [:undo] [:redo] [:reset 0] [:sync 1]
                         [:switch 1 0 0 0] [:rotate 1 0 0 0] [:duplicate 0 0 0 0]
                         [:reset 2 0 0 0] [:redo 0 0 0 0]]})))
 
-(t/deftest ^:async generated-update-main-settles-a-turned-swapped-position
+(t/deftest ^:async ^:generative generated-update-main-settles-a-turned-swapped-position
   (await (replay {:world [2 2 {:variants true :variant-diff false}]
                   :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                         [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -1104,21 +1104,21 @@
                         [:resize 4 0 0 0] [:resize 0 0 0 0] [:nest 4 0 0 0]
                         [:rotate 5 0 0 0] [:update-main 14 0 0 0] [:duplicate 0 0 0 0]]})))
 
-(t/deftest ^:async generated-an-unmask-in-a-flex-main-places-the-group-again
+(t/deftest ^:async ^:generative generated-an-unmask-in-a-flex-main-places-the-group-again
   ;; an unmasked group takes the bounds of all its children, which the flex
   ;; it is in places again
   (await (replay {:world [2 0 {:variants false :rich-variants false :text true :layout :flex
                                :layout-copies false :layout-children true}]
                   :ops [[:structure 11 1 13] [:structure 0 3]]})))
 
-(t/deftest ^:async generated-a-bool-in-a-grid-is-placed-by-it
+(t/deftest ^:async ^:generative generated-a-bool-in-a-grid-is-placed-by-it
   ;; a bool takes the bounds of its result, which the grid it is in places
   (await (replay {:world [3 0 {:variants true :rich-variants true :text true :layout :grid
                                :layout-copies true :layout-children true}]
                   :ops [[:rotate 16 0 7 0] [:grid-direction 0 0 0 1] [:grid-cell 0 10 0 1] [:add-child 0]
                         [:structure 3 6 15] [:grid-direction 0 0 0 1] [:grid-cell 0 4 2 1]]})))
 
-(t/deftest ^:async generated-a-turned-variant-set-to-fill-in-a-hugging-board-keeps-its-turn
+(t/deftest ^:async ^:generative generated-a-turned-variant-set-to-fill-in-a-hugging-board-keeps-its-turn
   ;; the sidebar fixes the hugging variant board before the turned variant
   ;; fills it, as the model does
   (await (replay {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -1126,7 +1126,7 @@
                                :layout-children false :grid-empty false :layout-copies true :text true}]
                   :ops [[:rotate 7 0 0 0] [:update-main 0 0 0 0] [:make-variant 19 0 0 0] [:style 0 29 4 0]]})))
 
-(t/deftest ^:async generated-a-turned-fill-swap-keeps-the-skew-its-row-gives
+(t/deftest ^:async ^:generative generated-a-turned-fill-swap-keeps-the-skew-its-row-gives
   ;; the layout of a row fills a swapped head turned with its main, which
   ;; keeps the skew the layout gives it, as its main does
   (await (replay {:world [2 2 {:variants true :layout :flex :rich-variants true :layout-copies true :text true}]
@@ -1141,27 +1141,27 @@
   (await (replay {:world [2 2 {:variants true :text true :layout :grid :layout-copies true}]
                   :ops [[:detach 6 0 0 0] [:structure 0 2 0]]})))
 
-(t/deftest ^:async generated-an-update-main-of-a-grid-direction-orders-the-main-by-it
+(t/deftest ^:async ^:generative generated-an-update-main-of-a-grid-direction-orders-the-main-by-it
   ;; the main takes the copy's column direction and its layout reflows,
   ;; ordering its children by their cells in that direction
   (await (replay {:world [3 2 {:variants true :layout :grid :grid-square true :layout-children true :text true}]
                   :ops [[:make-variant] [:make-variant 6] [:combine] [:make-variant 11] [:combine]
                         [:remove-child 9] [:grid-direction 0 0 13] [:update-main]]})))
 
-(t/deftest ^:async generated-a-detach-under-an-unaccepted-child-removal-leaves-it-plain
+(t/deftest ^:async ^:generative generated-a-detach-under-an-unaccepted-child-removal-leaves-it-plain
   ;; the loaded library no longer has the nested copy's child main, so the
   ;; detach leaves that child plain until the consumer accepts the library
   (await (replay {:world [2 0 {:variants true :stale-libraries true :library true :rich-variants true}]
                   :ops [[:library-delete 0 0 0 0] [:library-restore 0 0 0 0] [:library-remove-child 3 0 0 0]
                         [:detach 11 0 0 0] [:library-undo] [:library-redo]]})))
 
-(t/deftest ^:async generated-a-duplicate-of-a-copy-back-on-its-older-library-keeps-it
+(t/deftest ^:async ^:generative generated-a-duplicate-of-a-copy-back-on-its-older-library-keeps-it
   ;; after an undone library sync, a duplicate of a copy holds the values of
   ;; the library version the copy is back on
   (await (replay {:world [2 0 {:variants true :library-variants true :stale-libraries true :library true}]
                   :ops [[:library-edit 2 0 0] [:library-sync] [:undo 0 0 0 0] [:duplicate 15 0 0 0]]})))
 
-(t/deftest ^:async generated-a-library-sync-keeps-another-librarys-pending-turn-out
+(t/deftest ^:async ^:generative generated-a-library-sync-keeps-another-librarys-pending-turn-out
   ;; a sync from one library takes it as loaded and keeps the version of the
   ;; other library the consumer had accepted
   (await (replay {:world [2 1 {:library true :stale-libraries true :library-dependency true :library-text true}]
@@ -1192,7 +1192,7 @@
                                                   (select-keys before [:pass :fail :error]))))))
           (recur (inc index)))))))
 
-(t/deftest ^:async interactions-replay-through-the-prototype-panel
+(t/deftest ^:async ^:generative interactions-replay-through-the-prototype-panel
   ;; interactions set on mains, copy heads and children through the prototype
   ;; panel stay as set through sync, swaps, switches, resets and update main
   (await (replay {:world [2 1 {:variants true :rich-variants true}]
@@ -1202,13 +1202,13 @@
                   :ops [[:interact 3 0 0 0] [:edit 3 0 1 1] [:detach 3] [:interact 9 0 0 1] [:switch 1]
                         [:swap 4] [:duplicate 2] [:paste 2] [:undo] [:undo] [:redo]]})))
 
-(t/deftest ^:async generated-a-nested-copy-pasted-out-keeps-the-overrides-of-the-references-it-skips
+(t/deftest ^:async ^:generative generated-a-nested-copy-pasted-out-keeps-the-overrides-of-the-references-it-skips
   ;; the clipboard advances a nested copy pasted out of its copy to its
   ;; component's main, with the overrides of the references it leaves behind
   (await (replay {:world [4 4 {:variants true :layout :grid :rich-variants true :grid-empty true :text true}]
                   :ops [[:edit 19 0 1 1] [:remove-child 10 6 4 27] [:paste 26 25 23 15]]})))
 
-(t/deftest ^:async pastes-on-another-page-replay-through-the-frontend
+(t/deftest ^:async ^:generative pastes-on-another-page-replay-through-the-frontend
   ;; copies pasted on a second page sync from their mains and undo there
   (await (replay {:world [2 1 {:pages true :variants true}]
                   :ops [[:paste 3 0 0 1] [:edit 3 0 1 1] [:sync 0] [:paste 5 0 0 1] [:undo] [:redo]]}))
@@ -1216,7 +1216,7 @@
                   :ops [[:edit 9 0 1 1] [:paste 9 0 0 1] [:paste 2 0 0 1] [:update-main 2] [:swap 2]
                         [:undo] [:undo] [:redo]]})))
 
-(t/deftest ^:async library-pastes-replay-through-the-frontend
+(t/deftest ^:async ^:generative library-pastes-replay-through-the-frontend
   ;; library mains and copies pasted into the consumer become copies of the
   ;; library's components, which sync from it
   (await (replay {:world [2 1 {:library true :variants true :rich-variants true :text true}]
@@ -1225,12 +1225,12 @@
   (await (replay {:world [2 2 {:library true :variants true :text true :layout :flex :layout-copies true}]
                   :ops [[:library-paste 2] [:library-paste 5] [:swap 1] [:undo] [:undo] [:redo] [:library-paste 7]]})))
 
-(t/deftest ^:async generated-an-update-main-into-a-nested-copy-authors-the-sizing-it-fixes
+(t/deftest ^:async ^:generative generated-an-update-main-into-a-nested-copy-authors-the-sizing-it-fixes
   ;; a copy child filling a row pushes a transform into the nested copy its
   ;; main holds, which takes it with its sizing fixed as its own override
   (await (replay {:world [3 2 {:text true :layout :flex}] :ops [[:nest 24 11 9 6] [:delete 1] [:restore 1] [:add-child 15 16 4 29] [:move 23 24 12 20] [:edit 25 25 27 25] [:undo 23 17 15 25] [:style 23 29 25 20] [:transform 29 11 7 27] [:update-main 2 19 2 29]]})))
 
-(t/deftest ^:async generated-a-copy-grid-keeps-an-authored-empty-cell-where-it-was-when-it-grows-back
+(t/deftest ^:async ^:generative generated-a-copy-grid-keeps-an-authored-empty-cell-where-it-was-when-it-grows-back
   ;; a copy grid with its own cells loses a row its main removes and grows it
   ;; back for its children: its authored empty cell keeps its place (user
   ;; decision)

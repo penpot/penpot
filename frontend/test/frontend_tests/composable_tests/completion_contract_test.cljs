@@ -579,11 +579,11 @@
         (ftm/uninstall-situation)
         (rx/end! release)))))
 
-(t/deftest ^:async seeded-edits-arrive-during-pending-sync
+(t/deftest ^:async ^:generative seeded-edits-arrive-during-pending-sync
   (doseq [seed (range 12)]
     (await (pending-sync-burst seed false))))
 
-(t/deftest ^:async seeded-undo-arrives-during-pending-sync
+(t/deftest ^:async ^:generative seeded-undo-arrives-during-pending-sync
   (doseq [seed (range 12)]
     (await (pending-sync-burst seed true))))
 
@@ -674,7 +674,7 @@
         (t/is (= :settled (await (ftm/await-step [dwu/redo]))))
         (t/is (uc/same-state? after-accept (ftm/snapshot)) "redo restores accepted geometry and text")))))
 
-(t/deftest ^:async source-geometry-and-text-wait-for-consumer-acceptance
+(t/deftest ^:async ^:generative source-geometry-and-text-wait-for-consumer-acceptance
   (await
    (mock/with-mocks* {rp/cmd! mock/rpc-cmd-mock rx/timer mock/timer-mock}
      (doseq [tuple (concat (map #(vector :library-transform 0 % 4 1) (range 6))
@@ -765,7 +765,7 @@
             (t/is (= :settled (await (ftm/await-step [dwu/redo]))))
             (t/is (uc/same-state? after (ftm/snapshot)) "consumer redo restores accepted text")))))))
 
-(t/deftest ^:async transitive-text-waits-for-both-library-acceptances
+(t/deftest ^:async ^:generative transitive-text-waits-for-both-library-acceptances
   (await
    (mock/with-mocks* {rp/cmd! mock/rpc-cmd-mock rx/timer mock/timer-mock}
      (doseq [tuple (into [[:library-text 0 0 1]]

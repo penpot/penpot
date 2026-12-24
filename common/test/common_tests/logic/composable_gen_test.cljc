@@ -145,7 +145,7 @@
                         (catch #?(:clj Exception :cljs js/Error) error
                           (select-keys (ex-data error) [:invariant :phase :group :failing-op]))))))))
 
-(t/deftest empty-grid-direction-intent-survives-component-histories
+(t/deftest ^:generative empty-grid-direction-intent-survives-component-histories
   (doseq [depth [0 1]
           tail [[[:grid-direction 0 0 0 1]] [[:update-main 0]] [[:reset 0]]
                 [[:duplicate 0]] [[:detach 0]] [[:add-child 0]]]]
@@ -156,7 +156,7 @@
                           (select-keys (ex-data error) [:invariant :phase :group :failing-op]))))
             (pr-str program)))))
 
-(t/deftest generated-grid-growth-retains-authored-cells-through-sync-and-undo
+(t/deftest ^:generative generated-grid-growth-retains-authored-cells-through-sync-and-undo
   (doseq [direction [:row :column]
           turn-copy? [false true]]
     (let [ops (vec (concat (when (= direction :column) [[:grid-direction 0 0 1 0]])
@@ -230,7 +230,7 @@
       (t/is (= (frequencies (:shapes shape)) (frequencies (mapcat :shapes cells))))
       (t/is (false? (grid/matches-context? dropped cells))))))
 
-(t/deftest grid-growth-context-survives-remapping-and-library-acceptance
+(t/deftest ^:generative grid-growth-context-survives-remapping-and-library-acceptance
   (doseq [program
           (concat
            (for [tail [[[:duplicate 0] [:undo] [:redo]] [[:update-main 0] [:undo] [:redo]]
@@ -247,7 +247,7 @@
                         (select-keys (ex-data error) [:invariant :phase :group :failing-op]))))
           (pr-str program))))
 
-(t/deftest whole-program-failures-keep-the-same-signature-without-a-skipped-tail
+(t/deftest ^:generative whole-program-failures-keep-the-same-signature-without-a-skipped-tail
   (doseq [[world ops source?]
           [[[1 0] [[:edit 0 0 1 1] [:edit 0 1 1 1]] false]
            [[1 0 {:library true}] [[:edit 0 0 1 1] [:edit 0 1 1 1]] false]
@@ -296,7 +296,7 @@
         (t/is (some? (failure #(cg/check-program short-program coverage signature)))
               "Removing the skipped tail must preserve the whole-program failure")))))
 
-(t/deftest deferred-failures-name-the-executed-action-and-keep-the-shrink-signature
+(t/deftest ^:generative deferred-failures-name-the-executed-action-and-keep-the-shrink-signature
   (let [short-program {:world [1 0] :ops [[:edit 0 0 1 1] [:update-main 0]]}
         long-program  (update short-program :ops conj [:style 0 3 1 1])
         settle        r/settle
@@ -353,7 +353,7 @@
     (t/is (= [:edit] (mapv :kind (:trace failure))))
     (t/is (= [:update-main 0] (:failing-op failure)))))
 
-(t/deftest update-main-intent-rejects-losing-the-copy-value-while-every-copy-agrees
+(t/deftest ^:generative update-main-intent-rejects-losing-the-copy-value-while-every-copy-agrees
   (doseq [program [{:world [1 0] :ops [[:edit 0 0 1 1] [:update-main 0]]}
                    {:world [1 0 {:library true}] :ops [[:edit 0 0 1 2] [:update-main 0]]}
                    {:world [1 0 {:library true :library-depth 0 :library-grid true}]
@@ -367,7 +367,7 @@
       (t/is (= :I9 (:invariant failure)) (pr-str failure))
       (t/is (= :requested-update-main (:phase failure)) (pr-str failure)))))
 
-(t/deftest update-main-checks-scalar-text-and-geometry-intent
+(t/deftest ^:generative update-main-checks-scalar-text-and-geometry-intent
   (let [styles   (for [property (range (count cg/style-edits))]
                    {:world [1 0 {:layout (if (= property 26) :grid :flex)
                                  :layout-children true :layout-item-margins true}]
@@ -435,7 +435,7 @@
     (t/is (= #{:layout-grid-cells} (:touched (tm/shape-by-id edited id))))
     (t/is (nil? failure) (pr-str failure))))
 
-(t/deftest grid-overrides-survive-component-histories
+(t/deftest ^:generative grid-overrides-survive-component-histories
   (doseq [ops [[[:grid-direction 0 0 1 1] [:grid-direction 0 0 1 0]
                 [:grid-direction 0 0 0 0] [:update-main 0]
                 [:grid-direction 0 0 0 1] [:reset 0] [:undo] [:redo]]
@@ -495,18 +495,18 @@
     (t/is (= :I4 (invariant (update-in file (conj path :shapes) #(vec (reverse %))))))
     (t/is (= :I3 (invariant (update-in file (conj path :touched) disj :layout-grid-cells))))))
 
-(t/deftest nesting-a-copy-alongside-a-hidden-layout-child-stays-settled
+(t/deftest ^:generative nesting-a-copy-alongside-a-hidden-layout-child-stays-settled
   (t/is (map? (cg/run {:world [3 0 {:text true :text-styles true :layout :flex}]
                        :ops [[:delete 9 9 1 2] [:text 5 9 1 3] [:style 3 1 1]
                              [:restore 5 8 1 6] [:nest 5 6 0 2] [:undo] [:redo]]}))))
 
-(t/deftest swapping-a-copy-with-authored-position-constraints-stays-settled
+(t/deftest ^:generative swapping-a-copy-with-authored-position-constraints-stays-settled
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout :flex :layout-copies true}]
                        :ops [[:style 12 9 11 6] [:delete 10 14 10 12] [:swap 17 2 14 5]
                              [:undo] [:redo]]}))))
 
-(t/deftest nesting-a-swapped-copy-in-a-blocked-main-authors-its-lock
+(t/deftest ^:generative nesting-a-swapped-copy-in-a-blocked-main-authors-its-lock
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout nil :layout-copies true}]
                        :ops [[:style 3 2 1] [:swap 0 0 0 0] [:nest 0 0 0 0]
@@ -531,12 +531,12 @@
     (t/is (= :I9 (invariant (assoc-in file (conj path :blocked) false))))
     (t/is (= :I3 (invariant (update-in file (conj path :touched) disj :modifiable-group))))))
 
-(t/deftest generated-swap-can-target-a-loaded-library-component
+(t/deftest ^:generative generated-swap-can-target-a-loaded-library-component
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true
                                     :library-variants true :variants true}]
                        :ops [[:delete 0] [:swap 3]]}))))
 
-(t/deftest scalar-style-edits-author-their-own-group-and-propagate-from-mains
+(t/deftest ^:generative scalar-style-edits-author-their-own-group-and-propagate-from-mains
   (doseq [property (range 14)]
     (let [result (cg/run {:world [2 1 {:layout :flex}]
                           :ops [[:style 0 property 1 1] [:style 1 property 1 0]
@@ -583,7 +583,7 @@
                                          #(merge (dissoc % attr) (select-keys shape [attr]))))))
       (t/is (= :I3 (invariant (update-in file (conj path :touched) disj group)))))))
 
-(t/deftest main-effect-and-corner-edits-reach-clean-copies-and-spare-overrides
+(t/deftest ^:generative main-effect-and-corner-edits-reach-clean-copies-and-spare-overrides
   (doseq [property (range 14 20)]
     (let [initial    (cg/initial-state [1 0 {}])
           situation  (:situation initial)
@@ -610,7 +610,7 @@
                            :ops [main-edit [:style 0 property 1 1] (assoc main-edit 3 2)
                                  [:undo] [:redo]]}))))))
 
-(t/deftest generated-effects-and-corners-survive-component-operations
+(t/deftest ^:generative generated-effects-and-corners-survive-component-operations
   (doseq [property (range 14 20)]
     (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true}]
                          :ops [[:style 0 property 1 1] [:style 1 property 1 0]
@@ -710,7 +710,7 @@
                            (catch #?(:clj Exception :cljs js/Error) error
                              (select-keys (ex-data error) [:invariant :group]))))))))
 
-(t/deftest empty-grid-fixtures-keep-children-of-other-grids-assigned
+(t/deftest ^:generative empty-grid-fixtures-keep-children-of-other-grids-assigned
   (doseq [depth [0 1 2] layout-children [false true]]
     (let [spec      [2 depth {:layout :grid :grid-empty true :layout-copies true
                               :layout-children layout-children}]
@@ -722,7 +722,7 @@
       (t/is (map? (cg/run {:world spec :ops [[:sync] [:grid-direction 0 0 1 1]]}))
             (pr-str spec)))))
 
-(t/deftest generated-layout-worlds-start-with-settled-layouts
+(t/deftest ^:generative generated-layout-worlds-start-with-settled-layouts
   (doseq [layout [:flex :grid] margins [false true] copies [false true]]
     (let [spec      [2 2 {:variants true :rich-variants true :text true :text-styles true
                           :layout layout :layout-item-margins margins :layout-copies copies}]
@@ -739,12 +739,12 @@
     (t/is (empty? (:model result)))
     (t/is (every? #(empty? (get-in % [:shape :touched])) (cg/tree (:situation result))))))
 
-(t/deftest changing-source-margin-settles-copies-before-moving-a-flow-child
+(t/deftest ^:generative changing-source-margin-settles-copies-before-moving-a-flow-child
   (let [result (cg/run {:world [2 0 {:text true :text-styles true :layout :flex :layout-children true}]
                         :ops [[:style 0 10 1] [:transform 0 0 0 2]]})]
     (t/is (every? #(not (contains? % :geometry-group)) (vals (:model result))))))
 
-(t/deftest justifying-a-single-flex-child-keeps-layout-finite
+(t/deftest ^:generative justifying-a-single-flex-child-keeps-layout-finite
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout :flex :layout-copies true}]
                        :ops [[:style 0 22 1]]}))))
@@ -830,7 +830,7 @@
             (t/is (= (if (= id (:id copy)) #{group} #{}) (set (:touched actual))))))
         (t/is (= expected (get-in updated [:model id group])))))))
 
-(t/deftest layout-container-histories-survive-component-operations
+(t/deftest ^:generative layout-container-histories-survive-component-operations
   (doseq [[property _ _ layouts] layout-container-cases
           layout (sort layouts)]
     (let [result (cg/run {:world [1 0 {:layout layout :layout-children true}]
@@ -842,7 +842,7 @@
         (t/is (pos? (get-in result [:coverage :random kind :changed] 0))
               (str kind " changes " property " in " layout))))))
 
-(t/deftest adding-a-flex-child-before-making-a-copy-child-absolute-stays-settled
+(t/deftest ^:generative adding-a-flex-child-before-making-a-copy-child-absolute-stays-settled
   (t/is (map? (cg/run {:world [1 0 {:layout :flex :layout-children true}]
                        :ops [[:add-child 0] [:style 2 35 1 1]]}))))
 
@@ -918,7 +918,7 @@
             (t/is (= (if (= id (:id copy)) groups #{}) (set (:touched actual))))))
         (t/is (= expected (get-in updated [:model id group])))))))
 
-(t/deftest hug-sizing-edits-target-layout-boards-and-survive-component-histories
+(t/deftest ^:generative hug-sizing-edits-target-layout-boards-and-survive-component-histories
   (doseq [property [29 30] scope [0 1 2]]
     (t/is (nil? (:op (cg/resolve-op (cg/world [1 0 {}]) {} [:style 0 property 2 scope])))
           "hug needs the board's own layout"))
@@ -929,7 +929,7 @@
           result  (cg/run program)]
       (t/is (= 1 (get-in result [:coverage :random :style :changed])) (pr-str program)))))
 
-(t/deftest layout-item-histories-survive-component-operations
+(t/deftest ^:generative layout-item-histories-survive-component-operations
   (doseq [[property _ _ layouts] layout-item-cases
           layout (sort layouts)]
     (let [authored (if (= property 27) 0 1)
@@ -943,7 +943,7 @@
         (t/is (pos? (get-in result [:coverage :random kind :changed] 0))
               (str kind " changes " property " in " layout))))))
 
-(t/deftest text-style-edits-cover-every-style-unit
+(t/deftest ^:generative text-style-edits-cover-every-style-unit
   (doseq [[unit group] (map-indexed vector
                                     [:text-content-family :text-content-weight :text-content-size
                                      :text-content-line-height :text-content-spacing :text-content-decoration
@@ -966,7 +966,7 @@
                       (select-keys (ex-data error) [:invariant :phase]))))
             (str "text unit " unit)))))
 
-(t/deftest library-dependencies-wait-for-each-consumers-acceptance
+(t/deftest ^:generative library-dependencies-wait-for-each-consumers-acceptance
   (let [initial (cg/initial-state [2 0 {:library true :stale-libraries true :library-dependency true}])
         situation (:situation initial)
         files (tm/aux-files situation)
@@ -994,7 +994,7 @@
                          :ops [[:library-edit source-index 0 1] [:library-accept 0] [:library-sync 0]
                                [:library-undo 0] [:library-redo 0] [:undo] [:redo]]})))))
 
-(t/deftest a-local-cascade-keeps-an-unaccepted-swaps-library-inputs
+(t/deftest ^:generative a-local-cascade-keeps-an-unaccepted-swaps-library-inputs
   (let [program {:world [2 1 {:library true :stale-libraries true :library-dependency true}]
                  :ops [[:swap 1] [:swap 18] [:library-add-child 16] [:edit 0 1 1 :copy-head]]}
         result (cg/run program)
@@ -1013,18 +1013,18 @@
     (let [accepted (cg/run (update program :ops conj [:library-sync 1]))]
       (t/is (= 2 (count (:shapes (head-at (:situation accepted)))))))))
 
-(t/deftest geometry-edits-cover-mains-copy-children-and-nested-copies
+(t/deftest ^:generative geometry-edits-cover-mains-copy-children-and-nested-copies
   (doseq [action (range 6) scope (range 5)]
     (let [result (cg/run {:world [2 2]
                           :ops [[:transform 0 action 3 scope] [:sync] [:undo] [:redo]]})]
       (t/is (= 1 (get-in result [:coverage :random :transform :changed] 0))
             (str "geometry action " action ", scope " scope)))))
 
-(t/deftest hiding-a-grid-main-child-then-moving-its-main-stays-synced
+(t/deftest ^:generative hiding-a-grid-main-child-then-moving-its-main-stays-synced
   (t/is (map? (cg/run {:world [2 1 {:text true :text-styles true :layout :grid}]
                        :ops [[:style 3 1 3 0] [:transform 0 0 0 0]]}))))
 
-(t/deftest showing-a-hidden-grid-main-child-assigns-it-a-cell-again
+(t/deftest ^:generative showing-a-hidden-grid-main-child-assigns-it-a-cell-again
   (let [result (cg/run {:world [2 1 {:text true :text-styles true :layout :grid}]
                         :ops [[:style 3 1 1 0] [:style 3 1 0 0]]})
         situation (:situation result)
@@ -1033,23 +1033,23 @@
     (t/is (false? (:hidden shape)))
     (t/is (some #(some #{(:id shape)} (:shapes %)) (vals (:layout-grid-cells parent))))))
 
-(t/deftest hiding-a-grid-copy-child-keeps-derived-cells-consistent
+(t/deftest ^:generative hiding-a-grid-copy-child-keeps-derived-cells-consistent
   (t/is (map? (cg/run {:world [2 1 {:text true :text-styles true :layout :grid}]
                        :ops [[:style 6 1 3 0] [:transform 0 0 0 0]
                              [:undo] [:redo]]}))))
 
-(t/deftest applying-a-typography-after-a-swap-is-already-fully-synced
+(t/deftest ^:generative applying-a-typography-after-a-swap-is-already-fully-synced
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout nil :layout-copies true}]
                        :ops [[:swap 2] [:text-style 4 8 1] [:add-child 0] [:undo] [:undo] [:undo] [:redo] [:redo] [:redo]]}))))
 
-(t/deftest detaching-after-a-nested-switch-keeps-placement-stable-through-sync
+(t/deftest ^:generative detaching-after-a-nested-switch-keeps-placement-stable-through-sync
   (t/is (map? (cg/run {:world [2 2 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout :flex :layout-copies true}]
                        :ops [[:nest 7 0 0 0] [:switch 3 0 0 0] [:style 3 7 1] [:detach 6 0 0 0]
                              [:undo] [:undo] [:undo] [:undo] [:redo] [:redo] [:redo] [:redo]]}))))
 
-(t/deftest applying-typography-to-a-main-drops-a-mixed-copys-link-without-an-override
+(t/deftest ^:generative applying-typography-to-a-main-drops-a-mixed-copys-link-without-an-override
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout nil :layout-copies true}]
                        :ops [[:swap 0 0 0 0] [:text 23 3 1 0] [:text-style 22 8 1]
@@ -1074,7 +1074,7 @@
                         (catch #?(:clj Exception :cljs js/Error) error (:invariant (ex-data error)))))
             (if mixed? "mixed styles must lose the reference" "fully inherited styles must keep the reference")))))
 
-(t/deftest detaching-a-rotated-switched-copy-keeps-nested-placement-stable
+(t/deftest ^:generative detaching-a-rotated-switched-copy-keeps-nested-placement-stable
   (doseq [angle (range 4)]
     (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                       :text true :text-styles true :layout nil :layout-copies true}]
@@ -1119,7 +1119,7 @@
     (t/is (= 2 (get-in result [:coverage :random :text-style :changed] 0))
           "both the main's value edit and the copy's authorship count as mutations")))
 
-(t/deftest deleted-variant-content-keeps-its-size-when-the-position-resizes
+(t/deftest ^:generative deleted-variant-content-keeps-its-size-when-the-position-resizes
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:switch 1] [:delete 0] [:restore 0] [:delete 1]
                              [:resize 0] [:undo] [:redo]]}))))
@@ -1159,23 +1159,23 @@
     (t/is (= :I9 (try (oracle/check broken (:model moved) false) nil
                       (catch #?(:clj Exception :cljs js/Error) error (:invariant (ex-data error))))))))
 
-(t/deftest pushed-authored-child-position-uses-the-main-frame
+(t/deftest ^:generative pushed-authored-child-position-uses-the-main-frame
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:transform 0 0 0 3] [:edit 1 0 1 1] [:update-main 1]]}))))
 
-(t/deftest accepting-an-upstream-library-after-its-dependent-was-refreshed
+(t/deftest ^:generative accepting-an-upstream-library-after-its-dependent-was-refreshed
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true :library-dependency true}]
                        :ops [[:library-edit 3 0 1] [:library-accept 0] [:library-sync 1]]}))))
 
-(t/deftest detached-inherited-child-position-uses-the-copy-parent-frame
+(t/deftest ^:generative detached-inherited-child-position-uses-the-copy-parent-frame
   (t/is (map? (cg/run {:world [3 2 {:text true :layout nil}]
                        :ops [[:transform 1 0 0 2] [:nest 3] [:detach 2]]}))))
 
-(t/deftest reflecting-a-rotated-copy-settles-descendant-flips
+(t/deftest ^:generative reflecting-a-rotated-copy-settles-descendant-flips
   (t/is (map? (cg/run {:world [2 1 {:text true :layout :grid}]
                        :ops [[:rotate 1] [:transform 2 16 0 9]]}))))
 
-(t/deftest reflecting-a-plain-copy-child-settles-descendant-flips
+(t/deftest ^:generative reflecting-a-plain-copy-child-settles-descendant-flips
   ;; the main detaches its nested copy, so the copy's nested head is a plain
   ;; copy child; reflecting it leaves its turned child as a full sync does
   (t/is (map? (cg/run {:world [3 1 {:text true :text-styles true :layout nil :layout-children false
@@ -1183,26 +1183,26 @@
                        :ops [[:transform 3 9 1 7] [:remove-child 0 0 0 0] [:detach 4 0 0 0]
                              [:transform 0 4 0 7]]}))))
 
-(t/deftest swapping-after-a-resized-variant-keeps-child-placement
+(t/deftest ^:generative swapping-after-a-resized-variant-keeps-child-placement
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false :rich-variants true
                                     :text true :layout nil :layout-copies true}]
                        :ops [[:resize 0] [:switch 0] [:swap 0]]}))))
 
-(t/deftest switching-after-a-main-move-and-child-removal-stays-settled
+(t/deftest ^:generative switching-after-a-main-move-and-child-removal-stays-settled
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true :text true
                                     :layout :flex :layout-copies true}]
                        :ops [[:delete 0] [:restore 0] [:transform 4 0 0 0] [:remove-child 8]
                              [:style 5 7 0 0] [:switch 4] [:rotate 0 2 0 0]]}))))
 
-(t/deftest reflecting-a-rotated-nested-copy-settles-descendant-flips
+(t/deftest ^:generative reflecting-a-rotated-nested-copy-settles-descendant-flips
   (t/is (map? (cg/run {:world [2 1 {:text true :layout :grid}]
                        :ops [[:nest 11] [:rotate 1] [:transform 2 16 0 18]]}))))
 
-(t/deftest detach-keeps-an-authored-swap-inside-a-surviving-copy
+(t/deftest ^:generative detach-keeps-an-authored-swap-inside-a-surviving-copy
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:switch 10] [:switch 0] [:detach 2]]}))))
 
-(t/deftest reflecting-a-parent-keeps-an-authored-childs-relative-orientation
+(t/deftest ^:generative reflecting-a-parent-keeps-an-authored-childs-relative-orientation
   (t/is (map? (cg/run {:world [2 1]
                        :ops [[:transform 0 0 1 2] [:rotate 0] [:transform 0 4 0 4]
                              [:undo] [:redo]]}))))
@@ -1300,7 +1300,7 @@
         (t/is (false? (shadow/same-value? (:result-text after) :text-content-typography
                                           (:text-content-typography predicted))))))))
 
-(t/deftest typography-ownership-stays-consistent-when-a-variant-changes-size
+(t/deftest ^:generative typography-ownership-stays-consistent-when-a-variant-changes-size
   (t/is (map? (cg/run {:world [2 0 {:library true :variants true :rich-variants true
                                     :text true :text-styles true :layout nil :layout-copies true}]
                        :ops [[:text-style 4 8 1] [:switch 1 0 0 0]
@@ -1348,7 +1348,7 @@
     (t/is (= 1 (get-in result [:coverage :random :library-sync :changed])))
     (t/is (= 1 (count (tm/aux-files (:situation result)))))))
 
-(t/deftest stale-copy-edits-survive-acceptance-and-reset-uses-the-loaded-main
+(t/deftest ^:generative stale-copy-edits-survive-acceptance-and-reset-uses-the-loaded-main
   (let [spec [2 1 {:library true :stale-libraries true}]
         initial (cg/initial-state spec)
         situation (:situation initial)
@@ -1450,7 +1450,7 @@
     (t/is (= 1 (get-in result [:coverage :random :swap :changed])))
     (t/is (= 1 (get-in result [:coverage :random :library-sync :changed])))))
 
-(t/deftest update-main-does-not-nest-a-component-inside-itself
+(t/deftest ^:generative update-main-does-not-nest-a-component-inside-itself
   ;; A swap in a variant's main reaches a slot switched to that variant inside
   ;; a copy of the swap's new component, so the copy holds its own component.
   (let [program {:world [2 2 {:variants true :rich-variants true :text true :text-styles true
@@ -1489,13 +1489,13 @@
     (t/is (= "#ff0000" (get-in (tm/shape-by-id source (:id shape)) [:fills 0 :fill-color])))
     (t/is (= 1 (get-in pushed [:coverage :random :update-main :changed])))))
 
-(t/deftest source-history-does-not-undo-consumer-edits
+(t/deftest ^:generative source-history-does-not-undo-consumer-edits
   (t/is (map? (cg/run {:world [2 1 {:library true :stale-libraries true}]
                        :ops [[:library-edit 0 0 1] [:edit 0 1 1 2]
                              [:library-sync] [:library-undo] [:library-redo]
                              [:undo] [:undo] [:redo] [:redo]]}))))
 
-(t/deftest no-op-acceptance-does-not-rewrite-an-earlier-edits-undo-baseline
+(t/deftest ^:generative no-op-acceptance-does-not-rewrite-an-earlier-edits-undo-baseline
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true}]
                        :ops [[:edit 1 0 2 2] [:library-edit 0 0 1]
                              [:library-sync] [:undo] [:undo] [:redo] [:redo]]}))))
@@ -1680,7 +1680,7 @@
     (t/is (empty? (coverage-errors @coverage cg/swap-kinds))
           (pr-str (coverage-errors @coverage cg/swap-kinds)))))
 
-(t/deftest generated-variant-set-edits-cover-every-edit
+(t/deftest ^:generative generated-variant-set-edits-cover-every-edit
   (let [spec [2 2 {:variants true :rich-variants true}]
         situation (cg/world spec)]
     (doseq [[selector edit] (map vector (range 5) [:add :remove :rename :reorder :set-value])]
@@ -1708,14 +1708,14 @@
                         :ops [[:add-variant 0] [:switch 0] [:add-variant 1] [:undo] [:redo] [:sync 0]]})]
     (t/is (= 2 (get-in result [:executed :add-variant])))))
 
-(t/deftest adding-a-variant-after-deleting-a-member-takes-a-value-no-member-has
+(t/deftest ^:generative adding-a-variant-after-deleting-a-member-takes-a-value-no-member-has
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:add-variant 0] [:switch 0] [:add-variant 0 0 0 0] [:delete 2 0 0 0]
                              [:add-variant 0 0 0 0]]}))))
 
-(t/deftest switching-a-copy-text-without-the-mains-typography-keeps-that-override
+(t/deftest ^:generative switching-a-copy-text-without-the-mains-typography-keeps-that-override
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1723,7 +1723,7 @@
                              [:text 26 3 0 0] [:add-variant 2] [:switch 0] [:variant-property 0 0 0 0]
                              [:switch 20]]}))))
 
-(t/deftest adding-a-variant-to-a-set-of-many-properties-takes-a-new-last-value
+(t/deftest ^:generative adding-a-variant-to-a-set-of-many-properties-takes-a-new-last-value
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1732,7 +1732,7 @@
                              [:variant-property 0 0 0 0] [:switch 0] [:variant-property 0 0 0 0] [:switch 0]
                              [:add-variant 0] [:switch 0] [:add-variant 0] [:switch 0]]}))))
 
-(t/deftest switching-a-copy-text-that-holds-a-typography-keeps-all-its-styles
+(t/deftest ^:generative switching-a-copy-text-that-holds-a-typography-keeps-all-its-styles
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1741,14 +1741,14 @@
                              [:add-variant 0] [:switch 0] [:variant-property 0 0 0 0] [:switch 14]
                              [:sync 0 0 0 0]]}))))
 
-(t/deftest generated-transforms-and-combines-make-sets-to-switch-in
+(t/deftest ^:generative generated-transforms-and-combines-make-sets-to-switch-in
   (let [spec [2 2 {:variants true :rich-variants true :text true}]]
     (doseq [kind [:make-variant :combine]]
       (let [result (cg/run {:world spec :ops [[kind 0] [:switch 0] [:variant-property 0 0 0 0]
                                               [:undo] [:redo] [:sync 0]]})]
         (t/is (= 1 (get-in result [:executed kind])))))))
 
-(t/deftest generated-library-set-edits-reach-the-consumer
+(t/deftest ^:generative generated-library-set-edits-reach-the-consumer
   (let [spec [2 1 {:library true :stale-libraries true :library-variants true :library-text true
                    :library-depth 1 :variants true :rich-variants true :text true :text-styles true}]]
     (doseq [ops (concat (for [selector (range 5)] [[:library-variant-property 0 selector 1 1]])
@@ -1757,14 +1757,14 @@
                                                         [:library-redo] [:library-sync] [:sync 0]])})]
         (t/is (= 1 (get-in result [:executed (ffirst ops)])))))))
 
-(t/deftest undoing-a-library-variant-a-consumer-switched-to-keeps-it-deleted
+(t/deftest ^:generative undoing-a-library-variant-a-consumer-switched-to-keeps-it-deleted
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout nil :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:swap 0 0 0 0] [:library-add-variant 0 0 0 0] [:library-sync] [:switch 0]]}))))
 
-(t/deftest moving-a-shape-in-a-restored-library-variant-moves-it-by-the-requested-offset
+(t/deftest ^:generative moving-a-shape-in-a-restored-library-variant-moves-it-by-the-requested-offset
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout nil :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -1772,27 +1772,27 @@
                        :ops [[:library-make-variant 0] [:library-sync] [:switch 0] [:library-delete 1]
                              [:library-sync] [:library-restore 1] [:library-sync] [:library-transform 0 0 4 1]]}))))
 
-(t/deftest switching-a-copy-keeps-the-layout-item-overrides-of-its-children
+(t/deftest ^:generative switching-a-copy-keeps-the-layout-item-overrides-of-its-children
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children true :grid-empty true :layout-copies true :text true}]
                        :ops [[:make-variant 2 0 0 0] [:make-variant 14 0 0 0] [:make-variant 14 0 0 0]
                              [:style 13 27 1] [:make-variant 0] [:switch 18]]}))))
 
-(t/deftest making-a-variant-of-a-hidden-main-lays-out-its-board
+(t/deftest ^:generative making-a-variant-of-a-hidden-main-lays-out-its-board
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:style 0 1 1] [:make-variant 0 0 0 0]]}))))
 
-(t/deftest switching-a-copy-to-an-identical-grid-keeps-its-cell-override
+(t/deftest ^:generative switching-a-copy-to-an-identical-grid-keeps-its-cell-override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:grid-direction 0 0 0 1] [:grid-cell 0 0 0 1] [:swap 0 0 0 0] [:make-variant 4]
                              [:switch 0]]}))))
 
-(t/deftest switching-a-copy-ends-a-swap-its-new-variant-also-holds
+(t/deftest ^:generative switching-a-copy-ends-a-swap-its-new-variant-also-holds
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1800,14 +1800,14 @@
                              [:variant-property 0 0 0 0] [:switch 1] [:make-variant 13 0 0 0]
                              [:variant-property 0 0 0 0] [:switch 6]]}))))
 
-(t/deftest switching-a-copy-to-an-identical-grid-it-already-shows-adds-no-override
+(t/deftest ^:generative switching-a-copy-to-an-identical-grid-it-already-shows-adds-no-override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:grid-cell 1 0 0 0] [:delete 5 0 0 0] [:make-variant 4 0 0 0]
                              [:variant-property 0 0 0 0] [:switch 9]]}))))
 
-(t/deftest a-swap-a-switch-ends-shows-its-new-position
+(t/deftest ^:generative a-swap-a-switch-ends-shows-its-new-position
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1815,48 +1815,48 @@
                              [:combine 13 0 0 0] [:variant-property 0 0 0 0] [:switch 13] [:make-variant 0]
                              [:switch 0] [:make-variant 2 0 0 0] [:make-variant 0] [:switch 16]]}))))
 
-(t/deftest updating-a-variant-main-from-a-renamed-copy-keeps-the-variant-name
+(t/deftest ^:generative updating-a-variant-main-from-a-renamed-copy-keeps-the-variant-name
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:duplicate 0 0 0 0] [:edit 2 2 0 1] [:combine 0] [:switch 0]
                              [:update-main 0 0 0 0]]}))))
 
-(t/deftest switching-a-copy-carries-the-constraints-it-leaves-unset
+(t/deftest ^:generative switching-a-copy-carries-the-constraints-it-leaves-unset
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:variant-property 0 0 0 0] [:switch 3] [:style 25 7 1] [:combine 0] [:switch 1]
                              [:make-variant 19] [:switch 26]]}))))
 
-(t/deftest updating-a-main-from-a-switched-copy-keeps-the-text-overrides-it-pushes
+(t/deftest ^:generative updating-a-main-from-a-switched-copy-keeps-the-text-overrides-it-pushes
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:combine 0] [:switch 10] [:text-style 6 0 1] [:text-style 12 8 1]
                              [:edit 3 0 1 1] [:update-main 3]]}))))
 
-(t/deftest updating-a-main-from-a-copy-in-a-variant-it-moves-keeps-the-copy-in-place
+(t/deftest ^:generative updating-a-main-from-a-copy-in-a-variant-it-moves-keeps-the-copy-in-place
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 0 0 0 0] [:rotate 0 0 0 0] [:make-variant 0 0 0 0] [:swap 0 0 0 0]
                              [:duplicate 0 0 0 0] [:text-style 0 0 1] [:update-main 0 0 0 0]]}))))
 
-(t/deftest switching-a-resized-copy-text-to-a-typography-variant-holds-no-typography
+(t/deftest ^:generative switching-a-resized-copy-text-to-a-typography-variant-holds-no-typography
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:text 4 1 1 0] [:text-style 0 8 1] [:switch 1 0 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest switching-a-turned-copy-keeps-the-flip-its-child-inherits
+(t/deftest ^:generative switching-a-turned-copy-keeps-the-flip-its-child-inherits
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 17 0 0 0] [:duplicate 9 0 0 0] [:make-variant 21 0 0 0]
                              [:transform 6 16 0 18] [:rotate 15 0 0 0] [:switch 14 0 0 0]]}))))
 
-(t/deftest switching-a-turned-copy-back-keeps-its-child-in-place
+(t/deftest ^:generative switching-a-turned-copy-back-keeps-its-child-in-place
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1864,7 +1864,7 @@
                              [:delete 7 0 0 0] [:make-variant 8 0 0 0] [:transform 13 3 7 0] [:combine 7]
                              [:switch 7] [:resize 10 0 0 0] [:combine 1] [:switch 10]]}))))
 
-(t/deftest switching-a-copy-drops-a-swap-where-the-new-variant-holds-a-plain-board
+(t/deftest ^:generative switching-a-copy-drops-a-swap-where-the-new-variant-holds-a-plain-board
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1872,21 +1872,21 @@
                              [:make-variant 0 0 0 0] [:detach 0 0 0 0] [:variant-property 0 0 0 0]
                              [:switch 12]]}))))
 
-(t/deftest switching-a-copy-carries-no-override-of-a-swap-its-main-makes
+(t/deftest ^:generative switching-a-copy-carries-no-override-of-a-swap-its-main-makes
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:edit 3 0 0 1] [:variant-property 0 6 0 0] [:switch 0] [:make-variant 5]
                              [:switch 13] [:make-variant 13 0 0 0] [:add-variant 0] [:switch 10]]}))))
 
-(t/deftest adding-variants-beside-a-scaled-member-keeps-the-file-valid
+(t/deftest ^:generative adding-variants-beside-a-scaled-member-keeps-the-file-valid
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:delete 0] [:restore 0] [:style 1 8 1] [:add-variant 0] [:switch 0]
                              [:add-variant 0 0 0 0]]}))))
 
-(t/deftest switching-a-copy-whose-text-equals-the-new-variant-holds-no-override
+(t/deftest ^:generative switching-a-copy-whose-text-equals-the-new-variant-holds-no-override
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout nil :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -1897,7 +1897,7 @@
                              [:switch 6] [:swap 7 0 0 0] [:library-make-variant 0] [:library-sync]
                              [:switch 12]]}))))
 
-(t/deftest switching-a-copy-sized-like-the-new-variant-keeps-its-typography
+(t/deftest ^:generative switching-a-copy-sized-like-the-new-variant-keeps-its-typography
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout nil :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -1906,7 +1906,7 @@
                              [:library-add-variant 0] [:library-sync] [:switch 0] [:library-text-style 6 8 1]
                              [:library-variant-property 0 0 0 0] [:library-sync] [:switch 19]]}))))
 
-(t/deftest switching-a-copy-to-the-variant-its-child-swaps-to-drops-the-swap
+(t/deftest ^:generative switching-a-copy-to-the-variant-its-child-swaps-to-drops-the-swap
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout nil :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -1916,7 +1916,7 @@
                              [:library-variant-property 0 0 0 0] [:library-sync] [:switch 6]
                              [:library-variant-property 0 0 0 0] [:library-sync] [:switch 4]]}))))
 
-(t/deftest restoring-a-variant-an-undo-removed-keeps-its-swap
+(t/deftest ^:generative restoring-a-variant-an-undo-removed-keeps-its-swap
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1924,7 +1924,7 @@
                              [:combine 15] [:switch 19] [:combine 0 0 0 0] [:make-variant 14 0 0 0]
                              [:undo 0 0 0 0] [:restore 0 0 0 0]]}))))
 
-(t/deftest switching-a-copy-to-the-variant-its-swap-holds-carries-no-override
+(t/deftest ^:generative switching-a-copy-to-the-variant-its-swap-holds-carries-no-override
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1933,7 +1933,7 @@
                              [:swap 11 0 0 0] [:make-variant 4] [:switch 9] [:switch 16 0 0 0]
                              [:combine 7] [:switch 11]]}))))
 
-(t/deftest resetting-a-fill-off-a-swapped-child-gives-it-its-own-size
+(t/deftest ^:generative resetting-a-fill-off-a-swapped-child-gives-it-its-own-size
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :flex :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -1943,7 +1943,7 @@
                              [:reset 0 0 0 0] [:nest 14 0 0 0] [:switch 6 0 0 0] [:style 11 29 1]
                              [:reset 2]]}))))
 
-(t/deftest constraining-a-shape-after-its-parent-resized-keeps-it-in-place
+(t/deftest ^:generative constraining-a-shape-after-its-parent-resized-keeps-it-in-place
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1951,7 +1951,7 @@
                              [:transform 12 0 0 18] [:add-variant 8] [:switch 0] [:add-variant 11 0 0 0]
                              [:resize 25 0 0 0] [:style 22 9 1]]}))))
 
-(t/deftest switching-a-copy-drops-a-swap-holding-a-copy-it-would-be-inside
+(t/deftest ^:generative switching-a-copy-drops-a-swap-holding-a-copy-it-would-be-inside
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1960,7 +1960,7 @@
                              [:swap 12 0 0 0] [:make-variant 4] [:switch 9] [:switch 16 0 0 0]
                              [:combine 7] [:switch 11]]}))))
 
-(t/deftest switching-a-turned-copy-keeps-the-turn-its-child-authors
+(t/deftest ^:generative switching-a-turned-copy-keeps-the-turn-its-child-authors
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :flex :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children true :library-text true
@@ -1971,7 +1971,7 @@
                              [:library-add-variant 0 0 0 0] [:library-transform 0 3 4 0] [:library-add-child 5]
                              [:library-sync] [:library-variant-property 0 0 0 0] [:library-sync] [:switch 10]]}))))
 
-(t/deftest switching-a-grid-copy-places-its-kept-swap-in-its-cell
+(t/deftest ^:generative switching-a-grid-copy-places-its-kept-swap-in-its-cell
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square true :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1979,14 +1979,14 @@
                              [:nest 19 0 0 0] [:grid-direction 9 0 3 0] [:nest 8 0 0 0] [:add-variant 0]
                              [:switch 12] [:make-variant 2] [:switch 14]]}))))
 
-(t/deftest filling-an-unturned-copy-of-a-turned-main-keeps-its-left-text-width
+(t/deftest ^:generative filling-an-unturned-copy-of-a-turned-main-keeps-its-left-text-width
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :flex :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 7 0 0 0] [:transform 3 3 0 0] [:switch 1 0 0 0] [:style 3 29 1]]}))))
 
-(t/deftest a-swapped-copy-turned-to-fill-a-row-settles-like-its-main
+(t/deftest ^:generative a-swapped-copy-turned-to-fill-a-row-settles-like-its-main
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -1995,7 +1995,7 @@
                              [:combine 8] [:switch 3] [:style 0 30 1] [:detach 1 0 0 0] [:combine 0]
                              [:switch 7] [:nest 4 0 0 0] [:rotate 2 0 0 0] [:combine 0] [:switch 0]]}))))
 
-(t/deftest switching-a-grid-copy-places-its-kept-swap-in-a-cell
+(t/deftest ^:generative switching-a-grid-copy-places-its-kept-swap-in-a-cell
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children true :grid-empty false :layout-copies true :text true}]
@@ -2006,28 +2006,28 @@
                              [:duplicate 1 0 0 0] [:rotate 7 0 0 0] [:variant-property 0 19 4 0]
                              [:switch 20]]}))))
 
-(t/deftest switching-a-grid-copy-orders-its-children-as-its-kept-cells-flow
+(t/deftest ^:generative switching-a-grid-copy-orders-its-children-as-its-kept-cells-flow
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children true :grid-empty false :layout-copies true :text true}]
                        :ops [[:grid-direction 11 0 0 1] [:grid-cell 11 0 0 1] [:swap 16 0 0 0] [:make-variant 4]
                              [:switch 10] [:add-variant 4] [:switch 9]]}))))
 
-(t/deftest undoing-an-update-main-restores-the-main-children-it-replaced-in-order
+(t/deftest ^:generative undoing-an-update-main-restores-the-main-children-it-replaced-in-order
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:duplicate 0 0 0 0] [:duplicate 0 0 0 0] [:variant-property 0 0 0 0] [:switch 12]
                              [:duplicate 16 0 0 0] [:make-variant 0] [:switch 12] [:update-main 0 0 0 0]]}))))
 
-(t/deftest switching-a-hidden-grid-child-to-a-shown-variant-gives-it-a-cell
+(t/deftest ^:generative switching-a-hidden-grid-child-to-a-shown-variant-gives-it-a-cell
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:add-variant 0 0 0 0] [:add-variant 2] [:switch 5] [:nest 8 0 0 0] [:delete 0]
                              [:restore 0] [:style 6 1 1] [:variant-property 0 0 0 0] [:switch 0]]}))))
 
-(t/deftest switching-a-hidden-grid-child-of-a-library-variant-gives-it-a-cell
+(t/deftest ^:generative switching-a-hidden-grid-child-of-a-library-variant-gives-it-a-cell
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :grid :layout-item-margins false :grid-square false :library-depth 1
                                     :library true :rich-variants true :layout-children false :library-text true
@@ -2035,14 +2035,14 @@
                        :ops [[:nest 6 0 0 0] [:style 3 1 1] [:library-variant-property 0 0 0 0] [:library-sync]
                              [:switch 6]]}))))
 
-(t/deftest resetting-a-resized-grid-copy-gives-a-cell-to-the-child-back-in-its-flow
+(t/deftest ^:generative resetting-a-resized-grid-copy-gives-a-cell-to-the-child-back-in-its-flow
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children true :grid-empty false :layout-copies true :text true}]
                        :ops [[:make-variant 4 0 0 0] [:combine 0 0 0 0] [:transform 6 7 0 0] [:nest 1 0 0 0]
                              [:combine 3] [:switch 6] [:style 16 35 1] [:edit 8 1 1 :copy-head] [:reset 8]]}))))
 
-(t/deftest pushing-a-swap-into-a-main-leaves-out-the-flip-its-children-show-from-their-copy
+(t/deftest ^:generative pushing-a-swap-into-a-main-leaves-out-the-flip-its-children-show-from-their-copy
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2050,7 +2050,7 @@
                              [:transform 4 4 0 4] [:combine 1] [:switch 9] [:transform 5 0 0 7]
                              [:update-main 3 0 0 0] [:edit 1 0 1 1] [:update-main 1]]}))))
 
-(t/deftest pushing-a-style-of-a-typography-into-a-main-drops-the-mains-typography
+(t/deftest ^:generative pushing-a-style-of-a-typography-into-a-main-drops-the-mains-typography
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2059,7 +2059,7 @@
                              [:edit 6 0 1 1] [:update-main 6] [:add-variant 0] [:switch 3] [:edit 0 0 1 1]
                              [:update-main 0]]}))))
 
-(t/deftest switching-to-a-flipped-variant-carries-no-flip-the-variants-do-not-share
+(t/deftest ^:generative switching-to-a-flipped-variant-carries-no-flip-the-variants-do-not-share
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2067,27 +2067,27 @@
                              [:make-variant 0] [:switch 0] [:make-variant 8 0 0 0] [:make-variant 0] [:switch 2]
                              [:transform 10 4 0 0] [:make-variant 0] [:switch 17]]}))))
 
-(t/deftest swapping-a-resized-board-for-a-grid-component-places-its-old-children-in-cells
+(t/deftest ^:generative swapping-a-resized-board-for-a-grid-component-places-its-old-children-in-cells
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:combine 2] [:switch] [:swap 3]]}))))
 
-(t/deftest switching-flips-a-child-transform-with-the-flip-both-variants-share
+(t/deftest ^:generative switching-flips-a-child-transform-with-the-flip-both-variants-share
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:make-variant 15] [:make-variant] [:make-variant 20] [:swap 8]
                              [:transform 0 10 0 18] [:rotate 21] [:switch]]}))))
 
-(t/deftest switching-turns-a-child-keeping-the-flip-of-its-new-variant
+(t/deftest ^:generative switching-turns-a-child-keeping-the-flip-of-its-new-variant
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:combine 8] [:transform 13 4 0 6] [:nest 8] [:make-variant] [:make-variant 7]
                              [:make-variant] [:transform 0 9 0 2] [:combine 9] [:switch 6]]}))))
 
-(t/deftest updating-a-main-from-a-turned-copy-unturns-a-mirrored-swap-by-its-own-turn
+(t/deftest ^:generative updating-a-main-from-a-turned-copy-unturns-a-mirrored-swap-by-its-own-turn
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
@@ -2096,21 +2096,21 @@
                              [:switch 8] [:switch 18] [:rotate 3] [:make-variant] [:resize 14]
                              [:add-variant 15] [:transform 5 5 0 18] [:update-main 20] [:update-main]]}))))
 
-(t/deftest switching-a-text-with-a-typography-file-but-no-typography-carries-no-override
+(t/deftest ^:generative switching-a-text-with-a-typography-file-but-no-typography-carries-no-override
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:text-style 3 8 1] [:text-style 3 1] [:nest] [:switch] [:text-style 0 8 1]
                              [:switch 1]]}))))
 
-(t/deftest switching-a-copy-holding-a-turned-copy-of-itself-in-a-swap-carries-no-turn
+(t/deftest ^:generative switching-a-copy-holding-a-turned-copy-of-itself-in-a-swap-carries-no-turn
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:detach 2] [:switch 8] [:text 4] [:switch] [:nest 2] [:rotate] [:switch]
                              [:combine] [:switch 2]]}))))
 
-(t/deftest updating-a-main-with-a-swap-to-its-position-component-places-its-children-like-the-position
+(t/deftest ^:generative updating-a-main-with-a-swap-to-its-position-component-places-its-children-like-the-position
   (t/is (map? (cg/run {:world [1 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
@@ -2118,14 +2118,14 @@
                              [:add-variant] [:add-variant] [:add-variant] [:switch 4] [:transform 0 0 0 7]
                              [:update-main 22]]}))))
 
-(t/deftest updating-a-main-with-a-swap-to-its-position-component-gives-the-head-the-positions-size
+(t/deftest ^:generative updating-a-main-with-a-swap-to-its-position-component-gives-the-head-the-positions-size
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:variant-property] [:switch 3] [:combine 11] [:combine 12] [:resize 10]
                              [:variant-property 8 9] [:add-variant] [:switch 2] [:update-main]]}))))
 
-(t/deftest updating-a-main-from-a-mirrored-copy-pushes-its-swap-without-a-geometry-override
+(t/deftest ^:generative updating-a-main-from-a-mirrored-copy-pushes-its-swap-without-a-geometry-override
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square true :rich-variants true
                                     :layout-children true :grid-empty false :layout-copies true :text false}]
@@ -2134,39 +2134,39 @@
                              [:nest 6 3 3] [:add-variant 1 5 5] [:rotate 0 4 5] [:nest 3 3 4] [:switch]
                              [:switch] [:transform 0 4 0 2] [:update-main]]}))))
 
-(t/deftest updating-a-fill-main-from-a-resized-copy-fixes-the-main-size
+(t/deftest ^:generative updating-a-fill-main-from-a-resized-copy-fixes-the-main-size
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants false
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:combine] [:swap] [:make-variant] [:style 0 30 1] [:detach] [:detach]
                              [:switch] [:resize] [:nest] [:switch] [:update-main]]}))))
 
-(t/deftest updating-a-turned-fill-main-from-its-copy-fixes-the-main-size
+(t/deftest ^:generative updating-a-turned-fill-main-from-its-copy-fixes-the-main-size
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:remove-child 12] [:combine 6] [:combine 18] [:combine] [:make-variant 18]
                              [:style 4 30 1] [:rotate 8] [:make-variant 5] [:update-main]]}))))
 
-(t/deftest updating-a-main-with-a-turned-copy-keeps-the-fill-of-its-laid-out-children
+(t/deftest ^:generative updating-a-main-with-a-turned-copy-keeps-the-fill-of-its-laid-out-children
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :layout-item-margins false
                                     :grid-square false :library true :rich-variants true :layout-children false
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:style 0 29 1] [:rotate 23 0 0 0] [:edit 3 0 1 1] [:update-main 3]]}))))
 
-(t/deftest updating-a-main-whose-copy-padding-resized-a-fill-child-keeps-its-fill
+(t/deftest ^:generative updating-a-main-whose-copy-padding-resized-a-fill-child-keeps-its-fill
   (t/is (map? (cg/run {:world [1 2 {:variants false :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants false
                                     :layout-children true :grid-empty true :layout-copies true :text true}]
                        :ops [[:make-variant 1] [:style 4 29 1] [:style 7 12] [:update-main]]}))))
 
-(t/deftest updating-a-main-whose-copy-fills-a-child-of-touched-geometry-keeps-its-fill
+(t/deftest ^:generative updating-a-main-whose-copy-fills-a-child-of-touched-geometry-keeps-its-fill
   (t/is (map? (cg/run {:world [1 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants false
                                     :layout-children true :grid-empty false :layout-copies false :text true}]
                        :ops [[:style 4 21 1] [:detach 8] [:style 0 29 1] [:update-main]]}))))
 
-(t/deftest resetting-a-nested-copy-of-a-swapped-layout-head-restores-its-sizing
+(t/deftest ^:generative resetting-a-nested-copy-of-a-swapped-layout-head-restores-its-sizing
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff true
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2174,14 +2174,14 @@
                              [:add-variant 0 6 7] [:combine 4 4 7] [:resize 3 7 4] [:switch 6] [:delete 5]
                              [:restore 0 5 7 5] [:swap 1 3 1 5] [:style 0 30 1] [:reset 3]]}))))
 
-(t/deftest switching-a-copy-carries-the-turn-of-a-mirrored-child-stored-as-the-other-turn
+(t/deftest ^:generative switching-a-copy-carries-the-turn-of-a-mirrored-child-stored-as-the-other-turn
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:swap] [:make-variant 12] [:rotate] [:delete] [:transform 6 5]
                              [:transform 3 9 0 13] [:switch]]}))))
 
-(t/deftest switching-a-copy-carries-the-turn-of-a-mirrored-child-with-its-transform
+(t/deftest ^:generative switching-a-copy-carries-the-turn-of-a-mirrored-child-with-its-transform
   (let [situation (:situation
                    (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                          :layout-item-margins false :grid-square false :rich-variants true
@@ -2196,27 +2196,27 @@
     (t/is (seq turned))
     (t/is (every? geom/decomposes? turned))))
 
-(t/deftest switching-a-copy-carries-no-turn-a-mirrored-child-only-stores-the-other-way
+(t/deftest ^:generative switching-a-copy-carries-no-turn-a-mirrored-child-only-stores-the-other-way
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:swap] [:make-variant 12] [:rotate] [:delete] [:transform 6 5] [:switch]]}))))
 
-(t/deftest switching-a-copy-carries-a-mirrored-turn-that-shares-the-new-copys-rotation
+(t/deftest ^:generative switching-a-copy-carries-a-mirrored-turn-that-shares-the-new-copys-rotation
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:swap] [:make-variant 12] [:rotate 0 0 1] [:delete] [:transform 6 5]
                              [:transform 3 9 7 13] [:switch]]}))))
 
-(t/deftest switching-a-copy-carries-no-mirrored-turn-stored-the-other-way-in-the-model
+(t/deftest ^:generative switching-a-copy-carries-no-mirrored-turn-stored-the-other-way-in-the-model
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:swap] [:make-variant 12] [:rotate] [:delete] [:transform 6 5]
                              [:transform 3 0 0 13] [:switch]]}))))
 
-(t/deftest updating-a-turned-main-from-a-swapped-head-turns-the-new-head-with-its-parent
+(t/deftest ^:generative updating-a-turned-main-from-a-swapped-head-turns-the-new-head-with-its-parent
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants false
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
@@ -2224,7 +2224,7 @@
                              [:combine 18] [:make-variant] [:switch 18] [:combine] [:rotate 8]
                              [:update-main]]}))))
 
-(t/deftest nesting-a-copy-that-squeezes-a-fill-frame-moves-the-child-at-its-end
+(t/deftest ^:generative nesting-a-copy-that-squeezes-a-fill-frame-moves-the-child-at-its-end
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2234,7 +2234,7 @@
                              [:add-variant] [:combine] [:add-variant] [:combine] [:update-main]
                              [:nest 13]]}))))
 
-(t/deftest updating-a-main-keeps-on-the-copy-a-margin-a-switch-carried-out-of-a-layout
+(t/deftest ^:generative updating-a-main-keeps-on-the-copy-a-margin-a-switch-carried-out-of-a-layout
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2245,14 +2245,14 @@
                              [:add-variant] [:switch 22] [:duplicate 1] [:detach 20] [:text-style 23 0 1]
                              [:switch 6] [:update-main 22]]}))))
 
-(t/deftest updating-a-main-from-a-resized-root-keeps-the-turn-its-parent-gives-a-swapped-head
+(t/deftest ^:generative updating-a-main-from-a-resized-root-keeps-the-turn-its-parent-gives-a-swapped-head
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff true
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty true :layout-copies false :text false}]
                        :ops [[:make-variant 3] [:nest 4] [:combine 4] [:rotate 2] [:detach 1] [:combine 3]
                              [:switch] [:update-main] [:detach 2] [:resize 2] [:switch 5] [:update-main]]}))))
 
-(t/deftest switching-to-a-head-under-a-plain-parent-keeps-the-margin-its-main-never-took
+(t/deftest ^:generative switching-to-a-head-under-a-plain-parent-keeps-the-margin-its-main-never-took
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :flex :variant-diff true
                                     :layout-item-margins true :grid-square true :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2282,7 +2282,7 @@
                              [:update-main 22 21 23 7] [:text-style 18 0 25 10] [:variant-property 1 9 23 5]
                              [:switch 20]]}))))
 
-(t/deftest switching-a-copy-carries-no-mirrored-turn-its-mains-store-alike-but-point-apart
+(t/deftest ^:generative switching-a-copy-carries-no-mirrored-turn-its-mains-store-alike-but-point-apart
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
@@ -2290,40 +2290,40 @@
                              [:transform 3 9 7 13] [:switch] [:undo] [:update-main 1] [:duplicate 2]
                              [:update-main 15] [:switch]]}))))
 
-(t/deftest syncing-a-resized-copy-parent-authors-the-size-it-gives-a-swapped-head
+(t/deftest ^:generative syncing-a-resized-copy-parent-authors-the-size-it-gives-a-swapped-head
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:add-variant 15] [:duplicate 10] [:make-variant 8] [:switch 15] [:style 21 9 1]
                              [:update-main] [:duplicate 16] [:resize 16]]}))))
 
-(t/deftest resizing-a-copy-parent-leaves-unauthored-the-size-it-gives-a-swapped-head
+(t/deftest ^:generative resizing-a-copy-parent-leaves-unauthored-the-size-it-gives-a-swapped-head
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles false :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants false
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:make-variant 17] [:style 16 9 1] [:switch 7] [:detach 15] [:resize 15]]}))))
 
-(t/deftest swapping-a-copy-head-keeps-the-margin-it-authors
+(t/deftest ^:generative swapping-a-copy-head-keeps-the-margin-it-authors
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:combine 10] [:make-variant 12] [:make-variant 4] [:make-variant 1] [:swap 8]
                              [:style 0 10] [:swap 25]]}))))
 
-(t/deftest pushing-a-grid-direction-orders-the-copies-like-the-reflowed-main
+(t/deftest ^:generative pushing-a-grid-direction-orders-the-copies-like-the-reflowed-main
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square true :rich-variants false
                                     :layout-children true :grid-empty false :layout-copies false :text true}]
                        :ops [[:make-variant] [:make-variant 6] [:combine] [:make-variant 11] [:combine]
                              [:remove-child 9] [:grid-direction 0 0 13] [:update-main]]}))))
 
-(t/deftest moving-a-flex-copy-child-after-a-switch-resized-its-sibling-authors-no-geometry
+(t/deftest ^:generative moving-a-flex-copy-child-after-a-switch-resized-its-sibling-authors-no-geometry
   (t/is (map? (cg/run {:world [1 2 {:variants true :text-styles false :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 8] [:switch 17] [:duplicate 8] [:transform 9 0 0 3]]}))))
 
-(t/deftest turning-a-flipped-copy-turns-a-child-stored-as-the-other-mirror-turn
+(t/deftest ^:generative turning-a-flipped-copy-turns-a-child-stored-as-the-other-mirror-turn
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2334,7 +2334,7 @@
                              [:duplicate 1 0 0 0] [:transform 1 4 0 4] [:variant-property 0 0 0 0]
                              [:switch 6] [:rotate 10 0 0 0] [:rotate 1 0 0 0]]}))))
 
-(t/deftest switching-a-copy-places-the-child-of-its-turned-nested-copy
+(t/deftest ^:generative switching-a-copy-places-the-child-of-its-turned-nested-copy
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2342,7 +2342,7 @@
                              [:make-variant 2 0 0 0] [:make-variant 6 0 0 0] [:swap 3 0 0 0]
                              [:transform 14 3 0 13] [:make-variant 4] [:switch 9]]}))))
 
-(t/deftest updating-a-main-keeps-a-pushed-swap-its-main-converged-to
+(t/deftest ^:generative updating-a-main-keeps-a-pushed-swap-its-main-converged-to
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2361,66 +2361,66 @@
     (t/is (empty? (coverage-errors @coverage cg/variant-coverage-kinds))
           (pr-str (coverage-errors @coverage cg/variant-coverage-kinds)))))
 
-(t/deftest centring-a-nested-copy-after-its-copy-resized-keeps-its-children-in-place
+(t/deftest ^:generative centring-a-nested-copy-after-its-copy-resized-keeps-its-children-in-place
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :library-variants false :stale-libraries false
                                     :layout :grid :layout-item-margins false :grid-square false :library-depth 1
                                     :library false :rich-variants true :layout-children false :library-text false
                                     :grid-empty false :layout-copies false :text false}]
                        :ops [[:nest 4] [:resize 1] [:style 15 9 3]]}))))
 
-(t/deftest undoing-an-edit-compares-the-corners-of-a-copy-bool-in-any-order
+(t/deftest ^:generative undoing-an-edit-compares-the-corners-of-a-copy-bool-in-any-order
   (t/is (map? (cg/run {:world [3 1 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:detach 0 0 0 0] [:detach 14 0 0 0] [:add-child 0] [:structure 9 4 0]
                              [:transform 7 16 0 4] [:edit 21 0 1 1] [:update-main 21]]}))))
 
-(t/deftest unmasking-in-a-flex-main-leaves-its-layout-as-the-unmask-event-does
+(t/deftest ^:generative unmasking-in-a-flex-main-leaves-its-layout-as-the-unmask-event-does
   (t/is (map? (cg/run {:world [2 0 {:variants false :rich-variants false :text true :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:structure 11 1 13] [:structure 0 3]]}))))
 
-(t/deftest a-moved-copy-that-hugs-its-grid-keeps-its-first-corner
+(t/deftest ^:generative a-moved-copy-that-hugs-its-grid-keeps-its-first-corner
   (t/is (map? (cg/run {:world [1 1 {:variants false :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square true :rich-variants false
                                     :layout-children false :grid-empty false :layout-copies false :text false}]
                        :ops [[:transform 0 0 0 13] [:style 0 29 14]]}))))
 
-(t/deftest turning-a-copy-whose-main-holds-a-bool-keeps-its-corners
+(t/deftest ^:generative turning-a-copy-whose-main-holds-a-bool-keeps-its-corners
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:delete 0] [:restore 0] [:add-child 0] [:structure 0 4 0] [:rotate 0 0 0 0]]}))))
 
-(t/deftest detaching-after-a-main-adds-a-row-leaves-the-copy-boards-unauthored
+(t/deftest ^:generative detaching-after-a-main-adds-a-row-leaves-the-copy-boards-unauthored
   (t/is (map? (cg/run {:world [1 1 {:variants true :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants true :layout-children false :grid-empty false
                                     :layout-copies true :text true}]
                        :ops [[:nest 7] [:swap 7] [:grid-cell] [:grid-track 7] [:detach 1]]}))))
 
-(t/deftest detaching-keeps-unauthored-a-nested-copy-a-grid-fills
+(t/deftest ^:generative detaching-keeps-unauthored-a-nested-copy-a-grid-fills
   (t/is (map? (cg/run {:world [3 2 {:variants true :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants true :layout-children false :grid-empty false
                                     :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:nest 9 0 0 0] [:style 2 29 1] [:detach 5 0 0 0]]}))))
 
-(t/deftest a-copy-with-its-own-columns-takes-its-main-cells-within-them
+(t/deftest ^:generative a-copy-with-its-own-columns-takes-its-main-cells-within-them
   (t/is (map? (cg/run {:world [1 0 {:variants false :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants false :layout-children false :grid-empty false
                                     :layout-copies false :text false}]
                        :ops [[:grid-track 10 5 0 11] [:grid-track 0 1] [:grid-cell 0 0 0 1]]}))))
 
-(t/deftest updating-a-main-keeps-the-fill-sizing-its-child-authors
+(t/deftest ^:generative updating-a-main-keeps-the-fill-sizing-its-child-authors
   (t/is (map? (cg/run {:world [1 1 {:variants false :text-styles false :layout :flex :layout-item-margins false
                                     :grid-square false :library false :rich-variants false :layout-children true
                                     :grid-empty false :layout-copies true :text false}]
                        :ops [[:style 8 35 1] [:style 0 29 1] [:update-main]]}))))
 
-(t/deftest updating-a-main-after-a-reset-keeps-the-size-a-switch-gave-the-copy
+(t/deftest ^:generative updating-a-main-after-a-reset-keeps-the-size-a-switch-gave-the-copy
   (t/is (map? (cg/run {:world [4 4 {:variants true :text-styles true :scale false :layout :flex :variant-diff false
                                     :grid-square false :copies 6 :rich-variants true :layout-children false
                                     :grid-empty false :layout-copies false :text false}]
                        :ops [[:resize] [:combine 1] [:add-variant] [:switch 5] [:switch] [:reset] [:update-main]]}))))
 
-(t/deftest updating-a-main-keeps-the-max-width-override-a-switched-copy-holds
+(t/deftest ^:generative updating-a-main-keeps-the-max-width-override-a-switched-copy-holds
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout :grid :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2429,14 +2429,14 @@
                              [:add-variant 0 0 0 16] [:variant-property 0 19 12] [:switch 20] [:edit 6 0 0 1]
                              [:update-main 6]]}))))
 
-(t/deftest updating-a-main-pushes-a-swapped-shape-nested-in-a-swap-with-its-children
+(t/deftest ^:generative updating-a-main-pushes-a-swapped-shape-nested-in-a-swap-with-its-children
   (t/is (map? (cg/run {:world [3 3 {:variants true :text-styles true :scale true :layout :flex :variant-diff true
                                     :grid-square false :copies 5 :rich-variants true :layout-children true
                                     :grid-empty false :layout-copies false :text true}]
                        :ops [[:delete] [:restore] [:combine 21] [:swap 24] [:switch 27] [:rotate 14] [:switch 11]
                              [:combine 11] [:switch 6] [:switch 5] [:edit 16] [:edit 0 0 0 1] [:update-main 24]]}))))
 
-(t/deftest switching-a-copy-takes-the-swap-of-a-nested-board-from-its-main
+(t/deftest ^:generative switching-a-copy-takes-the-swap-of-a-nested-board-from-its-main
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2444,32 +2444,32 @@
                              [:combine 5] [:switch 0] [:variant-property 0 0 0 0] [:switch 1] [:combine 0] [:switch 4]
                              [:combine 0] [:switch 0]]}))))
 
-(t/deftest resizing-a-variant-main-resizes-a-switched-copy-child-through-its-constraint
+(t/deftest ^:generative resizing-a-variant-main-resizes-a-switched-copy-child-through-its-constraint
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :library-variants false :stale-libraries false
                                     :layout :grid :layout-item-margins false :grid-square false :library-depth 2
                                     :library false :rich-variants true :layout-children false :library-text false
                                     :grid-empty false :layout-copies false :text false}]
                        :ops [[:transform 0 2 0 7] [:delete] [:switch] [:transform 1 1]]}))))
 
-(t/deftest switching-a-copy-head-keeps-the-place-its-own-constraint-kept
+(t/deftest ^:generative switching-a-copy-head-keeps-the-place-its-own-constraint-kept
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles false :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies false :text true}]
                        :ops [[:add-variant] [:variant-property 0 9 25] [:make-variant 11] [:resize 19]
                              [:add-child] [:style 19 9 1] [:switch 9]]}))))
 
-(t/deftest undoing-an-edit-leaves-the-copies-an-undone-creation-stored
+(t/deftest ^:generative undoing-an-edit-leaves-the-copies-an-undone-creation-stored
   (t/is (map? (cg/run {:world [1 2 {:variants false :text-styles false :scale false :layout nil :variant-diff false
                                     :grid-square false :copies 5 :rich-variants false :layout-children false
                                     :grid-empty false :layout-copies false :text false}]
                        :ops [[:make-variant] [:edit 0 0 0 :copy-head] [:make-variant 1] [:undo] [:undo]]}))))
 
-(t/deftest a-token-edit-sets-the-corners-of-a-flipped-copy-as-it-shows-them
+(t/deftest ^:generative a-token-edit-sets-the-corners-of-a-flipped-copy-as-it-shows-them
   (t/is (map? (cg/run {:world [1 0 {:tokens true :variants true :rich-variants false :text false :layout :flex
                                     :layout-copies false}]
                        :ops [[:transform 0 10 0 8] [:apply-token 12 11] [:style 12 3 0 1] [:token-value 0 2]]}))))
 
-(t/deftest an-ungroup-in-a-bool-combines-its-shapes-again
+(t/deftest ^:generative an-ungroup-in-a-bool-combines-its-shapes-again
   ;; ungrouping the group a bool combines makes the bool combine its shapes,
   ;; so undoing a later edit gives the state before it
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true
@@ -2477,7 +2477,7 @@
                        :ops [[:delete 3 0 0 0] [:structure 3 0 7 0] [:add-child 2] [:structure 2 5 0] [:delete 2]
                              [:restore 2] [:swap 2 0 0 0] [:structure 3 2 0 0] [:text-style 2 0 1]]}))))
 
-(t/deftest a-switched-head-in-a-copy-scales-with-its-parent
+(t/deftest ^:generative a-switched-head-in-a-copy-scales-with-its-parent
   ;; the head authors the size the switch carried, which its copy parent's
   ;; later resize scales through its constraint
   (t/is (map? (cg/run {:world [2 2 {:tokens true :variants true :rich-variants true :text true :layout nil
@@ -2485,7 +2485,7 @@
                        :ops [[:paste 10 0 0 0] [:nest 12 0 0 0] [:nest 16 0 0 0] [:style 17 9 6 0] [:move 0 0 0 0]
                              [:resize 3 0 0 0] [:move 0 0 0 0] [:switch 15 0 0 0] [:resize 17 0 0 0]]}))))
 
-(t/deftest an-update-main-of-a-swap-keeps-the-constraints-its-children-showed
+(t/deftest ^:generative an-update-main-of-a-swap-keeps-the-constraints-its-children-showed
   ;; a swap pushed inside a copy of the main takes the place of a board whose
   ;; icon scrolls fixed; the pushed icon keeps the copy's constraints as an
   ;; override of its new reference
@@ -2495,7 +2495,7 @@
                        :ops [[:variant-property 0 9 3 0] [:switch 4] [:combine 2] [:switch 8] [:style 11 7 1]
                              [:update-main 2 0 0 0]]}))))
 
-(t/deftest an-ungroup-fills-a-grid-copy-of-a-copy-in-its-references-layer-order
+(t/deftest ^:generative an-ungroup-fills-a-grid-copy-of-a-copy-in-its-references-layer-order
   ;; a bool ungrouped in a grid main whose copy of a copy holds its own
   ;; cells: the copy's new shapes take its free cells in the layer order of
   ;; their references, which keep the order the ungroup gives them
@@ -2507,14 +2507,14 @@
                              [:structure 13 0 0] [:detach 9 0 0 0] [:add-child 0] [:structure 0 0 0]
                              [:add-child 0] [:structure 9 2 0]]}))))
 
-(t/deftest a-synced-masked-group-fits-the-mask-its-copy-turned
+(t/deftest ^:generative a-synced-masked-group-fits-the-mask-its-copy-turned
   ;; a copy turns the mask of a masked group; a sync gives the group its
   ;; main's geometry and then fits it to the turned mask again
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true
                                     :layout-children false}]
                        :ops [[:add-child 1] [:structure 3 1 0] [:transform 2 3 0 2]]}))))
 
-(t/deftest a-pasted-copy-compares-with-the-main-the-file-accepted
+(t/deftest ^:generative a-pasted-copy-compares-with-the-main-the-file-accepted
   ;; the library widened a main the stale file has not accepted: a copy
   ;; pasted from it shows the accepted size, which is no override
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -2524,27 +2524,27 @@
                        :ops [[:library-delete 0] [:library-sync] [:library-restore 0] [:library-sync]
                              [:library-transform 0 1 4 0] [:paste 23 0 0 0]]}))))
 
-(t/deftest moving-the-mask-of-a-group-a-flex-places-leaves-it-in-place
+(t/deftest ^:generative moving-the-mask-of-a-group-a-flex-places-leaves-it-in-place
   ;; the mask moves its group, which the flex puts back in its place
   (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true :text true :layout :flex
                                     :layout-copies true :layout-children true}]
                        :ops [[:add-child 0] [:structure 0 0 0] [:nest 5 0 0 0] [:add-child 0 0 0 0]
                              [:add-child 6] [:structure 14 1 0] [:transform 6 0 0 12]]}))))
 
-(t/deftest a-copy-moved-into-a-blocked-board-is-blocked
+(t/deftest ^:generative a-copy-moved-into-a-blocked-board-is-blocked
   ;; as a nest into a blocked parent, a move blocks the copy, an override
   (t/is (map? (cg/run {:world [3 2 {:text true :text-styles true :layout nil :layout-children false
                                     :layout-item-margins false :grid-square false :grid-empty false}]
                        :ops [[:style 0 2 1] [:remove-child 0 0 0 0] [:move 11 0 0 0]]}))))
 
-(t/deftest a-flip-moves-the-radius-tokens-a-copy-authored
+(t/deftest ^:generative a-flip-moves-the-radius-tokens-a-copy-authored
   ;; a copy that set one corner by hand keeps its radius tokens on the
   ;; corners they apply to once a flip mirrors it
   (t/is (map? (cg/run {:world [2 0 {:tokens true :variants true :rich-variants true :text true :layout nil
                                     :layout-copies true}]
                        :ops [[:apply-token 10 0] [:style 10 3 0 1] [:transform 5 16 0 0]]}))))
 
-(t/deftest a-token-edit-keeps-the-square-corner-of-a-mirrored-copy
+(t/deftest ^:generative a-token-edit-keeps-the-square-corner-of-a-mirrored-copy
   ;; a copy mirrored horizontally takes its main's radius tokens on the
   ;; corners it shows them on, so a token edit leaves the corner its main
   ;; keeps square by hand alone
@@ -2553,150 +2553,150 @@
                        :ops [[:apply-token 2 5] [:token-value 0 5 1] [:apply-token 0 0] [:style 0 3 0 1]
                              [:transform 0 4 0 3] [:apply-token 0 2] [:token-value 0 2 1]]}))))
 
-(t/deftest switching-a-copy-carries-the-radius-tokens-it-applied
+(t/deftest ^:generative switching-a-copy-carries-the-radius-tokens-it-applied
   (t/is (map? (cg/run {:world [1 0 {:tokens true :variants true :rich-variants false :text false :layout :flex
                                     :layout-copies false}]
                        :ops [[:apply-token 11] [:switch 7]]}))))
 
-(t/deftest switching-a-copy-carries-each-corner-token-with-its-radius
+(t/deftest ^:generative switching-a-copy-carries-each-corner-token-with-its-radius
   (t/is (map? (cg/run {:world [1 0 {:tokens true :variants true :rich-variants false :text false :layout :grid
                                     :layout-copies false}]
                        :ops [[:remove-child 1] [:delete] [:apply-token 0 1] [:style 0 3 0 1] [:apply-token 1]
                              [:token-value 0 1] [:switch]]}))))
 
-(t/deftest syncing-the-shapes-of-a-flipped-copy-group-keeps-them-flipped
+(t/deftest ^:generative syncing-the-shapes-of-a-flipped-copy-group-keeps-them-flipped
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text true :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:add-child 5] [:structure 12] [:transform 12 10 0 12]]}))))
 
-(t/deftest the-shapes-of-a-moved-copy-group-follow-it
+(t/deftest ^:generative the-shapes-of-a-moved-copy-group-follow-it
   (t/is (map? (cg/run {:world [2 0 {:variants false :rich-variants false :text false :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:add-child] [:structure 9] [:transform 10 0 0 12]]}))))
 
-(t/deftest syncing-a-copy-group-keeps-the-place-its-shape-authors
+(t/deftest ^:generative syncing-a-copy-group-keeps-the-place-its-shape-authors
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants false :text false :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:add-child 1] [:structure 2] [:transform 2 0 0 2]]}))))
 
-(t/deftest undoing-a-turn-of-a-copy-group-gives-the-groups-of-its-copies-their-bounds-back
+(t/deftest ^:generative undoing-a-turn-of-a-copy-group-gives-the-groups-of-its-copies-their-bounds-back
   (t/is (map? (cg/run {:world [2 2 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies false :layout-children false}]
                        :ops [[:add-child 7] [:add-child 7] [:structure 13] [:transform 10 15 0 12]]}))))
 
-(t/deftest syncing-a-copy-group-keeps-the-size-its-shape-authors
+(t/deftest ^:generative syncing-a-copy-group-keeps-the-size-its-shape-authors
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants false :text false :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:add-child 1] [:structure 2] [:transform 2 2 0 2]]}))))
 
-(t/deftest undoing-an-update-main-that-turns-a-group-gives-the-group-its-size-back
+(t/deftest ^:generative undoing-an-update-main-that-turns-a-group-gives-the-group-its-size-back
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text false :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:rotate] [:add-child] [:structure 17] [:update-main]]}))))
 
-(t/deftest syncing-a-copy-with-its-own-columns-keeps-the-ids-of-their-cells
+(t/deftest ^:generative syncing-a-copy-with-its-own-columns-keeps-the-ids-of-their-cells
   (t/is (map? (cg/run {:world [1 2 {:variants false :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants false :layout-children true :grid-empty true
                                     :layout-copies true :text false}]
                        :ops [[:grid-track 3 5 0 2] [:grid-track 0 3] [:grid-cell 3 0 0 1]]}))))
 
-(t/deftest detaching-keeps-a-shape-of-a-copy-bool-unauthored-where-its-main-places-it
+(t/deftest ^:generative detaching-keeps-a-shape-of-a-copy-bool-unauthored-where-its-main-places-it
   (t/is (map? (cg/run {:world [2 2 {:variants true :rich-variants true :text true :layout :flex
                                     :layout-copies false :layout-children false}]
                        :ops [[:delete 11] [:detach 5] [:swap 10] [:add-child] [:structure 0 6 3] [:nest 11]
                              [:transform 2 0 0 7] [:detach 13]]}))))
 
-(t/deftest removing-the-mask-of-a-main-unmasks-its-copies-without-overriding-them
+(t/deftest ^:generative removing-the-mask-of-a-main-unmasks-its-copies-without-overriding-them
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text false :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:structure 1 1 1] [:remove-child 1]]}))))
 
-(t/deftest syncing-the-shapes-of-a-flipped-copy-bool-keeps-them-flipped
+(t/deftest ^:generative syncing-the-shapes-of-a-flipped-copy-bool-keeps-them-flipped
   (t/is (map? (cg/run {:world [1 0 {:variants false :rich-variants false :text false :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:structure 0 4] [:transform 0 4 0 2]]}))))
 
-(t/deftest flipping-the-mask-of-a-copy-group-flips-the-group-for-good
+(t/deftest ^:generative flipping-the-mask-of-a-copy-group-flips-the-group-for-good
   (t/is (map? (cg/run {:world [3 1 {:variants true :rich-variants true :text true :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:remove-child 9] [:add-child 7] [:delete 7] [:add-child] [:undo]
                              [:structure 10 1] [:transform 10 5 0 2]]}))))
 
-(t/deftest undoing-an-update-main-compares-a-bool-by-its-children-not-its-segments
+(t/deftest ^:generative undoing-an-update-main-compares-a-bool-by-its-children-not-its-segments
   (t/is (map? (cg/run {:world [1 1 {:variants false :rich-variants false :text false :layout nil
                                     :layout-copies false :layout-children false}]
                        :ops [[:transform 0 5 0 3] [:structure 0 5] [:update-main]]}))))
 
-(t/deftest an-empty-bool-in-a-copy-keeps-its-corners-in-one-order
+(t/deftest ^:generative an-empty-bool-in-a-copy-keeps-its-corners-in-one-order
   (t/is (map? (cg/run {:world [3 1 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:add-child 7] [:structure 0 0 0] [:add-child 7] [:structure 3 4 3] [:add-child 0]
                              [:structure 3 0 0] [:add-child 7] [:structure 7 5 7]]}))))
 
-(t/deftest a-copy-bool-and-its-shapes-are-compared-by-their-corners
+(t/deftest ^:generative a-copy-bool-and-its-shapes-are-compared-by-their-corners
   (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true :text true :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:transform 6 17 0 9] [:add-child 16] [:structure] [:remove-child 11] [:structure 6 6]
                              [:update-main] [:transform 0 13 0 17]]}))))
 
-(t/deftest undoing-a-text-style-refits-a-flipped-group-to-the-same-corners
+(t/deftest ^:generative undoing-a-text-style-refits-a-flipped-group-to-the-same-corners
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text false :layout nil
                                     :layout-copies false :layout-children false}]
                        :ops [[:delete] [:transform 0 22 0 18] [:structure 0 0 5] [:text-style 0 0 1]]}))))
 
-(t/deftest a-turned-copy-shape-in-a-group-orders-a-corner-level-with-its-centre-once
+(t/deftest ^:generative a-turned-copy-shape-in-a-group-orders-a-corner-level-with-its-centre-once
   (t/is (map? (cg/run {:world [1 1 {:variants true :rich-variants true :text true :layout :grid
                                     :layout-copies true :layout-children true}]
                        :ops [[:add-child] [:structure 11 4 5] [:swap 6] [:rotate] [:style 8 11]]}))))
 
-(t/deftest updating-a-main-from-a-shape-in-a-copy-bool-reads-the-bool-size
+(t/deftest ^:generative updating-a-main-from-a-shape-in-a-copy-bool-reads-the-bool-size
   (t/is (map? (cg/run {:world [3 1 {:variants true :rich-variants false :text true :layout nil
                                     :layout-copies false :layout-children false}]
                        :ops [[:add-child 5] [:remove-child] [:undo] [:add-child] [:structure 17] [:structure 16 7]
                              [:transform 18 0 0 17] [:update-main]]}))))
 
-(t/deftest a-bool-made-in-a-variant-main-orders-the-corners-of-its-turned-copies
+(t/deftest ^:generative a-bool-made-in-a-variant-main-orders-the-corners-of-its-turned-copies
   (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies false :layout-children false}]
                        :ops [[:rotate 12] [:swap 2] [:swap 19] [:add-child] [:structure] [:structure 3 5 21]]}))))
 
-(t/deftest switching-a-head-a-grid-places-authors-no-size-when-the-grid-grows
+(t/deftest ^:generative switching-a-head-a-grid-places-authors-no-size-when-the-grid-grows
   (t/is (map? (cg/run {:world [1 1 {:variants true :rich-variants true :text true :layout :grid
                                     :layout-copies true :layout-children false}]
                        :ops [[:style 8 29 1] [:nest 6] [:switch 9]]}))))
 
-(t/deftest a-grid-copy-with-its-own-cells-grows-a-column-for-a-new-child-for-good
+(t/deftest ^:generative a-grid-copy-with-its-own-cells-grows-a-column-for-a-new-child-for-good
   (t/is (map? (cg/run {:world [2 2 {:variants true :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants true :layout-children false :grid-empty true
                                     :layout-copies true :text true}]
                        :ops [[:detach 0] [:grid-cell 0 0 0 1] [:grid-track 4 4 0 9] [:swap 7] [:grid-track 0 3]
                              [:grid-track 7] [:nest 18]]}))))
 
-(t/deftest a-grid-copy-keeps-an-aligned-cell-its-main-takes-a-column-from
+(t/deftest ^:generative a-grid-copy-keeps-an-aligned-cell-its-main-takes-a-column-from
   (t/is (map? (cg/run {:world [1 1 {:variants false :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants false :layout-children false :grid-empty true
                                     :layout-copies true :text false}]
                        :ops [[:grid-cell 4 25] [:grid-track 3] [:grid-track 0 3]]}))))
 
-(t/deftest a-grid-copy-keeps-its-aligned-cell-when-its-main-adds-a-row
+(t/deftest ^:generative a-grid-copy-keeps-its-aligned-cell-when-its-main-adds-a-row
   (t/is (map? (cg/run {:world [1 0 {:variants false :layout :grid :layout-item-margins false :grid-square true
                                     :rich-variants false :layout-children true :grid-empty false
                                     :layout-copies false :text false}]
                        :ops [[:grid-cell 0 15 0 1] [:grid-track 0 2]]}))))
 
-(t/deftest a-grid-copy-gives-free-cells-to-children-in-their-main-order
+(t/deftest ^:generative a-grid-copy-gives-free-cells-to-children-in-their-main-order
   (t/is (map? (cg/run {:world [3 1 {:variants false :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants false :layout-children true :grid-empty false
                                     :layout-copies false :text true}]
                        :ops [[:grid-cell 13] [:grid-track 0 0 11] [:grid-track 0 3] [:add-child 8] [:grid-track 0 2]]}))))
 
-(t/deftest an-authored-size-follows-a-resize-of-its-main-through-its-constraint
+(t/deftest ^:generative an-authored-size-follows-a-resize-of-its-main-through-its-constraint
   (t/is (map? (cg/run {:world [1 0 {:variants true :layout :grid :layout-item-margins false :grid-square false
                                     :rich-variants false :layout-children false :grid-empty false
                                     :layout-copies false :text false}]
                        :ops [[:duplicate] [:swap] [:resize] [:resize 2] [:style 0 9 1] [:edit 2 0 0 1] [:update-main 2]]}))))
 
-(t/deftest a-switch-carries-no-size-the-old-layout-gave-a-child
+(t/deftest ^:generative a-switch-carries-no-size-the-old-layout-gave-a-child
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
@@ -2704,59 +2704,59 @@
                              [:rotate 23 0 0 0] [:style 26 29 1] [:combine 25 0 0 0] [:variant-property 0 0 0 0]
                              [:switch 16]]}))))
 
-(t/deftest a-flipped-turned-copy-switches-without-losing-its-geometry
+(t/deftest ^:generative a-flipped-turned-copy-switches-without-losing-its-geometry
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:transform 0 4 0 17] [:rotate 0 0 0 0] [:switch 0]]}))))
 
-(t/deftest a-turned-pushed-copy-made-a-variant-keeps-a-valid-file
+(t/deftest ^:generative a-turned-pushed-copy-made-a-variant-keeps-a-valid-file
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :grid-square false :rich-variants true
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:rotate 7 0 0 0] [:update-main 0 0 0 0] [:make-variant 19 0 0 0] [:style 0 29 4 0]]}))))
 
-(t/deftest the-shapes-of-a-copy-bool-a-grid-fills-are-sized-with-it
+(t/deftest ^:generative the-shapes-of-a-copy-bool-a-grid-fills-are-sized-with-it
   (t/is (map? (cg/run {:world [1 1 {:variants true :rich-variants true :text false :layout :grid
                                     :layout-copies false :layout-children true}]
                        :ops [[:add-child] [:structure] [:swap 5] [:add-child] [:add-child] [:structure 6 4 5]
                              [:style 0 29 1]]}))))
 
-(t/deftest moving-a-shape-of-a-copy-group-a-layout-places-keeps-the-arrangement
+(t/deftest ^:generative moving-a-shape-of-a-copy-group-a-layout-places-keeps-the-arrangement
   (t/is (map? (cg/run {:world [1 0 {:variants false :rich-variants false :text false :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:structure 0 0 19] [:transform 10 0 0 12]]}))))
 
-(t/deftest turning-a-whole-copy-authors-nothing-in-its-laid-out-groups
+(t/deftest ^:generative turning-a-whole-copy-authors-nothing-in-its-laid-out-groups
   (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants false :text true :layout :grid
                                     :layout-copies false :layout-children false}]
                        :ops [[:remove-child] [:structure 9] [:rotate 6]]}))))
 
-(t/deftest settling-a-bool-in-a-grid-copy-twice-keeps-its-shapes-in-place
+(t/deftest ^:generative settling-a-bool-in-a-grid-copy-twice-keeps-its-shapes-in-place
   (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants true :text true :layout :grid
                                     :layout-copies true :layout-children true}]
                        :ops [[:rotate 16 0 7 0] [:grid-direction 0 0 0 1] [:grid-cell 0 10 0 1] [:add-child 0]
                              [:structure 3 6 15] [:grid-direction 0 0 0 1] [:grid-cell 0 4 2 1]]}))))
 
-(t/deftest a-copy-group-whose-main-turns-matches-its-corners-whatever-its-flips
+(t/deftest ^:generative a-copy-group-whose-main-turns-matches-its-corners-whatever-its-flips
   (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:transform 16 4 0 0] [:add-child 0] [:structure 2 0 0] [:rotate 0 0 0 0]]}))))
 
-(t/deftest a-copy-shape-in-a-bool-takes-its-place-from-its-board-when-the-main-flips
+(t/deftest ^:generative a-copy-shape-in-a-bool-takes-its-place-from-its-board-when-the-main-flips
   (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:resize 5 0 0 0] [:add-child 0] [:structure 0 0 0] [:add-child 0] [:structure 8 4 0]
                              [:delete 8 0 0 0] [:delete 3] [:restore 3] [:transform 9 4 0 0]]}))))
 
-(t/deftest undoing-an-unmask-restores-a-turned-mask-within-the-bounds-tolerance
+(t/deftest ^:generative undoing-an-unmask-restores-a-turned-mask-within-the-bounds-tolerance
   (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true :text true :layout nil
                                     :layout-copies true :layout-children false}]
                        :ops [[:add-child 0 0 0 0] [:add-child 0] [:structure 0 0 0] [:add-child 0] [:structure 0 0 0]
                              [:add-child 0 0 0 0] [:add-child 0] [:structure 14 1 0] [:rotate 15 0 0 0]
                              [:add-child 0] [:structure 0 3 0]]}))))
 
-(t/deftest a-bool-made-in-a-main-group-gives-the-copy-groups-its-bounds
+(t/deftest ^:generative a-bool-made-in-a-main-group-gives-the-copy-groups-its-bounds
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text false :layout :flex
                                     :layout-copies false :layout-children false}]
                        :ops [[:delete] [:swap] [:add-child 1] [:structure] [:structure 4 0 1] [:structure 2 5 3]]}))))
@@ -2829,7 +2829,7 @@
     (t/is (every? :shape-ref (map :shape remote)))
     (t/is (not (contains? libraries (:id file))))))
 
-(t/deftest generated-library-update-main-checks-remote-and-local-inverses
+(t/deftest ^:generative generated-library-update-main-checks-remote-and-local-inverses
   (let [program {:world [2 1 {:library true :variants true}]
                  :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                        [:undo] [:redo] [:sync 1]]}
@@ -2838,7 +2838,7 @@
     (t/is (= 1 (get-in result [:executed :library-sync])))
     (t/is (= 1 (count (tm/aux-files (:situation result)))))))
 
-(t/deftest clearing-a-library-typography-in-a-copy-drops-its-reference
+(t/deftest ^:generative clearing-a-library-typography-in-a-copy-drops-its-reference
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true
                                     :stale-libraries true :layout nil :layout-item-margins false
                                     :grid-square false :library-depth 1 :library true
@@ -2848,7 +2848,7 @@
                              [:library-text-style 0 8 1] [:delete 0 0 0 0] [:library-edit 0 0 0]
                              [:edit 0 1 1 2] [:library-sync] [:text-style 14 8 0 0]]}))))
 
-(t/deftest switching-a-copy-text-marked-with-an-unapplied-typography-holds-none
+(t/deftest ^:generative switching-a-copy-text-marked-with-an-unapplied-typography-holds-none
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true
                                     :stale-libraries true :layout nil :layout-item-margins false
                                     :grid-square false :library-depth 1 :library true
@@ -2896,27 +2896,27 @@
     (t/is (empty? (coverage-errors @coverage cg/dependency-kinds #{:sync}))
           (pr-str (coverage-errors @coverage cg/dependency-kinds #{:sync})))))
 
-(t/deftest update-main-moves-an-authored-swap-to-the-replaced-main-shape
+(t/deftest ^:generative update-main-moves-an-authored-swap-to-the-replaced-main-shape
   (let [result (cg/run {:world [2 1 {:library true :variants true}]
                         :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                               [:undo] [:redo] [:reset 0] [:sync 1]
                               [:switch 2 0 0 0] [:update-main 0 0 0 0]]})]
     (t/is (some #(contains? % :swap-group) (vals (:model result))))))
 
-(t/deftest swap-after-updating-a-rotated-main-is-already-fully-synced
+(t/deftest ^:generative swap-after-updating-a-rotated-main-is-already-fully-synced
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                              [:undo] [:redo] [:reset 0] [:edit 0 1 1 1]
                              [:update-main 0] [:sync 1] [:rotate 0 0 0 0]
                              [:update-main 0 0 0 0] [:swap 0 0 0 0] [:restore 0 0 0 0]]}))))
 
-(t/deftest update-main-after-deleting-a-swapped-main-keeps-the-model-in-step
+(t/deftest ^:generative update-main-after-deleting-a-swapped-main-keeps-the-model-in-step
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 1 0 0 0] [:delete 2 0 0 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest detach-from-a-deleted-near-main-inherits-only-the-skipped-level
+(t/deftest ^:generative detach-from-a-deleted-near-main-inherits-only-the-skipped-level
   (t/is (map? (cg/run {:world [3 2 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -2925,19 +2925,19 @@
                              [:detach 0] [:undo] [:redo] [:delete 1 0 0 0]
                              [:detach 13 0 0 0]]}))))
 
-(t/deftest switch-keeps-root-geometry-inherited-through-a-near-main
+(t/deftest ^:generative switch-keeps-root-geometry-inherited-through-a-near-main
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:rotate 0 0 0 0] [:switch 1 0 0 0]]}))))
 
-(t/deftest a-main-detach-removes-an-indirect-copys-invalid-swap
+(t/deftest ^:generative a-main-detach-removes-an-indirect-copys-invalid-swap
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 1 0 0 0] [:detach 0 0 0 0] [:delete 0 0 0 0]]}))))
 
-(t/deftest undo-after-a-main-child-add-and-root-rotation-is-fully-settled
+(t/deftest ^:generative undo-after-a-main-child-add-and-root-rotation-is-fully-settled
   (t/is (map? (cg/run {:world [2 0 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -2946,7 +2946,7 @@
                              [:detach 0] [:undo] [:redo] [:undo 0 0 0 0]
                              [:add-child 17 0 0 0] [:rotate 19 0 0 0] [:undo 0 0 0 0]]}))))
 
-(t/deftest resizing-a-copy-scales-a-child-through-its-authored-constraint
+(t/deftest ^:generative resizing-a-copy-scales-a-child-through-its-authored-constraint
   (let [program   {:world [2 1 {:text true :text-styles true :layout nil}]
                    :ops [[:delete 0 0 0 0] [:style 5 9 1] [:resize 1 0 0 0]]}
         situation (:situation (cg/run program))
@@ -2960,7 +2960,7 @@
     (t/is (gsh/close-attrs? :height 40 (:height expected) 0.01))
     (t/is (gsh/close-attrs? :height 40 (:height child) 0.01))))
 
-(t/deftest switching-to-an-equally-rotated-variant-adds-no-geometry-override
+(t/deftest ^:generative switching-to-an-equally-rotated-variant-adds-no-geometry-override
   ;; The swapped copy keeps a 45 degree turn, which the new variant main
   ;; already has after update-main; the switch result differs only by noise.
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -2976,13 +2976,13 @@
     (t/is (false? (shadow/same-value? (assoc copy :width 99.5) :geometry-group expected)))
     (t/is (false? (shadow/same-value? (assoc copy :rotation 45.001) :geometry-group expected)))))
 
-(t/deftest swapping-back-after-a-turned-swap-keeps-the-authored-size
+(t/deftest ^:generative swapping-back-after-a-turned-swap-keeps-the-authored-size
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
                                     :layout-item-margins false :rich-variants true :layout-children false
                                     :layout-copies true :text true}]
                        :ops [[:swap 16 0 0 0] [:rotate 1 0 0 0] [:delete 0 0 0 0] [:swap 11 0 0 0]]}))))
 
-(t/deftest updating-a-main-from-a-copy-turned-by-its-parent-keeps-the-main-unturned
+(t/deftest ^:generative updating-a-main-from-a-copy-turned-by-its-parent-keeps-the-main-unturned
   (let [program   {:world [2 2 {:text true :text-styles true :layout nil}]
                    :ops [[:rotate 6 0 0 0] [:nest 13 0 0 0] [:transform 0 0 0 13]
                          [:update-main 3 0 0 0] [:update-main 0 0 0 0]]}
@@ -2993,7 +2993,7 @@
     (t/is (mth/close? 0 (rotation :sync-random-0-outer-0) 0.01))
     (t/is (mth/close? 45 (rotation :sync-random-0-innercopy-1) 0.01))))
 
-(t/deftest a-pushed-swap-authors-the-constraints-of-its-old-position
+(t/deftest ^:generative a-pushed-swap-authors-the-constraints-of-its-old-position
   (let [program   {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
                                 :library true :rich-variants true :layout-children false
                                 :layout-copies true :text true}]
@@ -3006,7 +3006,7 @@
     (t/is (true? (:fixed-scroll pushed)))
     (t/is (contains? (:touched pushed) :constraints-group))))
 
-(t/deftest updating-a-main-from-a-resized-copy-turned-by-its-parent-keeps-its-turn
+(t/deftest ^:generative updating-a-main-from-a-resized-copy-turned-by-its-parent-keeps-its-turn
   ;; The nested copy authors only its size; its 45 degree turn still comes
   ;; from its parent, so update-main must not turn the main.
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -3015,7 +3015,7 @@
                        :ops [[:transform 6 15 0 0] [:resize 0 0 0 0] [:resize 2 0 0 0] [:resize 1 0 0 0]
                              [:edit 22 20 0 0] [:edit 11 0 1 1] [:update-main 11]]}))))
 
-(t/deftest minimum-size-transform-sync-shrunk-regression
+(t/deftest ^:generative minimum-size-transform-sync-shrunk-regression
   (t/is (map? (cg/run {:world [2 0 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -3024,26 +3024,26 @@
                              [:detach 0] [:undo] [:redo] [:rotate 2 0 0 0]
                              [:resize 7 0 0 0] [:duplicate 0 0 0 0]]}))))
 
-(t/deftest detached-swapped-head-follows-its-own-component-without-position-overrides
+(t/deftest ^:generative detached-swapped-head-follows-its-own-component-without-position-overrides
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:duplicate 1 0 0 0] [:swap 13 0 0 0] [:detach 16 0 0 0]]}))))
 
-(t/deftest detaching-an-outer-copy-keeps-its-surviving-inner-swap
+(t/deftest ^:generative detaching-an-outer-copy-keeps-its-surviving-inner-swap
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 3 0 0 0] [:detach 3 0 0 0]]}))))
 
-(t/deftest pushed-swap-followed-by-nesting-undoes-exactly
+(t/deftest ^:generative pushed-swap-followed-by-nesting-undoes-exactly
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                              [:undo] [:redo] [:reset 0] [:edit 0 1 1 1]
                              [:update-main 0] [:sync 1] [:swap 0 0 0 0]
                              [:switch 1 0 0 0] [:update-main 0 0 0 0] [:nest 0 0 0 0]]}))))
 
-(t/deftest updating-a-rotated-outer-main-composes-authored-child-orientation
+(t/deftest ^:generative updating-a-rotated-outer-main-composes-authored-child-orientation
   (t/is (map? (cg/run {:world [2 0 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -3053,7 +3053,7 @@
                              [:resize 0 0 0 0] [:nest 0 0 0 0] [:rotate 4 0 0 0]
                              [:detach 3 0 0 0] [:update-main 4 0 0 0]]}))))
 
-(t/deftest swapping-main-subtrees-with-several-children-undoes-their-order
+(t/deftest ^:generative swapping-main-subtrees-with-several-children-undoes-their-order
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                              [:undo] [:redo] [:reset 0] [:edit 0 1 1 1]
@@ -3061,34 +3061,34 @@
                              [:add-child 1 0 0 0] [:add-child 1 0 0 0]
                              [:swap 0 0 0 0] [:swap 0 0 0 0] [:text 0 0 0 0]]}))))
 
-(t/deftest updating-main-then-swapping-a-child-restores-parent-state
+(t/deftest ^:generative updating-main-then-swapping-a-child-restores-parent-state
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 5 0 0 0] [:update-main 0 0 0 0] [:swap 13 0 0 0]]}))))
 
-(t/deftest pushed-variant-subtree-restores-its-main-parent-order
+(t/deftest ^:generative pushed-variant-subtree-restores-its-main-parent-order
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:resize 0 0 0 0] [:duplicate 0 0 0 0]
                              [:switch 2 0 0 0] [:update-main 2 0 0 0]]}))))
 
-(t/deftest updating-a-duplicated-switched-copy-restores-the-main-order
+(t/deftest ^:generative updating-a-duplicated-switched-copy-restores-the-main-order
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 1 0 0 0] [:duplicate 0 0 0 0]
                              [:update-main 0 0 0 0] [:redo 0 0 0 0]]}))))
 
-(t/deftest switching-a-detached-rotated-copy-keeps-its-resize
+(t/deftest ^:generative switching-a-detached-rotated-copy-keeps-its-resize
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:rotate 1 0 0 0] [:detach 1 0 0 0]
                              [:detach 2 0 0 0] [:resize 2 0 0 0] [:switch 2 0 0 0]]}))))
 
-(t/deftest minimum-size-parent-orientation-does-not-amplify-oracle-drift
+(t/deftest ^:generative minimum-size-parent-orientation-does-not-amplify-oracle-drift
   (t/is (map? (cg/run {:world [3 0 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -3098,7 +3098,7 @@
                              [:duplicate 3 0 0 0] [:nest 10 0 0 0] [:rotate 9 0 0 0]
                              [:update-main 7 0 0 0] [:delete 0 0 0 0]]}))))
 
-(t/deftest detaching-a-rotated-parent-inherits-geometry-in-the-copy-frame
+(t/deftest ^:generative detaching-a-rotated-parent-inherits-geometry-in-the-copy-frame
   (t/is (map? (cg/run {:world [2 0 {:text true :layout nil}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -3152,13 +3152,13 @@
       (t/is (= [:green] (:fills expected)))
       (t/is (false? (shadow/same-value? (:copy after) :fill-group expected))))))
 
-(t/deftest switching-a-copy-of-a-swap-keeps-position-overrides-inherited
+(t/deftest ^:generative switching-a-copy-of-a-swap-keeps-position-overrides-inherited
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 13 0 0 0] [:rotate 0 0 0 0] [:switch 2 0 0 0]]}))))
 
-(t/deftest rotated-swapped-head-keeps-its-position-anchor-with-a-different-content-size
+(t/deftest ^:generative rotated-swapped-head-keeps-its-position-anchor-with-a-different-content-size
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0]
                              [:undo] [:redo] [:reset 0] [:edit 0 1 1 1] [:update-main 0]
@@ -3255,28 +3255,28 @@
       (t/is (= {:fills [:white] :hide-fill-on-export nil} (get-in model [id :fill-group])))
       (t/is (false? (shadow/same-value? (get after id) :fill-group (get-in model [id :fill-group])))))))
 
-(t/deftest generated-library-pushed-swap-authors-content-against-its-new-position
+(t/deftest ^:generative generated-library-pushed-swap-authors-content-against-its-new-position
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 2 0 0 0] [:edit 8 0 0 0] [:switch 0 0 0 0]
                              [:update-main 7 0 0 0]]}))))
 
-(t/deftest generated-library-swap-back-syncs-the-near-positions-overrides
+(t/deftest ^:generative generated-library-swap-back-syncs-the-near-positions-overrides
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 15 0 0 0] [:duplicate 16 0 0 0] [:edit 8 0 0 0]
                              [:switch 4 0 0 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-library-move-restores-existing-component-nesting-on-undo
+(t/deftest ^:generative generated-library-move-restores-existing-component-nesting-on-undo
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 5 0 0 0] [:nest 8 0 0 0] [:nest 5 0 0 0]
                              [:restore 0 0 0 0]]}))))
 
-(t/deftest generated-library-authored-child-follows-its-parents-synced-turn
+(t/deftest ^:generative generated-library-authored-child-follows-its-parents-synced-turn
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
@@ -3308,7 +3308,7 @@
     (t/is (= 90 (:rotation expected)))
     (t/is (false? (shadow/same-value? (:copy after) :geometry-group expected)))))
 
-(t/deftest switch-keeps-retained-orientation-together-with-carried-size
+(t/deftest ^:generative switch-keeps-retained-orientation-together-with-carried-size
   (t/is (map? (cg/run {:world [2 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                              [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -3316,7 +3316,7 @@
                              [:nest 0 0 0 0] [:detach 0 0 0 0] [:update-main 0 0 0 0]
                              [:switch 0 0 0 0]]}))))
 
-(t/deftest switching-an-untouched-rotated-copy-survives-full-sync
+(t/deftest ^:generative switching-an-untouched-rotated-copy-survives-full-sync
   (t/is (map? (cg/run {:world [3 2 {:variants true :variant-diff false}]
                        :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                              [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -3324,13 +3324,13 @@
                              [:nest 3 0 0 0] [:swap 10 0 0 0] [:resize 3 0 0 0]
                              [:update-main 5 0 0 0] [:switch 0 0 0 0] [:detach 0 0 0 0]]}))))
 
-(t/deftest pushing-a-swap-keeps-the-orientation-inherited-from-its-position
+(t/deftest ^:generative pushing-a-swap-keeps-the-orientation-inherited-from-its-position
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:rotate 0 0 0 0] [:swap 13 0 0 0] [:update-main 1 0 0 0]]}))))
 
-(t/deftest resizing-a-copy-of-an-empty-flex-main-keeps-layout-valid
+(t/deftest ^:generative resizing-a-copy-of-an-empty-flex-main-keeps-layout-valid
   (t/is (map? (cg/run {:world [3 0 {:text true :layout :flex}]
                        :ops [[:add-child 0] [:remove-child 0] [:duplicate 0] [:nest 0]
                              [:delete 0] [:restore 0] [:text 0 0 1] [:text 1 1 1]
@@ -3339,57 +3339,57 @@
                              [:detach 0] [:undo] [:redo] [:remove-child 0 0 0 0]
                              [:reset 0 0 0 0] [:nest 0 0 0 0] [:resize 0 0 0 0]]}))))
 
-(t/deftest updating-a-main-after-successive-rotations-keeps-child-flips
+(t/deftest ^:generative updating-a-main-after-successive-rotations-keeps-child-flips
   (t/is (map? (cg/run {:world [2 1]
                        :ops [[:rotate 1 0 0 0] [:rotate 1 0 1 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest pushing-a-switched-child-uses-its-parents-pushed-frame
+(t/deftest ^:generative pushing-a-switched-child-uses-its-parents-pushed-frame
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 5 0 0 0] [:rotate 1 0 0 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-library-switch-keeps-overrides-from-a-deleted-near-main
+(t/deftest ^:generative generated-library-switch-keeps-overrides-from-a-deleted-near-main
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:delete 0 0 0 0] [:delete 3 0 0 0] [:resize 0 0 0 0]
                              [:delete 9 0 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-library-duplicate-refuses-an-expanding-component-branch
+(t/deftest ^:generative generated-library-duplicate-refuses-an-expanding-component-branch
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 5] [:nest 8] [:duplicate 1]]}))))
 
-(t/deftest generated-library-parent-turn-settles-swapped-placement
+(t/deftest ^:generative generated-library-parent-turn-settles-swapped-placement
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 2 0 0 0] [:resize 0 0 0 0] [:rotate 2 0 0 0]]}))))
 
-(t/deftest generated-library-restored-variant-syncs-its-converted-name
+(t/deftest ^:generative generated-library-restored-variant-syncs-its-converted-name
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:delete 3 0 0 0] [:delete 1 0 0 0] [:restore 7 0 0 0]
                              [:delete 1 0 0 0] [:restore 0 0 0 0]]}))))
 
-(t/deftest generated-library-switch-inherits-a-swapped-near-mains-authored-fill
+(t/deftest ^:generative generated-library-switch-inherits-a-swapped-near-mains-authored-fill
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:edit 12 0 0 0] [:nest 10 0 0 0]
                              [:switch 7 0 0 0] [:switch 2 0 0 0]]}))))
 
-(t/deftest generated-library-reset-places-new-children-after-clearing-rotation
+(t/deftest ^:generative generated-library-reset-places-new-children-after-clearing-rotation
   (t/is (map? (cg/run {:world [2 1 {:library true :variants true}]
                        :ops [[:edit 0 0 1 2] [:update-main 0] [:library-sync]
                              [:undo] [:redo] [:reset 0] [:sync 1]
                              [:switch 1 0 0 0] [:rotate 1 0 0 0] [:duplicate 0 0 0 0]
                              [:reset 2 0 0 0] [:redo 0 0 0 0]]}))))
 
-(t/deftest generated-update-main-settles-a-turned-swapped-position
+(t/deftest ^:generative generated-update-main-settles-a-turned-swapped-position
   (let [result (cg/run {:world [2 2 {:variants true :variant-diff false}]
                         :ops [[:edit 0 0 1 1] [:switch 0] [:switch 0] [:swap 0] [:undo] [:redo]
                               [:reset 0] [:edit 0 1 1 1] [:update-main 0] [:sync 1]
@@ -3399,7 +3399,7 @@
     (t/is (pos? (get-in result [:executed :update-main] 0)))
     (t/is (pos? (get-in result [:executed :rotate] 0)))))
 
-(t/deftest generated-copy-child-made-absolute-keeps-its-own-layouts-place
+(t/deftest ^:generative generated-copy-child-made-absolute-keeps-its-own-layouts-place
   ;; the copy's own gap places its Rectangle, which stays there as absolute
   (let [result  (cg/run {:world [2 0 {:layout :grid :grid-square true :layout-children true :layout-copies true}]
                          :ops [[:style 2 11 1] [:style 6 35 1]]})
@@ -3408,7 +3408,7 @@
     (t/is (:shape-ref child))
     (t/is (contains? (:touched child) :geometry-group))))
 
-(t/deftest generated-reset-shows-a-hidden-head-back-in-its-grid-cell
+(t/deftest ^:generative generated-reset-shows-a-hidden-head-back-in-its-grid-cell
   ;; a detached grid holds a nested head its copy hid; the reset shows it
   ;; again, and the resize lays the grid out
   (let [result  (cg/run {:world [2 0 {:text true :text-styles true :layout :grid}]
@@ -3422,14 +3422,14 @@
             :when (not (or (:hidden child) (:layout-item-absolute child)))]
       (t/is (contains? in-cells id) (:name child)))))
 
-(t/deftest generated-moved-child-follows-its-nested-parent-shifted-by-a-main-layout
+(t/deftest ^:generative generated-moved-child-follows-its-nested-parent-shifted-by-a-main-layout
   ;; a child moved in a copy keeps its place in its nested parent copy, which
   ;; sync moves when a new child shifts the main's flex layout
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :library true
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:transform 7 0 0 8] [:delete 0] [:restore 0] [:add-child 9 0 0 0]]}))))
 
-(t/deftest generated-reset-of-an-absolute-grid-head-gives-it-back-its-cell
+(t/deftest ^:generative generated-reset-of-an-absolute-grid-head-gives-it-back-its-cell
   ;; a copy makes a nested head absolute and authors its grid's cells; the
   ;; reset takes the head back into the flow and into a cell
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3437,7 +3437,7 @@
                                     :layout-children true :library-text true :layout-copies true :text true}]
                        :ops [[:style 11 35 1] [:grid-direction 13 0 0 1] [:grid-cell 13 0 0 1] [:reset 14 0 0 0]]}))))
 
-(t/deftest generated-copy-child-hidden-from-its-own-layout-may-stay-in-place
+(t/deftest ^:generative generated-copy-child-hidden-from-its-own-layout-may-stay-in-place
   ;; the copy's own gap places its Rectangle, which the copy then hides
   (let [result  (cg/run {:world [2 0 {:layout :grid :grid-square true :layout-children true :layout-copies true}]
                          :ops [[:style 1 11 1] [:style 5 1 1]]})
@@ -3446,7 +3446,7 @@
     (t/is (:shape-ref child))
     (t/is (not (contains? (:touched child) :geometry-group)))))
 
-(t/deftest generated-reset-keeps-a-head-out-of-its-parents-unaccepted-turn
+(t/deftest ^:generative generated-reset-keeps-a-head-out-of-its-parents-unaccepted-turn
   ;; the base library widens a nested label, the dependent library turns
   ;; the card holding it; the consumer accepts only the first and resets the
   ;; label: it takes the new width upright, from its own corner
@@ -3454,27 +3454,27 @@
                        :ops [[:library-transform 3 1 4 0] [:library-transform 0 9 0 0]
                              [:library-accept 0 0 0 0] [:reset 9 0 0 0]]}))))
 
-(t/deftest generated-child-of-a-filling-copy-board-follows-its-margin
+(t/deftest ^:generative generated-child-of-a-filling-copy-board-follows-its-margin
   ;; a board that fills its main's grid cell gets a margin in a copy: it
   ;; shrinks and moves, and its left-constrained child moves with it
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :rich-variants true :grid-empty true :layout-copies true :text true}]
                        :ops [[:style 0 29 1] [:style 1 10 1]]}))))
 
-(t/deftest generated-child-of-a-resized-filling-board-follows-it
+(t/deftest ^:generative generated-child-of-a-resized-filling-board-follows-it
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :flex :library-depth 1 :library true :rich-variants true
                                     :layout-children true :library-text true :layout-copies true :text true}]
                        :ops [[:nest 9 0 0 0] [:resize 6 0 0 0] [:style 6 30 1]]}))))
 
-(t/deftest generated-library-sync-keeps-another-librarys-pending-turn-out
+(t/deftest ^:generative generated-library-sync-keeps-another-librarys-pending-turn-out
   ;; a copy holds a component of the dependent library swapped into a slot
   ;; of the base library, which turns the slot; accepting the dependent
   ;; library leaves the base library's turn pending
   (t/is (map? (cg/run {:world [2 1 {:library true :stale-libraries true :library-dependency true :library-text true}]
                        :ops [[:swap 4 0 0 0] [:swap 9 0 0 0] [:library-transform 5 3 4 0] [:library-sync 0 0 0 0]]}))))
 
-(t/deftest generated-swap-to-a-board-without-grid-drops-a-copys-cell-override
+(t/deftest ^:generative generated-swap-to-a-board-without-grid-drops-a-copys-cell-override
   ;; a copy authors the cells of a nested grid head; its main swaps the head
   ;; for a component without grid, so the override has no grid to carry to
   (let [result  (cg/run {:world [2 0 {:variants true :text-styles true :layout :grid :grid-square true :library true
@@ -3486,7 +3486,7 @@
       (t/is (empty? (:layout-grid-cells shape)) (:name shape))
       (t/is (not (contains? (:touched shape) :layout-grid-cells)) (:name shape)))))
 
-(t/deftest generated-detach-in-a-stale-file-drops-a-child-the-library-removed
+(t/deftest ^:generative generated-detach-in-a-stale-file-drops-a-child-the-library-removed
   ;; the library removes a child of a component nested in another; a stale
   ;; file detaches a copy of the outer one, so the nested copy's child has
   ;; no main left in the loaded library and becomes a plain shape
@@ -3495,14 +3495,14 @@
                                     :layout-copies true :text true}]
                        :ops [[:library-remove-child 0 0 0 0] [:detach 13 0 0 0]]}))))
 
-(t/deftest generated-update-main-pushes-a-swap-in-its-mains-orientation
+(t/deftest ^:generative generated-update-main-pushes-a-swap-in-its-mains-orientation
   ;; a nested copy turned with the main that holds it swaps a child and
   ;; pushes it into its own unturned main, which takes it unturned
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library true :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:swap 6 0 0 0] [:transform 17 3 0 0] [:swap 9 0 0 0] [:edit 0 0 1 1] [:update-main 0]]}))))
 
-(t/deftest generated-library-sync-keeps-what-a-reset-took-inside-a-swap
+(t/deftest ^:generative generated-library-sync-keeps-what-a-reset-took-inside-a-swap
   ;; a copy of the dependent library swaps in a base component; a reset
   ;; inside the swap takes a pending base move, which accepting the
   ;; dependent library keeps
@@ -3510,7 +3510,7 @@
                        :ops [[:swap 27 0 0 0] [:library-transform 3 0 4 1] [:edit 6 1 1 :copy-head] [:reset 6]
                              [:library-edit 0 0 0] [:edit 0 1 1 2] [:library-sync]]}))))
 
-(t/deftest generated-sync-reflows-a-swapped-head-that-fills-its-layout
+(t/deftest ^:generative generated-sync-reflows-a-swapped-head-that-fills-its-layout
   ;; a board swapped into a flex slot is set to fill, which shrinks it and
   ;; its icon; a full sync gives both their main's size and the reflow
   ;; shrinks them again
@@ -3518,7 +3518,7 @@
                                     :layout-copies true :text true}]
                        :ops [[:swap 6 0 0 0] [:swap 11 0 0 0] [:style 0 29 1]]}))))
 
-(t/deftest generated-reset-under-a-stale-mirrored-main-keeps-a-consistent-rotation
+(t/deftest ^:generative generated-reset-under-a-stale-mirrored-main-keeps-a-consistent-rotation
   ;; the library turns and flips an outer component; a file that has not
   ;; accepted it resets a nested head of an unturned copy, which keeps a
   ;; rotation its transform agrees with
@@ -3527,7 +3527,7 @@
                              [:library-sync] [:library-undo 0 0 0 0] [:library-transform 16 4 4 0]
                              [:edit 17 1 1 :copy-head] [:reset 17]]}))))
 
-(t/deftest generated-turned-fill-copy-skews-the-grid-children-it-holds
+(t/deftest ^:generative generated-turned-fill-copy-skews-the-grid-children-it-holds
   ;; a copy filling a main's grid cell is turned 45 degrees; the cell skews
   ;; it, and the children of its nested grid skew with it, as a sync places
   ;; them
@@ -3535,7 +3535,7 @@
                                     :layout-children true :grid-empty true :layout-copies true :text true}]
                        :ops [[:style 4 29 1] [:detach 0 0 0 0] [:rotate 5 0 0 0]]}))))
 
-(t/deftest generated-resized-main-keeps-a-turned-copy-at-its-first-corner
+(t/deftest ^:generative generated-resized-main-keeps-a-turned-copy-at-its-first-corner
   ;; a main is narrowed while a copy of it is turned by a detached parent;
   ;; the copy keeps its first corner, and a child it overrides keeps its
   ;; place against it
@@ -3544,7 +3544,7 @@
                              [:transform 8 0 0 2] [:delete 0 0 0 0] [:rotate 8 0 0 0] [:delete 0] [:restore 0]
                              [:edit 7 0 1 1] [:update-main 7] [:transform 7 7 0 0]]}))))
 
-(t/deftest generated-turned-swap-of-another-size-keeps-the-corner-of-its-position
+(t/deftest ^:generative generated-turned-swap-of-another-size-keeps-the-corner-of-its-position
   ;; a nested head switched to a wider variant is turned 45 degrees with the
   ;; chain of copies it is in; it keeps the corner of its narrower position,
   ;; and a reset lands on it
@@ -3552,7 +3552,7 @@
                                     :layout-copies true :text true}]
                        :ops [[:switch 6 0 0 0] [:rotate 0 0 0 0] [:reset 5 0 0 0]]}))))
 
-(t/deftest generated-switch-to-a-turned-variant-keeps-the-orientation-of-its-position
+(t/deftest ^:generative generated-switch-to-a-turned-variant-keeps-the-orientation-of-its-position
   ;; a nested head whose position in the enclosing main has a resize override
   ;; switches to a variant turned 45 degrees; it keeps the orientation of its
   ;; position, which sync gives it, so it has no geometry override
@@ -3560,7 +3560,7 @@
                                     :layout-copies true :text true}]
                        :ops [[:transform 3 3 0 0] [:resize 0 0 0 0] [:switch 4 0 0 0]]}))))
 
-(t/deftest generated-full-settle-reflows-a-switched-head-that-fills-its-layout
+(t/deftest ^:generative generated-full-settle-reflows-a-switched-head-that-fills-its-layout
   ;; a switched head fills a flex main; settling every component writes its
   ;; main's width, which the reflow replaces with the one the flex gives it
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :layout :flex :library true :rich-variants true
@@ -3568,7 +3568,7 @@
                        :ops [[:swap 6 0 0 0] [:swap 10 0 0 0] [:switch 0 0 0 0] [:style 0 29 1]
                              [:edit 0 0 1 1] [:update-main 0]]}))))
 
-(t/deftest generated-switch-of-a-moved-child-carries-no-size
+(t/deftest ^:generative generated-switch-of-a-moved-child-carries-no-size
   ;; a moved child keeps its old main's size, 50.0 against the new main's
   ;; 50; a switch carries no geometry for it
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3576,7 +3576,7 @@
                                     :layout-copies true :text true}]
                        :ops [[:transform 0 0 0 2] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-switch-in-a-turned-main-keeps-the-first-corner
+(t/deftest ^:generative generated-switch-in-a-turned-main-keeps-the-first-corner
   ;; a head in a main turned 45 degrees switches to a wider variant; it
   ;; keeps its first corner, as its copies do through sync
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3584,14 +3584,14 @@
                                     :layout-copies true :text true}]
                        :ops [[:rotate 1 0 0 0] [:switch 3 0 0 0]]}))))
 
-(t/deftest generated-copy-moved-out-of-a-layout-loses-its-margins-without-an-override
+(t/deftest ^:generative generated-copy-moved-out-of-a-layout-loses-its-margins-without-an-override
   ;; a copy whose margin type a reset kept is nested out of its flex parent;
   ;; leaving the layout clears its margins, which is no override
   (t/is (map? (cg/run {:world [2 1 {:text true :text-styles true :layout :flex :layout-children true}]
                        :ops [[:remove-child 0 0 0 0] [:nest 0 0 0 0] [:style 2 27 1]
                              [:edit 0 1 1 :copy-head] [:reset 0] [:nest 0 0 0 0]]}))))
 
-(t/deftest generated-nest-refuses-a-loop-through-a-switched-copy
+(t/deftest ^:generative generated-nest-refuses-a-loop-through-a-switched-copy
   ;; a copy whose nested head was switched away from Board is nested into
   ;; Board's main; the main of that head still holds a Board, which a reset
   ;; brings back, so the nest would loop
@@ -3599,14 +3599,14 @@
                                     :layout-copies true :text true}]
                        :ops [[:switch 3 0 0 0] [:nest 9 0 0 0] [:edit 7 1 1 :copy-head] [:reset 7]]}))))
 
-(t/deftest generated-copy-with-its-own-geometry-keeps-children-of-a-main-set-to-fill
+(t/deftest ^:generative generated-copy-with-its-own-geometry-keeps-children-of-a-main-set-to-fill
   ;; a nested copy made absolute in a copy keeps its size when its main is
   ;; set to fill a grid; its children stay where the copy has them
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :rich-variants true :grid-empty true :layout-copies true :text true}]
                        :ops [[:style 1 35 1] [:style 0 29 1]]}))))
 
-(t/deftest generated-restyled-copy-text-drops-its-library-typography
+(t/deftest ^:generative generated-restyled-copy-text-drops-its-library-typography
   ;; resizing the letters of a copy text styled by a library typography
   ;; drops the whole reference, its file included, as the design panel does
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3615,7 +3615,7 @@
                        :ops [[:library-text-style 0 8 1] [:library-edit 0 0 0] [:edit 0 1 1 2]
                              [:library-sync] [:text 10 7 1]]}))))
 
-(t/deftest generated-grid-direction-in-a-copy-fixes-cells-after-a-manual-one
+(t/deftest ^:generative generated-grid-direction-in-a-copy-fixes-cells-after-a-manual-one
   ;; a copy grid turned to flow by columns meets its manual cell before an
   ;; auto one that holds a shape; the layout makes that one manual
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout :grid :layout-children true
@@ -3623,7 +3623,7 @@
                        :ops [[:remove-child 1 0 0 0] [:add-child 1 0 0 0] [:grid-direction 0 0 1 1]
                              [:grid-cell 0 0 0 1]]}))))
 
-(t/deftest generated-duplicate-of-a-stale-copy-is-stale-too
+(t/deftest ^:generative generated-duplicate-of-a-stale-copy-is-stale-too
   ;; undoing a library sync leaves its copies on the older library; a
   ;; duplicate of one copies its values, which follow that version too
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3632,7 +3632,7 @@
                        :ops [[:library-edit 2 0 0] [:edit 2 1 1 2] [:library-sync] [:undo 0 0 0 0]
                              [:duplicate 15 0 0 0]]}))))
 
-(t/deftest generated-detached-copy-keeps-the-text-it-shows
+(t/deftest ^:generative generated-detached-copy-keeps-the-text-it-shows
   ;; a copy text that overrides its family drops the typography its main
   ;; applies; detaching its parent copy keeps that text as it is
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library true :rich-variants true
@@ -3640,14 +3640,14 @@
                        :ops [[:text-style 25 0 1] [:duplicate 9 0 0 0] [:delete 0 0 0 0] [:nest 15 0 0 0]
                              [:text-style 18 8 1] [:duplicate 1 0 0 0] [:detach 18 0 0 0]]}))))
 
-(t/deftest generated-reset-nested-head-keeps-the-size-its-resized-parent-gives
+(t/deftest ^:generative generated-reset-nested-head-keeps-the-size-its-resized-parent-gives
   ;; a copy taller than its main scales a nested head set to scale
   ;; vertically; resetting the head keeps the size that sync gives it
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout :grid :grid-empty true}]
                        :ops [[:resize 0 0 0 0] [:nest 20 0 0 0] [:style 9 9 1] [:edit 20 1 1 :copy-head]
                              [:reset 20]]}))))
 
-(t/deftest generated-copy-grid-with-its-own-cells-follows-their-flow
+(t/deftest ^:generative generated-copy-grid-with-its-own-cells-follows-their-flow
   ;; a copy with its own cells, pushed to its main grid flowing by columns,
   ;; orders the children of both as those cells flow
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
@@ -3656,7 +3656,7 @@
                        :ops [[:grid-direction 0 0 0 1] [:grid-cell 0 0 0 1] [:grid-direction 0 0 15 0]
                              [:edit 3 0 1 1] [:update-main 3] [:style 1 11 0 0]]}))))
 
-(t/deftest generated-turned-head-set-to-fill-takes-its-size-from-the-layout
+(t/deftest ^:generative generated-turned-head-set-to-fill-takes-its-size-from-the-layout
   ;; a nested head turned 45 degrees in a flex main is set to fill; the
   ;; layout resizes it along the main's axis, which sets both its sizes
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -3664,27 +3664,27 @@
                                     :library-text true :layout-copies true :text true}]
                        :ops [[:rotate 5 0 0 0] [:style 8 29 1]]}))))
 
-(t/deftest generated-removed-flex-child-reflows-its-layout
+(t/deftest ^:generative generated-removed-flex-child-reflows-its-layout
   ;; a child removed from a flex main closes the gap it leaves in the main
   ;; and its copies, so a later move of a copy child keeps its place
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout :flex :layout-children true}]
                        :ops [[:remove-child 1 0 0 0] [:transform 0 0 0 2]]}))))
 
-(t/deftest generated-copy-nested-in-a-flex-main-takes-its-place-in-the-layout
+(t/deftest ^:generative generated-copy-nested-in-a-flex-main-takes-its-place-in-the-layout
   ;; a copy nested into a flex main takes its place in that layout, in the
   ;; main and its copies, so a later move of one of those keeps it there
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:transform 10 0 0 3]]}))))
 
-(t/deftest generated-copy-synced-to-a-gridless-swap-drops-its-own-cells
+(t/deftest ^:generative generated-copy-synced-to-a-gridless-swap-drops-its-own-cells
   ;; a main swaps a nested grid copy for a gridless one; syncing only that
   ;; component turns the copy with its own cells gridless, which drops them
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :grid :library true
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:swap 5 0 0 0] [:grid-cell 8 0 0 0] [:swap 0 0 0 0] [:sync 3 0 0 0]]}))))
 
-(t/deftest generated-flipped-copy-may-store-the-opposite-turn
+(t/deftest ^:generative generated-flipped-copy-may-store-the-opposite-turn
   ;; under one flip, a turn before or after the flip stores opposite turns
   ;; for the same placement, so a synced copy of a turned and flipped main
   ;; keeps the turn it authored in either form
@@ -3694,7 +3694,7 @@
                        :ops [[:transform 5 9 0 13] [:library-transform 7 4 4 0] [:library-edit 0 0 0]
                              [:edit 0 1 1 2] [:library-sync]]}))))
 
-(t/deftest generated-copy-text-with-its-own-family-and-weight-keeps-its-variant
+(t/deftest ^:generative generated-copy-text-with-its-own-family-and-weight-keeps-its-variant
   ;; a copy text sets its own family and the weight its main then takes too;
   ;; a later sync keeps the variant its own family names for that weight
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :rich-variants true
@@ -3702,7 +3702,7 @@
                        :ops [[:nest 0 0 0 0] [:text-style 0 1 1] [:duplicate 0 0 0 0]
                              [:update-main 1 0 0 0] [:text-style 0 0 1]]}))))
 
-(t/deftest generated-resized-copy-in-a-turned-board-pushes-its-own-turn
+(t/deftest ^:generative generated-resized-copy-in-a-turned-board-pushes-its-own-turn
   ;; a copy turned with a board that is detached and then resized pushes its
   ;; size to its main but not the board's turn, which sync gives it back
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :library true :rich-variants true
@@ -3710,47 +3710,47 @@
                        :ops [[:rotate 15 0 0 0] [:detach 15 0 0 0] [:delete 5] [:restore 5]
                              [:resize 14 0 0 0] [:edit 3 0 1 1] [:update-main 3]]}))))
 
-(t/deftest generated-switched-copy-keeps-its-childs-flip
+(t/deftest ^:generative generated-switched-copy-keeps-its-childs-flip
   ;; a copy child flipped horizontally keeps its flip over a variant switch
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :library-depth 1 :library true :rich-variants true :library-text true
                                     :layout-copies true :text true}]
                        :ops [[:transform 0 4 0 2] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-turned-copy-child-set-to-fill-takes-both-layout-sizes
+(t/deftest ^:generative generated-turned-copy-child-set-to-fill-takes-both-layout-sizes
   ;; a copy child turned 45 degrees in a flex main fills its parent's width,
   ;; which resizes it along the parent's axes and so changes both its sizes
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :library true
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:rotate 6 0 0 0] [:style 4 29 1]]}))))
 
-(t/deftest generated-copy-grid-with-its-own-direction-pins-a-new-main-child
+(t/deftest ^:generative generated-copy-grid-with-its-own-direction-pins-a-new-main-child
   ;; a copy grid flowing by columns pins the main's new child in its row-order
   ;; cell, since its own flow would move the child out of that cell
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout :grid :grid-square true}]
                        :ops [[:grid-direction 0 0 1 1] [:grid-cell 0 0 3 1] [:add-child 4 0 0 0]]}))))
 
-(t/deftest generated-restored-main-reflows-its-copies-layouts
+(t/deftest ^:generative generated-restored-main-reflows-its-copies-layouts
   ;; restoring a flex main syncs its copies, and the layout places again a
   ;; copy child with its own margin, so a later move of it overrides nothing
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout :flex :layout-children true}]
                        :ops [[:style 3 10 1] [:delete 4] [:restore 4] [:transform 0 0 0 7]]}))))
 
-(t/deftest generated-single-line-flex-set-to-space-between-lays-out
+(t/deftest ^:generative generated-single-line-flex-set-to-space-between-lays-out
   ;; aligning the content of a one-line wrapped flex main by space-between
   ;; leaves no gap to share between its lines
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :flex :library true
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:style 0 23 18 0]]}))))
 
-(t/deftest generated-detached-copy-child-with-its-own-constraint-stays-in-place
+(t/deftest ^:generative generated-detached-copy-child-with-its-own-constraint-stays-in-place
   ;; a nested copy child with its own center constraint keeps its place when
   ;; the copy around it is detached, as an override of its new main, and a
   ;; later sync leaves it there
   (t/is (map? (cg/run {:world [2 2 {:text true :text-styles true}]
                        :ops [[:style 8 9 3 1] [:resize 2 0 0 0] [:detach 3 0 0 0]]}))))
 
-(t/deftest generated-turned-main-keeps-a-flipped-copys-rotation-consistent
+(t/deftest ^:generative generated-turned-main-keeps-a-flipped-copys-rotation-consistent
   ;; a main turned 45 degrees turns the subtree of a flipped copy; a mirrored
   ;; child stores the rotation its transform and flip decompose into
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :variant-diff false
@@ -3758,14 +3758,14 @@
                        :ops [[:rotate 3 0 5 0] [:duplicate 0 0 0 0] [:duplicate 0 0 0 0]
                              [:transform 5 4 0 4] [:rotate 0 0 0 0]]}))))
 
-(t/deftest generated-copy-child-override-keeps-its-constraint-when-sync-turns-and-resizes-its-parent
+(t/deftest ^:generative generated-copy-child-override-keeps-its-constraint-when-sync-turns-and-resizes-its-parent
   ;; a copy child moved on its own stays at its distance from the top of its
   ;; parent when an update main turns the parent back and shrinks it
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true}]
                        :ops [[:resize 2 0 0 0] [:detach 3 0 0 0] [:detach 11 0 0 0] [:rotate 10 0 0 0]
                              [:update-main 0 0 0 0] [:transform 0 0 0 12] [:update-main 7 0 0 0]]}))))
 
-(t/deftest generated-flipped-copies-compare-either-sign-of-their-turn
+(t/deftest ^:generative generated-flipped-copies-compare-either-sign-of-their-turn
   ;; normal sync and a full sync may store opposite turns for the same
   ;; mirrored transform; both describe one design
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :variant-diff false
@@ -3773,7 +3773,7 @@
                        :ops [[:rotate 1 0 0 0] [:swap 1 0 0 0] [:swap 1 0 0 0] [:switch 3 0 0 0]
                              [:transform 1 4 0 0]]}))))
 
-(t/deftest generated-detach-around-a-removed-library-child-leaves-it-plain-until-accepted
+(t/deftest ^:generative generated-detach-around-a-removed-library-child-leaves-it-plain-until-accepted
   ;; detaching a stale consumer copy unlinks a child whose library main was
   ;; removed; undoing the removal in the library leaves it plain until the
   ;; consumer accepts the library
@@ -3783,7 +3783,7 @@
                        :ops [[:library-delete 0 0 0 0] [:library-restore 0 0 0 0] [:library-remove-child 3 0 0 0]
                              [:detach 11 0 0 0] [:library-undo] [:library-redo]]}))))
 
-(t/deftest generated-swap-brings-its-size-to-a-copy-child-with-its-own-constraint
+(t/deftest ^:generative generated-swap-brings-its-size-to-a-copy-child-with-its-own-constraint
   ;; a copy child with its own scale constraint takes the size of the
   ;; component its main swaps it for, as the other copies do
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library true
@@ -3791,7 +3791,7 @@
                        :ops [[:style 24 8 1] [:swap 2 0 0 0] [:edit 3 0 1 1] [:update-main 3]
                              [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-flipped-copy-child-may-store-another-rotation-for-its-transform
+(t/deftest ^:generative generated-flipped-copy-child-may-store-another-rotation-for-its-transform
   ;; a flipped copy child turned and resized by an update main, and a copy
   ;; child under a flipped parent after a library sync, keep the corners of
   ;; their expected transform; the rotation each stores for it is not checked
@@ -3805,21 +3805,21 @@
                        :ops [[:library-transform 0 3 4 0] [:swap 12 0 0 0] [:transform 10 11 0 3]
                              [:library-transform 0 5 4 1] [:library-edit 0 0 0] [:edit 0 1 1 2] [:library-sync]]}))))
 
-(t/deftest generated-detached-switched-head-keeps-its-own-size-at-a-moved-place
+(t/deftest ^:generative generated-detached-switched-head-keeps-its-own-size-at-a-moved-place
   ;; a switched head linked by a detach to a moved position main keeps that
   ;; place with the size of its own variant
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library true :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:switch 9 0 0 0] [:transform 0 0 0 8] [:detach 3 0 0 0]]}))))
 
-(t/deftest generated-pushed-switch-takes-the-place-its-copy-authored
+(t/deftest ^:generative generated-pushed-switch-takes-the-place-its-copy-authored
   ;; a switched head pushed into a copy in a main takes the place the copy
   ;; child it replaces had moved to, as its own geometry
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :variant-diff false :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:delete 5 0 0 0] [:switch 3 0 0 0] [:transform 0 0 0 3] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-switched-head-in-a-turned-main-inherits-its-turn
+(t/deftest ^:generative generated-switched-head-in-a-turned-main-inherits-its-turn
   ;; a resized nested head of a turned main switches to a variant of
   ;; another size; it takes that size, and the turn its parent gives it is
   ;; not an override
@@ -3828,42 +3828,42 @@
                        :ops [[:resize 3 0 0 0] [:duplicate 0 0 0 0] [:transform 1 2 0 0] [:rotate 3 0 0 0]
                              [:update-main 4] [:nest 4 0 0 0] [:delete 5] [:resize 1 0 1 0] [:switch 3 0 0 0]]}))))
 
-(t/deftest generated-half-turn-of-a-flipped-copy-child-authors-its-turn
+(t/deftest ^:generative generated-half-turn-of-a-flipped-copy-child-authors-its-turn
   ;; a half turn of a flipped copy child stores a rotation that reads like
   ;; its old one under the flip, while its corners turn
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :variant-diff false :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:rotate 0 0 5 0] [:transform 0 4 0 3] [:update-main 1 0 0 0] [:rotate 0 0 3 0]]}))))
 
-(t/deftest generated-switch-keeps-a-moved-copy-child-in-place-as-its-own
+(t/deftest ^:generative generated-switch-keeps-a-moved-copy-child-in-place-as-its-own
   ;; a copy child of a copy moved and switched to another variant keeps the
   ;; moved place as its own geometry
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library true :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:nest 4 0 0 0] [:transform 1 0 0 3] [:switch 3 0 0 0]]}))))
 
-(t/deftest generated-pushed-swap-of-a-main-child-keeps-its-own-size
+(t/deftest ^:generative generated-pushed-swap-of-a-main-child-keeps-its-own-size
   ;; a swap pushed into a main replaces a resized nested copy that the main
   ;; holds directly; the new nested copy keeps the size of its own component
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :library true :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:swap 23 0 0 0] [:resize 0 0 0 0] [:edit 3 0 1 1] [:update-main 3]]}))))
 
-(t/deftest generated-switch-keeps-the-inherited-turn-of-a-copy-child
+(t/deftest ^:generative generated-switch-keeps-the-inherited-turn-of-a-copy-child
   ;; a copy child of a turned copy, whose position main is resized, keeps
   ;; the turn it inherits through a switch without an override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :variant-diff false :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:resize 0 0 0 0] [:rotate 1 0 0 0] [:switch 4 0 0 0]]}))))
 
-(t/deftest generated-reflow-of-a-copy-grid-keeps-its-cells-inherited
+(t/deftest ^:generative generated-reflow-of-a-copy-grid-keeps-its-cells-inherited
   ;; a copy child switched to a hidden variant leaves its grid cell; the
   ;; layout reflow reassigns the copy grid's cells without authoring them
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false
                                     :rich-variants true :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:style 8 1 1] [:switch 4 0 0 0]]}))))
 
-(t/deftest generated-reset-in-a-reversed-flex-copy-stays-with-its-parent
+(t/deftest ^:generative generated-reset-in-a-reversed-flex-copy-stays-with-its-parent
   ;; a copy inside a nested copy that a resized, reversed flex copy places
   ;; elsewhere than its main is reset beside that parent
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :flex :library true :rich-variants true
@@ -3872,28 +3872,28 @@
                              [:resize 6 0 0 0] [:nest 16 0 0 0] [:swap 16 0 0 0] [:detach 2 0 0 0] [:style 8 20 2 0]
                              [:reset 13 0 0 0]]}))))
 
-(t/deftest generated-switch-keeps-the-layout-item-override-it-carries
+(t/deftest ^:generative generated-switch-keeps-the-layout-item-override-it-carries
   ;; a nested copy in a main with its own layout item margin keeps the
   ;; margin through a switch, and the override that authors it
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout :flex :variant-diff false :rich-variants true
                                     :layout-children true :layout-copies true :text true}]
                        :ops [[:delete 6 0 0 0] [:swap 20 0 0 0] [:nest 7 0 0 0] [:style 13 27 1] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-pushed-resize-under-a-turned-copy-root-turns-once
+(t/deftest ^:generative generated-pushed-resize-under-a-turned-copy-root-turns-once
   ;; update-main pushes a turned copy root and a resized copy child; the
   ;; main child takes the main's new turn once
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false :rich-variants true
                                     :layout-children true :layout-copies true :text true}]
                        :ops [[:transform 10 1 0 2] [:rotate 7 0 0 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-switch-in-a-turned-copy-keeps-a-turn-its-near-main-authors
+(t/deftest ^:generative generated-switch-in-a-turned-copy-keeps-a-turn-its-near-main-authors
   ;; a copy child inherits the turn of its turned near main and of its
   ;; turned copy parent; a switch keeps that authored turn as an override
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library true :rich-variants true
                                     :layout-copies true :text true}]
                        :ops [[:rotate 1 0 0 0] [:rotate 0 0 0 0] [:switch 3 0 0 0]]}))))
 
-(t/deftest generated-switch-resizes-a-kept-size-with-its-board
+(t/deftest ^:generative generated-switch-resizes-a-kept-size-with-its-board
   ;; a copy child widens itself in a wide variant board; a switch to a
   ;; narrower variant resizes that size through the child's constraints
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -3901,7 +3901,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:switch 0 0 0 0] [:transform 0 1 0 7] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-swap-keeps-a-moved-copy-child-in-place-as-its-own
+(t/deftest ^:generative generated-swap-keeps-a-moved-copy-child-in-place-as-its-own
   ;; a copy child of a copy moved and swapped for another component keeps
   ;; the moved place as its own geometry
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -3909,7 +3909,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:text 14 0 0 0] [:nest 0 0 0 0] [:transform 0 0 0 18] [:swap 12 0 0 0]]}))))
 
-(t/deftest generated-update-main-resizes-a-main-childs-own-size-through-its-constraints
+(t/deftest ^:generative generated-update-main-resizes-a-main-childs-own-size-through-its-constraints
   ;; a main's nested copy authors its size and scales vertically; a copy
   ;; of that main pushes a new height, which resizes the nested copy with it
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -3918,7 +3918,7 @@
                        :ops [[:resize 1 0 0 0] [:delete 0] [:restore 0] [:style 1 9 1] [:resize 0 0 0 0]
                              [:update-main 1 0 0 0]]}))))
 
-(t/deftest a-swapped-minimum-size-head-takes-the-first-corner-of-its-turned-place
+(t/deftest ^:generative a-swapped-minimum-size-head-takes-the-first-corner-of-its-turned-place
   ;; a 0.01 px head swapped into a turned copy; its transform is noisy at
   ;; that size, and it still takes the first corner of the place it fills
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -3927,7 +3927,7 @@
                        :ops [[:delete 5 0 0 0] [:swap 4 0 0 0] [:nest 0 0 0 0] [:duplicate 1 0 0 0]
                              [:rotate 1 0 0 0] [:resize 1 0 0 0] [:rotate 4 0 2 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-update-main-keeps-the-mains-size-over-a-size-a-constraint-keeps
+(t/deftest ^:generative generated-update-main-keeps-the-mains-size-over-a-size-a-constraint-keeps
   ;; a copy child keeps its size through its own scale constraint while its
   ;; main, a main's nested copy, takes a height of 80; update main pushes
   ;; the constraint and the main keeps its 80
@@ -3936,7 +3936,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:style 16 8 1] [:edit 11 11 0 0] [:resize 0 0 0 0] [:update-main 4 0 0 0]]}))))
 
-(t/deftest generated-switch-turns-a-carried-size-with-the-heads-kept-turn
+(t/deftest ^:generative generated-switch-turns-a-carried-size-with-the-heads-kept-turn
   ;; the old variant main is turned, so its copy inherits the turn and keeps
   ;; it on switch; a widened copy child carries its size and turns with it
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -3945,7 +3945,7 @@
                        :ops [[:delete 0] [:restore 0] [:transform 0 15 0 0] [:transform 0 1 0 17]
                              [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-detach-keeps-the-size-a-copy-constraint-keeps
+(t/deftest ^:generative generated-detach-keeps-the-size-a-copy-constraint-keeps
   ;; a copy child keeps its size through its own scale constraint while the
   ;; main link it refers to authors a height; a detach of the copy around it
   ;; keeps the size it shows
@@ -3954,7 +3954,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:style 16 8 1] [:resize 0 0 0 0] [:detach 1 0 0 0]]}))))
 
-(t/deftest generated-detach-keeps-the-turn-a-swapped-head-had-from-its-position
+(t/deftest ^:generative generated-detach-keeps-the-turn-a-swapped-head-had-from-its-position
   ;; a swapped head turned by its position becomes a copy root of its own
   ;; unturned component when its copy root is detached; it keeps the turn
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -3964,7 +3964,7 @@
                              [:text-style 18 0 1] [:duplicate 0 0 0 0] [:nest 15 0 0 0] [:switch 6 0 0 0]
                              [:rotate 19 0 0 0] [:detach 3 0 0 0]]}))))
 
-(t/deftest generated-turned-fill-child-of-a-grid-settles
+(t/deftest ^:generative generated-turned-fill-child-of-a-grid-settles
   ;; a grid main's child board fills its width and is turned 45 degrees
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
                                     :layout :grid :layout-item-margins false :grid-square false :library-depth 1
@@ -3972,7 +3972,7 @@
                                     :grid-empty true :layout-copies true :text true}]
                        :ops [[:style 13 29 1] [:rotate 5 0 0 0]]}))))
 
-(t/deftest generated-detach-leaves-a-nested-copy-that-only-takes-its-parents-turn
+(t/deftest ^:generative generated-detach-leaves-a-nested-copy-that-only-takes-its-parents-turn
   ;; a turned copy root is detached; its nested copy, whose main sits at the
   ;; root of its page, only shows the turn of its now plain parent
   (t/is (map? (cg/run {:world [2 2 {:text true :text-styles true :layout nil :layout-children false
@@ -3980,7 +3980,7 @@
                        :ops [[:delete 0] [:restore 0] [:undo 0 0 0 0] [:delete 11] [:restore 11]
                              [:delete 1 0 0 0] [:delete 3 0 0 0] [:rotate 4 0 0 0] [:detach 11 0 0 0]]}))))
 
-(t/deftest generated-switch-does-not-carry-the-turn-a-child-takes-from-its-copy
+(t/deftest ^:generative generated-switch-does-not-carry-the-turn-a-child-takes-from-its-copy
   ;; a turned copy's child is moved and the copy switches: the child's turn
   ;; comes from the copy, so the switch carries no geometry override
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -3988,7 +3988,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:rotate 0 0 0 0] [:transform 0 0 0 2] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-switch-keeps-a-flipped-heads-first-corner
+(t/deftest ^:generative generated-switch-keeps-a-flipped-heads-first-corner
   ;; both variant mains are flipped; a flipped nested copy switches to the
   ;; wider variant and keeps its first corner, its top right
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -3997,14 +3997,14 @@
                        :ops [[:transform 1 4 0 0] [:delete 5 0 0 0] [:delete 0] [:restore 0]
                              [:transform 1 4 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-move-of-a-resized-nested-copy-in-a-main-keeps-its-size-only
+(t/deftest ^:generative generated-move-of-a-resized-nested-copy-in-a-main-keeps-its-size-only
   ;; a main's nested copy is resized, then moved; its place in the main is
   ;; not an override, so only its size is expected
   (t/is (map? (cg/run {:world [2 2 {:text true :text-styles true :layout nil :layout-children false
                                     :layout-item-margins false :grid-square false :grid-empty false}]
                        :ops [[:resize 1 0 0 0] [:transform 1 0 0 4]]}))))
 
-(t/deftest generated-turning-a-grid-turns-its-fill-child-rigidly
+(t/deftest ^:generative generated-turning-a-grid-turns-its-fill-child-rigidly
   ;; a grid copy whose child fills its width is turned 45 degrees: the child
   ;; turns with it, unskewed, as a full sync places it
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -4013,7 +4013,7 @@
                                     :grid-empty true :layout-copies true :text true}]
                        :ops [[:style 13 29 1] [:rotate 6 0 0 0]]}))))
 
-(t/deftest generated-update-main-turns-a-pushed-child-once
+(t/deftest ^:generative generated-update-main-turns-a-pushed-child-once
   ;; an update main turns a main's nested board and pushes its absolute
   ;; child with the turn it already shows; the child is not turned again
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
@@ -4021,7 +4021,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:style 7 35 1] [:rotate 6 0 0 0] [:update-main 3 0 0 0] [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-switch-finds-the-main-of-a-copy-in-a-swapped-copy
+(t/deftest ^:generative generated-switch-finds-the-main-of-a-copy-in-a-swapped-copy
   ;; a switch of a nested copy inside a swapped copy, itself inside a copy of
   ;; a deleted component, carries its child's text override from the main
   ;; the swapped copy holds
@@ -4030,7 +4030,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:text 6 0 0 0] [:delete 6 0 0 0] [:swap 6 0 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-switch-carries-no-flip-a-head-takes-from-its-parent
+(t/deftest ^:generative generated-switch-carries-no-flip-a-head-takes-from-its-parent
   ;; a switched head inside a flipped copy takes the flip of its parent, and a
   ;; move of its main's nested copy is its position: neither is an override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -4038,7 +4038,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:transform 1 16 0 3] [:transform 0 0 0 3] [:switch 6 0 0 0]]}))))
 
-(t/deftest generated-duplicate-in-a-grid-resizes-a-copy-subtree-alone
+(t/deftest ^:generative generated-duplicate-in-a-grid-resizes-a-copy-subtree-alone
   ;; a sync that resizes a copy in a grid lays out the copy's subtree while
   ;; the grid has a duplicated child with no cell yet; the program reaches
   ;; that sync on every other run, so it runs twice
@@ -4048,7 +4048,7 @@
                                       :layout-children false :grid-empty true :layout-copies true :text true}]
                          :ops [[:style 0 29 1] [:nest 9 0 0 0] [:duplicate 5 1 0 0]]})))))
 
-(t/deftest generated-switch-in-a-swapped-turned-copy-keeps-its-place
+(t/deftest ^:generative generated-switch-in-a-swapped-turned-copy-keeps-its-place
   ;; a switched copy in a swapped head of a turned copy is placed in the
   ;; main of the head's content, which holds it unturned; no turn is pending
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -4057,7 +4057,7 @@
                        :ops [[:rotate 3 0 0 0] [:nest 6 0 0 0] [:edit 0 0 0 2] [:resize 3 0 0 0] [:text 6 0 0 0]
                              [:edit 4 0 1 1] [:update-main 4] [:delete 6 0 0 0] [:swap 6 0 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-transform-keeps-a-turn-stored-with-both-flips-the-other-way
+(t/deftest ^:generative generated-transform-keeps-a-turn-stored-with-both-flips-the-other-way
   ;; a transform of a restored, turned copy stores its flips and turn as the
   ;; other decomposition of the same transform: both flips inverted and the
   ;; turn half a turn on
@@ -4065,7 +4065,7 @@
                                     :layout-item-margins false :grid-square false :grid-empty false}]
                        :ops [[:nest 1 0 0 0] [:delete 0] [:restore 0] [:rotate 0 0 5 0] [:transform 6 4 0 0]]}))))
 
-(t/deftest generated-switch-carries-no-geometry-the-new-copy-already-shows
+(t/deftest ^:generative generated-switch-carries-no-geometry-the-new-copy-already-shows
   ;; a switched head inherits a turn its new copy already shows up to float
   ;; noise in the transform; the switch carries no geometry override for it
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -4078,7 +4078,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:rotate 0 0 0 0] [:update-main 0 0 0 0] [:resize 0 0 0 0] [:switch 4 0 0 0]]}))))
 
-(t/deftest generated-switch-in-a-copy-takes-the-turn-of-its-position
+(t/deftest ^:generative generated-switch-in-a-copy-takes-the-turn-of-its-position
   ;; a switch to a turned variant inside a copy carries the copy's height
   ;; override; the head keeps the turn of its position, not its new main's
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -4086,7 +4086,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:delete 0 0 0 0] [:resize 0 0 0 0] [:transform 14 3 0 0] [:switch 15 0 0 0]]}))))
 
-(t/deftest generated-switch-in-a-copy-keeps-a-turn-that-cancels-its-parents
+(t/deftest ^:generative generated-switch-in-a-copy-keeps-a-turn-that-cancels-its-parents
   ;; a copy child shows no turn: its near main's half turn cancels its turned
   ;; copy parent's; a switch keeps that authored turn as an override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -4095,7 +4095,7 @@
                        :ops [[:duplicate 0 0 0 0] [:rotate 16 0 7 0] [:duplicate 0 0 0 0] [:rotate 16 0 7 0]
                              [:switch 12 0 0 0]]}))))
 
-(t/deftest generated-copy-child-released-by-its-layout-keeps-the-layouts-size
+(t/deftest ^:generative generated-copy-child-released-by-its-layout-keeps-the-layouts-size
   ;; a copy child authors a width, its main then fills its flex parent and
   ;; finally leaves the flow: the child keeps the width the fill gave it
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :layout-item-margins false
@@ -4103,7 +4103,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:transform 4 1 0 12] [:style 0 29 1] [:style 0 35 1]]}))))
 
-(t/deftest generated-switch-carries-no-layout-item-override-its-head-inherits
+(t/deftest ^:generative generated-switch-carries-no-layout-item-override-its-head-inherits
   ;; a copy's nested board inherits a margin its main's nested copy authors;
   ;; a switch keeps the margin without making it the head's own override
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :flex :layout-item-margins false
@@ -4111,7 +4111,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:style 1 10 0 0] [:switch 3 0 0 0]]}))))
 
-(t/deftest generated-update-main-turns-a-child-under-a-pushed-turn-once
+(t/deftest ^:generative generated-update-main-turns-a-child-under-a-pushed-turn-once
   ;; a copy turns a nested copy and resizes a grandchild below it; an update
   ;; main pushes both, and the grandchild takes the pushed turn once
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
@@ -4120,7 +4120,7 @@
                        :ops [[:swap 3 0 0 0] [:detach 1 0 0 0] [:transform 4 1 0 7] [:transform 3 3 0 8]
                              [:update-main 0 0 0 0]]}))))
 
-(t/deftest generated-moved-copy-child-scales-with-a-constraint-its-main-gets-later
+(t/deftest ^:generative generated-moved-copy-child-scales-with-a-constraint-its-main-gets-later
   ;; a copy child authors a move; its main then scales it vertically with its
   ;; board, and a resize of the copy's board scales the moved child
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -4129,7 +4129,7 @@
                                     :grid-empty false :layout-copies true :text true}]
                        :ops [[:transform 0 0 0 2] [:delete 0 0 0 0] [:style 2 9 1] [:resize 0 0 0 0]]}))))
 
-(t/deftest generated-switch-undo-restores-a-swapped-child-the-new-variant-has-no-place-for
+(t/deftest ^:generative generated-switch-undo-restores-a-swapped-child-the-new-variant-has-no-place-for
   ;; a switched head holds a swapped board whose place the new variant lacks;
   ;; the switch deletes it with the old head, and undo brings it back
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout nil :layout-item-margins false
@@ -4140,7 +4140,7 @@
                              [:text-style 4 0 1] [:delete 0 0 0 0] [:nest 21 0 0 0] [:duplicate 0 0 0 0]
                              [:swap 16 0 0 0] [:switch 0 0 0 0]]}))))
 
-(t/deftest generated-switch-to-a-flipped-variant-stores-the-turn-its-transform-has
+(t/deftest ^:generative generated-switch-to-a-flipped-variant-stores-the-turn-its-transform-has
   ;; a switch to a variant whose main is flipped keeps the copy's unflipped
   ;; turn; the new head stores the rotation its transform decomposes into
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :library-variants true :stale-libraries true
@@ -4150,7 +4150,7 @@
                        :ops [[:library-transform 9 3 4 0] [:delete 5] [:restore 5] [:library-transform 9 4 0 0]
                              [:library-transform 4 3 0 0] [:library-sync 0 0 0 0] [:switch 13 0 0 0]]}))))
 
-(t/deftest generated-switch-carries-a-heads-turn-and-flips-as-one
+(t/deftest ^:generative generated-switch-carries-a-heads-turn-and-flips-as-one
   ;; a switched head turned like its position switches between variants that
   ;; share their rotation but not their flip; its turn carries no override
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false
@@ -4159,7 +4159,7 @@
                        :ops [[:swap 14 0 0 0] [:rotate 1 0 0 0] [:delete 2 0 0 0] [:transform 17 4 0 0]
                              [:nest 4 0 0 0] [:swap 0 0 0 0] [:switch 18 0 0 0]]}))))
 
-(t/deftest generated-direction-change-in-a-copy-lays-out-its-mains-cells
+(t/deftest ^:generative generated-direction-change-in-a-copy-lays-out-its-mains-cells
   ;; a copy without cell overrides takes its main's cells in the direction
   ;; it changes to, pins included; changing the direction back gives the
   ;; main's grid again
@@ -4174,7 +4174,7 @@
                              [:add-child 1 0 0 0] [:update-main 0 0 0 0] [:grid-direction 0 0 0 0]
                              [:grid-direction 0 0 3 0]]}))))
 
-(t/deftest generated-tiny-swapped-head-turns-its-content-rigidly
+(t/deftest ^:generative generated-tiny-swapped-head-turns-its-content-rigidly
   ;; a swapped head shrunk to 0.01 px and turned has a transform carrying its
   ;; rounding; a nest into its content main turns the new child by the head's
   ;; axes alone, without scaling it
@@ -4187,7 +4187,7 @@
                              [:detach 2 0 0 0] [:delete 23 0 0 0] [:restore 3 0 0 0] [:swap 13 0 0 0]
                              [:nest 21 0 0 0]]}))))
 
-(t/deftest generated-sync-may-store-a-mirror-with-the-other-flip
+(t/deftest ^:generative generated-sync-may-store-a-mirror-with-the-other-flip
   ;; a full sync stores a mirrored grid child with flip-x where the settled
   ;; copy has flip-y, both with the same transform: the same design
   (t/is (map? (cg/run {:world [3 1 {:text true :text-styles true :layout :grid :layout-children false
@@ -4195,7 +4195,7 @@
                        :ops [[:rotate 4 0 0 0] [:nest 7 0 0 0] [:duplicate 0 0 0 0] [:rotate 4 0 0 0]
                              [:duplicate 0 0 0 0] [:grid-cell 8 0 0 0] [:detach 0 0 0 0] [:transform 6 4 0 9]]}))))
 
-(t/deftest generated-deleted-component-keeps-its-laid-out-geometry-out-of-sync
+(t/deftest ^:generative generated-deleted-component-keeps-its-laid-out-geometry-out-of-sync
   ;; a component whose main holds a fill child in a turned grid is deleted:
   ;; its stored objects keep the geometry the layout gave that child and the
   ;; shapes below it, which a sync, laying nothing out, does not reproduce
@@ -4206,7 +4206,7 @@
                              [:duplicate 11 0 0 0] [:style 0 29 4 0] [:update-main 11 0 0 0]
                              [:delete 1 0 0 0]]}))))
 
-(t/deftest generated-copy-may-name-its-weight-by-another-variant-id
+(t/deftest ^:generative generated-copy-may-name-its-weight-by-another-variant-id
   ;; a copy's bold takes the main's Roboto and keeps sourcesanspro's variant
   ;; id "bold"; restyling it to Roboto 700 names the same weight "700",
   ;; which leaves it untouched, and a full sync gives it back "bold"
@@ -4215,7 +4215,7 @@
                        :ops [[:text-style 3 1 1] [:text-style 0 0 1] [:update-main 0 0 0 0]
                              [:text-style 1 1 3 0]]}))))
 
-(t/deftest generated-turned-mirror-keeps-the-way-its-rotation-turns
+(t/deftest ^:generative generated-turned-mirror-keeps-the-way-its-rotation-turns
   ;; update main pushes a turn into a main whose nested copy is a mirror
   ;; storing the opposite of its transform's turn: the turn is subtracted
   (t/is (map? (cg/run {:world [3 1 {:text true :text-styles true :layout nil :layout-children false
@@ -4223,7 +4223,7 @@
                        :ops [[:nest 2 0 0 0] [:rotate 3 0 0 0] [:rotate 4 0 0 0] [:transform 4 4 0 4]
                              [:update-main 3 0 0 0]]}))))
 
-(t/deftest generated-switched-head-in-a-flex-flow-authors-no-place
+(t/deftest ^:generative generated-switched-head-in-a-flex-flow-authors-no-place
   ;; a turned head switched in a copy's flex board keeps its size; the
   ;; layout places it, so its place is not an override
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff false
@@ -4231,7 +4231,7 @@
                                     :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:nest 6 0 0 0] [:swap 6 0 0 0] [:transform 0 3 0 3] [:switch 1 0 0 0]]}))))
 
-(t/deftest generated-tiny-copy-in-a-resized-turned-main-keeps-its-children-size
+(t/deftest ^:generative generated-tiny-copy-in-a-resized-turned-main-keeps-its-children-size
   ;; a turned main resized past the minimum size of a nested 0.01 px copy
   ;; leaves a scale in that copy's transform; a full sync turns its children
   ;; without that scale, as the settled sync does
@@ -4242,7 +4242,7 @@
                              [:duplicate 0 0 0 0] [:transform 3 3 0 8] [:delete 0] [:restore 0]
                              [:edit 4 0 1 1] [:update-main 4] [:delete 0 0 0 0] [:transform 2 2 0 0]]}))))
 
-(t/deftest generated-squashed-turned-shape-compares-what-its-inverse-undoes
+(t/deftest ^:generative generated-squashed-turned-shape-compares-what-its-inverse-undoes
   ;; a turned shape squashed to a ten-thousandth along one axis keeps a
   ;; rounding translation in its transform that its inverse magnifies; the
   ;; inverse is compared by what it undoes of the transform
@@ -4254,7 +4254,7 @@
                              [:duplicate 0 0 0 0] [:edit 0 0 1 1] [:update-main 0] [:resize 2 0 0 0]
                              [:sync 0 0 0 0]]}))))
 
-(t/deftest generated-detached-nested-copy-kept-in-place-follows-its-parent-resize
+(t/deftest ^:generative generated-detached-nested-copy-kept-in-place-follows-its-parent-resize
   ;; a detach leaves a nested copy child where its new main would not place
   ;; it, so it keeps that place; a later resize of its copy parent still
   ;; sizes it through its scale constraint
@@ -4264,7 +4264,7 @@
                              [:restore 0 0 0 0] [:transform 5 0 0 1] [:detach 1 0 0 0]
                              [:transform 1 2 0 4]]}))))
 
-(t/deftest generated-direction-change-in-a-swapped-copy-overrides-its-moved-cells
+(t/deftest ^:generative generated-direction-change-in-a-swapped-copy-overrides-its-moved-cells
   ;; a copy that keeps another component than its main's slot takes its
   ;; cells from its own component's main; a direction change that moves its
   ;; items makes them an override, though the slot's board has no grid
@@ -4275,7 +4275,7 @@
                        :ops [[:delete 9 0 0 0] [:delete 0] [:restore 0] [:delete 17] [:restore 17]
                              [:swap 4 0 0 0] [:grid-direction 0 0 1 1] [:grid-cell 0 0 0 1]]}))))
 
-(t/deftest generated-turn-and-flips-match-by-the-transform-they-decompose
+(t/deftest ^:generative generated-turn-and-flips-match-by-the-transform-they-decompose
   ;; a stored rotation and flips are compared by the transform they
   ;; decompose: a mirrored child turned with its parent stores the turn
   ;; added, and both flips may store the turn their transform shows
@@ -4289,7 +4289,7 @@
                        :ops [[:rotate 8 0 0 0] [:transform 9 4 0 14] [:rotate 9 0 0 0] [:edit 11 0 1 1]
                              [:update-main 11]]}))))
 
-(t/deftest generated-skewed-turned-copy-compares-its-stored-turn
+(t/deftest ^:generative generated-skewed-turned-copy-compares-its-stored-turn
   ;; a turned child of a copy squashed to almost no width skews: no turn
   ;; and flips make up its transform, so its stored rotation is compared
   (t/is (map? (cg/run {:world [2 0 {:text true :text-styles true :layout nil :layout-children false
@@ -4298,7 +4298,7 @@
                              [:duplicate 0 0 0 0] [:detach 2 0 0 0] [:style 3 9 1] [:rotate 6 0 0 0]
                              [:detach 12 0 0 0]]}))))
 
-(t/deftest generated-undo-compares-the-corners-of-a-bool-masked-group-in-any-order
+(t/deftest ^:generative generated-undo-compares-the-corners-of-a-bool-masked-group-in-any-order
   ;; a masked group takes the corners of its mask, which a bool computes
   ;; again from its children in any order when a sync refits it
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text false :layout :flex
@@ -4306,13 +4306,13 @@
                        :ops [[:transform 0 4 0 3] [:structure] [:add-child 1] [:structure] [:structure 4 4]
                              [:add-child] [:structure 4 1] [:delete] [:structure 2 7 5]]}))))
 
-(t/deftest generated-resizing-a-copy-path-a-layout-places-authors-its-size
+(t/deftest ^:generative generated-resizing-a-copy-path-a-layout-places-authors-its-size
   ;; a path stores no width or height, so its size is read from its bounds
   (t/is (map? (cg/run {:world [1 1 {:variants true :rich-variants true :text false :layout :flex
                                     :layout-copies false :layout-children true}]
                        :ops [[:add-child] [:add-child] [:structure 7 8] [:transform 10 20 0 17]]}))))
 
-(t/deftest generated-updating-a-main-grid-copy-with-its-own-cells-orders-it-by-their-flow
+(t/deftest ^:generative generated-updating-a-main-grid-copy-with-its-own-cells-orders-it-by-their-flow
   ;; an update main that turns the direction of a nested grid copy with its
   ;; own cells orders that copy's children as they flow in the new direction
   (t/is (map? (cg/run {:world [3 2 {:variants false :layout :grid :layout-item-margins false :grid-square true
@@ -4320,7 +4320,7 @@
                                     :layout-copies false :text false}]
                        :ops [[:remove-child 7] [:grid-direction 13 0 7 1] [:grid-cell 0 0 0 1] [:update-main 17]]}))))
 
-(t/deftest generated-moves-take-shapes-between-parents-of-mains
+(t/deftest ^:generative generated-moves-take-shapes-between-parents-of-mains
   ;; a shape a main holds moves to the page, into another main, or within
   ;; its own; copies follow on sync, and undo and redo restore it
   (t/is (map? (cg/run {:world [2 1 {:text true :layout nil}]
@@ -4328,32 +4328,32 @@
   (t/is (map? (cg/run {:world [2 1 {:text true :layout :flex :layout-children true}]
                        :ops [[:add-child 0] [:move 5 0 0] [:move 11 0 0] [:sync]]}))))
 
-(t/deftest generated-renames-give-a-component-a-path
+(t/deftest ^:generative generated-renames-give-a-component-a-path
   ;; the assets panel's rename splits the normalized name into the
   ;; component's path and name, and gives the main root the whole name
   (t/is (map? (cg/run {:world [2 1 {:text true :layout nil}]
                        :ops [[:rename 0 0 0] [:rename 1 0 2] [:rename 0 0 3] [:undo] [:sync]]}))))
 
-(t/deftest generated-annotations-survive-delete-and-restore
+(t/deftest ^:generative generated-annotations-survive-delete-and-restore
   ;; only an annotation edit changes a component's annotation
   (t/is (map? (cg/run {:world [2 1 {:text true :layout nil}]
                        :ops [[:annotate 0 0 0] [:delete 0] [:restore 0] [:annotate 1 0 2] [:undo] [:redo]]}))))
 
-(t/deftest generated-a-hidden-fill-child-of-a-grid-copy-keeps-the-size-it-was-given
+(t/deftest ^:generative generated-a-hidden-fill-child-of-a-grid-copy-keeps-the-size-it-was-given
   ;; a hidden layout child keeps the size its layout last gave it, which
   ;; sync may give back to its main's: the layout gives it again once shown
   (t/is (map? (cg/run {:world [3 1 {:text true :text-styles false :layout :grid :layout-children true
                                     :layout-item-margins false :grid-square false :grid-empty false}]
                        :ops [[:delete 8] [:style 0 29 1] [:style 4 1 3]]}))))
 
-(t/deftest generated-grouping-in-a-full-grid-main-leaves-its-copies-tracks
+(t/deftest ^:generative generated-grouping-in-a-full-grid-main-leaves-its-copies-tracks
   ;; sync adds the group's copy before it removes the shapes the group
   ;; took, which grows the copy's columns; the copy ends with its main's
   (t/is (map? (cg/run {:world [1 0 {:variants true :rich-variants true :text true :layout :grid
                                     :layout-copies false :layout-children true}]
                        :ops [[:add-child] [:style 0 35 1] [:add-child] [:add-child 8] [:structure 12 0 3]]}))))
 
-(t/deftest generated-pastes-carry-a-copy-and-its-overrides-to-the-page
+(t/deftest ^:generative generated-pastes-carry-a-copy-and-its-overrides-to-the-page
   ;; a pasted top copy keeps the overrides of the copy it came from; a
   ;; pasted shape a main holds is a plain shape
   (t/is (map? (cg/run {:world [2 1 {:text true :layout nil}]
@@ -4361,7 +4361,7 @@
   (t/is (map? (cg/run {:world [2 1 {:text true :layout :flex :layout-children true}]
                        :ops [[:paste 1] [:paste 5] [:edit 0 0 1] [:sync]]}))))
 
-(t/deftest generated-a-pasted-copy-keeps-the-orientation-its-main-parent-gave-it
+(t/deftest ^:generative generated-a-pasted-copy-keeps-the-orientation-its-main-parent-gave-it
   ;; a nested copy pasted out of a flipped or turned main keeps the
   ;; orientation it showed as its own geometry
   (t/is (map? (cg/run {:world [1 2 {:text false :text-styles false :layout :grid :layout-children false
@@ -4371,7 +4371,7 @@
                                     :layout-copies false}]
                        :ops [[:rotate 3] [:nest 7] [:update-main] [:paste 9]]}))))
 
-(t/deftest generated-a-head-switched-back-sits-in-the-parent-a-grid-moved
+(t/deftest ^:generative generated-a-head-switched-back-sits-in-the-parent-a-grid-moved
   ;; a swapped head switched back to its main's variant is placed in its
   ;; parent, which the grid of its copy moved by the gap it overrides
   (t/is (map? (cg/run {:world [1 2 {:variants true :layout :grid :layout-item-margins false :grid-square false
@@ -4379,7 +4379,7 @@
                                     :layout-copies true :text true}]
                        :ops [[:style 14 11 1] [:text-style 14 0 1] [:nest 7] [:switch 9] [:switch 9]]}))))
 
-(t/deftest generated-a-copy-shape-ungrouped-into-a-grid-is-placed-by-it
+(t/deftest ^:generative generated-a-copy-shape-ungrouped-into-a-grid-is-placed-by-it
   ;; a copy shape that authored its place, then taken into a grid board by
   ;; an ungroup of its main, is placed by that grid
   (t/is (map? (cg/run {:world [2 2 {:variants true :rich-variants true :text true :layout :grid
@@ -4387,7 +4387,7 @@
                        :ops [[:transform 7 0 0 8] [:detach 6 0 0 0] [:add-child 0] [:structure 0 2 0]
                              [:sync 0 0 0 0]]}))))
 
-(t/deftest generated-a-duplicate-in-place-or-a-paste-marks-only-the-geometry-it-moves
+(t/deftest ^:generative generated-a-duplicate-in-place-or-a-paste-marks-only-the-geometry-it-moves
   ;; a stale copy duplicated in place marks nothing; a pasted copy keeps what
   ;; it authored where it lands
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles false :library-variants false :stale-libraries true
@@ -4400,28 +4400,28 @@
                                     :grid-empty false :layout-copies false :text true}]
                        :ops [[:switch 11] [:switch 5] [:nest 17] [:add-child 15] [:rotate 15] [:style 12 9 1] [:paste 12]]}))))
 
-(t/deftest generated-a-moved-board-keeps-the-geometry-it-shows-in-a-turned-parent
+(t/deftest ^:generative generated-a-moved-board-keeps-the-geometry-it-shows-in-a-turned-parent
   ;; a board that authored its geometry, moved into a turned main board,
   ;; keeps where and how it shows; the main's copies show it alike
   (t/is (map? (cg/run {:world [2 1 {:text true}]
                        :ops [[:move 0 0 0 0] [:resize 8 0 0 0] [:rotate 0 0 0 0] [:remove-child 0 0 0 0]
                              [:update-main 0] [:move 1 0 0 0]]}))))
 
-(t/deftest generated-an-update-main-of-a-pasted-swap-authors-no-empty-fills
+(t/deftest ^:generative generated-an-update-main-of-a-pasted-swap-authors-no-empty-fills
   ;; a pasted copy holds empty fill and stroke lists where its main holds
   ;; none; pushing it to the main overrides nothing the two show alike
   (t/is (map? (cg/run {:world [3 2 {:variants true :rich-variants true}]
                        :ops [[:variant-property 0 16 0 0] [:switch 12] [:remove-child 0 0 0 0]
                              [:add-variant 0 0 0 0] [:paste 12 0 0 0] [:update-main 3 0 0 0]]}))))
 
-(t/deftest generated-an-absolute-fill-board-in-a-grid-keeps-its-size
+(t/deftest ^:generative generated-an-absolute-fill-board-in-a-grid-keeps-its-size
   ;; a grid board set to fill a grid cell and then made absolute is no longer
   ;; filled by that grid: its layout settles at its size
   (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :layout :grid :library true
                                     :rich-variants true :layout-children true :layout-copies true :text true}]
                        :ops [[:remove-child 5 0 0 0] [:style 2 29 1] [:style 5 35 1]]}))))
 
-(t/deftest generated-an-ungroup-gives-a-grid-copy-with-its-own-cells-its-main-tracks
+(t/deftest ^:generative generated-an-ungroup-gives-a-grid-copy-with-its-own-cells-its-main-tracks
   ;; a grid copy with its own cells and direction but its main's tracks
   ;; takes the tracks an ungroup in the main adds before placing the shapes
   ;; it brings in
@@ -4431,7 +4431,7 @@
                              [:grid-cell 2 0 0 1] [:grid-direction 12 0 3 0] [:add-child 0]
                              [:structure 7 2 0]]}))))
 
-(t/deftest generated-an-ungroup-fills-a-grid-copy-with-its-own-cells-in-main-layer-order
+(t/deftest ^:generative generated-an-ungroup-fills-a-grid-copy-with-its-own-cells-in-main-layer-order
   ;; shapes an ungroup in a grid main brings into a copy with its own cells
   ;; take its free cells in the main's layer order, as sync gives them
   (t/is (map? (cg/run {:world [2 2 {:variants true :rich-variants true :text true :layout :grid
@@ -4439,7 +4439,7 @@
                        :ops [[:add-child 8] [:structure 2 4 15] [:grid-direction 0 0 0 1] [:grid-cell 0 0 0 1]
                              [:add-child 0] [:structure 0 2 0]]}))))
 
-(t/deftest generated-a-resize-authors-the-size-it-gives-a-swapped-head
+(t/deftest ^:generative generated-a-resize-authors-the-size-it-gives-a-swapped-head
   ;; a resize of a copy board that scales its swapped child through its
   ;; constraint authors the child's new size, which later syncs keep
   (t/is (map? (cg/run {:world [1 0 {:variants true :text-styles false :scale false :layout :grid
@@ -4452,7 +4452,7 @@
                        :ops [[:delete 5] [:restore] [:add-variant] [:switch] [:add-variant] [:variant-property 0 1]
                              [:switch 13] [:style 5 8 7] [:add-variant]]}))))
 
-(t/deftest generated-a-flipped-turned-bool-gives-its-children-its-orientation
+(t/deftest ^:generative generated-a-flipped-turned-bool-gives-its-children-its-orientation
   ;; a bool that a sync fits keeps its turn and flips; its children take
   ;; the turn before the flips, as the flip of a turned shape stores them
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout :grid
@@ -4462,7 +4462,7 @@
                                     :layout-copies false :layout-children false}]
                        :ops [[:duplicate] [:structure 0 4] [:swap 7] [:rotate 11] [:transform 1 11 0 12]]}))))
 
-(t/deftest generated-a-bool-in-a-flipped-board-shows-its-segments
+(t/deftest ^:generative generated-a-bool-in-a-flipped-board-shows-its-segments
   ;; a turned bool in a flipped board may store a transform that does not
   ;; mirror, while its flags and segments show it as its board turns it
   (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true :text true :layout nil
@@ -4470,7 +4470,7 @@
                        :ops [[:remove-child 0 0 0 0] [:add-child 1] [:structure 0 4 0] [:transform 0 16 0 3]
                              [:rotate 0 0 0 0] [:rotate 1 0 0 0]]}))))
 
-(t/deftest interactions-stay-as-set-through-sync-swap-and-switch
+(t/deftest ^:generative interactions-stay-as-set-through-sync-swap-and-switch
   ;; interactions are no sync attribute: sync, reset and update main leave
   ;; them, and a swap or a switch keeps a head's
   (doseq [program [{:world [2 1 {:variants true :rich-variants true}]
@@ -4482,13 +4482,13 @@
     (let [result (cg/run program)]
       (t/is (pos? (get-in result [:executed :interact] 0))))))
 
-(t/deftest generated-a-nested-copy-pasted-out-keeps-the-overrides-of-the-references-it-skips
+(t/deftest ^:generative generated-a-nested-copy-pasted-out-keeps-the-overrides-of-the-references-it-skips
   ;; a nested copy pasted out of its copy refers to its component's main and
   ;; overrides what the references it leaves behind override
   (t/is (map? (cg/run {:world [4 4 {:variants true :layout :grid :rich-variants true :grid-empty true :text true}]
                        :ops [[:edit 19 0 1 1] [:remove-child 10 6 4 27] [:paste 26 25 23 15]]}))))
 
-(t/deftest pastes-on-another-page-sync-and-undo-there
+(t/deftest ^:generative pastes-on-another-page-sync-and-undo-there
   ;; copies pasted on a second page sync from their mains and undo there
   (doseq [program [{:world [2 1 {:pages true :variants true}]
                     :ops [[:paste 3 0 0 1] [:edit 3 0 1 1] [:sync 0] [:paste 5 0 0 1] [:undo] [:redo]]}
@@ -4502,7 +4502,7 @@
       (t/is (= 2 (get-in result [:executed :paste])))
       (t/is (< 1 (count (get-in file [:data :pages-index other :objects])))))))
 
-(t/deftest library-pastes-become-copies-of-the-library-components
+(t/deftest ^:generative library-pastes-become-copies-of-the-library-components
   ;; library mains and copies pasted into the consumer become copies of the
   ;; library's components, which sync from it
   (doseq [program [{:world [2 1 {:library true :variants true :rich-variants true :text true}]
@@ -4513,12 +4513,12 @@
     (let [result (cg/run program)]
       (t/is (= 3 (get-in result [:executed :library-paste]))))))
 
-(t/deftest generated-an-update-main-into-a-nested-copy-authors-the-sizing-it-fixes
+(t/deftest ^:generative generated-an-update-main-into-a-nested-copy-authors-the-sizing-it-fixes
   ;; a copy child filling a row pushes a transform into the nested copy its
   ;; main holds, which takes it with its sizing fixed as its own override
   (t/is (map? (cg/run {:world [3 2 {:text true :layout :flex}] :ops [[:nest 24 11 9 6] [:delete 1] [:restore 1] [:add-child 15 16 4 29] [:move 23 24 12 20] [:edit 25 25 27 25] [:undo 23 17 15 25] [:style 23 29 25 20] [:transform 29 11 7 27] [:update-main 2 19 2 29]]}))))
 
-(t/deftest generated-a-paste-out-of-a-copy-follows-a-swap-in-its-main
+(t/deftest ^:generative generated-a-paste-out-of-a-copy-follows-a-swap-in-its-main
   ;; a nested copy pasted out of its copy, whose main swapped the head it
   ;; refers to, becomes a plain copy of the component swapped in
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :flex :variant-diff true
@@ -4528,7 +4528,7 @@
                              [:variant-property 7 7 24 6] [:make-variant 12 15 4 25] [:text 16 8 1] [:combine 11]
                              [:switch 20] [:paste 18 15 27 2] [:make-variant 27 18 6 12] [:transform 25 1 26 25]]}))))
 
-(t/deftest generated-a-swapped-nested-head-pasted-out-is-a-plain-copy
+(t/deftest ^:generative generated-a-swapped-nested-head-pasted-out-is-a-plain-copy
   ;; a swapped nested head pasted out of every copy level is a plain copy of
   ;; the component it shows, with no swap of its own
   (t/is (map? (cg/run {:world [4 3 {:variants true :rich-variants true :text true}]
@@ -4536,20 +4536,20 @@
                              [:remove-child 11 11 16 13] [:combine 2] [:switch 3] [:nest 27 10 18 3]
                              [:switch 1 16 9 19] [:combine 0 25 21 2] [:paste 17 19 20 30]]}))))
 
-(t/deftest generated-a-union-of-hidden-shapes-is-left-untransformed
+(t/deftest ^:generative generated-a-union-of-hidden-shapes-is-left-untransformed
   ;; a union of hidden shapes has no area, and no transform targets it
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout-copies true}]
                        :ops [[:style 1 1 1 0] [:add-child 0] [:structure 0 0 0] [:add-child 0]
                              [:structure 1 4 0] [:transform 1 1 0 1]]}))))
 
-(t/deftest generated-a-swapped-nested-head-pasted-out-inherits-no-overrides-of-its-slot
+(t/deftest ^:generative generated-a-swapped-nested-head-pasted-out-inherits-no-overrides-of-its-slot
   ;; the references a swapped head skips are those of the slot it replaced:
   ;; pasted out of its copy, it is a plain copy of the component it shows
   (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :rich-variants true :layout-copies true :text true}]
                        :ops [[:variant-property 0 0 0 0] [:switch 3] [:add-variant 15 0 0 0] [:combine 2]
                              [:switch 0] [:resize 0 0 0 0] [:paste 11 0 0 0]]}))))
 
-(t/deftest generated-a-copy-grid-with-its-own-columns-grows-them-to-hold-its-children
+(t/deftest ^:generative generated-a-copy-grid-with-its-own-columns-grows-them-to-hold-its-children
   ;; a main grid that loses a row leaves a copy with its own columns too few
   ;; cells for its children: the copy adds a default column, also to the
   ;; columns it authors
@@ -4558,7 +4558,7 @@
                        :ops [[:grid-track 9 5 0 0] [:grid-direction 0 0 0 1] [:grid-cell 0 0 0 1]
                              [:grid-track 0 2 0 0]]}))))
 
-(t/deftest generated-a-deleted-component-keeps-the-place-its-grid-gave-a-copy
+(t/deftest ^:generative generated-a-deleted-component-keeps-the-place-its-grid-gave-a-copy
   ;; a component deleted with a path its grid places keeps it where the grid
   ;; put it; a sync of its stored objects, which no layout lays out until it
   ;; is restored, is not compared with it
@@ -4567,7 +4567,7 @@
                        :ops [[:add-child 16] [:style 22 35 1] [:add-child 7] [:delete 15 18 10 19] [:add-child 7]
                              [:structure 7 8 4] [:delete 6 9 5 0] [:delete 7 10 18 17]]}))))
 
-(t/deftest generated-a-pasted-library-main-is-a-new-copy-without-overrides
+(t/deftest ^:generative generated-a-pasted-library-main-is-a-new-copy-without-overrides
   ;; a library main pasted into the consumer is a new copy of its component:
   ;; its nested copies show what the main's nested copies author, without
   ;; overriding it
@@ -4575,32 +4575,32 @@
                                     :grid-empty true :layout-copies true :text true}]
                        :ops [[:edit 5 0 0 2] [:edit 1 0 1 1] [:update-main 1] [:library-paste 4 0 0 0]]}))))
 
-(t/deftest generated-a-copy-grid-keeps-an-authored-empty-cell-where-it-was-when-it-grows-back
+(t/deftest ^:generative generated-a-copy-grid-keeps-an-authored-empty-cell-where-it-was-when-it-grows-back
   ;; a copy grid with its own cells loses a row its main removes and grows it
   ;; back for its children: its authored empty cell keeps its place (user
   ;; decision)
   (t/is (map? (cg/run {:world [2 1 {:variants true :layout :grid :layout-item-margins false :grid-square true :rich-variants true :layout-children true :grid-empty false :layout-copies true :text true}] :ops [[:grid-track 9 5 0 0] [:grid-direction 0 0 1 1] [:grid-cell 0 15 0 1] [:grid-track 0 2 0 0]]}))))
 
 
-(t/deftest generated-an-intersection-is-made-only-of-overlapping-shapes
+(t/deftest ^:generative generated-an-intersection-is-made-only-of-overlapping-shapes
   ;; an intersection of shapes that do not overlap would be empty; the
   ;; programs make one only of shapes that overlap
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout :grid :layout-copies true :layout-children true}] :ops [[:add-child 0] [:structure 4 4 3] [:structure 5 6 3 0]]}))))
 
 
-(t/deftest generated-a-pasted-swapped-head-takes-the-placement-of-its-new-main
+(t/deftest ^:generative generated-a-pasted-swapped-head-takes-the-placement-of-its-new-main
   ;; a swapped nested head pasted out of its copy takes its new main's
   ;; placement where it overrides none
   (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :grid :layout-item-margins false :grid-square false :library true :rich-variants true :layout-children true :grid-empty true :layout-copies true :text true}] :ops [[:style 8 8 0 0] [:switch 7 0 0 0] [:delete 2 0 0 0] [:edit 3 0 1 1] [:update-main 3] [:paste 8 0 0 0]]}))))
 
 
 
-(t/deftest generated-a-detach-authors-no-geometry-for-float-noise
+(t/deftest ^:generative generated-a-detach-authors-no-geometry-for-float-noise
   ;; after a turn and a fill resize, the nested copies a detach advances sit
   ;; a few thousandths of a pixel from their new mains' places: no override
   (t/is (map? (cg/run {:world [3 2 {:variants true :layout :grid :rich-variants true :grid-empty true :layout-copies true :text true}] :ops [[:nest 7 2 4 2] [:rotate 6 2 4 1] [:duplicate 1 3 1 0] [:make-variant 2] [:duplicate 8 2 8 6] [:style 2 29 1] [:detach 8 6 8 2]]}))))
 
-(t/deftest generated-a-pasted-copy-of-a-swapped-reference-inherits-nothing-of-its-slot
+(t/deftest ^:generative generated-a-pasted-copy-of-a-swapped-reference-inherits-nothing-of-its-slot
   ;; a nested copy pasted out of its copy, whose reference is a head its main
   ;; swapped, takes its content from the component swapped in: nothing the
   ;; replaced slot overrides reaches it

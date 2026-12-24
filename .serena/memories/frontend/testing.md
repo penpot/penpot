@@ -60,6 +60,7 @@ From `frontend/`:
 - Focus a frontend CLJS test namespace: `pnpm run test:quiet -- --focus frontend-tests.logic.components-and-tokens`.
 - Focus one frontend CLJS test var: `pnpm run test:quiet -- --focus frontend-tests.logic.components-and-tokens/change-spacing-token-in-main-updates-copy-layout`.
 - Quiet `app.*` logging during a run: append `--log-level warn` (or `trace|debug|info|warn|error`).
+- Generative component tests, which the default run and CI skip: `pnpm run test:generative`. Required before creating a PR that touches component behavior; see `mem:common/testing`.
 - Build test target only (no run): `pnpm run build:test`.
 - After `build:test` has been run, run the compiled runner directly: `node target/tests/test.js [--focus ...] [--log-level ...]`.
 - Watch tests: `pnpm run watch:test`.

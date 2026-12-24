@@ -42,6 +42,7 @@
     "build:test-wasm": "clojure -M:dev:shadow-cljs compile test-wasm && node ./scripts/build-test-wasm.js && clojure -M scripts/test-wasm-programs.clj",
     "test": "pnpm run build:test && node target/tests/test.js",
     "test:quiet": "node ./scripts/test-quiet.js",
+    "test:generative": "node ./scripts/test-quiet.js --generative",
     "test:renderer-benchmarks": "pnpm run build:renderer-benchmarks:tests && node target/performance-tests/test.js",
     "test:coverage": "pnpm run build:test && node ./scripts/coverage.js",
     "test:storybook": "vitest run --project=storybook",

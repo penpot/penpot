@@ -41,6 +41,7 @@ Start at `app.common.types.component`, `app.common.types.container` and the comp
 
 ## Diagnosis and tests
 
+- **Before creating a PR that touches component behavior, run the generative tests** of common and the frontend: CI skips them. Commands and scope in `mem:common/testing`.
 - For fixture mutations and swap helpers see `mem:common/testing` and `common/test/common_tests/logic/variants_switch_test.cljc`. `thf/dump-file` prints shape trees.
 - To inspect recent changes in a live workspace, examine `[:workspace-undo :items]`, including each item's `:tags`, `:redo-changes` and `:operations` for `:mod-obj`. See `mem:frontend/cljs-repl` for runtime selection and temporary instrumentation. Restore patched vars and remove source traces after debugging.
 - To find lost propagation in a real file, `app.common.logic.override-scan/scan` runs every used component's sync in memory and lists copy values in untouched groups that a sync would change; in the browser `debug.scan_overrides()` prints them for the current file.

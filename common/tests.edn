@@ -1,7 +1,7 @@
 #kaocha/v1
 {:tests [{:id :unit
           :test-paths ["test"]
-          ;; The random component programs run on their own: tests-generative.edn
+          ;; The generated component programs run on their own: tests-generative.edn
           :skip-meta [:generative]}]
  :kaocha/reporter [kaocha.report/dots]
 

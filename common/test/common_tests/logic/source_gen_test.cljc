@@ -55,7 +55,7 @@
   [state file-id]
   (count (get-in state [:situation :library-histories file-id :undo])))
 
-(t/deftest transitive-text-waits-for-both-library-acceptances
+(t/deftest ^:generative transitive-text-waits-for-both-library-acceptances
   (doseq [tuple (into [[:library-text 0 0 1]]
                       (map #(vector :library-text-style 0 % 1) (range 12)))]
     (t/testing (str tuple)
@@ -159,7 +159,7 @@
         (t/is (= :I4 (get-invariant situation (:model accepted)))
               "dropped propagation and premature direct acceptance both fail")))))
 
-(t/deftest a-transform-does-not-accept-pending-library-content-or-structure
+(t/deftest ^:generative a-transform-does-not-accept-pending-library-content-or-structure
   (doseq [[edit index] [[[:library-text 0 1 1] 8]
                         [[:library-text 0 0 1] 8]
                         [[:library-edit 0 0 1] 4]
@@ -169,14 +169,14 @@
                                [:library-sync]]}))
           (str edit))))
 
-(t/deftest a-reflection-does-not-accept-a-pending-library-size
+(t/deftest ^:generative a-reflection-does-not-accept-a-pending-library-size
   ;; The dependent main nests a copy of a source main whose width is pending.
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true
                                     :library-dependency true :library-text true}]
                        :ops [[:library-transform 3 1 4 0] [:library-transform 0 4 4 0]
                              [:library-undo] [:library-redo]]}))))
 
-(t/deftest a-reflection-does-not-accept-a-pending-library-flip
+(t/deftest ^:generative a-reflection-does-not-accept-a-pending-library-flip
   ;; The dependent main nests a copy whose child the source flipped; the
   ;; dependent library has not accepted that flip.
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true
@@ -184,7 +184,7 @@
                        :ops [[:library-remove-child 0 0 0 0] [:library-transform 0 4 4 1]
                              [:library-transform 0 4 4 0] [:library-undo] [:library-redo]]}))))
 
-(t/deftest a-consumer-move-of-a-library-copy-does-not-sync-the-library
+(t/deftest ^:generative a-consumer-move-of-a-library-copy-does-not-sync-the-library
   ;; The swap moves a copy of a library component in the working file only.
   (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true
                                     :library-dependency true :library-text true}]
@@ -192,7 +192,7 @@
                              [:library-restore 3] [:library-sync] [:library-transform 0 3 4 0]
                              [:swap 16 0 0 0]]}))))
 
-(t/deftest source-transforms-keep-consumers-stale-until-acceptance
+(t/deftest ^:generative source-transforms-keep-consumers-stale-until-acceptance
   (doseq [action (range 6) scope [0 1]]
     (let [initial (cg/initial-state source-world)
           situation (:situation initial)
@@ -211,7 +211,7 @@
                                :ops [tuple [:library-sync] [:undo] [:redo]
                                      [:library-undo] [:library-redo] [:library-sync]]}))))))))
 
-(t/deftest source-text-edits-cover-letters-and-every-style-unit
+(t/deftest ^:generative source-text-edits-cover-letters-and-every-style-unit
   (doseq [tuple (into [[:library-text 0 0 1]]
                       (map #(vector :library-text-style 0 % 1) (range 12)))]
     (let [initial (cg/initial-state source-world)

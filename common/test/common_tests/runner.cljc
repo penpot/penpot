@@ -395,7 +395,7 @@
 
      (def cli-options
        [["-f" "--focus FOCUS" "Run one test namespace or one test var, e.g. common-tests.logic.comp-sync-test/test-sync-when-changing-attribute"]
-        ["-g" "--generative" "Run only the generative tests (random component programs), which the default run leaves out"]
+        ["-g" "--generative" "Run only the generative tests (generated component programs), which the default run leaves out"]
         ["-l" "--log-level LEVEL" "Set app logger level: trace|debug|info|warn|error"
          :parse-fn keyword
          :validate [log-levels "must be one of trace, debug, info, warn, error"]]
