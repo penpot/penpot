@@ -79,15 +79,18 @@
   [_ params]
   (assert (db/pool? (::db/pool params)) "expected valid database pool"))
 
+;; Consumers that reuse ::props outside Penpot can disable only the
+;; `instance-start` audit event with ::emit-instance-start? false.
 (defmethod ig/init-key ::props
-  [_ {:keys [::key] :as cfg}]
+  [_ {:keys [::key ::emit-instance-start?] :or {emit-instance-start? true} :as cfg}]
   (require-secret-key key)
 
-  (audit/submit cfg {:type "trigger"
-                     :name "instance-start"
-                     :props {:version (:full cf/version)
-                             :flags (mapv name cf/flags)
-                             :public-uri (str (cf/get :public-uri))}})
+  (when emit-instance-start?
+    (audit/submit cfg {:type "trigger"
+                       :name "instance-start"
+                       :props {:version (:full cf/version)
+                               :flags (mapv name cf/flags)
+                               :public-uri (str (cf/get :public-uri))}}))
 
   (db/tx-run! cfg (fn [{:keys [::db/conn]}]
                     (db/xact-lock! conn 0)
