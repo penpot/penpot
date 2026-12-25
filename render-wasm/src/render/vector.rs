@@ -95,6 +95,11 @@ impl ShapeRenderer for VectorRenderer<'_> {
                             self.canvas,
                             shape,
                             image_fill,
+                            if self.silhouette.is_some() {
+                                255
+                            } else {
+                                image_fill.opacity()
+                            },
                             blur_filter.as_ref(),
                         )?;
                     }
@@ -1353,7 +1358,8 @@ fn draw_image_fills(
 ) -> Result<()> {
     for fill in fills.iter().rev() {
         if let Fill::Image(image_fill) = fill {
-            draw_image_fill(shared, canvas, shape, image_fill, None)?;
+            // Shadow masks use the bitmap's alpha independently of fill opacity.
+            draw_image_fill(shared, canvas, shape, image_fill, 255, None)?;
         }
     }
     Ok(())
@@ -1364,6 +1370,7 @@ fn draw_image_fill(
     canvas: &Canvas,
     shape: &Shape,
     image_fill: &crate::shapes::ImageFill,
+    opacity: u8,
     blur_filter: Option<&skia::ImageFilter>,
 ) -> Result<()> {
     // Use a CPU-backed image copy — GPU-backed images can't be drawn
@@ -1384,6 +1391,7 @@ fn draw_image_fill(
     clip_to_shape(canvas, shape, true);
 
     let mut paint = Paint::default();
+    paint.set_alpha(opacity);
     paint.set_anti_alias(true);
     if let Some(filter) = blur_filter {
         paint.set_image_filter(filter.clone());
@@ -1789,5 +1797,47 @@ fn clip_to_shape(canvas: &Canvas, shape: &Shape, antialias: bool) {
         Type::Text(_) | Type::SVGRaw(_) | Type::Group(_) => {
             canvas.clip_rect(*container, skia::ClipOp::Intersect, antialias);
         }
+    }
+}
+
+#[cfg(test)]
+mod image_opacity_tests {
+    use super::*;
+    use crate::shapes::ImageFill;
+
+    fn rendered_alpha(opacity: u8, silhouette: Option<f32>) -> u8 {
+        let mut shared = RenderResources::try_new_headless().expect("headless resources");
+        let mut surface = skia::surfaces::raster_n32_premul((8, 8)).unwrap();
+        surface.canvas().clear(skia::Color::BLACK);
+        let png = surface
+            .image_snapshot()
+            .encode(None, skia::EncodedImageFormat::PNG, None)
+            .unwrap();
+        let id = Uuid::new_v4();
+        shared.images.add(id, false, png.as_bytes()).unwrap();
+        let mut shape = Shape::new(Uuid::new_v4());
+        shape.set_shape_type(Type::Rect(Rect::default()));
+        shape.set_selrect(0., 0., 8., 8.);
+        shape.set_fills(vec![Fill::Image(ImageFill::new(id, opacity, 8, 8, true))]);
+        surface.canvas().clear(skia::Color::TRANSPARENT);
+        let mut renderer = VectorRenderer::new(surface.canvas(), &mut shared, 1., true);
+        renderer.silhouette = silhouette;
+        renderer.draw_fills(&shape, &shape.fills).unwrap();
+        surface.peek_pixels().unwrap().get_color((4, 4)).a()
+    }
+
+    #[test]
+    fn image_fill_respects_partial_opacity() {
+        assert_eq!(rendered_alpha(128, None), 128);
+    }
+
+    #[test]
+    fn transparent_image_fill_stays_invisible() {
+        assert_eq!(rendered_alpha(0, None), 0);
+    }
+
+    #[test]
+    fn shadow_silhouette_uses_bitmap_alpha_without_fill_opacity() {
+        assert_eq!(rendered_alpha(128, Some(0.)), 255);
     }
 }
