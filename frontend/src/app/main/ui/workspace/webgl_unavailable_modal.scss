@@ -4,55 +4,20 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/_utils.scss" as *;
 @use "ds/_borders.scss" as *;
-@use "refactor/common-refactor.scss" as deprecated;
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-}
-
-.modal-dialog {
-  @extend %modal-container-base;
-
-  color: var(--color-foreground-secondary);
-  display: grid;
-  gap: var(--sp-s);
-  padding: px2rem(72); // FIXME: This should be a token
-  max-width: px2rem(682); // FIXME: This should be a token
-}
-
-.modal-header {
-  color: var(--color-foreground-primary);
-}
-
-.modal-close-btn {
-  position: absolute;
-  top: px2rem(38); // FIXME: This should be a token
-  right: px2rem(38); // FIXME: This should be a token
-}
 
 .modal-content {
   display: grid;
-  grid-template-rows: auto;
   gap: var(--sp-s);
+}
 
-  & > * {
-    margin: 0; // FIXME: This should be in reset styles
-  }
+.modal-text {
+  margin: 0;
 }
 
 .modal-divider {
   border: $b-1 solid var(--color-background-quaternary);
-  margin: var(--sp-xs) 0;
-}
-
-.modal-footer {
-  margin-block-start: var(--sp-l);
-  justify-self: end;
-  display: flex;
-  flex-direction: row;
-  gap: var(--sp-s);
+  margin-block: var(--sp-xs);
 }
 
 .link {
