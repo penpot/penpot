@@ -1021,50 +1021,44 @@
 
 
 (defn- extract-assets
-  [file-data library summary?]
-  (let [exceeded (volatile! {:components false
-                             :colors false
-                             :typographies false})
+  [files file-data library summary?]
+  ;; A missing definition has no preview, but its reference can still
+  ;; change. Keep the library's Update action in that case.
+  (when-let [assets (seq (dwl/get-library-sync-assets files file-data library nil))]
+    (let [exceeded (volatile! {:components false
+                               :colors false
+                               :typographies false})
 
-        truncate (fn [asset-type items]
-                   (if (and summary? (> (count items) 5))
-                     (do
-                       (vswap! exceeded assoc asset-type true)
-                       (take 5 items))
-                     items))
+          truncate (fn [asset-type items]
+                     (if (and summary? (> (count items) 5))
+                       (do
+                         (vswap! exceeded assoc asset-type true)
+                         (take 5 items))
+                       items))
 
-        assets (dwl/assets-need-sync library file-data)
+          by-type (group-by :asset-type assets)
+          get-ids (fn [asset-type] (into #{} (map :asset-id) (get by-type asset-type)))
 
-        component-ids  (into #{} (->> assets
-                                      (filter #(= (:asset-type %) :component))
-                                      (map :asset-id)))
-        color-ids      (into #{} (->> assets
-                                      (filter #(= (:asset-type %) :color))
-                                      (map :asset-id)))
-        typography-ids (into #{} (->> assets
-                                      (filter #(= (:asset-type %) :typography))
-                                      (map :asset-id)))
+          components   (->> (get-ids :component)
+                            (keep #(ctkl/get-component (:data library) %))
+                            (sort-by #(str/lower (:name %)))
+                            (truncate :components))
+          colors       (->> (get-ids :color)
+                            (keep #(ctl/get-color (:data library) %))
+                            (sort-by #(str/lower (:name %)))
+                            (truncate :colors))
+          typographies (->> (get-ids :typography)
+                            (keep #(ctyl/get-typography (:data library) %))
+                            (sort-by #(str/lower (:name %)))
+                            (truncate :typographies))]
 
-        components   (->> component-ids
-                          (map #(ctkl/get-component (:data library) %))
-                          (sort-by #(str/lower (:name %)))
-                          (truncate :components))
-        colors       (->> color-ids
-                          (map #(ctl/get-color (:data library) %))
-                          (sort-by #(str/lower (:name %)))
-                          (truncate :colors))
-        typographies (->> typography-ids
-                          (map #(ctyl/get-typography (:data library) %))
-                          (sort-by #(str/lower (:name %)))
-                          (truncate :typographies))]
-
-    [library @exceeded {:components components
-                        :colors colors
-                        :typographies typographies}]))
+      [library @exceeded {:components components
+                          :colors colors
+                          :typographies typographies}])))
 
 (mf/defc updates-tab*
   {::mf/private true}
-  [{:keys [file-id libraries is-legacy]}]
+  [{:keys [file-id files libraries is-legacy]}]
   ;; FIXME: naming
   (let [summary?*  (mf/use-state true)
         summary?   (deref summary?*)
@@ -1079,13 +1073,9 @@
          (fn []
            (reset! summary?* false)))
 
-        libs-assets (mf/with-memo [file-data libraries summary?*]
+        libs-assets (mf/with-memo [files file-data libraries summary?*]
                       (->> (vals libraries)
-                           (map #(extract-assets file-data % summary?))
-                           (filter (fn [[_ _ {:keys [components colors typographies]}]]
-                                     (or (seq components)
-                                         (seq colors)
-                                         (seq typographies))))))
+                           (keep #(extract-assets files file-data % summary?))))
 
         update         (mf/use-fn
                         (mf/deps file-id)
@@ -1119,12 +1109,13 @@
                    :key (dm/str id)}
              [:div {:class (stl/css :item-content)}
               [:> truncated-text* {:as "div" :class (stl/css :item-name) :text name}]
-              [:ul {:class (stl/css :item-contents)}
-               (describe-library
-                (count components)
-                0
-                (count colors)
-                (count typographies))]]
+              (when (or (seq components) (seq colors) (seq typographies))
+                [:ul {:class (stl/css :item-contents)}
+                 (describe-library
+                  (count components)
+                  0
+                  (count colors)
+                  (count typographies))])]
              [:> button* {:class (stl/css :item-update)
                           :disabled updating?
                           :variant "primary"
@@ -1284,5 +1275,6 @@
          "updates"
          [:> updates-tab*
           {:file-id file-id
+           :files files
            :is-legacy (not token-lib-sync?)
            :libraries linked-libraries}])]]]))

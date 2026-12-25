@@ -1,9 +1,40 @@
+import type { File } from '@penpot/plugin-types';
 import { expect, expectReject } from '../framework/expect';
 import { describe, test } from '../framework/registry';
+import { temporaryName } from '../framework/temporary';
+import type { TestContext } from '../framework/types';
+import { waitForAsync } from './wait';
 
 // File & versions.
 // Read-only assertions on currentFile plus the version history API. The file
 // name is only read (renaming would mutate the user's file).
+
+async function withVersionFile(
+  ctx: TestContext,
+  run: (file: File) => Promise<void>,
+): Promise<void> {
+  const { fileId, teamId } = ctx.penpotMgmt.workspace;
+  if (!fileId) throw new Error('The original file is not open');
+
+  const project = await ctx.fixture('versions:project', async () => {
+    const team = (await ctx.penpotMgmt.listTeams()).find(
+      (t) => t.id === teamId,
+    );
+    if (!team) throw new Error('The current team is not listed');
+    return team.createProject({ name: temporaryName('versions') });
+  });
+  // Removing a version does not free its revision immediately.
+  const scratch = await project.createFile({ name: 'Version test file' });
+  try {
+    await scratch.open();
+    const file = ctx.penpot.currentFile;
+    if (!file) throw new Error('The version test file is not open');
+    await run(file);
+  } finally {
+    await ctx.penpotMgmt.openFile(fileId, { teamId: teamId ?? undefined });
+    await scratch.remove();
+  }
+}
 
 describe('File', () => {
   test('currentFile exposes id and name', (ctx) => {
@@ -77,10 +108,8 @@ describe('File', () => {
   // Skipped under MOCK_BACKEND: version history is persisted/returned by the
   // backend; a no-op persist mock can't reproduce saved versions.
   describe.skipIfMocked('Versions', () => {
-    test('saveVersion and findVersions manage version history', async (ctx) => {
-      const file = ctx.penpot.currentFile;
-      expect(file).not.toBeNull();
-      if (file) {
+    test('saveVersion and findVersions manage version history', (ctx) =>
+      withVersionFile(ctx, async (file) => {
         const version = await file.saveVersion('plugin-test-version');
         expect(version).toBeDefined();
         expect(version.label).toBe('plugin-test-version');
@@ -93,8 +122,11 @@ describe('File', () => {
         version.label = 'plugin-test-version-renamed';
         expect(version.label).toBe('plugin-test-version-renamed');
 
-        // The rename is persisted asynchronously; give it a moment to land.
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await waitForAsync(async () =>
+          (await file.findVersions()).some(
+            (v) => v.label === 'plugin-test-version-renamed',
+          ),
+        );
         const versions = await file.findVersions();
         expect(versions.length).toBeGreaterThan(0);
         const renamed = versions.filter(
@@ -102,34 +134,37 @@ describe('File', () => {
         );
         expect(renamed).toHaveLength(1);
 
-        // Clean up the version we just created.
         await version.remove();
-      }
-    });
+        expect(await file.findVersions()).toHaveLength(0);
+      }));
 
-    test('version exposes its creation date', async (ctx) => {
-      const file = ctx.penpot.currentFile;
-      if (file) {
+    test('saveVersion reuses the existing version without renaming it', (ctx) =>
+      withVersionFile(ctx, async (file) => {
+        const first = await file.saveVersion('Original label');
+        const second = await file.saveVersion('Different label');
+        expect(first.label).toBe('Original label');
+        expect(second.label).toBe('Original label');
+        expect((await file.findVersions()).map((v) => v.label)).toEqual([
+          'Original label',
+        ]);
+
+        // FileVersion does not expose an ID. Removing the second handle must
+        // remove the original entry too.
+        await second.remove();
+        expect(await file.findVersions()).toHaveLength(0);
+      }));
+
+    test('version exposes its creation date', (ctx) =>
+      withVersionFile(ctx, async (file) => {
         const version = await file.saveVersion('plugin-test-version-date');
-        try {
-          expect(version.createdAt).toBeDefined();
-        } finally {
-          await version.remove();
-        }
-      }
-    });
+        expect(version.createdAt).toBeDefined();
+      }));
 
-    test('version createdBy is exercised', async (ctx) => {
-      const file = ctx.penpot.currentFile;
-      if (file) {
-        const version = await file.saveVersion('plugin-test-version-pin');
-        void version.createdBy;
-        // `pin` is intentionally not exercised: it only converts a *system*
-        // autosave to a permanent version, and a plugin cannot create an
-        // autosave, so calling it would always reject. See README.md.
-        await version.remove().catch(() => undefined);
-      }
-    });
+    test('version exposes its author', (ctx) =>
+      withVersionFile(ctx, async (file) => {
+        const version = await file.saveVersion('plugin-test-version-author');
+        expect(version.createdBy).toBeTruthy();
+      }));
 
     // Edge case: an empty version label must be rejected.
     test('saveVersion with an empty label rejects', async (ctx) => {

@@ -179,7 +179,7 @@
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})]
 
-    (th/run-task! :offload-file-data {:file-id (:id file)})
+    (th/store-file-data-in-storage (:id file) (:id file))
     (th/run-task! :storage-gc-touched {:skip-delay true})
 
     (let [sobject (:storage-object-id (th/db-get :file-data {:file-id (:id file)

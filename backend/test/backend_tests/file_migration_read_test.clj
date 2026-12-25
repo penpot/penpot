@@ -177,14 +177,14 @@
   "Run a real save request so the test exercises the same write path a client
   takes, not a hand-built row."
   [profile-id file-id revn changes]
-  (th/command! {::th/type :update-file
+  (th/command! {::th/type :update-file-v2
                 ::rpc/profile-id profile-id
                 :id file-id
                 :session-id (uuid/random)
                 :revn revn
                 :vern 0
                 :features (cfeat/get-enabled-features cf/flags)
-                :changes changes}))
+                :commits [(th/editor-commit changes revn)]}))
 
 (t/deftest migrate-on-read-does-not-overwrite-a-concurrent-save
   ;; A save commits after the read that saw the pending migration. The read

@@ -7,13 +7,15 @@
 (ns backend-tests.rpc-management-test
   (:require
    [app.binfile.common :as bfc]
-   [app.common.features :as cfeat]
    [app.common.pprint :as pp]
    [app.common.time :as ct]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.features.file-migrations :as fmigr]
+   [app.features.file-snapshots :as fsnap]
    [app.http :as http]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.management :as management]
@@ -31,20 +33,18 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
+
+(defn- assert-initial-base
+  [file-id]
+  (let [branch (th/db-get :file-branch {:file-id file-id :id uuid/zero})
+        snap   (th/db-get :file-change {:file-id file-id :kind 1 :revn 0})
+        base   (th/db-get :file-change {:file-id file-id :kind 2 :revn 0})]
+    (t/is (= [0 0] ((juxt :replay-base-revn :replay-base-vern) branch)))
+    (t/is (uuid? (:id snap)))
+    (t/is (= (:id snap) (:base-source-change-id base)))
+    (t/is (= 0 (:vern base)))
+    snap))
 
 (t/deftest upload-tempfile-returns-fresh-object-for-same-content
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -105,34 +105,40 @@
         (t/is (nil? (:error out)) (name key-id))))))
 
 (t/deftest duplicate-file
-  (let [storage (-> (:app.storage/storage th/*system*)
-                    (configure-storage-backend))
+  (let [storage  (-> (:app.storage/storage th/*system*)
+                     (configure-storage-backend))
 
-        sobject (sto/put-object! storage {::sto/content (sto/content "content")
-                                          :content-type "text/plain"})
-        profile (th/create-profile* 1 {:is-active true})
-        project (th/create-project* 1 {:team-id (:default-team-id profile)
-                                       :profile-id (:id profile)})
-        file1   (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:id project)})
-        file2   (th/create-file* 2 {:profile-id (:id profile)
-                                    :project-id (:id project)
-                                    :is-shared true})
+        sobject  (sto/put-object! storage {::sto/content (sto/content "content")
+                                           :content-type "text/plain"})
+        profile  (th/create-profile* 1 {:is-active true})
+        project  (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        file1    (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project)})
+        file2    (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:id project)
+                                     :is-shared true})
+        page-id  (first (get-in file1 [:data :pages]))
+        shape-id (uuid/next)
 
-        libl    (th/link-file-to-library* {:file-id (:id file1)
-                                           :library-id (:id file2)})
+        _        (th/link-file-to-library* {:file-id (:id file1)
+                                            :library-id (:id file2)})
 
-        mobj    (th/create-file-media-object* {:file-id (:id file1)
-                                               :is-local false
-                                               :media-id (:id sobject)})]
+        mobj     (th/create-file-media-object* {:file-id (:id file1)
+                                                :is-local false
+                                                :media-id (:id sobject)})
+        image    (select-keys mobj [:id :width :height :mtype])]
     (update-file!
      :file-id (:id file1)
      :profile-id (:id profile)
      :revn 0
-     :vern 0
      :changes
      [{:type :add-media
-       :object mobj}])
+       :object mobj}
+      (assoc-in (th/add-rect-change page-id shape-id)
+                [:obj :fills] [{:fill-image image :fill-opacity 1}])])
+
+    (th/db-update! :file {:vern 17} {:id (:id file1)})
 
     (let [data {::th/type :duplicate-file
                 ::rpc/profile-id (:id profile)
@@ -144,7 +150,8 @@
 
       ;; Check that result is correct
       (t/is (nil? (:error out)))
-      (let [result (:result out)]
+      (let [result  (:result out)
+            file-id (:id result)]
         ;; Check that the returned result is a file but has different id
         ;; and different name.
         (t/is (= "file 1 (copy)" (:name result)))
@@ -156,18 +163,37 @@
           (t/is (= (:id file2) (:library-file-id item))))
 
         ;; Check that the new file has a correct file media objects
-        (let [[item :as rows] (th/db-query :file-media-object {:file-id (:id result)})]
+        (let [rows       (th/db-query :file-media-object {:file-id file-id})
+              item       (first rows)
+              snapshot   (assert-initial-base file-id)
+              live       (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+              saved      (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+                              (#(assoc % :id file-id))
+                              (fdata/realize th/*system*))
+              migrations (:migrations (db/run! th/*system* fmigr/resolve-applied-migrations live))
+              image-id   (get-in live [:data :pages-index page-id :objects shape-id
+                                       :fills 0 :fill-image :id])]
           (t/is (= 1 (count rows)))
 
           ;; Check that both items have different ids
           (t/is (not= (:id item) (:id mobj)))
+          (t/is (= (:id item) image-id))
 
           ;; check that both file-media-objects points to the same storage object.
           (t/is (= (:media-id item) (:media-id mobj)))
           (t/is (= (:media-id item) (:id sobject)))
 
           ;; The response carries the file metadata only
-          (t/is (not (contains? result :data))))
+          (t/is (not (contains? result :data)))
+          (t/is (= [0 0] ((juxt :revn :vern) result) ((juxt :revn :vern) live)))
+
+          (t/testing "the base captures the duplicated document and its restore context"
+            (t/is (= file-id (get-in live [:data :id])))
+            (t/is (= (:data live) (:data saved)))
+            (t/is (= (:version live) (:version saved)))
+            (t/is (= (:features live) (:features saved)))
+            (t/is (seq migrations))
+            (t/is (= (vec migrations) (vec (:migrations saved))))))
 
         ;; Check the total number of files
         (let [rows (th/db-query :file {:project-id (:id project)})]
@@ -180,7 +206,7 @@
         file1   (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:id project)})]
 
-    (th/run-task! :offload-file-data {:file-id (:id file1)})
+    (th/store-file-data-in-storage (:id file1) (:id file1))
     (th/run-task! :storage-gc-touched {:skip-delay true})
 
     (let [sobject (:storage-object-id (th/db-get :file-data {:file-id (:id file1)
@@ -323,7 +349,21 @@
           ;; check that the both files are equivalent
           (doseq [[fa fb] (map vector p1-files p2-files)]
             (t/is (not= (:id fa) (:id fb)))
-            (t/is (= (:name fa) (:name fb)))))))))
+            (t/is (= (:name fa) (:name fb)))
+            (assert-initial-base (:id fb))))))))
+
+(t/deftest copied-team-files-have-their-own-base
+  (let [profile (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        project (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        copied  (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                            management/duplicate-team
+                            :team-id (:id team) :profile-id (:id profile))
+        copied-files (db/run! th/*system* bfc/get-team-files-ids (:id copied))]
+    (t/is (= 1 (count copied-files)))
+    (t/is (not= (:id file) (first copied-files)))
+    (assert-initial-base (first copied-files))))
 
 (t/deftest duplicate-project-with-deleted-files
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -800,9 +840,12 @@
       (let [result (:result out)]
         (t/is (fn? result))
 
-        (let [events (th/consume-sse result)]
+        (let [events (th/consume-sse result)
+              files  (th/db-query :file {:project-id (:default-project-id prof)})]
           (t/is (= 5 (count events)))
-          (t/is (= :end (first (last events)))))))))
+          (t/is (= :end (first (last events))))
+          (t/is (seq files))
+          (run! #(assert-initial-base (:id %)) files))))))
 
 (t/deftest clone-template-rejects-v1-template-by-default
   (let [prof   (th/create-profile* 1 {:is-active true})
@@ -823,9 +866,12 @@
                                ::rpc/profile-id (:id prof)
                                :project-id (:default-project-id prof)
                                :template-id "test"})
-          events (th/consume-sse (:result out))]
+          events (th/consume-sse (:result out))
+          files  (th/db-query :file {:project-id (:default-project-id prof)})]
       (t/is (nil? (:error out)))
-      (t/is (= :end (first (last events)))))))
+      (t/is (= :end (first (last events))))
+      (t/is (seq files))
+      (run! #(assert-initial-base (:id %)) files))))
 
 (t/deftest get-list-of-buitin-templates
   (let [prof (th/create-profile* 1 {:is-active true})

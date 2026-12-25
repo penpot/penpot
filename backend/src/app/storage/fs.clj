@@ -123,12 +123,16 @@
         (Files/readAttributes base BasicFileAttributes options)
         false))))
 
-(defmethod impl/get-object-data :fs
-  [backend {:keys [id] :as object}]
-  (assert (valid-backend? backend) "expected a valid backend instance")
+(defn- get-object-path
+  [backend id]
   (let [^Path base (fs/path (::directory backend))
-        ^Path path (fs/path (impl/id->path id))
-        ^Path full (fs/normalize (fs/join base path))]
+        ^Path path (fs/path (impl/id->path id))]
+    (fs/normalize (fs/join base path))))
+
+(defmethod impl/get-object-data :fs
+  [backend {:keys [id]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  (let [full (get-object-path backend id)]
     (when-not (fs/exists? full)
       (ex/raise :type :internal
                 :code :filesystem-object-does-not-exists
@@ -136,9 +140,16 @@
     (io/input-stream full)))
 
 (defmethod impl/get-object-bytes :fs
-  [backend object]
-  (with-open [^InputStream input (impl/get-object-data backend object)]
-    (io/read input)))
+  [backend {:keys [id]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  (try
+    (with-open [^InputStream input (io/input-stream (get-object-path backend id))]
+      (io/read input))
+    (catch NoSuchFileException cause
+      (ex/raise :type :internal
+                :code ::impl/object-bytes-not-found
+                :hint "storage object bytes are missing"
+                :cause cause))))
 
 (defmethod impl/get-object-url :fs
   [{:keys [::uri] :as backend} {:keys [id] :as object} _]

@@ -162,6 +162,7 @@
    [common-tests.types.container-test]
    [common-tests.types.file-load-component-objects-test]
    [common-tests.types.file-test]
+   [common-tests.types.file.revision-test]
    [common-tests.types.fill-test]
    [common-tests.types.font-test]
    [common-tests.types.modifiers-test]
@@ -341,6 +342,7 @@
    'common-tests.types.container-test
    'common-tests.types.file-load-component-objects-test
    'common-tests.types.file-test
+   'common-tests.types.file.revision-test
    'common-tests.types.fill-test
    'common-tests.types.font-test
    'common-tests.types.modifiers-test

@@ -11,6 +11,7 @@
    [app.common.logging :as l]
    [app.common.schema :as-alias sm]
    [app.config :as cf]
+   [app.features.fdata :as-alias fdata]
    [app.http :as-alias http]
    [app.http.access-token :as-alias actoken]
    [app.http.auth :as-alias auth]
@@ -19,7 +20,9 @@
    [clojure.spec.alpha :as s]
    [cuerdas.core :as str]
    [yetti.request :as yreq]
-   [yetti.response :as yres]))
+   [yetti.response :as yres])
+  (:import
+   software.amazon.awssdk.services.s3.model.S3Exception))
 
 (defn request->context
   "Extracts error report relevant context data from request."
@@ -68,13 +71,12 @@
                     (dissoc ::sm/explain)
                     (cond-> explain (assoc :explain explain)))]
 
-    (if (= code :method-not-allowed)
-      {::yres/status 405
-       ::yres/body data}
+    (case code
+      :method-not-allowed
+      {::yres/status 405 ::yres/body data}
 
       (binding [l/*context* (request->context request)]
-        {::yres/status 400
-         ::yres/body data}))))
+        {::yres/status 400 ::yres/body data}))))
 
 (defmethod handle-error :rate-limit
   [err _ _]
@@ -109,7 +111,7 @@
                            (dissoc ::s/problems ::s/value ::s/spec ::sm/explain)
                            (cond-> explain (assoc :explain explain)))})
 
-      (= code :vern-conflict)
+      (contains? #{:vern-conflict :file-modified :snapshot-version-conflict} code)
       {::yres/status 409 ;; 409 - Conflict
        ::yres/body data}
 
@@ -325,6 +327,24 @@
   (binding [l/*context* (request->context request)]
     (l/wrn :hint "interrupted request" :cause cause)
     (unavailable :interrupted "The request was interrupted")))
+
+(defmethod handle-error ::fdata/read-failed
+  [error request _]
+  (let [s3-error    (ex/instance? S3Exception error)
+        known-error (when-not s3-error
+                      (some #(when (or (instance? java.sql.SQLException %)
+                                       (instance? InterruptedException %)
+                                       (instance? java.io.IOException %))
+                               %)
+                            (take-while some? (iterate ex-cause (ex-cause error)))))]
+    (if known-error
+      (handle-exception known-error request error)
+      (binding [l/*context* (request->context request)]
+        (l/error :hint "file data read failed" :cause error)
+        (if (and s3-error (contains? #{429 500 502 503 504} (.statusCode ^S3Exception s3-error)))
+          (unavailable :storage-unavailable "File storage is not available right now")
+          {::yres/status 500
+           ::yres/body {:type :server-error :code :file-data-unreadable}})))))
 
 (defmethod handle-exception java.util.concurrent.CompletionException
   [cause request _]

@@ -6,6 +6,9 @@
 
 (ns backend-tests.http-websocket-test
   (:require
+   [app.binfile.common :as bfc]
+   [app.common.features :as cfeat]
+   [app.common.files.changes :as cpc]
    [app.common.json :as json]
    [app.common.schema :as sm]
    [app.common.time :as ct]
@@ -17,12 +20,15 @@
    [app.http.websocket :as ws]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
+   [app.redis :as rds]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.teams :as teams]
    [app.rpc.notifications :as ntf]
+   [app.util.blob :as blob]
    [app.util.websocket :as util-ws]
    [backend-tests.helpers :as th]
+   [clojure.string :as str]
    [clojure.test :as t]
    [promesa.exec.csp :as sp]
    [yetti.websocket :as yws]))
@@ -224,6 +230,10 @@
   fast."
   500)
 
+(def ^:private delivery-timeout-ms
+  "How long to wait for a message the save publishes through redis."
+  5000)
+
 (defn- drain-window!
   "Blocks for up to `ms` draining `ch`, and returns the first message
   whose `:type` is `type`, or nil when the window passes without one."
@@ -251,6 +261,23 @@
       (when-let [msg (drain-window! ch type ms)]
         (deliver result msg)))
     (deref result (inc ms) nil)))
+
+(defn- collect-messages
+  "Keep every message until all expected types arrive or the deadline passes."
+  [ch expected ms]
+  (let [result   (promise)
+        deadline (sp/timeout-chan ms)]
+    (sp/go
+      (loop [remaining expected
+             messages  []]
+        (if (empty? remaining)
+          (deliver result messages)
+          (let [[message _] (sp/alts! [deadline ch] :priority true)]
+            (if (nil? message)
+              (deliver result messages)
+              (recur (disj remaining (:type message))
+                     (conj messages message)))))))
+    (deref result (+ ms 100) [])))
 
 (def ^:private delivery-attempts
   "How many times a positive delivery assertion publishes before giving
@@ -324,11 +351,406 @@
 
 (defn- publisher!
   "Returns a fn that publishes `message` on `topic` through the system
-  msgbus, the same path `send-notifications!` uses."
+  msgbus, the same path as save notifications."
   []
   (let [msgbus (::mbus/msgbus th/*system*)]
     (fn [topic message]
       (mbus/pub! msgbus :topic topic :message message))))
+
+(defn- save-params
+  [profile file session-id revn]
+  {::rpc/profile-id (:id profile)
+   :id (:id file) :session-id session-id :revn revn :vern 0
+   :features cfeat/supported-features})
+
+(defn- set-shape-attr
+  [page-id shape-id attr value]
+  {:type :mod-obj :page-id page-id :id shape-id
+   :operations [{:type :set :attr attr :val value}]})
+
+(defn- get-broken-file-fixture
+  [i]
+  (let [profile (th/create-profile* i {:is-active true})
+        file    (th/create-file* i {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        page-id (first (get-in file [:data :pages]))
+        shape   (uuid/next)
+        changes [(th/add-rect-change page-id shape)
+                 (set-shape-attr page-id shape :frame-id (uuid/next))]
+        out     (with-redefs [cf/flags (disj cf/flags :file-validation :file-schema-validation)]
+                  (th/command! (assoc (save-params profile file (uuid/next) 0)
+                                      ::th/type :update-file-v2
+                                      :commits [(th/editor-commit changes)])))]
+    (t/is (th/success? out))
+    (t/is (= 1 (-> out :result :written peek :revn)))
+    {:file file :profile profile :page-id page-id :shape shape :revn 1}))
+
+(defn- save-v2
+  [{:keys [profile file]} session-id revn changes]
+  (th/command! (assoc (save-params profile file session-id revn)
+                      ::th/type :update-file-v2
+                      :commits [(th/editor-commit changes revn)])))
+
+(defn- await-topic
+  [conn topic]
+  (let [publish (publisher!)
+        probe   (uuid/next)
+        msg     (poll-published! (:output conn) #(publish topic {:type probe}) probe 500)]
+    (t/is (= probe (:type msg)))))
+
+(defn- close-save-subscriptions
+  [{:keys [id wsp state output]}]
+  (when-let [file-id (get-in @state [::ws/file-subscription :file-id])]
+    (ws/close-file-subscription th/*system* wsp file-id))
+  (when-let [team-id (get-in @state [::ws/team-subscription :team-id])]
+    (ws/close-team-subscription th/*system* wsp team-id))
+  (ws/unregister-connection id)
+  (sp/close! output))
+
+(t/deftest shared-restore-reaches-the-initiating-team-session-only
+  (let [owner      (th/create-profile* 1 {:is-active true})
+        outsider   (th/create-profile* 2 {:is-active true})
+        owner-id   (:id owner)
+        team-id    (:id (th/create-team* 1 {:profile-id owner-id}))
+        project    (th/create-project* 1 {:profile-id owner-id :team-id team-id})
+        other-team (:default-team-id outsider)
+        org-id     (uuid/next)
+        file       (th/create-file* 1 {:profile-id owner-id
+                                       :project-id (:id project)
+                                       :is-shared true})
+        file-id    (:id file)
+        snapshot   (th/command! {::th/type :create-file-snapshot
+                                 ::rpc/profile-id owner-id
+                                 :file-id file-id
+                                 :label "Shared version"})
+        snap-id    (get-in snapshot [:result :id])
+        page-id    (first (get-in file [:data :pages]))
+        saved      (binding [cf/flags (disj cf/flags :file-catch-up)]
+                     (save-v2 {:profile owner :file file} (uuid/next) 0
+                              [{:type :mod-page :id page-id :name "Before restore"}]))
+        caller     (open-registered-connection owner-id)
+        other      (open-registered-connection (:id outsider))
+        peer       (open-registered-connection owner-id)
+        session-id (get-in caller [:wsp ::ws/session-id])]
+    (t/is (th/success? snapshot))
+    (t/is (= 1 (-> saved :result :written peek :revn)))
+    (try
+      (let [call nitrate/call]
+        (with-redefs [nitrate/call (fn [cfg method params]
+                                     (if (= :get-team-organization method)
+                                       {:organization {:id org-id}}
+                                       (call cfg method params)))]
+          (subscribe caller :subscribe-team {:team-id team-id})
+          (subscribe other :subscribe-team {:team-id other-team})))
+      (subscribe caller :subscribe-file {:file-id file-id})
+      (subscribe peer :subscribe-file {:file-id file-id})
+      (await-topic caller team-id)
+      (await-topic caller file-id)
+      (await-topic other other-team)
+      ;; Both team relays hear the organization topic, so a broadcast there
+      ;; would also reach the other team.
+      (await-topic other org-id)
+      (await-topic peer file-id)
+
+      (th/db-update! :file {:vern Integer/MAX_VALUE} {:id file-id})
+      (let [restore (th/command! {::th/type :restore-file-snapshot
+                                  ::rpc/profile-id owner-id
+                                  ::rpc/session-id session-id
+                                  :file-id file-id
+                                  :id snap-id})
+            {:keys [revn vern]} (th/db-get :file {:id file-id})
+            created-at (:created-at (th/db-get :file-change {:file-id file-id :id snap-id}))
+            file-event (poll-msg! (:output peer) :file-restored delivery-timeout-ms)
+            probe      (uuid/next)
+            publish    (publisher!)
+            ;; The restore queues its notice before returning. This probe
+            ;; follows that notice through the same file subscription.
+            _          (publish file-id {:type probe})
+            received   (group-by :type (collect-messages (:output caller)
+                                                         #{:library-restored probe}
+                                                         delivery-timeout-ms))]
+        (t/is (th/success? restore))
+        (t/is (nil? (:result restore)))
+        (t/is (= 2 revn))
+        (t/is (= Integer/MIN_VALUE vern))
+        (t/is (= {:type :file-restored :topic file-id :file-id file-id
+                  :revn revn :vern vern :session-id session-id :profile-id owner-id
+                  :label "Shared version"
+                  :created-at (inst-ms created-at)}
+                 (update file-event :created-at #(some-> % inst-ms))))
+        ;; The bus adds :topic for routing; it is not part of the payload.
+        (t/is (= [{:type :library-restored :topic team-id :file-id file-id
+                   :revn 2 :vern vern}]
+                 (:library-restored received)))
+        (t/is (= [{:type probe :topic file-id}] (get received probe)))
+        (t/is (empty? (:file-restored received)))
+        (t/is (nil? (poll-msg! (:output other) :library-restored revocation-timeout-ms)))
+        (t/is (nil? (poll-msg! (:output peer) :file-restored revocation-timeout-ms)))
+        (t/is (= :object-not-found
+                 (th/ex-code (:error (th/command! {::th/type :get-file
+                                                   ::rpc/profile-id (:id outsider)
+                                                   :id file-id}))))))
+      (finally
+        (close-save-subscriptions caller)
+        (close-save-subscriptions other)
+        (close-save-subscriptions peer)))))
+
+(t/deftest saves-mark-library-deltas-after-sharing-an-open-file
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        profile-id (:id profile)
+        team-id    (:default-team-id profile)
+        file       (th/create-file* 1 {:profile-id profile-id :project-id (:default-project-id profile)})
+        file-id    (:id file)
+        page-id    (first (get-in file [:data :pages]))
+        saver      (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+        peer       (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+        library    (subscribe (open-registered-connection profile-id) :subscribe-team {:team-id team-id})
+        session-id (get-in saver [:wsp ::ws/session-id])]
+    (try
+      (await-topic saver file-id)
+      (await-topic peer file-id)
+      (await-topic library team-id)
+      (t/is (false? (:is-shared file)))
+      (t/is (true? (get-in (th/command! {::th/type :set-file-shared
+                                         ::rpc/profile-id profile-id
+                                         :id file-id
+                                         :is-shared true})
+                           [:result :is-shared])))
+      (let [rect     (th/add-rect-change page-id (uuid/next))
+            changes  [{:type :mod-page :id page-id :name "Renamed"} rect]
+            out      (save-v2 {:profile profile :file file} session-id 0 changes)
+            file-msg (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+            team-msg (poll-msg! (:output library) :library-change delivery-timeout-ms)]
+        (t/is (th/success? out))
+        (t/is (= 1 (:revn file-msg) (:revn team-msg)))
+        (t/is (= session-id (:session-id file-msg) (:session-id team-msg)))
+        (t/is (true? (:library-change file-msg)))
+        (t/is (= changes (:changes file-msg)))
+        (t/is (= [rect] (:changes team-msg)))
+        (t/is (not (contains? team-msg :library-change))))
+      (t/is (nil? (poll-msg! (:output saver) :file-change revocation-timeout-ms)))
+      (finally
+        (close-save-subscriptions saver)
+        (close-save-subscriptions peer)
+        (close-save-subscriptions library)))))
+
+(t/deftest private-files-and-page-only-edits-do-not-publish-library-deltas
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        profile-id (:id profile)
+        team-id    (:default-team-id profile)
+        file       (th/create-file* 1 {:profile-id profile-id :project-id (:default-project-id profile)})
+        file-id    (:id file)
+        page-id    (first (get-in file [:data :pages]))
+        peer       (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+        library    (subscribe (open-registered-connection profile-id) :subscribe-team {:team-id team-id})
+        fixture    {:profile profile :file file}
+        session-id (uuid/next)]
+    (try
+      (await-topic peer file-id)
+      (await-topic library team-id)
+      (t/testing "A library edit in a private file"
+        (let [changes [(th/add-rect-change page-id (uuid/next))]
+              out     (save-v2 fixture session-id 0 changes)
+              msg     (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
+          (t/is (th/success? out))
+          (t/is (= changes (:changes msg)))
+          (t/is (not (contains? msg :library-change)))
+          (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms)))))
+      (t/is (true? (get-in (th/command! {::th/type :set-file-shared
+                                         ::rpc/profile-id profile-id
+                                         :id file-id
+                                         :is-shared true})
+                           [:result :is-shared])))
+      (t/testing "A page-only edit in a shared file"
+        (let [changes [{:type :mod-page :id page-id :name "Renamed page"}]
+              out     (save-v2 fixture session-id 1 changes)
+              msg     (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
+          (t/is (th/success? out))
+          (t/is (= changes (:changes msg)))
+          (t/is (not (contains? msg :library-change)))
+          (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms)))))
+      (finally
+        (close-save-subscriptions peer)
+        (close-save-subscriptions library)))))
+
+(t/deftest rolled-back-shared-save-does-not-publish-to-file-or-team
+  (let [profile    (th/create-profile* 1 {:is-active true})
+        profile-id (:id profile)
+        team-id    (:default-team-id profile)
+        file       (th/create-file* 1 {:profile-id profile-id
+                                       :project-id (:default-project-id profile)
+                                       :is-shared true})
+        file-id    (:id file)
+        page-id    (first (get-in file [:data :pages]))
+        peer       (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+        library    (subscribe (open-registered-connection profile-id) :subscribe-team {:team-id team-id})
+        after      db/after-commit
+        fault      (ex-info "Rollback after save notification registration" {})]
+    (try
+      (await-topic peer file-id)
+      (await-topic library team-id)
+      (let [out (with-redefs [db/after-commit (fn [callback]
+                                                (after callback)
+                                                (throw fault))]
+                  (save-v2 {:profile profile :file file} (uuid/next) 0
+                           [(th/add-rect-change page-id (uuid/next))]))]
+        (t/is (identical? fault (:error out)))
+        (t/is (= 0 (:revn (th/db-get :file {:id file-id}))))
+        (t/is (nil? (poll-msg! (:output peer) :file-change revocation-timeout-ms)))
+        (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms))))
+      (finally
+        (close-save-subscriptions peer)
+        (close-save-subscriptions library)))))
+
+(t/deftest v2-save-sends-one-repair-event-to-file-and-library-peers
+  (with-redefs [cf/flags (conj cf/flags :file-validation)]
+    (let [{:keys [profile file page-id shape revn] :as fixture} (get-broken-file-fixture 1)
+          profile-id (:id profile)
+          file-id    (:id file)
+          team-id    (:default-team-id profile)
+          params     {:file-id file-id}
+          saver      (subscribe (open-registered-connection profile-id) :subscribe-file params)
+          peer       (subscribe (open-registered-connection profile-id) :subscribe-file params)
+          library    (subscribe (open-registered-connection profile-id) :subscribe-team {:team-id team-id})]
+      (try
+        (await-topic saver file-id)
+        (await-topic peer file-id)
+        (await-topic library team-id)
+        (let [session-id (get-in saver [:wsp ::ws/session-id])
+              rename     (set-shape-attr page-id shape :name "repaired edit")
+              out        (save-v2 fixture session-id revn
+                                  [{:type :mod-page :id page-id :name "Page change"} rename])
+              result     (:result out)
+              file-msg   (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+              lib-msg    (poll-msg! (:output library) :library-change delivery-timeout-ms)]
+          (t/is (th/success? out))
+          (t/is (= (inc revn) (-> result :written peek :revn) (:revn file-msg) (:revn lib-msg)))
+          (t/is (true? (:library-change file-msg)))
+          (t/is (= (mapv :id (:written result)) (:revision-ids file-msg)))
+          (t/is (= (into (get-in result [:repair :changes])
+                         [{:type :mod-page :id page-id :name "Page change"} rename])
+                   (:changes file-msg)))
+          (t/is (= (conj (get-in result [:repair :changes]) rename) (:changes lib-msg)))
+          (doseq [msg [file-msg lib-msg]]
+            (t/is (= {:session-id session-id :vern 0 :repaired true}
+                     (select-keys msg [:session-id :repair-base-revn :vern :repaired]))))
+          (t/is (nil? (poll-msg! (:output saver) :file-change revocation-timeout-ms)))
+          (t/is (nil? (poll-msg! (:output peer) :file-change revocation-timeout-ms)))
+          (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms))))
+        (finally
+          (close-save-subscriptions saver)
+          (close-save-subscriptions peer)
+          (close-save-subscriptions library))))))
+
+(t/deftest v2-library-change-puts-the-repair-first
+  (with-redefs [cf/flags (conj cf/flags :file-validation)]
+    (let [{:keys [profile file page-id shape revn]} (get-broken-file-fixture 1)
+          team-id    (:default-team-id profile)
+          library    (subscribe (open-registered-connection (:id profile)) :subscribe-team {:team-id team-id})
+          session-id (uuid/next)
+          rename     (set-shape-attr page-id shape :name "edit after repair")]
+      (try
+        (await-topic library team-id)
+        (let [out (th/command! (assoc (save-params profile file session-id revn)
+                                      ::th/type :update-file-v2
+                                      :commits [(th/editor-commit [rename] revn)]))
+              repair (get-in out [:result :repair])
+              msg    (poll-msg! (:output library) :library-change delivery-timeout-ms)]
+          (t/is (th/success? out))
+          (t/is (= :before-edit (:position repair)))
+          (t/is (= {:revn (inc revn) :vern 0 :repaired true :session-id session-id}
+                   (select-keys msg [:revn :vern :repaired :session-id :repair-base-revn])))
+          (t/is (= (conj (:changes repair) rename) (:changes msg)))
+          (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms))))
+        (finally
+          (close-save-subscriptions library))))))
+
+(t/deftest v2-fallback-publishes-repair-with-the-persisted-media-redo
+  (with-redefs [cf/flags (conj cf/flags :file-validation)]
+    (let [{:keys [profile file page-id shape revn] :as fixture} (get-broken-file-fixture 1)
+          profile-id (:id profile)
+          file-id    (:id file)
+          team-id    (:default-team-id profile)
+          source     (th/create-file* 2 {:profile-id profile-id :project-id (:default-project-id profile)})
+          storage-id (uuid/next)
+          _          (th/db-insert! :storage-object {:id storage-id :size 100 :backend "test"})
+          image      (th/create-file-media-object* {:file-id (:id source) :media-id storage-id :mtype "image/jpeg"})
+          fills      [{:fill-opacity 1 :fill-image (select-keys image [:id :width :height :mtype])}]
+          broken     (bfc/get-file th/*system* file-id :realize? true)
+          saver      (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+          peer       (subscribe (open-registered-connection profile-id) :subscribe-file {:file-id file-id})
+          library    (subscribe (open-registered-connection profile-id) :subscribe-team {:team-id team-id})]
+      (try
+        (await-topic saver file-id)
+        (await-topic peer file-id)
+        (await-topic library team-id)
+        (let [session-id (get-in saver [:wsp ::ws/session-id])
+              out        (save-v2 fixture session-id revn [(set-shape-attr page-id shape :fills fills)])
+              result     (:result out)
+              [row]      (:written result)
+              peer-msg   (poll-msg! (:output peer) :file-change delivery-timeout-ms)
+              lib-msg    (poll-msg! (:output library) :library-change delivery-timeout-ms)
+              stored     (bfc/get-file th/*system* file-id :realize? true)
+              get-redo   (fn [{:keys [id]}]
+                           (let [row (th/db-get :file-change {:file-id file-id :id id}
+                                                {::db/remove-deleted false})]
+                             (blob/decode (:changes row))))
+              linked-id  (get-in stored [:data :pages-index page-id :objects shape :fills 0 :fill-image :id])]
+          (t/is (th/success? out))
+          (t/is (= {:revn revn :vern 0 :media-relinked true :recovery {:mode :none}}
+                   (dissoc result :written :repair)))
+          (t/is (= (inc revn) (:revn row)))
+          (t/is (= :before-edit (get-in result [:repair :position])))
+          (t/is (uuid? linked-id))
+          (t/is (not= (:id image) linked-id))
+          (t/is (true? (:library-change peer-msg)))
+          (t/is (= [(:id row)] (:revision-ids peer-msg)))
+          (doseq [msg [peer-msg lib-msg]]
+            (t/is (= {:session-id session-id :revn (inc revn) :vern 0 :repaired true}
+                     (select-keys msg [:session-id :revn :vern :repaired :repair-base-revn]))))
+          (t/is (= (get-redo row) (:changes peer-msg) (:changes lib-msg)))
+          (t/is (= (:data stored) (cpc/process-changes (:data broken) (:changes peer-msg))))
+          (t/is (nil? (poll-msg! (:output peer) :file-change revocation-timeout-ms)))
+          (t/is (nil? (poll-msg! (:output library) :library-change revocation-timeout-ms)))
+          (t/is (nil? (poll-msg! (:output saver) :file-change revocation-timeout-ms))))
+        (finally
+          (close-save-subscriptions saver)
+          (close-save-subscriptions peer)
+          (close-save-subscriptions library))))))
+
+(t/deftest later-commit-can-publish-and-sort-before-a-repaired-save
+  (with-redefs [cf/flags (conj cf/flags :file-validation)]
+    (let [{:keys [profile file page-id shape revn] :as fixture} (get-broken-file-fixture 1)
+          peer      (subscribe (open-registered-connection (:id profile)) :subscribe-file {:file-id (:id file)})
+          timestamp (ct/now)
+          callback  (atom nil)
+          after     db/after-commit]
+      (try
+        (await-topic peer (:id file))
+        (let [first-save  (with-redefs [db/after-commit (fn [f] (after #(reset! callback f)))
+                                        ct/now          (constantly timestamp)]
+                            (save-v2 fixture (uuid/next) revn [(set-shape-attr page-id shape :name "first")]))
+              second-save (with-redefs [ct/now (constantly (ct/minus timestamp (ct/duration {:millis 1})))]
+                            (save-v2 fixture (uuid/next) revn [(set-shape-attr page-id shape :name "later")]))
+              ordinary    (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
+          (t/is (th/success? first-save))
+          (t/is (th/success? second-save))
+          ;; The later edit has the earliest timestamp, but its predecessor
+          ;; proof and the rows of its own write follow revision order.
+          (t/is (= [(inc revn)]
+                   (mapv :revn (get-in second-save [:result :recovery :required]))))
+          (t/is (= [(+ revn 2)] (mapv :revn (get-in second-save [:result :written]))))
+          (t/is (= (+ revn 2) (-> second-save :result :written peek :revn) (:revn ordinary)))
+          (t/is (= [(get-in second-save [:result :written 0 :id])] (:revision-ids ordinary)))
+          (@callback)
+          (let [aggregate (poll-msg! (:output peer) :file-change delivery-timeout-ms)]
+            (t/is (= (inc revn) (:revn aggregate)))
+            (t/is (true? (:repaired aggregate)))
+            (t/is (= (mapv :id (get-in first-save [:result :written])) (:revision-ids aggregate)))
+            (t/is (= (:revision-ids aggregate)
+                     (mapv :id (get-in second-save [:result :recovery :required]))))))
+        (finally (close-save-subscriptions peer))))))
 
 ;; --- CONNECTION REGISTRY
 
@@ -565,6 +987,247 @@
   (db/exec! th/*system*
             ["delete from team_profile_rel where team_id = ? and profile_id = ?"
              team-id profile-id]))
+
+;; --- FILE SUBSCRIPTION CONFIRMATION
+
+(defn- with-held-redis-subscribe
+  "Pauses the first Redis SUBSCRIBE for `file-id`, leaving the real bus,
+  Redis, and every other topic untouched."
+  [file-id f]
+  (let [subscribe rds/subscribe
+        entered   (promise)
+        release   (promise)]
+    (with-redefs [rds/subscribe
+                  (fn [conn [topic :as topics]]
+                    (when (and (str/ends-with? topic (str "." file-id))
+                               (deliver entered true))
+                      (when-not (= true (deref release 5000 nil))
+                        (throw (ex-info "Timed out waiting to release Redis SUBSCRIBE" {}))))
+                    (subscribe conn topics))]
+      (try
+        (f entered release)
+        (finally
+          (deliver release true))))))
+
+(t/deftest file-subscription-ready-follows-redis-confirmation
+  (let [profile         (th/create-profile* 1 {:is-active true})
+        profile-id      (:id profile)
+        file            (th/create-file* 1 {:profile-id profile-id :project-id (:default-project-id profile)})
+        file-id         (:id file)
+        page-id         (first (get-in file [:data :pages]))
+        fixture         {:file file :profile profile}
+        conn            (open-registered-connection profile-id)
+        output          (:output conn)
+        subscription-id (uuid/next)
+        remote-session  (uuid/next)]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (let [pending (future
+                          (subscribe conn :subscribe-file {:file-id file-id
+                                                           :subscription-id subscription-id}))]
+            (t/is (true? (deref entered 2000 nil)))
+            (t/is (= conn (deref pending 10000 ::timeout))
+                  "The websocket handler does not wait for Redis")
+            (t/is (nil? (poll-msg! output :file-subscription-ready revocation-timeout-ms)))
+            (t/is (th/success? (save-v2 fixture (get-in conn [:wsp ::ws/session-id]) 0
+                                        [{:type :mod-page :id page-id :name "Before Redis"}])))
+            (deliver release true)
+            (t/is (= {:type :file-subscription-ready :topic file-id :subscription-id subscription-id}
+                     (poll-msg! output :file-subscription-ready 2000)))
+            (let [stored (bfc/get-file th/*system* file-id :realize? true)]
+              (t/is (= 1 (:revn stored)))
+              (t/is (= "Before Redis" (get-in stored [:data :pages-index page-id :name]))))
+            (let [changes [{:type :mod-page :id page-id :name "After ready"}]]
+              (t/is (th/success? (save-v2 fixture remote-session 1 changes)))
+              (t/is (= {:topic file-id :revn 2 :changes changes}
+                       (select-keys (poll-msg! output :file-change 2000) [:topic :revn :changes])))))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest confirmed-file-subscription-announces-the-page-and-edit-permission-after-the-redis-ack
+  (let [profile         (th/create-profile* 1 {:is-active true})
+        file            (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        file-id         (:id file)
+        page-id         (first (get-in file [:data :pages]))
+        conn            (open-registered-connection (:id profile))
+        subscription-id (uuid/next)
+        published       (atom [])
+        pub             mbus/pub!]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (with-redefs [mbus/pub! (fn [bus & {:keys [topic message]}]
+                                    (when (and (= file-id topic)
+                                               (contains? #{:presence :join-file} (:type message)))
+                                      (swap! published conj message))
+                                    (pub bus :topic topic :message message))]
+            (subscribe conn :subscribe-file {:file-id file-id :subscription-id subscription-id})
+            (t/is (true? (deref entered 2000 nil)))
+            (subscribe conn :presence-update {:file-id file-id :page-id page-id})
+            (t/is (empty? @published))
+            (deliver release true)
+            (t/is (= subscription-id
+                     (:subscription-id (poll-msg! (:output conn) :file-subscription-ready 2000))))
+            (t/is (= [{:type :join-file :can-edit true :page-id page-id}]
+                     (mapv #(select-keys % [:type :can-edit :page-id]) @published))))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest failed-redis-subscription-is-not-ready-and-a-new-attempt-can-recover
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)}))
+        conn    (open-registered-connection (:id profile))
+        peer    (open-registered-connection (:id profile))
+        failed  (promise)
+        real    rds/subscribe]
+    (try
+      (with-redefs [rds/subscribe (fn [conn [topic :as topics]]
+                                    (if (and (str/ends-with? topic (str "." file-id))
+                                             (deliver failed true))
+                                      (throw (ex-info "Redis SUBSCRIBE failed" {}))
+                                      (real conn topics)))]
+        (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+        (t/is (true? (deref failed 2000 nil)))
+        (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms)))
+        (let [new-id (uuid/next)]
+          (subscribe peer :subscribe-file {:file-id file-id :subscription-id new-id})
+          (t/is (= {:type :file-subscription-ready :topic file-id :subscription-id new-id}
+                   (poll-msg! (:output peer) :file-subscription-ready 2000)))
+          ((publisher!) file-id {:type :file-change :revn 1})
+          (t/is (= 1 (:revn (poll-msg! (:output peer) :file-change 2000))))
+          (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms)))))
+      (finally
+        (close-save-subscriptions conn)
+        (close-save-subscriptions peer)))))
+
+(t/deftest replacing-a-pending-subscription-to-the-same-file-only-confirms-the-new-request
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        file-id  (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)}))
+        conn     (open-registered-connection (:id profile))
+        entered  (promise)
+        release  (promise)
+        new-id   (uuid/next)
+        readable files/has-read-permissions?]
+    (try
+      (with-redefs [files/has-read-permissions?
+                    (fn [cfg profile-id candidate-id]
+                      (let [allowed (readable cfg profile-id candidate-id)]
+                        (when (and (= file-id candidate-id) (deliver entered true))
+                          (deref release 5000 nil))
+                        allowed))]
+        (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+        (t/is (true? (deref entered 2000 nil)) "The older request is waiting after the Redis ack")
+        (subscribe conn :subscribe-file {:file-id file-id :subscription-id new-id})
+        (t/is (= {:type :file-subscription-ready :topic file-id :subscription-id new-id}
+                 (poll-msg! (:output conn) :file-subscription-ready 2000)))
+        (deliver release true)
+        (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms))))
+      (finally
+        (deliver release true)
+        (close-save-subscriptions conn)))))
+
+(t/deftest file-subscription-ready-requires-fresh-read-permission
+  (let [{:keys [editor team file]} (editor-in-team! 1 2)
+        profile-id (:id editor)
+        file-id    (:id file)
+        conn       (open-registered-connection profile-id)]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+          (t/is (true? (deref entered 2000 nil)))
+          (delete-team-membership! (:id team) profile-id)
+          (deliver release true)
+          (t/is (wait-until #(nil? (subscribed-file conn)) 2000))
+          (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms)))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest a-permission-lookup-error-does-not-confirm-a-file-subscription
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)}))
+        conn    (open-registered-connection (:id profile))]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+          (t/is (true? (deref entered 2000 nil)))
+          (with-redefs [files/has-read-permissions? (fn [& _]
+                                                      (throw (ex-info "Read permission lookup failed" {})))]
+            (deliver release true)
+            (t/is (wait-until #(nil? (subscribed-file conn)) 2000))
+            (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms))))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest closing-a-socket-while-redis-is-pending-does-not-announce-ready
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)}))
+        conn    (open-registered-connection (:id profile))
+        peer    (open-registered-connection (:id profile))]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+          (t/is (true? (deref entered 2000 nil)))
+          (ws/handle-message th/*system* (:wsp conn) {:type :close})
+          (subscribe peer :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+          (deliver release true)
+          (t/is (some? (poll-msg! (:output peer) :file-subscription-ready 2000)))
+          (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready revocation-timeout-ms)))))
+      (finally
+        (close-save-subscriptions conn)
+        (close-save-subscriptions peer)))))
+
+(t/deftest file-subscription-confirmation-requires-a-uuid
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (:id (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)}))
+        conn    (open-registered-connection (:id profile))]
+    (try
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"subscription-id must be a UUID"
+                              (subscribe conn :subscribe-file {:file-id file-id
+                                                               :subscription-id "not-a-uuid"})))
+      (t/is (nil? (subscribed-file conn)))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest failed-legacy-redis-subscription-is-not-proof-for-an-opt-in
+  (let [profile         (th/create-profile* 1 {:is-active true})
+        profile-id      (:id profile)
+        file-id         (:id (th/create-file* 1 {:id (uuid/next)
+                                                 :profile-id profile-id
+                                                 :project-id (:default-project-id profile)}))
+        legacy          (open-registered-connection profile-id)
+        confirmed       (open-registered-connection profile-id)
+        subscription-id (uuid/next)
+        redis-subscribe rds/subscribe
+        failed          (promise)]
+    (try
+      (with-redefs [rds/subscribe (fn [conn [topic :as topics]]
+                                    (if (and (str/ends-with? topic (str "." file-id))
+                                             (deliver failed true))
+                                      (throw (ex-info "Legacy Redis SUBSCRIBE failed" {}))
+                                      (redis-subscribe conn topics)))]
+        (subscribe legacy :subscribe-file {:file-id file-id})
+        (t/is (true? (deref failed 2000 nil)))
+        ;; The legacy path keeps its local entry even though SUBSCRIBE failed.
+        ;; An opt-in request cannot use that entry as proof.
+        (subscribe confirmed :subscribe-file {:file-id file-id :subscription-id subscription-id})
+        (t/is (= {:type :file-subscription-ready :topic file-id :subscription-id subscription-id}
+                 (poll-msg! (:output confirmed) :file-subscription-ready 2000)))
+        (t/is (nil? (poll-msg! (:output legacy) :file-subscription-ready revocation-timeout-ms)))
+        ((publisher!) file-id {:type :file-change :revn 1})
+        (t/is (= 1 (:revn (poll-msg! (:output legacy) :file-change 2000))))
+        (t/is (= 1 (:revn (poll-msg! (:output confirmed) :file-change 2000)))))
+      (finally
+        (close-save-subscriptions legacy)
+        (close-save-subscriptions confirmed)))))
 
 (t/deftest revocation-closes-subscriptions-that-are-no-longer-authorized
   (let [{:keys [editor team file]} (editor-in-team! 1 2)]
@@ -1725,6 +2388,101 @@
         (t/is (= #{::util-ws/encode-fn ::util-ws/decode-fn}
                  (set (keys (::util-ws/options (meta listener))))))
         @captured))))
+
+(defn- assert-negative-vern-notifications
+  [format]
+  (let [json?      (= :json format)
+        request    (ws-request (if json? {:headers {"accept" "application/json"}} {}))
+        encode     (::util-ws/encode-fn (listener-options request))
+        decode     (if json? #(json/decode % :key-fn json/read-kebab-key) tr/decode-str)
+        wire-type  (if json? name identity)
+        wire-id    (if json? str identity)
+        get-event  (fn [conn type]
+                     (some-> (poll-msg! (:output conn) type delivery-timeout-ms)
+                             encode
+                             decode))
+        profile    (th/create-profile* 1 {:is-active true})
+        profile-id (:id profile)
+        team-id    (:default-team-id profile)
+        file       (th/create-file* 1 {:profile-id profile-id
+                                       :project-id (:default-project-id profile)
+                                       :is-shared true})
+        file-id    (:id file)
+        page-id    (first (get-in file [:data :pages]))
+        snapshot   (:result (th/command! {::th/type :create-file-snapshot
+                                          ::rpc/profile-id profile-id
+                                          :file-id file-id
+                                          :label "Shared version"}))
+        caller     (open-registered-connection profile-id)
+        file-peer  (open-registered-connection profile-id)
+        team-peer  (open-registered-connection profile-id)
+        session-id (get-in caller [:wsp ::ws/session-id])
+        vern       Integer/MIN_VALUE
+        common     {:file-id (wire-id file-id) :vern vern}]
+    (try
+      (subscribe caller :subscribe-team {:team-id team-id})
+      (subscribe file-peer :subscribe-file {:file-id file-id})
+      (await-topic caller team-id)
+      (await-topic file-peer file-id)
+
+      (t/testing "The restore RPC publishes the exact stored head, including the signed wrap"
+        (th/db-update! :file {:vern Integer/MAX_VALUE} {:id file-id})
+        (let [restored   (th/command! {::th/type :restore-file-snapshot
+                                       ::rpc/profile-id profile-id
+                                       ::rpc/session-id session-id
+                                       :file-id file-id
+                                       :id (:id snapshot)})
+              created-at (ct/inst (inst-ms (:created-at snapshot)))
+              head       (th/db-get :file {:id file-id})]
+          (t/is (th/success? restored))
+          (t/is (= {:revn 1 :vern vern} (select-keys head [:revn :vern])))
+          (t/is (= (assoc common
+                          :type (wire-type :file-restored) :topic (wire-id file-id)
+                          :session-id (wire-id session-id) :profile-id (wire-id profile-id)
+                          :revn (:revn head) :label "Shared version"
+                          :created-at (if json? (str created-at) created-at))
+                   (get-event file-peer :file-restored)))
+          (t/is (= (assoc common :type (wire-type :library-restored)
+                          :topic (wire-id team-id) :revn (:revn head))
+                   (get-event caller :library-restored)))))
+
+      (t/testing "A save on that base preserves revision IDs and filters the team redo"
+        (subscribe team-peer :subscribe-team {:team-id team-id})
+        (await-topic team-peer team-id)
+        (let [rename   {:type :mod-page :id page-id :name "After restore"}
+              shape-id (uuid/next)
+              rect     (th/add-rect-change page-id shape-id)
+              out      (th/command! (assoc (save-params profile file session-id 1)
+                                           ::th/type :update-file-v2
+                                           :vern vern
+                                           :commits [(th/editor-commit [rename rect] 1)]))
+              rev-id   (-> out :result :written peek :id)
+              file-msg (get-event file-peer :file-change)
+              team-msg (get-event team-peer :library-change)
+              redo     (:changes file-msg)
+              expected (assoc common :revn 2
+                              :session-id (wire-id session-id) :profile-id (wire-id profile-id))]
+          (t/is (th/success? out))
+          (t/is (uuid? rev-id))
+          (t/is (= (assoc expected :type (wire-type :file-change) :topic (wire-id file-id)
+                          :revision-ids [(wire-id rev-id)] :library-change true)
+                   (dissoc file-msg :changes)))
+          (t/is (= [(assoc rename :id (wire-id page-id) :type (wire-type :mod-page))
+                    {:id (wire-id shape-id) :type (wire-type :add-obj)}]
+                   (mapv #(select-keys % [:type :id :name]) redo)))
+          (t/is (= (assoc expected :type (wire-type :library-change) :topic (wire-id team-id)
+                          :changes [(second redo)])
+                   (dissoc team-msg :modified-at)))))
+      (finally
+        (close-save-subscriptions team-peer)
+        (close-save-subscriptions file-peer)
+        (close-save-subscriptions caller)))))
+
+(t/deftest negative-vern-notifications-preserve-the-json-wire-contract
+  (assert-negative-vern-notifications :json))
+
+(t/deftest negative-vern-notifications-preserve-the-transit-wire-contract
+  (assert-negative-vern-notifications :transit))
 
 (t/deftest json-pointer-publishes-typed-transit
   (let [file-id (uuid/next)

@@ -27,6 +27,7 @@
    [app.main.data.persistence :as-alias dps]
    [app.main.data.persistence.lock :as plk]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
@@ -117,6 +118,35 @@
 
 ;; Propagation -----------------------------------------------------------------
 
+(defn reconciliation-context-current?
+  "Whether a recovery read still refers to the visible live consumer."
+  [state {:keys [file-id load-id vern]}]
+  (let [file (dsh/lookup-file state file-id)]
+    (and (= file-id (:current-file-id state))
+         (= load-id (:workspace-load-id state))
+         (= vern (:vern file))
+         (some? (:data file))
+         (not (get-in state [:workspace-global :preview-id])))))
+
+(defn- resolution-input
+  [state]
+  [(dwta/base-font-size state)
+   (dsh/get-token-resolution-input (dsh/lookup-tokens-status state) (dsh/lookup-tokens-lib state))])
+
+(defn- run-current?
+  [state {:keys [base context recovery token-input source derived-from]}]
+  (let [file-id (:current-file-id state)
+        current (dwta/resolution-source state)]
+    (and (if recovery
+           (reconciliation-context-current? state context)
+           (= base (dch/get-commit-context state file-id)))
+         (not (get-in state [:workspace-global :preview-id]))
+         (dch/restore-allows-commit? state file-id derived-from)
+         (or (and (identical? (:tokens-lib source) (:tokens-lib current))
+                  (identical? (:tokens-status source) (:tokens-status current))
+                  (= (:base-font-size source) (:base-font-size current)))
+             (= token-input (resolution-input state))))))
+
 (defn- propagate-page
   "Events that set the out of date shapes of a scope (`plan-scopes`) to
   `resolved-tokens`, in one commit tagged with `tags`. With
@@ -125,7 +155,7 @@
   through while saves fail."
   [it state resolved-tokens changed
    {:keys [page-id root-ids thumbnails-only? main-ids frame-ids background?
-           undo-group]
+           undo-group recovery? guard]
     scope-targets :targets} tags]
   (let [file-id  (get state :current-file-id)
         page     (dsh/lookup-page state file-id page-id)
@@ -160,9 +190,13 @@
                                   :record-values? (dwta/lazy? state)
                                   :reset-position-data? other?})
             (cond-> (seq tags) (update :tags (fnil into #{}) tags))
-            ;; Work in the background is not something to undo
-            (cond-> background? (pcb/set-save-undo? false))
-            (cond-> (and (some? undo-group) (not background?)) (assoc :undo-group undo-group)))]
+            (cond-> (or background? recovery?) (pcb/set-save-undo? false))
+            (cond-> (and (some? undo-group) (not background?) (not recovery?))
+              (assoc :undo-group undo-group))
+            (assoc :file-id file-id
+                   :revision-undo-group (when-not (or background? recovery?)
+                                          (:revision-undo-group guard))
+                   ::dch/derived-from (:derived-from guard)))]
 
     (rx/concat
      (dwta/commit-token-values state changes page-id objects targets true)
@@ -230,36 +264,40 @@
       ;; A failure still ends its work, so the dialog closes
       (->> (rx/defer
             (fn []
-              (let [whole?  (and (nil? (:targets scope))
-                                 (not (:thumbnails-only? scope))
-                                 (nil? (:root-ids scope)))
-                    objects (when whole? (:objects (dsh/lookup-page state (:page-id scope))))
-                    targets (when whole?
-                              (cltp/out-of-date-targets objects resolved-tokens
-                                                        :ids (candidate-ids objects changed)
-                                                        :unassigned? true))]
-                (cond
-                  ;; The work in the background waits for a pause of the user
-                  (and (:background? scope)
-                       (not (::waited? scope)))
-                  (->> (wait-for-user state stream)
-                       (rx/map #(propagate-scope resolved-tokens changed (assoc scope ::waited? true)
-                                                 tags scope-id)))
+              (if-not (and (run-current? state (:guard scope))
+                           (dsh/lookup-page state (:page-id scope)))
+                (rx/of (dwtpr/work-done (:units scope 0))
+                       (page-done scope-id))
+                (let [whole?  (and (nil? (:targets scope))
+                                   (not (:thumbnails-only? scope))
+                                   (nil? (:root-ids scope)))
+                      objects (when whole? (:objects (dsh/lookup-page state (:page-id scope))))
+                      targets (when whole?
+                                (cltp/out-of-date-targets objects resolved-tokens
+                                                          :ids (candidate-ids objects changed)
+                                                          :unassigned? true))]
+                  (cond
+                    ;; The work in the background waits for a pause of the user
+                    (and (:background? scope)
+                         (not (::waited? scope)))
+                    (->> (wait-for-user state stream)
+                         (rx/map #(propagate-scope resolved-tokens changed (assoc scope ::waited? true)
+                                                   tags scope-id)))
 
-                  (and whole? (dwtpr/long-work? objects targets))
-                  ;; The dialog that blocks the workspace is painted before the work
-                  (rx/concat
-                   (rx/of (dwtpr/show))
-                   (->> (rx/of (propagate-scope resolved-tokens changed (assoc scope :targets targets) tags scope-id))
-                        (rx/delay dwtpr/paint-delay-ms)))
+                    (and whole? (dwtpr/long-work? objects targets))
+                    ;; The dialog that blocks the workspace is painted before the work
+                    (rx/concat
+                     (rx/of (dwtpr/show))
+                     (->> (rx/of (propagate-scope resolved-tokens changed (assoc scope :targets targets) tags scope-id))
+                          (rx/delay dwtpr/paint-delay-ms)))
 
-                  :else
-                  (rx/concat
-                   (propagate-page it state resolved-tokens changed
-                                   (cond-> scope whole? (assoc :targets targets))
-                                   tags)
-                   (rx/of (dwtpr/work-done (:units scope 0))
-                          (page-done scope-id)))))))
+                    :else
+                    (rx/concat
+                     (propagate-page it state resolved-tokens changed
+                                     (cond-> scope whole? (assoc :targets targets))
+                                     tags)
+                     (rx/of (dwtpr/work-done (:units scope 0))
+                            (page-done scope-id))))))))
            (rx/catch #(rx/concat (rx/of (dwtpr/work-done (:units scope 0))
                                         (page-done scope-id))
                                  (rx/throw %)))))))
@@ -407,12 +445,14 @@
   the `changed` tokens keep the values of their tokens, with the changed
   ones stale: the readers set them until the page is set. A page that is
   gone or became the current one is left alone."
-  [page-id resolved-tokens changed]
+  [page-id resolved-tokens changed guard]
   (ptk/reify ::mark-unassigned-page
     ptk/WatchEvent
     (watch [it state _]
       (let [page (dsh/get-page (dsh/lookup-file-data state) page-id)]
-        (if (or (nil? page) (= page-id (:current-page-id state)))
+        (if (or (nil? page)
+                (= page-id (:current-page-id state))
+                (not (run-current? state guard)))
           (rx/empty)
           (let [objects (:objects page)
                 changes (-> (pcb/empty-changes it)
@@ -425,6 +465,9 @@
             (if (seq (:redo-changes changes))
               (rx/of (dch/commit-changes (assoc changes
                                                 :tags #{:token-propagation}
+                                                :revision-tags #{:derived/tokens}
+                                                :revision-undo-group (:revision-undo-group guard)
+                                                ::dch/derived-from (:derived-from guard)
                                                 ;; Follows the tokens already committed
                                                 :ignore-save-lock true)))
               (rx/empty))))))))
@@ -434,13 +477,13 @@
   `state` other than the current one (`mark-unassigned-page`), one page per
   task: finding them decodes the shapes of the page, so the browser paints
   and handles input between the pages."
-  [state resolved-tokens changed]
+  [state resolved-tokens changed guard]
   (let [current (:current-page-id state)]
     (->> (rx/from (remove #(= % current) (:pages (dsh/lookup-file-data state))))
          (rx/mapcat (fn [page-id]
                       (rx/concat
                        (rx/ignore (tm/next-task))
-                       (rx/of (mark-unassigned-page page-id resolved-tokens changed))))))))
+                       (rx/of (mark-unassigned-page page-id resolved-tokens changed guard))))))))
 
 (defn- propagate
   "Events that set the shapes to `resolved-tokens`, for the `changed` tokens,
@@ -448,22 +491,25 @@
   the drain. With `:action?` the step is the undo action `:undo-group`
   (see `app.main.data.workspace.undo`), ended once the current page has
   settled; otherwise an undo transaction."
-  [state stream resolved-tokens changed {:keys [root-ids action? undo-group thumbnails-only?] :as opts}]
+  [state stream resolved-tokens changed {:keys [root-ids action? undo-group thumbnails-only? context guard] :as opts}]
   (let [{:keys [scopes units background? drain-pages?]} (plan-scopes state changed opts)
+        recovery?  (some? context)
+        scopes     (mapv #(assoc % :guard guard :recovery? recovery?) scopes)
         ;; The other pages are set later
         mark?      (and (dwta/lazy? state) (nil? root-ids) (not thumbnails-only?))
         undo-id    (js/Symbol)
-        undo-start (if action?
+        undo-start (if (or action? recovery?)
                      (rx/empty)
                      (rx/of (dwu/start-undo-transaction undo-id :timeout false)))
         closed*    (volatile! false)
-        undo-end   (if action?
-                     (rx/of (finish-action-when-settled undo-group))
-                     (rx/defer #(do (vreset! closed* true)
-                                    (rx/of (dwu/commit-undo-transaction undo-id)))))
+        undo-end   (cond
+                     action? (rx/of (finish-action-when-settled undo-group))
+                     recovery? (rx/empty)
+                     :else (rx/defer #(do (vreset! closed* true)
+                                          (rx/of (dwu/commit-undo-transaction undo-id)))))
         ;; A failure closes the transaction if still open; an action is
         ;; ended by its run
-        undo-abort (rx/defer #(if (or action? @closed*)
+        undo-abort (rx/defer #(if (or action? recovery? @closed*)
                                 (rx/empty)
                                 (rx/of (dwu/commit-undo-transaction undo-id))))
         tpoint     (ct/tpoint-ms)
@@ -477,7 +523,7 @@
           (rx/of (dwtpr/add-work units))
           undo-start
           (run-scopes stream resolved-tokens changed (take 1 scopes) tags)
-          (if mark? (mark-unassigned-pages state resolved-tokens changed) (rx/empty))
+          (if mark? (mark-unassigned-pages state resolved-tokens changed guard) (rx/empty))
           (if background? undo-end (rx/empty))
           ;; The texts of the current page are laid out before the other
           ;; pages are set
@@ -496,7 +542,8 @@
             (let [current-page-id (:current-page-id state)]
               (rx/of (drain/start resolved-tokens changed
                                   (into [] (remove #(= % current-page-id))
-                                        (:pages (dsh/lookup-file-data state))))))
+                                        (:pages (dsh/lookup-file-data state)))
+                                  #(run-current? % guard))))
             (rx/empty)))
          (rx/catch #(rx/concat undo-abort (rx/throw %)))
          (rx/finalize
@@ -508,30 +555,63 @@
   [source resolved-tokens]
   (ptk/data-event ::tokens-resolved (assoc source :resolved resolved-tokens)))
 
+(defn- apply-resolved-propagation
+  [run-id resolved changed {:keys [guard action? undo-group] :as opts}]
+  (ptk/reify ::apply-resolved-propagation
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [finish (if action? (rx/of (dwu/finish-action undo-group)) (rx/empty))
+            done   (rx/of (ptk/data-event ::resolution-applied run-id))]
+        (rx/concat
+         (->> (rx/defer
+               (fn []
+                 (if (run-current? state guard)
+                   (rx/concat
+                    (rx/of (tokens-resolved (dwta/resolution-source state) resolved))
+                    (if (or (nil? changed) (seq changed))
+                      (propagate state stream resolved changed opts)
+                      finish))
+                   finish)))
+              (rx/catch #(rx/concat finish done (rx/throw %))))
+         done)))))
+
 (defn- run-propagation
   "The work of a propagation, from the state when the previous one has
   finished. With `:action?` the undo action `:undo-group` is ended also
   when there is nothing to set or the propagation fails."
-  [run-id {:keys [previous-tokens previous-base-font-size token-names action? undo-group] :as opts}]
+  [run-id base {:keys [previous-tokens previous-base-font-size token-names action? undo-group
+                       context recovery ::dch/derived-from] :as opts}]
   (ptk/reify ::run-propagation
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [finish (if action?
+      (let [guard  {:base base
+                    :context context
+                    :recovery recovery
+                    :token-input (resolution-input state)
+                    :source (dwta/resolution-source state)
+                    :derived-from derived-from
+                    :revision-undo-group (when-not context
+                                           (get opts :revision-undo-group undo-group))}
+            finish (if action?
                      (rx/of (dwu/finish-action undo-group))
                      (rx/empty))]
         (rx/concat
          ;; A failure still ends the run, so the next ones go on
          (->> (rx/defer
                (fn []
-                 (if (some? (dwta/active-tokens state))
+                 (if (and (or (nil? context) (reconciliation-context-current? state context))
+                          (run-current? state guard)
+                          (some? (dwta/active-tokens state)))
                    (->> (resolve-changed state previous-tokens previous-base-font-size token-names)
                         (rx/mapcat
                          (fn [[resolved-tokens changed]]
-                           (rx/concat
-                            (rx/of (tokens-resolved (dwta/resolution-source state) resolved-tokens))
-                            (if (and (some? changed) (empty? changed))
-                              finish
-                              (propagate state stream resolved-tokens changed opts))))))
+                           (rx/merge
+                            (->> stream
+                                 (rx/filter #(and (ptk/type? ::resolution-applied %) (= run-id @%)))
+                                 (rx/take 1)
+                                 (rx/ignore))
+                            (rx/of (apply-resolved-propagation run-id resolved-tokens changed
+                                                               (assoc opts :guard guard)))))))
                    finish)))
               (rx/catch #(rx/concat
                           finish
@@ -555,16 +635,22 @@
       (when (and (seq (:redo-changes changes))
                  (not (plk/locked? state)))
         (let [undo-group (d/nilv (:undo-group changes) (uuid/next))]
-          (rx/of (dwu/start-action undo-group)
-                 (dch/commit-changes (-> changes
-                                         (assoc :undo-group undo-group)
-                                         ;; The propagation that follows sets the
-                                         ;; current page, not its check after commits
-                                         (update :tags (fnil conj #{}) :token-propagation)))
-                 (propagate-workspace-tokens {:previous-tokens         (dwta/active-tokens state)
-                                              :previous-base-font-size (dwta/base-font-size state)
-                                              :undo-group              undo-group
-                                              :action?                 true})))))))
+          (rx/of
+           (dwu/start-action undo-group)
+           (dwmp/commit-with-follow-up
+            (-> changes
+                (assoc :undo-group undo-group)
+                ;; The propagation, not the commit watcher, sets the current page.
+                (update :tags (fnil conj #{}) :token-propagation))
+            (fn [commit]
+              (rx/of (propagate-workspace-tokens
+                      {:previous-tokens (dwta/active-tokens state)
+                       :previous-base-font-size (dwta/base-font-size state)
+                       :undo-group undo-group
+                       :revision-undo-group (get commit :revision-undo-group undo-group)
+                       :action? true
+                       ::dch/derived-from (::dch/context commit)})))
+            #(rx/of (dwu/finish-action undo-group)))))))))
 
 (defn propagate-library-tokens
   "Set the shapes `root-ids` of the page `page-id` of the library
@@ -614,24 +700,30 @@
     current page has settled (see `commit-token-changes`).
   - `:thumbnails-only?`: set no shape, only clear the thumbnails left out
     of date, on every page.
+  - `:context`: match the consumer opening and version and do not put the
+    resulting token values in local undo.
+  - `:recovery`: resolve a recovery read without waiting for older work.
+    Requires `:context`; a new persistence proof with the same token input
+    does not invalidate this run.
 
   With the `token-values/v1` feature the pages other than the current
   one only clear their thumbnails left out of date (see `dwta/lazy?`).
 
-  A propagation starts when the previous one has finished, so it sees the
-  shapes it left."
+  Ordinary propagation waits for previous ordinary work to finish."
   ([]
    (propagate-workspace-tokens nil))
-  ([opts]
+  ([{:keys [recovery] :as opts}]
    (let [run-id        (uuid/next)
+         base*         (volatile! nil)
          previous-run* (volatile! nil)]
      (ptk/reify ::propagate-workspace-tokens
        ptk/UpdateEvent
        (update [_ state]
-         (vreset! previous-run* (::last-run state))
-         (-> state
-             (assoc ::last-run run-id)
-             (update ::running (fnil conj #{}) run-id)))
+         (vreset! base* (dch/get-commit-context state (:current-file-id state)))
+         (when-not recovery
+           (vreset! previous-run* (::last-run state)))
+         (cond-> (update state ::running (fnil conj #{}) run-id)
+           (not recovery) (assoc ::last-run run-id)))
 
        ptk/WatchEvent
        (watch [_ state stream]
@@ -644,4 +736,4 @@
                    (rx/take 1)
                    (rx/ignore))
               (rx/empty))
-            (rx/of (run-propagation run-id opts)))))))))
+            (rx/of (run-propagation run-id @base* opts)))))))))

@@ -25,6 +25,7 @@
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.colors :as cl]
    [app.main.data.workspace.grid-layout.editor :as dwge]
    [app.main.data.workspace.modifiers :as dwm]
@@ -34,6 +35,7 @@
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
+   [app.main.store :as st]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -50,68 +52,209 @@
    :layout-padding
    :layout-gap-type])
 
+(defn- reflow-revision-group
+  [state ids updates save-undo?]
+  (let [groups
+        (into #{}
+              (keep (fn [update]
+                      (let [affected (into #{} (filter ids) (:ids update))]
+                        (when (seq affected)
+                          [;; A missing group still counts as an unidentified cause.
+                           (cond
+                             (contains? update :revision-undo-group)
+                             (:revision-undo-group update)
+
+                             (some? (:undo-group update))
+                             (:undo-group update)
+
+                             save-undo?
+                             (dch/action-undo-group state affected))]))))
+              updates)]
+    (when (= 1 (count groups))
+      (ffirst groups))))
+
+(defn- get-declared-reflow-groups
+  [ids updates]
+  (reduce (fn [groups signal]
+            (let [group (get signal :revision-undo-group (:undo-group signal))]
+              (reduce (fn [groups id]
+                        (cond-> groups
+                          (contains? ids id) (update id (fnil conj #{}) group)))
+                      groups
+                      (:ids signal))))
+          {}
+          updates))
+
+(def ^:private reflow-geometry-attrs
+  #{:x :y :width :height :selrect :points :transform :transform-inverse
+    :rotation :flip-x :flip-y :content :bool-content :position-data})
+
+(defn- local-reflow-change?
+  [page-id change]
+  (and (= :mod-obj (:type change))
+       (= page-id (:page-id change))
+       (seq (:operations change))
+       (every? #(and (= :set (:type %)) (contains? reflow-geometry-attrs (:attr %)))
+               (:operations change))))
+
+(def ^:private max-reflow-proof-shapes 2048)
+
+(defn- reflow-page-root?
+  [boards engine-objects objects]
+  (let [root         (get objects uuid/zero)
+        old-root     (get engine-objects uuid/zero)
+        children     (:shapes root)
+        old-children (:shapes old-root)]
+    (and (= uuid/zero (:id root) (:id old-root))
+         (cfh/frame-shape? root)
+         (cfh/frame-shape? old-root)
+         (nil? (:layout root))
+         (nil? (:layout old-root))
+         (vector? children)
+         (vector? old-children)
+         (<= (count children) max-reflow-proof-shapes)
+         (= children old-children)
+         (let [child-ids (set children)]
+           (and (= (count children) (count child-ids))
+                (every? child-ids boards))))))
+
+(defn- get-reflow-board-owners
+  "Index the requested subtrees only if both hierarchies agree on each link."
+  [boards engine-objects objects]
+  (when (reflow-page-root? boards engine-objects objects)
+    (loop [pending (mapv #(vector % uuid/zero %) boards)
+           owners  {}]
+      (if-let [[id parent-id board] (peek pending)]
+        (let [pending      (pop pending)
+              shape        (get objects id)
+              before       (get engine-objects id)
+              children     (:shapes shape)
+              old-children (:shapes before)]
+          ;; Layout follows the parent's child list, not just the links back
+          ;; from the shapes that produced redo. Check both directions.
+          (when (and (uuid? id)
+                     (= id (:id shape) (:id before))
+                     (= parent-id (:parent-id shape) (:parent-id before))
+                     (not (contains? owners id))
+                     (or (not= id board)
+                         (and (cfh/frame-shape? shape) (cfh/frame-shape? before)))
+                     (or (nil? children) (vector? children))
+                     (or (nil? old-children) (vector? old-children))
+                     (<= (+ (count owners) 1 (count pending) (count children))
+                         max-reflow-proof-shapes)
+                     (= children old-children))
+            (recur (into pending (map #(vector % id board)) children)
+                   (assoc owners id board))))
+        owners))))
+
+(defn- resolve-reflow-revision-group
+  "Narrow a mixed batch only if every change comes from independent boards with
+   the same declared cause. Unknown operations and stale hierarchy are not proof."
+  [page-id boards groups engine-objects objects redo]
+  (when-let [owners (get-reflow-board-owners boards engine-objects objects)]
+    (reduce (fn [group change]
+              (if (local-reflow-change? page-id change)
+                (let [board (get owners (:id change))
+                      known (get groups board)
+                      cause (when (= 1 (count known)) (first known))]
+                  (if (and (uuid? cause) (or (nil? group) (= group cause)))
+                    cause
+                    (reduced nil)))
+                (reduced nil)))
+            nil
+            redo)))
+
 ;; Never call this directly but through the data-event `:layout/update`
 ;; Otherwise a lot of cycle dependencies could be generated
 (defn- update-layout-positions
-  [{:keys [page-id ids undo-group reflow-tasks save-undo? skip-component-sync?]}]
+  [{:keys [file-id page-id ids updates undo-group reflow-tasks save-undo? skip-component-sync?] :as params}]
   (ptk/reify ::update-layout-positions
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [page-id    (or page-id (:current-page-id state))
-            objects    (dsh/lookup-page-objects state page-id)
-            ids        (->> ids (remove uuid/zero?) (filter #(contains? objects %)))
-            save-undo? (not (false? save-undo?))
+      (let [file-id      (or file-id (:current-file-id state))
+            page-id      (or page-id (:current-page-id state))
+            objects      (dsh/lookup-page-objects state file-id page-id)
+            updates      (when (some? updates)
+                           (filter #(dch/restore-allows-commit? state file-id (::dch/derived-from %))
+                                   updates))
+            derived-from (::dch/derived-from (first updates))
+            undo-origin  (::dch/undo-origin (first updates))
+            ids          (cond
+                           (some? updates)
+                           (into #{} (mapcat :ids) updates)
+
+                           (dch/restore-allows-commit? state file-id nil)
+                           ids)
+            ids          (into [] (comp (remove uuid/zero?) (filter #(contains? objects %))) ids)
+            save-undo?   (not (false? save-undo?))
             ;; A board laid out again because of a pending undo action (a
             ;; token theme switch changed its padding) moves its children
             ;; in that action's history entry, whatever was done since
-            undo-group (or undo-group
-                           (when save-undo?
-                             (dch/action-undo-group state (set ids))))
-            wasm?      (features/active-feature? state "render-wasm/v1")
-            worker?    (and wasm? (not= page-id (:current-page-id state)))
+            undo-group   (or undo-origin undo-group
+                             (when save-undo?
+                               (dch/action-undo-group state (set ids))))
+            wasm?        (features/active-feature? state "render-wasm/v1")
+            local-file?  (= file-id (:current-file-id state))
+            live-page?   (and local-file? (= page-id (:current-page-id state)))
+            worker?      (and wasm? (not live-page?))
+            buffer?      (and local-file? (::dwsh/update-shapes-buffer state))
+            defer?       (and undo-origin buffer? (not worker?) (seq ids))
 
             update-positions-stream
-            (if (d/not-empty? ids)
-              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))]
-                ;; the reflow stacks on the latest undo entry, which a
-                ;; transaction of its own would not; the layout owns the
-                ;; places it gives, which no placement settle undoes
+            (cond
+              defer?
+              ;; Do not merge an explicitly owned layout into a different
+              ;; action's shape buffer. Recheck its context after the buffer.
+              (->> stream
+                   (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-stop))
+                   (rx/take 1)
+                   (rx/delay 0)
+                   (rx/mapcat (fn [_]
+                                (ptk/watch (update-layout-positions (dissoc params :reflow-tasks))
+                                           @st/state stream)))
+                   (rx/take-until (rx/filter #(or (ptk/type? ::dw/initialize-workspace %)
+                                                  (ptk/type? ::dw/finalize-workspace %))
+                                             stream)))
+
+              (d/not-empty? ids)
+              (let [modif-tree (dwm/create-modif-tree ids (ctm/reflow-modifiers))
+                    boards     (set ids)
+                    group      (reflow-revision-group state boards updates save-undo?)
+                    declared   (when (and (nil? group) (> (count boards) 1))
+                                 (get-declared-reflow-groups boards updates))
+                    options    (cond-> {:file-id file-id
+                                        :stack-undo? true
+                                        :save-undo? save-undo?
+                                        :skip-component-sync? skip-component-sync?
+                                        :undo-group undo-group
+                                        :undo-transation? false
+                                        :ignore-touched true
+                                        :derived? true
+                                        :settle-component-placement? false
+                                        :revision-tags #{:derived/reflow}
+                                        :revision-undo-group group}
+                                 derived-from
+                                 (assoc ::dch/derived-from derived-from)
+
+                                 undo-origin
+                                 (assoc ::dch/undo-origin undo-origin)
+
+                                 (some #(some uuid? %) (vals declared))
+                                 (assoc ::dwm/resolve-reflow-group
+                                        (partial resolve-reflow-revision-group page-id boards declared)))]
                 (cond
                   (and wasm? (not worker?))
-                  (rx/of (dwm/apply-wasm-modifiers modif-tree
-                                                   :stack-undo? true
-                                                   :save-undo? save-undo?
-                                                   :skip-component-sync? skip-component-sync?
-                                                   :undo-transation? false
-                                                   :undo-group undo-group
-                                                   :ignore-touched true
-                                                   :derived? true
-                                                   :settle-component-placement? false))
+                  (rx/of (dwm/apply-wasm-modifiers modif-tree options))
 
                   worker?
                   ;; Async worker stream (not `rx/of` + nested event): otherwise
                   ;; `reflow-tasks` finalize would run before transforms commit.
-                  (dwm/layout-other-page state page-id modif-tree
-                                         :stack-undo? true
-                                         :save-undo? save-undo?
-                                         :skip-component-sync? skip-component-sync?
-                                         :undo-transation? false
-                                         :undo-group undo-group
-                                         :ignore-touched true
-                                         :derived? true
-                                         :settle-component-placement? false)
+                  (dwm/layout-other-page state page-id modif-tree options)
 
                   :else
-                  (rx/of (dwm/apply-modifiers {:page-id page-id
-                                               :modifiers modif-tree
-                                               :stack-undo? true
-                                               :save-undo? save-undo?
-                                               :skip-component-sync? skip-component-sync?
-                                               :undo-transation? false
-                                               :ignore-touched true
-                                               :derived? true
-                                               :undo-group undo-group
-                                               :settle-component-placement? false}))))
+                  (rx/of (dwm/apply-modifiers (assoc options :page-id page-id :modifiers modif-tree)))))
+
+              :else
               (rx/empty))
 
             ;; The apply events above are dispatched and applied synchronously,
@@ -119,7 +262,7 @@
             ;; where the commit lands on `update-shapes-buffer-commit`. The
             ;; worker commit is async, so it checks the buffer when it lands.
             drain-stream
-            (if (and (::dwsh/update-shapes-buffer state)
+            (if (and buffer? (not defer?)
                      (d/not-empty? ids)
                      (not worker?))
               (dwsh/wait-buffer-commit stream)
@@ -163,28 +306,26 @@
              ;; Open the next buffer before a reflow's synchronous component
              ;; sync can request more layout work.
              (rx/observe-on :asap)
-             ;; The updates of a page reflow together, in the undo group of
-             ;; the step that asked for them: the one an update names, as
-             ;; those with none come from the same step.
+             ;; Reflow each destination and admitted action together.
              (rx/mapcat
               (fn [updates]
                 ;; Updates flagged `:save-undo? false` and
                 ;; `:skip-component-sync?` (automatic text size heals) are
                 ;; laid out apart, so their reflow records no undo and does
                 ;; not change components.
-                (let [undo-group (some :undo-group updates)]
-                  (->> (group-by (juxt :page-id
-                                       #(not (false? (:save-undo? %)))
-                                       #(boolean (:skip-component-sync? %)))
-                                 updates)
-                       (map (fn [[[page-id save-undo? skip-component-sync?] updates]]
-                              (let [ids (into #{} (mapcat :ids) updates)]
-                                (update-layout-positions {:page-id page-id
-                                                          :ids ids
-                                                          :undo-group undo-group
-                                                          :save-undo? save-undo?
-                                                          :skip-component-sync? skip-component-sync?
-                                                          :reflow-tasks (mapv ::reflow-task updates)}))))))))
+                ;; An admitted edit cannot lend its restore context to
+                ;; another signal. Separate them before starting an engine.
+                (->> (group-by (juxt :file-id :page-id ::dch/derived-from ::dch/undo-origin
+                                     #(not (false? (:save-undo? %)))
+                                     #(boolean (:skip-component-sync? %)))
+                               updates)
+                     (map (fn [[[file-id page-id _ _ save-undo? skip-component-sync?] updates]]
+                            (update-layout-positions {:file-id file-id
+                                                      :page-id page-id
+                                                      :updates updates
+                                                      :save-undo? save-undo?
+                                                      :skip-component-sync? skip-component-sync?
+                                                      :reflow-tasks (mapv ::reflow-task updates)}))))))
              (rx/take-until stopper)
              ;; On workspace teardown clear everything still pending.
              (rx/finalize wrf/reset-pending!))))))
@@ -422,7 +563,8 @@
                                     (cond-> options
                                       (seq padding-attrs)
                                       (assoc :changed-sub-attr padding-attrs)))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update
+                                (merge {:ids ids} (select-keys options [:revision-undo-group])))
                 (dwu/commit-undo-transaction undo-id)
                 (when (or (:layout-align-content changes) (:layout-justify-content changes))
                   (ev/event
@@ -640,7 +782,8 @@
                  (filterv #(ctl/grid-layout? objects %) parent-ids)
                  ctl/assign-cells
                  (merge options {:with-objects? true :ignore-touched true}))
-                (ptk/data-event :layout/update {:ids ids})
+                (ptk/data-event :layout/update
+                                (merge {:ids ids} (select-keys options [:revision-undo-group])))
                 (dwu/commit-undo-transaction undo-id)))))))
 
 (defn update-grid-cells

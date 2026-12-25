@@ -17,10 +17,13 @@
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
+   [app.main.data.persistence :as-alias dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.modifiers :as dwm]
+   [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
@@ -99,6 +102,19 @@
           (:transform shape (gmt/matrix))
           (:transform-inverse shape (gmt/matrix)))}}))))
 
+(defn get-text-revision-undo-group
+  "Read the cause of a measurement request without falling back to the last
+  local undo entry. An explicit nil means the cause is unknown."
+  [state id {:keys [undo-group undo-id save-undo? ::dch/undo-origin] :as opts}]
+  (if (contains? opts :revision-undo-group)
+    (:revision-undo-group opts)
+    (or undo-group undo-origin
+        (when-not (false? save-undo?)
+          (let [{:keys [transactions-pending transaction]} (:workspace-undo state)]
+            (or (when (contains? transactions-pending undo-id)
+                  (or (:undo-group transaction) (:commit-group transaction)))
+                (dch/action-undo-group state #{id})))))))
+
 (defn resize-wasm-text
   "Resize a single text shape (auto-width/auto-height) by id.
   No-op if the id is not a text shape or is :fixed.
@@ -111,12 +127,17 @@
    (ptk/reify ::resize-wasm-text
      ptk/WatchEvent
      (watch [_ state _]
-       (let [objects (dsh/lookup-page-objects state)
-             shape   (get objects id)
-             ;; the size a text grows to is derived: it touches nothing
-             apply-opts (assoc (or opts {}) :ignore-touched true :derived? true)
+       (let [objects    (dsh/lookup-page-objects state)
+             shape      (get objects id)
+             ;; Auto-grow size is derived from content; never mark geometry overrides.
+             apply-opts (assoc opts
+                               :ignore-touched true
+                               :derived? true
+                               :revision-tags #{:derived/text-resize}
+                               :revision-undo-group (get-text-revision-undo-group state id opts))
              resize-stream
-             (if (and (some? shape)
+             (if (and (dch/restore-allows-commit? state (:current-file-id state) (::dch/derived-from opts))
+                      (some? shape)
                       (cfh/text-shape? shape)
                       (not= :fixed (:grow-type shape)))
                (rx/of (dwm/apply-wasm-modifiers (resize-wasm-text-modifiers objects shape) apply-opts))
@@ -138,73 +159,322 @@
       (some? undo-group) (assoc :undo-group undo-group)
       (some? undo-id)    (assoc :undo-id undo-id))))
 
+(defn- get-resize-scope
+  [state]
+  {:page-id (:current-page-id state)
+   :context (dch/get-commit-context state (:current-file-id state))})
+
+(defn- resize-scope-current?
+  [state {:keys [page-id context]}]
+  (and (= page-id (:current-page-id state))
+       (= context (dch/get-commit-context state (:current-file-id state)))))
+
+(defn- with-resize-undo-scope
+  [state {:keys [undo-id ::undo-scope] :as opts}]
+  (if-let [started (and undo-id (nil? undo-scope)
+                        (get-in state [:workspace-undo :transactions-pending undo-id]))]
+    (let [scope (get-resize-scope state)]
+      (assoc opts ::resize-scope scope
+             ::undo-scope [undo-id (get-in scope [:context :opening]) started]))
+    opts))
+
+(defn- resize-request-current?
+  [state {:keys [page-id ::dch/derived-from ::dch/undo-origin ::resize-scope]}]
+  (and (or (nil? undo-origin) (and derived-from (= page-id (:current-page-id state))))
+       (or (nil? page-id) (= page-id (:current-page-id state)))
+       (or (nil? resize-scope) (resize-scope-current? state resize-scope))
+       (dch/restore-allows-commit? state (:current-file-id state) derived-from)))
+
+(defn- get-resize-waits
+  [state]
+  (some-> (::resize-waits state) deref vals))
+
+(defn- finish-resize-undos
+  "Closes delegated transactions no longer held by a waiting or batched resize."
+  [undos]
+  (ptk/reify ::finish-resize-undos
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [held (into (into #{} (keep (comp ::undo-scope :opts)) (get-resize-waits state))
+                       (keep (comp ::undo-scope second))
+                       (::resize-wasm-text-debounce-requests state))
+            opening (select-keys state [:current-file-id :workspace-load-id])]
+        (reduce (fn [state [id owner started :as undo]]
+                  (if (and (= owner opening)
+                           (identical? started (get-in state [:workspace-undo :transactions-pending id]))
+                           (not (contains? held undo)))
+                    (ptk/update (dwu/commit-undo-transaction id) state)
+                    state))
+                state
+                undos)))))
+
+(defn- get-resize-modifiers
+  [objects ids]
+  (reduce (fn [modifiers id]
+            (let [shape (get objects id)]
+              (if (and (cfh/text-shape? shape) (not= :fixed (:grow-type shape)))
+                (merge modifiers (resize-wasm-text-modifiers objects shape))
+                modifiers)))
+          {}
+          ids))
+
+(defn- get-resize-revision-group
+  [by-text modifiers]
+  ;; Requests with no effective resize must not change the revision cause.
+  (let [groups (into #{}
+                     (comp (remove (fn [[_ data]] (ctm/empty? (:modifiers data))))
+                           (mapcat (fn [[id _]] (get by-text id)))
+                           (map (comp :revision-undo-group second)))
+                     modifiers)]
+    (when (= 1 (count groups)) (first groups))))
+
+(defn- get-resize-opts
+  [{:keys [skip-component-sync? save-undo? ignore-save-lock]}]
+  (cond-> {:ignore-touched true :derived? true :revision-tags #{:derived/text-resize}}
+    skip-component-sync? (assoc :skip-component-sync? true)
+    (false? save-undo?) (assoc :save-undo? false)
+    ignore-save-lock (assoc :ignore-save-lock true)))
+
+(defn- apply-unowned-resizes
+  [state objects requests]
+  (let [by-text  (group-by first requests)
+        opts     (reduce merge-resize-debounce-opts nil (map second requests))
+        {:keys [undo-group undo-id]} opts
+        apply-opts (cond-> (get-resize-opts opts)
+                     undo-group (assoc :undo-group undo-group)
+                     undo-id (assoc :undo-transation? false))
+
+        apply-resize
+        (fn [ids opts]
+          (let [modifiers (get-resize-modifiers objects ids)
+                sources   (into #{}
+                                (comp (mapcat by-text) (map (comp ::dch/derived-from second)))
+                                (keys modifiers))
+                source    (when (= 1 (count sources)) (first sources))]
+            (when (seq modifiers)
+              (dwm/apply-wasm-modifiers
+               modifiers (cond-> (assoc opts :revision-undo-group (get-resize-revision-group by-text modifiers))
+                           source (assoc ::dch/derived-from source))))))
+
+        ;; Only requests without explicit ownership may follow token actions.
+        by-action (group-by #(dch/action-undo-group state #{%}) (keys by-text))]
+    (concat
+     (keep (fn [[group ids]]
+             (apply-resize ids (assoc apply-opts :undo-group group :undo-transation? false)))
+           (dissoc by-action nil))
+     (when-let [resize (apply-resize (get by-action nil) apply-opts)]
+       [resize]))))
+
+(defn- get-unowned-group
+  [{:keys [undo-group save-undo? ::wait-history-group]}]
+  (when-not (false? save-undo?)
+    (or undo-group wait-history-group)))
+
+(defn- preserve-drain-evidence
+  "Transfers the cause of a resize excluded by the drain, not its admission."
+  [state requests candidates]
+  (if (= :draining (:phase (dch/get-active-restore state)))
+    (let [causes (reduce (fn [by-shape [id {:keys [::resize-scope ::evidence-scope
+                                                   ::dch/derived-from ::dch/undo-origin] :as opts}]]
+                           (if (and (nil? derived-from)
+                                    (nil? undo-origin)
+                                    (resize-scope-current? state (or resize-scope evidence-scope)))
+                             (update by-shape id (fnil conj #{}) (get-unowned-group opts))
+                             by-shape))
+                         {}
+                         candidates)]
+      (if (seq causes)
+        (mapv (fn [[id opts task :as request]]
+                (if-let [groups (and (::dch/undo-origin opts)
+                                     (resize-request-current? state opts)
+                                     (get causes id))]
+                  [id (update opts ::drain-evidence (fnil into #{}) groups) task]
+                  request))
+              requests)
+        requests))
+    requests))
+
+(defn- get-resize-owners
+  [font-waits [id requests]]
+  (let [opts    (map second requests)
+        origins (into #{} (keep ::dch/undo-origin) opts)]
+    (when (seq origins)
+      (let [owned   (filter ::dch/undo-origin opts)
+            unowned (remove ::dch/undo-origin opts)
+            waiting (get font-waits id)
+            evidence (into #{} (mapcat ::drain-evidence) owned)]
+        ;; Admitted explicit origins all have the same context. Unowned
+        ;; causes describe the geometry even when the drain excludes their
+        ;; requests. They never provide admission to the drain.
+        {:source (::dch/derived-from (first owned))
+         :origin (when (and (= 1 (count origins)) (empty? unowned) (empty? waiting) (empty? evidence))
+                   (first origins))
+         :groups (-> origins
+                     (into (keep get-unowned-group) unowned)
+                     (into (keep :history-group) waiting)
+                     (into (remove nil?) evidence))}))))
+
+(defn- apply-owned-resize
+  [page-id objects [{:keys [source origin groups]} by-text]]
+  (let [by-text    (into {} by-text)
+        modifiers  (into {} (remove (fn [[_ data]] (ctm/empty? (:modifiers data))))
+                         (get-resize-modifiers objects (keys by-text)))]
+    (when (seq modifiers)
+      (let [opts (reduce merge-resize-debounce-opts nil (map second (mapcat val by-text)))]
+        (dwm/apply-wasm-modifiers
+         modifiers
+         (cond-> (assoc (get-resize-opts opts)
+                        :page-id page-id
+                        :undo-group (or origin (uuid/next))
+                        :undo-transation? false
+                        :revision-undo-group (when origin (get-resize-revision-group by-text modifiers))
+                        ::dch/derived-from source)
+           origin (assoc ::dch/undo-origin origin)
+           (nil? origin) (assoc ::dch/mixed-undo-origins groups)))))))
+
+(defn- workspace-ending
+  [stream]
+  (rx/filter #(or (ptk/type? ::dw/initialize-workspace %)
+                  (ptk/type? ::dw/finalize-workspace %))
+             stream))
+
+(defn- resize-context-changed
+  [stream]
+  (rx/filter #(or (ptk/type? ::dw/bundle-fetched %)
+                  (ptk/type? ::dw/restored-bundle-fetched %)
+                  (ptk/type? ::dps/reconciliation-result %)
+                  (ptk/type? ::dwpg/finalize-page %)
+                  (ptk/type? ::dwpg/initialize-page %))
+             stream))
+
+(defn- buffer-stopped
+  [stream]
+  (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-stop) stream))
+
+(defn- clear-resize-batch
+  [state]
+  (dissoc state ::resize-wasm-text-debounce-requests ::resize-batch))
+
+(defn- close-resize-wait
+  [{:keys [done$]}]
+  (rx/push! done$ nil)
+  (rx/end! done$))
+
+(defn- cancel-resize-batch
+  [state]
+  (close-resize-wait (::resize-batch state))
+  (clear-resize-batch state))
+
+(defn- store-closed
+  [stream]
+  (rx/concat (rx/ignore stream) (rx/of :store-closed)))
+
+(defn- finish-batch-requests
+  [{:keys [tasks] :as batch} pending completed-tasks]
+  (if (seq pending)
+    (do (vswap! tasks #(reduce disj % completed-tasks))
+        (wrf/finish-tasks! completed-tasks))
+    (close-resize-wait batch)))
+
+(defn- cancel-stale-resizes
+  [batch]
+  (ptk/reify ::cancel-stale-resizes
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (identical? batch (::resize-batch state))
+        (let [requests (::resize-wasm-text-debounce-requests state)
+              stale?   #(when-let [scope (::resize-scope (second %))]
+                          (not (resize-scope-current? state scope)))
+              stale    (filter stale? requests)]
+          (when (seq stale)
+            (let [pending (into [] (remove stale?) requests)
+                  undos   (into #{} (keep (comp ::undo-scope second)) stale)]
+              (->> (rx/of (if (seq pending)
+                            #(assoc % ::resize-wasm-text-debounce-requests pending)
+                            clear-resize-batch)
+                          (finish-resize-undos undos))
+                   (rx/finalize #(finish-batch-requests batch pending (map peek stale)))))))))))
+
+(defn- track-resize-batch
+  [stream {:keys [done$ tasks] :as batch}]
+  ;; A store can complete without emitting finalize-workspace. In that case
+  ;; no cleanup event sent to it can run, so finish the exact tasks here.
+  (->> (rx/merge
+        (->> (store-closed stream)
+             (rx/tap (fn [_] (close-resize-wait batch)))
+             (rx/ignore))
+        (rx/map (constantly (cancel-stale-resizes batch)) (resize-context-changed stream)))
+       (rx/take-until done$)
+       (rx/finalize #(wrf/finish-tasks! @tasks))))
+
+(defn- get-font-waits-by-shape
+  [state owned-ids]
+  (when (seq owned-ids)
+    (->> (get-resize-waits state)
+         (filter #(and (contains? owned-ids (:shape-id %)) (resize-scope-current? state (:scope %))))
+         (group-by :shape-id))))
+
+(defn- wait-for-resize
+  [stream done$ buffer? fonts? retry]
+  (->> (rx/merge
+        (rx/map (constantly cancel-resize-batch) (workspace-ending stream))
+        (->> (rx/merge
+              (if buffer?
+                ;; Let both the buffered commit and old-style requests released
+                ;; by a stop enter the store before rechecking owned requests.
+                (rx/observe-on :async (buffer-stopped stream))
+                (rx/empty))
+              (if fonts? (rx/timer 20) (rx/empty))
+              (resize-context-changed stream)
+              (->> stream
+                   (rx/filter (ptk/type? ::resize-wasm-text-debounce-inner))
+                   (rx/debounce debounce-resize-text-time)))
+             (rx/map (constantly retry))))
+       (rx/take 1)
+       (rx/take-until done$)))
+
 (defn resize-wasm-text-debounce-commit
   []
   (ptk/reify ::resize-wasm-text-debounce-commit
     ptk/WatchEvent
-    (watch [_ state _]
-      (let [ids (get state ::resize-wasm-text-debounce-ids)
-            {:keys [undo-group undo-id skip-component-sync? save-undo? ignore-save-lock]}
-            (get state ::resize-wasm-text-debounce-opts)
-            objects (dsh/lookup-page-objects state)
-
-            resize-modifiers
-            (fn [ids]
-              (reduce
-               (fn [modifiers id]
-                 (let [shape (get objects id)]
-                   (cond-> modifiers
-                     (and (some? shape)
-                          (cfh/text-shape? shape)
-                          (not= :fixed (:grow-type shape)))
-                     (merge (resize-wasm-text-modifiers objects shape)))))
-               {}
-               ids))
-
-            ;; When undo-id is present, extend the current undo transaction instead of
-            ;; creating a new one, and commit it after the resize (single undo action).
-            extend-tx? (some? undo-id)
-            ;; the size a text grows to is derived: it touches nothing
-            apply-opts (cond-> {:ignore-touched true :derived? true}
-                         (some? undo-group) (assoc :undo-group undo-group)
-                         extend-tx? (assoc :undo-transation? false)
-                         skip-component-sync? (assoc :skip-component-sync? true)
-                         (false? save-undo?) (assoc :save-undo? false)
-                         ignore-save-lock (assoc :ignore-save-lock true))
-
-            ;; Texts changed by a pending undo action (a token theme switch)
-            ;; are resized in its history entry, whatever was done since
-            action-ids
-            (-> (group-by #(dch/action-undo-group state #{%}) ids)
-                (dissoc nil))
-
-            action-resizes
-            (keep (fn [[action-group ids]]
-                    (let [modifiers (resize-modifiers ids)]
-                      (when (seq modifiers)
-                        (dwm/apply-wasm-modifiers modifiers
-                                                  (assoc apply-opts
-                                                         :undo-group action-group
-                                                         :undo-transation? false)))))
-                  action-ids)
-
-            modifiers
-            (resize-modifiers (remove (into #{} (mapcat val) action-ids) ids))]
+    (watch [_ state stream]
+      (let [{:keys [done$] :as batch} (::resize-batch state)
+            all       (::resize-wasm-text-debounce-requests state)
+            active    (->> (preserve-drain-evidence state all all)
+                           (filter (comp (partial resize-request-current? state) second)))
+            objects   (dsh/lookup-page-objects state)
+            owned-ids (into #{} (comp (filter (comp ::dch/undo-origin second)) (map first)) active)
+            by-buffer (when (::dwsh/update-shapes-buffer state)
+                        owned-ids)
+            ;; Read fonts from the same live content that will be measured.
+            ;; Keep every cause for a waiting shape so a ready request cannot
+            ;; take ownership of a later request that needs another font.
+            by-fonts  (into #{} (remove #(or (contains? by-buffer %)
+                                             (content-fonts-ready? (dm/get-in objects [% :content]))))
+                            owned-ids)
+            waiting?  (comp (into by-fonts by-buffer) first)
+            pending   (filterv waiting? active)
+            pending-tasks (into #{} (map peek) pending)
+            completed (remove (comp pending-tasks peek) all)
+            ready     (remove waiting? active)
+            font-waits (get-font-waits-by-shape state owned-ids)
+            batches   (group-by (partial get-resize-owners font-waits) (group-by first ready))
+            unowned   (into #{} (map first) (get batches nil))
+            owned     (dissoc batches nil)
+            completed-undos (into #{} (keep (comp ::undo-scope second)) completed)]
         (rx/concat
-         (rx/from action-resizes)
-         (cond
-           (not (empty? modifiers))
-           (if extend-tx?
-             (rx/concat
-              (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
-              (rx/of (dwu/commit-undo-transaction undo-id)))
-             (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts)))
-
-           extend-tx?
-           ;; No resize needed (e.g. :fixed grow-type) but we must commit the add
-           (rx/of (dwu/commit-undo-transaction undo-id))
-
-           :else
+         (->> (rx/concat
+               (rx/of (if (seq pending)
+                        #(assoc % ::resize-wasm-text-debounce-requests pending)
+                        clear-resize-batch))
+               (rx/defer #(rx/from (keep (partial apply-owned-resize (:current-page-id state) objects) owned)))
+               (rx/defer #(rx/from (apply-unowned-resizes state objects (filter (comp unowned first) ready))))
+               (if (seq completed-undos)
+                 (rx/of (finish-resize-undos completed-undos))
+                 (rx/empty)))
+              (rx/finalize #(finish-batch-requests batch pending (map peek completed))))
+         (if (seq pending)
+           (wait-for-resize stream done$ (seq by-buffer) (seq by-fonts) (resize-wasm-text-debounce-commit))
            (rx/empty)))))))
 
 ;; This event will debounce the resize events so, if there are many, they
@@ -220,39 +490,126 @@
      (ptk/reify ::resize-wasm-text-debounce-inner
        ptk/UpdateEvent
        (update [_ state]
-         (-> state
-             (update ::resize-wasm-text-debounce-ids (fnil conj []) id)
-             (update ::resize-wasm-text-reflow-tasks (fnil conj []) reflow-task)
-             (update ::resize-wasm-text-debounce-opts merge-resize-debounce-opts opts)
-             (cond-> (nil? (::resize-wasm-text-debounce-event state))
-               (assoc ::resize-wasm-text-debounce-event cur-event))))
+         (let [opts (cond-> (assoc opts :revision-undo-group (get-text-revision-undo-group state id opts))
+                      (::dch/undo-origin opts)
+                      (assoc ::resize-scope {:context (::dch/derived-from opts) :page-id (:page-id opts)})
+
+                      (and (nil? (::resize-scope opts)) (nil? (::dch/derived-from opts)))
+                      ;; Evidence does not pin the ordinary resize path to a page.
+                      (assoc ::evidence-scope (get-resize-scope state)))
+               request [id opts reflow-task]]
+           (-> state
+               (update ::resize-wasm-text-debounce-requests (fnil conj []) request)
+               (cond-> (nil? (::resize-batch state))
+                 (assoc ::resize-batch {:id cur-event :tasks (volatile! #{}) :done$ (rx/subject)})))))
 
        ptk/WatchEvent
        (watch [_ state stream]
-         (wrf/start! reflow-task)
-         (if (= (::resize-wasm-text-debounce-event state) cur-event)
-           (let [stopper (->> stream (rx/filter (ptk/type? ::dw/finalize-workspace)))]
-             (rx/concat
-              (rx/merge
-               (->> stream
-                    (rx/filter (ptk/type? ::resize-wasm-text-debounce-inner))
-                    (rx/debounce debounce-resize-text-time)
-                    (rx/take 1)
-                    (rx/map (fn [_] (resize-wasm-text-debounce-commit)))
-                    (rx/take-until stopper))
-               (rx/of (resize-wasm-text-debounce-inner id opts)))
-              ;; Cleanup, reached both after the commit and when the stopper
-              ;; cancels the debounce, so the batch always drains and stays
-              ;; pending until the resize is applied. All exact tasks in the
-              ;; batch are retained in state and finished by the cleanup.
-              (rx/of (fn [state]
-                       (wrf/finish-tasks! (::resize-wasm-text-reflow-tasks state))
-                       (dissoc state
-                               ::resize-wasm-text-debounce-ids
-                               ::resize-wasm-text-reflow-tasks
-                               ::resize-wasm-text-debounce-opts
-                               ::resize-wasm-text-debounce-event)))))
-           (rx/empty)))))))
+         (let [{:keys [tasks done$] :as batch} (::resize-batch state)]
+           (vswap! tasks conj reflow-task)
+           (wrf/start! reflow-task)
+           (if (= (:id batch) cur-event)
+             (rx/merge
+              (track-resize-batch stream batch)
+              (->> (rx/merge
+                    (->> (rx/merge (rx/filter (ptk/type? ::resize-wasm-text-debounce-inner) stream)
+                                   (rx/of :first-request))
+                         (rx/debounce debounce-resize-text-time)
+                         (rx/map (fn [_] (resize-wasm-text-debounce-commit))))
+                    (rx/map (constantly cancel-resize-batch) (workspace-ending stream)))
+                   (rx/take 1)
+                   (rx/take-until done$)))
+             (rx/empty))))))))
+
+(defn- finish-request-wait
+  [{:keys [opts done$] :as wait} handoff?]
+  (ptk/reify ::finish-request-wait
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if-let [undo (and (not handoff?) (::undo-scope opts))]
+        (do
+          ;; Close the undo before releasing the task that gates a restore.
+          (vswap! (::resize-waits state) dissoc done$)
+          (->> (rx/of (finish-resize-undos [undo]))
+               (rx/finalize #(close-resize-wait wait))))
+        (do
+          (close-resize-wait wait)
+          (rx/empty))))))
+
+(defn- check-request-wait-context
+  [{:keys [scope] :as wait}]
+  (ptk/reify ::check-request-wait-context
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when-not (resize-scope-current? state scope)
+        (rx/of (finish-request-wait wait false))))))
+
+(defn- ensure-resize-waits
+  [state]
+  (cond-> state
+    (nil? (::resize-waits state)) (assoc ::resize-waits (volatile! {}))))
+
+(defn- track-request-wait
+  [state stream ids {:keys [done$] :as wait} resume]
+  (let [waits (::resize-waits state)]
+    (vswap! waits assoc done$ wait)
+    (wrf/with-pending
+      :text-resize ids
+      (->> (rx/merge (rx/map (constantly (check-request-wait-context wait)) (resize-context-changed stream))
+                     resume)
+           (rx/take-until done$)
+           (rx/take-until (rx/merge (workspace-ending stream) (store-closed stream)))
+           (rx/finalize #(do (vswap! waits dissoc done$)
+                             (close-resize-wait wait)))))))
+
+(defn- retry-font-wait
+  [{:keys [shape-id opts history-group scope done$] :as wait}]
+  (ptk/reify ::retry-font-wait
+    ptk/WatchEvent
+    (watch [_ state _]
+      (cond
+        (not (resize-scope-current? state scope))
+        (rx/of (finish-request-wait wait false))
+
+        (not (resize-request-current? state opts))
+        (let [excluded [[shape-id (assoc opts ::resize-scope scope ::wait-history-group history-group)]]]
+          (rx/of (fn [state]
+                   (if-let [requests (::resize-wasm-text-debounce-requests state)]
+                     (assoc state ::resize-wasm-text-debounce-requests
+                            (preserve-drain-evidence state requests excluded))
+                     state))
+                 (finish-request-wait wait false)))
+
+        (content-fonts-ready? (dm/get-in (dsh/lookup-page-objects state) [shape-id :content]))
+        ;; Register the debounce request before removing the wait evidence or
+        ;; releasing its task. The handoff never unsettles a different wait.
+        (let [opts (assoc opts
+                          ::resize-scope scope
+                          ::wait-history-group history-group)]
+          (rx/of (resize-wasm-text-debounce-inner shape-id opts)
+                 (finish-request-wait wait true)))
+
+        :else
+        (->> (rx/of (retry-font-wait wait))
+             (rx/delay 20)
+             (rx/take-until done$))))))
+
+(defn- wait-for-font
+  [shape-id opts]
+  (ptk/reify ::wait-for-font
+    ptk/UpdateEvent
+    (update [_ state]
+      (ensure-resize-waits state))
+
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [wait    {:shape-id shape-id
+                     :scope (get-resize-scope state)
+                     :opts opts
+                     :history-group (when-not (false? (:save-undo? opts))
+                                      (or (:undo-group opts) (dch/action-undo-group state #{shape-id})))
+                     :done$ (rx/subject)}]
+        (track-request-wait state stream [shape-id] wait (rx/delay 20 (rx/of (retry-font-wait wait))))))))
 
 (defn resize-wasm-text-debounce
   ([id]
@@ -261,23 +618,25 @@
    (ptk/reify ::resize-wasm-text-debounce
      ptk/WatchEvent
      (watch [_ state _]
-       (let [page-id (:current-page-id state)
-             objects (dsh/lookup-page-objects state page-id)
-             fonts-ready? (content-fonts-ready? (dm/get-in objects [id :content]))
-
-             resize-wasm-stream
-             (if fonts-ready?
-               ;; `merge-resize-debounce-opts` reads only the keys it knows.
-               (rx/of (resize-wasm-text-debounce-inner id opts))
-
-               ;; Fonts not loaded; retry after 20 msecs
-               (->> (rx/of (resize-wasm-text-debounce id opts))
-                    (rx/delay 20)))]
-
-         ;; Holds the shape pending across the font-retry loop: the retried
-         ;; event opens its task before this one drains, so the task set never
-         ;; becomes empty in between.
-         (wrf/with-pending :text-resize [id] resize-wasm-stream))))))
+       (let [opts (with-resize-undo-scope state opts)]
+         (if (resize-request-current? state opts)
+           (if (::dch/undo-origin opts)
+             ;; Register all explicit causes before checking the live fonts.
+             (rx/of (resize-wasm-text-debounce-inner id opts))
+             ;; Preserve the unowned path: wait for fonts at admission and do
+             ;; not reopen that wait once a request has entered the debounce.
+             (let [opts    (assoc opts :revision-undo-group (get-text-revision-undo-group state id opts))
+                   objects (dsh/lookup-page-objects state)
+                   resize  (if (content-fonts-ready? (dm/get-in objects [id :content]))
+                             (resize-wasm-text-debounce-inner id opts)
+                             (wait-for-font id opts))]
+               (rx/of resize)))
+           ;; Release any bridge waiting for this measurement even when the
+           ;; restore gate does not admit the resulting resize.
+           (wrf/with-pending :text-resize [id]
+             (if-let [undo (::undo-scope opts)]
+               (rx/of (finish-resize-undos [undo]))
+               (rx/empty)))))))))
 
 (defn resize-wasm-text-all
   "Resize all text shapes (auto-width/auto-height) from a collection of ids."
@@ -285,36 +644,30 @@
    (resize-wasm-text-all ids nil))
   ([ids opts]
    (ptk/reify ::resize-wasm-text-all
+     ptk/UpdateEvent
+     (update [_ state]
+       (if (and (:undo-id opts) (::dwsh/update-shapes-buffer state))
+         (ensure-resize-waits state)
+         state))
+
      ptk/WatchEvent
      (watch [_ state stream]
-       (let [resize-stream
-             (->> (rx/from ids)
-                  (rx/map #(resize-wasm-text-debounce % opts)))
-
-             buffer-finished-stream
-             (->> (rx/merge
-                   (->> stream
-                        (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-commit))
-                        (rx/map (constantly :commit)))
-                   ;; Let a buffered commit beat the stop signal.
-                   (->> stream
-                        (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-stop))
-                        (rx/observe-on :async)
-                        (rx/map (constantly :stop)))
-                   (->> stream
-                        (rx/filter (ptk/type? ::dw/finalize-workspace))
-                        (rx/map (constantly :finalize))))
-                  (rx/take 1))]
-         (if (::dwsh/update-shapes-buffer state)
-           ;; If we're in the middle of a token propagation we wait until is finished to
-           ;; recalculate the text sizes. The shapes stay pending for that whole wait,
-           ;; since the per-shape debounce only marks them once dispatched.
-           (wrf/with-pending
-             :text-resize ids
-             (->> buffer-finished-stream
-                  (rx/mapcat
-                   (fn [reason]
-                     (if (= reason :finalize)
-                       (rx/empty)
-                       resize-stream)))))
-           resize-stream))))))
+       (let [opts    (with-resize-undo-scope state opts)
+             resizes (->> (rx/from ids) (rx/map #(resize-wasm-text-debounce % opts)))]
+         (if (and (::dwsh/update-shapes-buffer state) (nil? (::dch/undo-origin opts)))
+           ;; A commit releases unowned requests even when the buffer stays
+           ;; open. Owned requests enter the batch now but wait for the stop.
+           (let [release (->> (rx/merge (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-commit) stream)
+                                        (rx/observe-on :asap (buffer-stopped stream)))
+                              (rx/take 1))]
+             (if (::undo-scope opts)
+               (let [wait {:scope (::resize-scope opts) :opts opts :done$ (rx/subject)}]
+                 (track-request-wait state stream ids wait
+                                     (rx/mapcat (fn [_]
+                                                  (rx/concat resizes (rx/of (finish-request-wait wait false))))
+                                                release)))
+               (wrf/with-pending :text-resize ids
+                 (->> release
+                      (rx/take-until (workspace-ending stream))
+                      (rx/mapcat (constantly resizes))))))
+           resizes))))))

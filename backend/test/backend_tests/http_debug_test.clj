@@ -11,6 +11,10 @@
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as bf.v3]
+   [app.common.uuid :as uuid]
+   [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.features.file-snapshots :as fsnap]
    [app.http.debug :as debug]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
@@ -32,6 +36,64 @@
 
     (t/is (= 200 (::yres/status result)))
     (t/is (= "NO VALIDATION ERRORS FOUND" (::yres/body result)))))
+
+(defn- history-state
+  [file-id]
+  {:changes (th/db-exec! ["SELECT to_jsonb(c)::text AS state FROM file_change c
+                          WHERE c.file_id = ? ORDER BY c.id" file-id])
+   :payloads (th/db-exec! ["SELECT to_jsonb(d)::text AS state FROM file_data d
+                           WHERE d.file_id = ? AND d.type IN ('snapshot', 'revision') ORDER BY d.id"
+                           file-id])})
+
+(defn- setup-broken-rectangle
+  []
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        file-id  (:id file)
+        page-id  (first (get-in file [:data :pages]))
+        shape-id (uuid/next)
+        frame-id (uuid/next)
+        path     [:data :pages-index page-id :objects shape-id :frame-id]]
+    (th/update-file! :profile-id (:id profile)
+                     :file-id file-id
+                     :changes [(th/add-rect-change page-id shape-id)])
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [live (bfc/get-file cfg file-id :lock-for-update? true)]
+                    (fdata/with-tracked-pointers cfg
+                      (bfc/update-file! cfg (assoc-in live path frame-id))))))
+    (let [broken (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+      (t/is (= frame-id (get-in broken path))))
+    {:file-id file-id :profile-id (:id profile) :frame-path path}))
+
+(defn- repair-file
+  [file-id]
+  (let [handler (deref #'debug/repair-file)]
+    (handler th/*system* {:params {:file-id (str file-id)}})))
+
+(t/deftest repair-file-does-not-write-a-backup-snapshot
+  (let [{:keys [file-id frame-path]} (setup-broken-rectangle)
+        before  (history-state file-id)
+        result  (repair-file file-id)
+        updated (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+    (t/is (= 200 (::yres/status result)))
+    (t/is (= uuid/zero (get-in updated frame-path)))
+    (t/is (= before (history-state file-id)))))
+
+(t/deftest repair-file-leaves-an-occupied-snapshot-slot-intact
+  (let [{:keys [file-id profile-id frame-path]} (setup-broken-rectangle)]
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (fsnap/create cfg (bfc/get-file cfg file-id :lock-for-update? true :migrate? false)
+                                {:label "Existing system snapshot"
+                                 :profile-id profile-id})))
+    (let [before  (history-state file-id)
+          result  (repair-file file-id)
+          updated (bfc/get-file th/*system* file-id :migrate? false :realize? true)]
+      (t/is (= 200 (::yres/status result)))
+      (t/is (= uuid/zero (get-in updated frame-path)))
+      (t/is (= before (history-state file-id))))))
 
 (t/deftest debug-download-does-not-expose-the-storage-object-id
   (let [profile (th/create-profile* 1)

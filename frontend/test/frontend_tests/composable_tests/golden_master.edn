@@ -30,7 +30,7 @@
   {:transcript "one-of -> \n   {:target :copy-root, :value 500}", :states ["c016992e424dfe59" "a4114d9703bd0e6e"]}
   {:transcript "one-of -> \n  one-of -> ", :states ["3afad2d8d850d2b7"]}]
  :case-aj-reflow-after-nested-sync-is-its-own-undo-step
- [{:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:times 1}", :states ["8f81ddc506a4542c" "bae33273f1808320" "f41da5a4cbd33549"]}]
+ [{:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:times 1}", :states ["842b4cd3e0c79669" "bae33273f1808320" "f41da5a4cbd33549"]}]
  :case-ak-update-main-pushes-grid-cells
  [{:transcript " {:target :copy-child, :to :other, :keep-touched? false}\n   {:board :copy-root, :child :copy-child, :row 1, :column 3}\n   {:target :copy-root}", :states ["3a1abfb36474114e" "7d700a861f9e5b5c" "8d60a759555834c2" "2860f41e2a672247"]}
   {:transcript "one-of -> \n   {:board :copy-root, :child :copy-child, :row 1, :column 3}\n   {:target :copy-root}", :states ["cd82fba6f10ed91a" "0866fad96c46602d" "fd07919a2a0a01ad"]}]
@@ -46,7 +46,7 @@
  :case-ao-copy-dropped-into-a-grid-cell-reaches-copies
  [{:transcript " {:copy :loose, :into :main-root, :cell [1 3]}", :states ["5126c0f6229d4a28" "f97cee0c6f1859a2"]}]
  :case-ap-library-main-child-removal-reaches-copy
- [{:transcript "", :states ["53431c3c04df843f" "54572bbdbf42c941"]}]
+ [{:transcript "", :states ["50d420aea9a99d08" "a0226355e56e3ffc"]}]
  :case-aq-main-change-reaches-a-copy-nested-in-a-sub-board
  [{:transcript " {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["d088609b49e74d20" "4674f00acc6525d6" "78822705139c3847"]}
   {:transcript "one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["11e5fa7082c1f2a6" "bdcb531cfd762896"]}]
@@ -100,18 +100,18 @@
   {:transcript " {:target :copy-instance, :edit :font-family, :value \"Roboto\"}\n   {:target :main-instance, :edit :font-family, :value \"Inter\"}\n  one-of -> \n   {:target :copy-root}", :states ["6e183cf06fef43f9" "2333cd63c3e3b3b3" "4d89a07e3ac45ab1" "e6a069592b331ecc"]}
   {:transcript " {:target :copy-instance, :edit :font-family, :value \"Roboto\"}\n   {:target :main-instance, :edit :font-family, :value \"Inter\"}\n  one-of -> ", :states ["6e183cf06fef43f9" "2333cd63c3e3b3b3" "93bdfd222b741b14"]}]
  :case-c-attribute-sweep-auto-propagates-to-clean-copy
- [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}", :states ["c6a2aaa313df8b91" "03dd421db9dc3053"]}
-  {:transcript " {:target :main-child, :property :opacity, :value 0.5}", :states ["7f798c9426e6d6b4" "242b0586c79c000a"]}]
+ [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}", :states ["2a8e41cee9b78224" "d5e18ac80086351b"]}
+  {:transcript " {:target :main-child, :property :opacity, :value 0.5}", :states ["5d63c273f0f0b74f" "b40947e3ee0dbf84"]}]
  :case-d-add-shape-to-main-auto-propagates-to-clean-copy
- [{:transcript " {:parent :main-root, :new-label :main-child-2, :shape-params nil}", :states ["eb684048cae1f6ba" "3c5d13135e532e3f"]}]
+ [{:transcript " {:parent :main-root, :new-label :main-child-2, :shape-params nil}", :states ["990a3f813b2ef867" "db0da68578496d7f"]}]
  :case-e-remove-shape-from-main-auto-propagates-to-clean-copy
  [{:transcript " {:target :main-child2}", :states ["0e17fb523f5457fe" "93ae568298704a88"]}]
  :case-f-move-shape-in-main-auto-propagates-order-to-clean-copy
- [{:transcript " {:target :main-child1, :parent :main-root, :to-index 2}", :states ["43e79c677fd10c7b" "dfbff3b836672633"]}]
+ [{:transcript " {:target :main-child1, :parent :main-root, :to-index 2}", :states ["bd764b77f24a5d4e" "3532b8011931a27b"]}]
  :case-h-library-change-propagates-across-file-boundary-on-sync
- [{:transcript "", :states ["d806c2c767f21953" "da250c548d606778"]}]
+ [{:transcript "", :states ["4b4ae0aa1442bf2b" "f9b6f08c86d72bd7"]}]
  :case-i-undo-reverts-edit-and-its-auto-propagation
- [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}\n  \n   {:times 1}", :states ["c6a2aaa313df8b91" "5c762e91dc51fdf7" "5f51f1c7d54047f6"]}]
+ [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}\n  \n   {:times 1}", :states ["2a8e41cee9b78224" "5c762e91dc51fdf7" "5f51f1c7d54047f6"]}]
  :case-k-synchronisation-scenarios
  [{:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#ff0000\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n  \n   {:target #fn, :property :fills, :value \"#0000ff\"}\n  \n   {:target #fn}\n  ", :states ["c6b14dbc151d826c" "06f958953ed49169" "89cd85f471b0bf4e" "89cd85f471b0bf4e" "06f958953ed49169" "49e225c6197ebac3"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#ff0000\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n  one-of -> \n  \n   {:target #fn, :property :fills, :value \"#0000ff\"}\n  \n   {:target #fn}\n  ", :states ["c6b14dbc151d826c" "06f958953ed49169" "89cd85f471b0bf4e" "06f958953ed49169" "49e225c6197ebac3"]}
@@ -156,19 +156,19 @@
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:variant-set \"vset\", :variant-id sync-vset-vcontainer, :count 4}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :level 2, :outer sync-main-outercomp-2}\n  one-of -> \n  one-of -> \n   {:target #fn, :value \"v3\", :pos 0}\n  ", :states ["e2d75824867167ac" "d4c4f7fea50deda1"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:variant-set \"vset\", :variant-id sync-vset-vcontainer, :count 4}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :level 2, :outer sync-main-outercomp-2}\n  one-of -> \n  one-of -> \n  one-of -> \n  ", :states ["84bab32b93058ffd"]}]
  :case-n-geometry-sync-with-rotated-instances
- [{:transcript " {:target :copy-root, :angle 45}\n   {:target :main-root, :angle 30}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["6f3c239ea26fcfcb" "15090942dc11cac4" "39d90f152aa7dda4" "6a7a09dface9983f"]}
-  {:transcript " {:target :copy-root, :angle 45}\n   {:target :main-root, :angle 30}\n   {:target :main-instance, :value 80}", :states ["6f3c239ea26fcfcb" "15090942dc11cac4" "3ca199ec21e36700" "8f4465eb8f1348c0"]}
-  {:transcript " {:target :copy-root, :angle 45}\n  one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["6f3c239ea26fcfcb" "d74edf53625fa7a8" "36247ca14e0acd51"]}
-  {:transcript " {:target :copy-root, :angle 45}\n  one-of -> \n   {:target :main-instance, :value 80}", :states ["6f3c239ea26fcfcb" "69f156956218dc1e" "f8b59821a0ab06dd"]}
-  {:transcript "one-of -> \n   {:target :main-root, :angle 30}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["71ab4e9012118008" "020e6f0be24a98d5" "2e8b4a4dec3f9e4c"]}
-  {:transcript "one-of -> \n   {:target :main-root, :angle 30}\n   {:target :main-instance, :value 80}", :states ["71ab4e9012118008" "b577f579306f7834" "bd66c292745e1be4"]}
-  {:transcript "one-of -> \n  one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["c6a2aaa313df8b91" "03dd421db9dc3053"]}
-  {:transcript "one-of -> \n  one-of -> \n   {:target :main-instance, :value 80}", :states ["51dea1d8f88a90b5" "cee6685145c02485"]}]
+ [{:transcript " {:target :copy-root, :angle 45}\n   {:target :main-root, :angle 30}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["6f3c239ea26fcfcb" "15090942dc11cac4" "083b71f67ed304b9" "43c81968c9c34fca"]}
+  {:transcript " {:target :copy-root, :angle 45}\n   {:target :main-root, :angle 30}\n   {:target :main-instance, :value 80}", :states ["6f3c239ea26fcfcb" "15090942dc11cac4" "e7d9b88ef9740f90" "afc8162c2621c3c4"]}
+  {:transcript " {:target :copy-root, :angle 45}\n  one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["6f3c239ea26fcfcb" "84f7cb4329db4e54" "26e6f33ee44de38a"]}
+  {:transcript " {:target :copy-root, :angle 45}\n  one-of -> \n   {:target :main-instance, :value 80}", :states ["6f3c239ea26fcfcb" "dc817af7c28b13b4" "e861d063dee331f3"]}
+  {:transcript "one-of -> \n   {:target :main-root, :angle 30}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["cbbc2b5789a45624" "b506bac1a99f4d88" "5630c580652dc789"]}
+  {:transcript "one-of -> \n   {:target :main-root, :angle 30}\n   {:target :main-instance, :value 80}", :states ["cbbc2b5789a45624" "ff0cda80ff342400" "bbe4d47cfa2fad94"]}
+  {:transcript "one-of -> \n  one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["2a8e41cee9b78224" "d5e18ac80086351b"]}
+  {:transcript "one-of -> \n  one-of -> \n   {:target :main-instance, :value 80}", :states ["8b7d13a44d12c613" "60a01dea5e42c27c"]}]
  :case-o-variant-switch-keeps-override-only-where-mains-agree
  [{:transcript " {:component \"main\", :id sync-main-component}\n   {:variant-set \"vset\", :variant-id sync-vset-vcontainer, :count 2}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :value \"b\", :pos 0}", :states ["52b63d25eb1a2700" "4e74c82dc45d5233" "a6f4c8588da2c821"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:variant-set \"vset\", :variant-id sync-vset-vcontainer, :count 2}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :value \"b\", :pos 0}", :states ["90654b1c0f487cad" "200f513e26065968" "67219860e413f1f9"]}]
  :case-p-redo-reapplies-edit-and-its-auto-propagation
- [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}\n   {:times 1}\n  ", :states ["c6a2aaa313df8b91" "5c762e91dc51fdf7" "c6a2aaa313df8b91" "03dd421db9dc3053"]}]
+ [{:transcript " {:target :main-child, :property :fills, :value \"#ff0000\"}\n   {:times 1}\n  ", :states ["2a8e41cee9b78224" "5c762e91dc51fdf7" "2a8e41cee9b78224" "d5e18ac80086351b"]}]
  :case-q-detach-keeps-nested-copies-linked
  [{:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn}\n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["06f958953ed49169" "068e311d1389cd9f" "69a4b054b0b4210d" "28e764ebe767cb79"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n  one-of -> \n   {:target #fn}\n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["d7122532d0e18447" "4913901b21535624" "79020d3686b1b7a0"]}
@@ -184,8 +184,8 @@
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:component \"main\", :copy sync-main-copyhead-1}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn}", :states ["046e40353f9c2732" "b3146564de749875" "e8f9b47207b44b3a" "6b4a896d5d6c6652"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:component \"main\", :copy sync-main-copyhead-1}\n  one-of -> \n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn}", :states ["eaab87fd1beeffd8" "6c323bfa91cbae81" "69611f7018f27732"]}]
  :case-s-deleted-component-copies-sync-again-after-restore
- [{:transcript " {:target :copy-instance, :property :fills, :value \"#00ff00\"}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :main-root}\n  \n   {:deletion #app.common.test-helpers.composable.comp.nodes.DeleteComponent{:target :main-root, :app.common.test-helpers.composable.core/id unreached}}\n   {:target :main-instance, :property :fills, :value \"#0000ff\"}", :states ["d23982f1e29a6a9e" "7102a0314be04503" "bd5bb32c36378048" "fa67c554b8e84bca" "394dbb5c76fc4b89" "42a1523af75a4e7a"]}
-  {:transcript "one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :main-root}\n  \n   {:deletion #app.common.test-helpers.composable.comp.nodes.DeleteComponent{:target :main-root, :app.common.test-helpers.composable.core/id unreached}}\n   {:target :main-instance, :property :fills, :value \"#0000ff\"}", :states ["fd7a159af155d739" "be1746a544bdc8d2" "571c01b292f2f835" "5819da7f9e9360b9" "df812e375f6d0651"]}]
+ [{:transcript " {:target :copy-instance, :property :fills, :value \"#00ff00\"}\n   {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :main-root}\n  \n   {:deletion #app.common.test-helpers.composable.comp.nodes.DeleteComponent{:target :main-root, :app.common.test-helpers.composable.core/id unreached}}\n   {:target :main-instance, :property :fills, :value \"#0000ff\"}", :states ["d23982f1e29a6a9e" "393bf75bdfe5b2b6" "8983826cdf713a5b" "1807ff83694a1ebd" "3e489d9e3d81c04c" "05f2d276f450923f"]}
+  {:transcript "one-of -> \n   {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :main-root}\n  \n   {:deletion #app.common.test-helpers.composable.comp.nodes.DeleteComponent{:target :main-root, :app.common.test-helpers.composable.core/id unreached}}\n   {:target :main-instance, :property :fills, :value \"#0000ff\"}", :states ["cb253bdd4616f29c" "b099fd88d28d2981" "3770713c91ca2fbb" "d46178856eab549d" "4a26ca197bd868c4"]}]
  :case-t-duplicated-copy-keeps-overrides-and-link
  [{:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :new-head 3}\n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["8c1690f2841894ee" "586d0eb3d0fee475" "c41b97c13e32f7ca" "6582ab73b668f34a"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n  one-of -> \n   {:target #fn, :new-head 3}\n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["40d15d2a183de814" "07d37b332c9a852c" "243641bf33750083"]}
@@ -199,13 +199,13 @@
  [{:transcript " {:component \"outer\", :id sync-outer-component}\n   {:component \"inner\", :id sync-inner-component}\n   {:component \"outer\", :copy sync-outer-copyhead-0}\n   {:component \"inner\", :copy sync-inner-copyhead-0}\n   {:copy #fn, :into #fn, :cell nil}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["6ca7163313a16ad8" "aac6dc04ba2f823b" "23f8aa2baf61f2b7" "a5bc6d244e11c6cc"]}
   {:transcript " {:component \"outer\", :id sync-outer-component}\n   {:component \"inner\", :id sync-inner-component}\n   {:component \"outer\", :copy sync-outer-copyhead-0}\n   {:component \"inner\", :copy sync-inner-copyhead-0}\n   {:copy #fn, :into #fn, :cell nil}\n  one-of -> \n   {:target #fn, :property :fills, :value \"#0000ff\"}", :states ["6ca7163313a16ad8" "ee407d0b468ff8e3" "0c1350e3157ec92f"]}]
  :case-v-new-edit-after-undo-clears-redo
- [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:times 1}\n   {:target :main-instance, :property :fills, :value \"#00ff00\"}\n   {:times 1}\n  \n  ", :states ["c6a2aaa313df8b91" "5c762e91dc51fdf7" "3f028aa717e2d015" "5c762e91dc51fdf7" "3f028aa717e2d015" "3f028aa717e2d015" "f176461d2b7a59f7"]}]
+ [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:times 1}\n   {:target :main-instance, :property :fills, :value \"#00ff00\"}\n   {:times 1}\n  \n  ", :states ["2a8e41cee9b78224" "5c762e91dc51fdf7" "9e30d791e1757639" "5c762e91dc51fdf7" "9e30d791e1757639" "9e30d791e1757639" "3f00ca0f7e1932c9"]}]
  :case-w-undo-several-steps-over-nested-cascades
  [{:transcript " {:component \"main\", :id sync-main-component}\n  one-of -> \n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :property :fills, :value \"#aaaaaa\"}\n   {:times 3}", :states ["8ef921ee743b076b" "06f958953ed49169" "82b0dcc03643381e" "c6b14dbc151d826c" "60d5ff77db3a4004"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 0, :outer sync-main-outercomp-0}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :property :fills, :value \"#aaaaaa\"}\n   {:times 3}", :states ["bdbb0108760ad138" "8dd9b35d54429417" "3ba25ad6be8b1082" "09c1feafefa6de3b" "d602ef18a349c44b"]}
   {:transcript " {:component \"main\", :id sync-main-component}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :level 1, :outer sync-main-outercomp-1}\n   {:component \"main\", :copy sync-main-copyhead-0}\n   {:target #fn, :property :fills, :value \"#0000ff\"}\n   {:target #fn, :property :fills, :value \"#00ff00\"}\n   {:target #fn, :property :fills, :value \"#aaaaaa\"}\n   {:times 3}", :states ["d8fd15a4cbeebbd1" "89330ebf3bcc9f3a" "b4ffbacd37f26a16" "d54eea01639b0d9f" "caaa1bb5ad350947"]}]
  :case-x-undo-before-sync-leaves-copies-unchanged
- [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["3f9066a026eb5d7d" "39733583814accb9"]}]
+ [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}", :states ["5c762e91dc51fdf7" "5f51f1c7d54047f6"]}]
  :case-y-text-override-merges-with-main-text-change
  [{:transcript "one-of -> \n   {:target :copy-instance, :edit :text, :value \"copy text\"}\n   {:target :main-instance, :edit :text, :value \"main text\"}", :states ["415b65d46dfbffdb" "fc2b6f28e6d86a93" "b2f55d07f6e04068"]}
   {:transcript "one-of -> \n   {:target :copy-instance, :edit :text, :value \"copy text\"}\n   {:target :main-instance, :edit :font-size, :value \"24\"}", :states ["415b65d46dfbffdb" "92773b8a3ed8af23" "94e5d6ac167e3269"]}
@@ -215,7 +215,7 @@
   {:transcript "one-of -> \n   {:target :main-instance, :edit :font-size, :value \"24\"}", :states ["70fcadb3d8e89484" "d4ad343971b91d2b"]}]
  :case-z-main-child-move-reaches-copies
  [{:transcript " {:target :copy-instance, :dx 7, :dy 3}\n   {:target :main-instance, :dx 10, :dy 5}", :states ["7d54901bb4a05911" "dbb6c684e31fd93c" "a7be8845d5488ad5"]}
-  {:transcript "one-of -> \n   {:target :main-instance, :dx 10, :dy 5}", :states ["cee18a81301886f4" "8db8f74672dd2315"]}]
+  {:transcript "one-of -> \n   {:target :main-instance, :dx 10, :dy 5}", :states ["f6b7cc5976bda846" "d55a25a21523d9f5"]}]
  :skipped-optional-keeps-the-undo-baseline
- [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :copy-instance, :property :fills, :value \"#ff0000\"}", :states ["c6a2aaa313df8b91" "c6a2aaa313df8b91" "03dd421db9dc3053"]}
-  {:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n  one-of -> ", :states ["c6a2aaa313df8b91" "03dd421db9dc3053"]}]}
+ [{:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n   {:target :copy-instance, :property :fills, :value \"#ff0000\"}", :states ["2a8e41cee9b78224" "2a8e41cee9b78224" "d5e18ac80086351b"]}
+  {:transcript " {:target :main-instance, :property :fills, :value \"#ff0000\"}\n  one-of -> ", :states ["2a8e41cee9b78224" "d5e18ac80086351b"]}]}

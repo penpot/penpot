@@ -13,6 +13,7 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.variants :as cthv]
+   [app.common.uuid :as uuid]
    [app.main.data.event :as ev]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.repo :as rp]
@@ -78,6 +79,17 @@
        (filter #(= file-id (:library-of %)))
        (map :id)
        set))
+
+(defn- setup-linked-libraries
+  [file libraries]
+  (let [store     (ths/setup-store file)
+        load-id   (uuid/next)
+        libraries (mapv #(assoc % :library-link-id [load-id (uuid/next)]) libraries)]
+    (ptk/emit! store #(assoc % :workspace-load-id load-id)
+               (dwl/libraries-fetched (:id file) load-id libraries))
+    {:store store
+     :load-id load-id
+     :link-ids (into {} (map (juxt :id :library-link-id)) libraries)}))
 
 (t/deftest link-loads-the-library-and-its-dependencies
   (t/async
@@ -156,23 +168,27 @@
         (fn [inner-done]
           ;; the file is marked as a library of itself, so only the guard
           ;; that keeps the current file keeps it
-          (ths/run-store
-           (ths/setup-store (assoc file :library-of (:id file))) inner-done
-           [(dwl/libraries-fetched (:id file) [library dependency])
-            (dwl/unlink-file-from-library (:id file) (:id library))]
-           (fn [state]
-             (t/is (= #{(:id file)} (linked-to state (:id file))))
-             (t/is (some? (get-in state [:files (:id file)]))))))
+          (let [file-id  (:id file)
+                {:keys [store]} (setup-linked-libraries
+                                 (assoc file :library-of file-id) [library dependency])]
+            (t/is (= #{file-id (:id library) (:id dependency)} (linked-to @store file-id)))
+            (ths/run-store
+             store inner-done
+             [(dwl/unlink-file-from-library file-id (:id library))]
+             (fn [state]
+               (t/is (= #{file-id} (linked-to state file-id)))
+               (t/is (some? (get-in state [:files file-id])))))))
         done))))
 
 (t/deftest cleanup-keeps-the-libraries-still-linked
   (t/async
     done
-    (let [{:keys [file library dependency]} (files)]
+    (let [{:keys [file library dependency]} (files)
+          {:keys [store load-id link-ids]} (setup-linked-libraries file [library dependency])]
+      (t/is (= #{(:id library) (:id dependency)} (linked-to @store (:id file))))
       (ths/run-store
-       (ths/setup-store file) done
-       [(dwl/libraries-fetched (:id file) [library dependency])
-        (dwl/cleanup-unlinked-libraries (:id file) [library])]
+       store done
+       [(dwl/cleanup-unlinked-libraries (:id file) load-id link-ids [library])]
        (fn [state]
          (t/is (= #{(:id library)} (linked-to state (:id file)))))))))
 

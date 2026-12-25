@@ -46,6 +46,42 @@
   (binding [ffeat/*current* #{"components/v2"}]
     (ctf/make-file-data file-id page-id)))
 
+(t/deftest a-storage-rewrite-does-not-mark-the-component-modified
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-simple-component :component :main :child))
+        page-id (thf/current-page-id file)
+        path    [:components (thi/id :component) :modified-at]
+        before  (ct/inst 0)
+        data    (assoc-in (:data file) path before)
+        child   (thi/id :child)
+        change  {:type :mod-obj :page-id page-id :id child
+                 :ignore-component-modified true
+                 :operations [{:type :set :attr :opacity :val 0.6 :ignore-touched true}]}
+        result  (ch/process-changes data [change])]
+    (t/is (= 0.6 (get-in result [:pages-index page-id :objects child :opacity])))
+    (t/is (= before (get-in result path)))
+    (t/is (not= before (get-in (ch/process-changes data [(dissoc change :ignore-component-modified)])
+                               path)))))
+
+(t/deftest checked-replay-sees-a-page-created-by-the-previous-change
+  (let [data    (make-file-data (uuid/next) (uuid/next))
+        page-id (uuid/next)
+        changes [{:type :add-page :id page-id :name "New page"}
+                 {:type :mod-page :id page-id :name "Renamed page"}]
+        admit?  (fn [candidate {:keys [type id]}]
+                  (or (= :add-page type) (contains? (:pages-index candidate) id)))
+        result  (ch/process-changes data changes false nil admit?)]
+    (t/is (= "Renamed page" (get-in result [:pages-index page-id :name])))))
+
+(t/deftest checked-replay-does-not-return-a-partial-candidate
+  (let [data    (make-file-data (uuid/next) (uuid/next))
+        page-id (uuid/next)
+        changes [{:type :add-page :id page-id :name "New page"}
+                 {:type :mod-page :id (uuid/next) :name "Missing page"}]
+        admit?  (fn [candidate {:keys [type id]}]
+                  (or (= :add-page type) (contains? (:pages-index candidate) id)))]
+    (t/is (nil? (ch/process-changes data changes false nil admit?)))))
+
 (t/deftest set-flow-rejects-missing-board
   (let [page-id (uuid/next)
         flow-id (uuid/next)

@@ -22,6 +22,7 @@
    [app.main.data.workspace.drawing.curve :as-alias dwdc]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.snap :as snap]
+   [app.main.store :as st]
    [app.main.streams :as ms]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -55,7 +56,8 @@
     (await
      (mock/with-mocks*
        ;; Called with seven arguments, more than a stub forwards
-       {snap/closest-snap-move     (fn [& _] (rx/of (gpt/point 0 0)))
+       {st/state                  store
+        snap/closest-snap-move     (fn [& _] (rx/of (gpt/point 0 0)))
         snap/closest-snap-point    (fn [& _] (rx/of (gpt/point 0 0)))
         ;; Moves a DOM node the tests lack
         dwt/set-ghost-displacement (mock/stub (fn [_] (ptk/data-event ::ghost-moved)))}
