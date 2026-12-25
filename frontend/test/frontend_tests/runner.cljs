@@ -210,6 +210,7 @@
    [frontend-tests.tokens.export-modal-test]
    [frontend-tests.tokens.form-input-test]
    [frontend-tests.tokens.import-export-test]
+   [frontend-tests.tokens.import-from-library-modal-test]
    [frontend-tests.tokens.leader-test]
    [frontend-tests.tokens.logic.token-actions-test]
    [frontend-tests.tokens.logic.token-change-propagation-test]
@@ -578,6 +579,7 @@
    'frontend-tests.tokens.leader-test
    'frontend-tests.tokens.drain-test
    'frontend-tests.tokens.import-export-test
+   'frontend-tests.tokens.import-from-library-modal-test
    'frontend-tests.tokens.lookup-test
    'frontend-tests.tokens.logic.token-actions-test
    'frontend-tests.tokens.logic.token-change-propagation-test
