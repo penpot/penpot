@@ -611,6 +611,38 @@
                                 :modified-at (ct/now)
                                 :changes (vec changes)})))
 
+(t/deftest ^:async closing-a-situation-cancels-its-delayed-library-thumbnail-request
+  (let [situation (cg/world [2 1 {:library true}])
+        library   (first (vals (tm/aux-files situation)))
+        tick      (rx/subject)
+        scheduled (atom false)
+        requests  (atom [])
+        delay     rx/delay]
+    (await
+     (mock/with-mocks*
+       {rx/delay (mock/stub
+                  (fn [ms source]
+                    (if (= ms 5000)
+                      (rx/mapcat (fn [file-id]
+                                   (reset! scheduled true)
+                                   (rx/map (constantly file-id) tick))
+                                 source)
+                      (delay ms source))))
+        rp/cmd!  (mock/stub
+                  (fn [cmd _]
+                    (swap! requests conj cmd)
+                    (rx/of {})))}
+       (try
+         (ftm/install-situation situation)
+         (st/emit! (dwl/library-change-effects (:id library) [] false))
+         (await (ha/wait-for #(deref scheduled) "the library refresh is waiting for its delay"))
+         (ftm/uninstall-situation)
+         (rx/push! tick :elapsed)
+         (await (ha/settle))
+         (t/is (not-any? #{:get-file-object-thumbnails} @requests))
+         (finally
+           (rx/end! tick)))))))
+
 (t/deftest ^:async library-notification-keeps-copies-stale-but-reset-uses-the-new-main
   (let [situation (cg/world [2 1 {:library true}])
         library (first (vals (tm/aux-files situation)))

@@ -975,7 +975,8 @@
   "Stop the watchers `install-situation` started and forget their pending work, so
    they do not react to what later tests do with the store."
   []
-  (st/emit! (dw/finalize-edit-watchers)
+  (st/emit! (ptk/data-event ::dw/finalize-workspace)
+            (dw/finalize-edit-watchers)
             ;; the component and token watchers stop when the page closes
             (ptk/data-event :app.main.data.workspace.pages/finalize-page)
             (ptk/data-event ::stop-headless-text-measurement)
