@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { WasmWorkspacePage } from "../pages/WasmWorkspacePage";
+import threads from "../../data/workspace/get-comment-threads-unread.json" with { type: "json" };
 
 test.beforeEach(async ({ page }) => {
   await WasmWorkspacePage.init(page);
@@ -95,4 +96,44 @@ test("Comments stay visible through opening and closing the Comments section whe
     "Hide comments",
   );
   await page.keyboard.press("Escape");
+});
+
+test("Pressing Enter on Post creates only one comment thread", async ({
+  page,
+}) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile();
+  const thread = { body: JSON.stringify(threads[0]) };
+  await workspacePage.mockRPC("create-comment-thread", "", thread);
+  await workspacePage.mockRPC("get-comment-thread?*", "", thread);
+  await workspacePage.mockRPCs({
+    "get-comments?thread-id=*": "workspace/get-thread-comments.json",
+    "update-comment-thread-status":
+      "workspace/update-comment-thread-status.json",
+  });
+
+  await workspacePage.goToWorkspace();
+  await workspacePage.showComments();
+  await workspacePage.viewport.click();
+  await expect(page.getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("A new comment");
+  const post = page.getByRole("button", { name: "Post", exact: true });
+  await expect(post).toBeEnabled();
+
+  let requests = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/create-comment-thread")) {
+      requests++;
+    }
+  });
+
+  // Move through Mention and Cancel to Post.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(post).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await expect(page.getByText("Comment #1", { exact: true })).toBeVisible();
+  expect(requests).toBe(1);
 });

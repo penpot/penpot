@@ -23,6 +23,7 @@ export function makeTarget() {
 export function makeElement(over = {}) {
   return {
     dataset: {},
+    matches: (selector) => selector === ":focus-visible",
     className: "",
     tagName: "DIV",
     contentEditable: "false",

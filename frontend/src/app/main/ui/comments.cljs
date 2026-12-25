@@ -695,34 +695,18 @@
 (mf/defc comment-form-buttons*
   {::mf/private true}
   [{:keys [on-submit on-cancel is-disabled]}]
-  (let [handle-cancel
-        (mf/use-fn
-         (mf/deps on-cancel)
-         (fn [event]
-           (when (kbd/enter? event)
-             (on-cancel))))
-
-        handle-submit
-        (mf/use-fn
-         (mf/deps on-submit)
-         (fn [event]
-           (when (kbd/enter? event)
-             (on-submit))))]
-
-    [:div {:class (stl/css :form-buttons-wrapper)}
-     [:> mentions-button*]
-     (when (some? on-cancel)
-       [:> button* {:variant "ghost"
-                    :type "button"
-                    :on-key-down handle-cancel
-                    :on-click on-cancel}
-        (tr "ds.confirm-cancel")])
-     [:> button* {:variant "primary"
+  [:div {:class (stl/css :form-buttons-wrapper)}
+   [:> mentions-button*]
+   (when (some? on-cancel)
+     [:> button* {:variant "ghost"
                   :type "button"
-                  :on-key-down handle-submit
-                  :on-click on-submit
-                  :disabled is-disabled}
-      (tr "labels.post")]]))
+                  :on-click on-cancel}
+      (tr "ds.confirm-cancel")])
+   [:> button* {:variant "primary"
+                :type "button"
+                :on-click on-submit
+                :disabled is-disabled}
+    (tr "labels.post")]])
 
 (defn- exceeds-length?
   [content]
