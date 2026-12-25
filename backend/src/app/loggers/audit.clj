@@ -699,9 +699,8 @@
     (submit-create-event cfg params "create-file" (merge row extra))))
 
 (defn insert
-  "Submit audit event to the collector, intended to be used only from
-  command line helpers because this skips all webhooks and telemetry
-  logic."
+  "Persist a full audit event for an operator action without emitting
+  webhooks or telemetry."
   [cfg event]
   (when cf/audit-persist?
     ;; Transactional (not a bare connection): the row commits or

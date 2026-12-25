@@ -20,6 +20,7 @@ JVM Clojure backend. Start in `app.main` for Integrant wiring, `app.rpc.commands
 - Graph projection parity, debug sessions, access and native resource ownership: `mem:backend/graph-experiment`.
 - Session lifetime, token `:exp` and session GC: `mem:backend/session-expiration`.
 - Personal and MCP token authentication: `mem:backend/auth-tokens`. Resource, share-link and invitation permissions: `mem:backend/permissions`.
+- Admin API session authorization, delegated permissions, and mixed-version token isolation: `mem:backend/admin-api`.
 - LDAP identity, SSO redirects and invitation-based registration: `mem:backend/auth-sso`.
 - WebSocket connection ownership and revocation: `mem:backend/websocket-subscriptions`.
 - Audit event attribution, fan-out and privacy: `mem:audit-log`; cursor ordering, archival and retention: `mem:backend/audit-consumers`.
