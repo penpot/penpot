@@ -16,6 +16,28 @@
    [cljs.test :as t :include-macros true]
    [clojure.string :as str]))
 
+(t/deftest disabled-shortcuts-include-an-unbound-default
+  (let [shortcut (assoc (:opacity-0 wsc/shortcuts) :translation "Opacity 0%")]
+    (t/is (sut/disabled-shortcut-matches? :opacity-0 shortcut ""))
+    (t/is (sut/disabled-shortcut-matches? :opacity-0 shortcut "opacity"))
+    (t/is (not (sut/disabled-shortcut-matches? :opacity-0 shortcut "zoom")))))
+
+(t/deftest disabled-shortcuts-exclude-an-assigned-binding
+  (let [shortcuts (ds/apply-custom-overrides wsc/shortcuts
+                                             {:workspace {:opacity-0 "ctrl+0"}}
+                                             :workspace)]
+    (t/is (not (sut/disabled-shortcut-matches? :opacity-0 (:opacity-0 shortcuts) "")))))
+
+(t/deftest disabled-shortcuts-include-a-disabled-override
+  (let [shortcuts (ds/apply-custom-overrides wsc/shortcuts
+                                             {:workspace {:draw-rect ""}}
+                                             :workspace)]
+    (t/is (sut/disabled-shortcut-matches? :draw-rect (:draw-rect shortcuts) ""))))
+
+(t/deftest disabled-shortcuts-exclude-non-customizable-shortcuts
+  (let [shortcut (assoc (:opacity-0 wsc/shortcuts) :customizable false)]
+    (t/is (not (sut/disabled-shortcut-matches? :opacity-0 shortcut "")))))
+
 (t/deftest validate-imported-shortcuts-accepts-valid-workspace
   (t/is (= {:valid? true}
            (sut/validate-imported-shortcuts

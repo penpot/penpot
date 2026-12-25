@@ -804,7 +804,7 @@
                                         (disabled-shortcut command))
                             :icon i/broken-link
                             :icon-size "m"}]
-          (when customized?
+          (when (and customized? (not (str/blank? (:original-command command-info))))
             [:> icon-button* {:variant "secondary"
                               :aria-label (tr "shortcuts.reset")
                               :on-click (fn [e]
