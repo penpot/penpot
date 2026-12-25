@@ -457,8 +457,8 @@
         sample-libraries
         (mf/with-memo []
           [{:id "penpot-design-system", :name "Design system example"}
-           {:id "wireframing-kit", :name "Wireframe library"}
-           {:id "whiteboarding-kit", :name "Whiteboarding Kit"}])
+           {:id "minimalistic-wireframing-kit", :name "Minimalistic wireframing kit"}
+           {:id "ultimate-whiteboarding-kit", :name "Ultimate whiteboarding kit"}])
 
 
         change-search-term
@@ -704,8 +704,8 @@
         sample-libraries
         (mf/with-memo []
           [{:id "penpot-design-system", :name "Design system example"}
-           {:id "wireframing-kit", :name "Wireframe library"}
-           {:id "whiteboarding-kit", :name "Whiteboarding Kit"}])
+           {:id "minimalistic-wireframing-kit", :name "Minimalistic wireframing kit"}
+           {:id "ultimate-whiteboarding-kit", :name "Ultimate whiteboarding kit"}])
 
 
         change-search-term

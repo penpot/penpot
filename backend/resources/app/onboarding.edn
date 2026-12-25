@@ -1,45 +1,45 @@
-[{:id "tokens-starter-kit"
+;; Templates of the dashboard carousel, in display order.
+;;
+;; Every file must be a binfile-v3 package in the verbose layout: v1 imports are
+;; off by default, and released versions reject compact packages. Use a new :id
+;; when the file of an entry changes its format, because an instance can keep a
+;; local copy by id in `builtin-templates/`. Do not overwrite, rename or delete
+;; the files that released versions download.
+;;
+;; Run `node scripts/check-templates.mjs` after editing this list.
+[{:id "minimalistic-wireframing-kit"
+  :name "Minimalistic wireframing kit"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/minimalist-wireframing-kit.penpot"}
+ {:id "dashboard-ui-starter-kit"
+  :name "Dashboard UI starter kit"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Dashboard%20UI%20Starter%20Kit.penpot"}
+ {:id "prototype-examples-v1-2"
+  :name "Prototype examples"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Prototype%20examples%20v1.2.penpot"}
+ {:id "tokens-starter-kit"
   :name "Design tokens starter kit"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Tokens%20starter%20kit.penpot"}
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Tokens%20starter%20kit%20v3.penpot"}
+ {:id "shadcn-ui"
+  :name "shadcn/ui components"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/shadcn_ui%20for%20Penpot.penpot"}
+ {:id "webdesign-layouts"
+  :name "Webdesign layouts"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Webdesign%20layouts%20Library%20(v2.1).penpot"}
+ {:id "black-white-mobile-templates"
+  :name "Black & White Mobile Templates"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Black-&-White-Mobile-Templates.penpot"}
  {:id "penpot-design-system"
   :name "Penpot Design System | Pencil"
   :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Pencil-Penpot-Design-System.penpot"}
- {:id "wireframing-kit"
-  :name "Wireframe library"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Wireframing%20kit%20v1.1.penpot"}
- {:id "prototype-examples"
-  :name "Prototype template"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Prototype%20examples%20v1.1.penpot"}
+ {:id "lucide-icons-v3"
+  :name "Lucide Icons"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/lucide-icons-v3.penpot"}
+ {:id "ultimate-whiteboarding-kit"
+  :name "Ultimate whiteboarding kit"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/ultimate-whiteboard-kit-templates.penpot"}
+ {:id "brand-guidelines-template"
+  :name "Brand guidelines template"
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/brand-guidelines-template.penpot"}
  {:id "plants-app"
   :name "UI mockup example"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Plants-app.penpot"}
- {:id "tutorial-for-beginners"
-  :name "Tutorial for beginners"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/tutorial-for-beginners.penpot"}
- {:id "lucide-icons"
-  :name "Lucide Icons"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Lucide-icons.penpot"}
- {:id "font-awesome"
-  :name "Font Awesome"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/FontAwesome.penpot"}
- {:id "black-white-mobile-templates"
-  :name "Black & White Mobile Templates"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Black-&-White-Mobile-Templates.penpot"}
- {:id "avataaars"
-  :name "Avataaars"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Avataaars-by-Pablo-Stanley.penpot"}
- {:id "ux-notes"
-  :name "UX Notes"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/UX-Notes.penpot"}
- {:id "whiteboarding-kit"
-  :name "Whiteboarding Kit"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Whiteboarding-mapping-kit.penpot"}
- {:id "open-color-scheme"
-  :name "Open Color Scheme"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/Open%20Color%20Scheme%20(v1.9.1).penpot"}
- {:id "flex-layout-playground"
-  :name "Flex Layout Playground"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Flex%20Layout%20Playground%20v2.0.penpot"}
- {:id "welcome"
-  :name "Welcome"
-  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/main/welcome.penpot"}]
+  :file-uri "https://raw.githubusercontent.com/penpot/penpot-files/refs/heads/main/Plants-app.penpot"}]
