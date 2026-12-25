@@ -13,12 +13,14 @@
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.logic.libraries :as cll]
+   [app.common.logic.library-assets :as clla]
    [app.common.logic.shapes :as cls]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.types.library :as ctl]
    [app.common.types.text :as txt]
    [app.common.types.typographies-list :as cttl]
    [clojure.test :as t]))
@@ -102,6 +104,28 @@
         changes (cll/generate-sync-file-changes (pcb/empty-changes) nil :colors (:id file) nil (:id file)
                                                 {(:id file) file} (:id file))]
     (t/is (empty? (:redo-changes changes)))))
+
+(t/deftest only-the-diverging-color-reference-needs-to-sync
+  (let [file    (-> (thf/sample-file :file1)
+                    (ths/add-sample-library-color :color1 :color "#222222")
+                    (ths/add-sample-library-color :same-color :color "#1C2024")
+                    (tho/add-rect :rect :fills [(color-fill "#111111")
+                                                (assoc (color-fill "#1c2024")
+                                                       :fill-color-ref-id (thi/id :same-color))]))
+        shape   (ths/get-shape file :rect)
+        changed (ths/get-shape (sync-file file :colors nil) :rect)]
+    (t/is (= [(thi/id :color1)]
+             (ctl/get-color-ids-to-sync shape (:id file) (get-in file [:data :colors]))))
+    (t/is (= ["#222222" "#1c2024"] (mapv :fill-color (:fills changed))))))
+
+(t/deftest a-missing-color-reference-needs-to-sync
+  (let [file    (-> (component-using-color)
+                    (update-in [:data :colors] dissoc (thi/id :color1)))
+        shape   (ths/get-shape file :copy-child)
+        changed (ths/get-shape (sync-file file :colors nil) :copy-child)]
+    (t/is (= [(thi/id :color1)]
+             (ctl/get-color-ids-to-sync shape (:id file) (get-in file [:data :colors]))))
+    (t/is (= {:fill-color "#111111" :fill-opacity 1} (first (:fills changed))))))
 
 (defn- color-text
   "A text with `text` filled, on every node, with the library color :color1
@@ -189,6 +213,35 @@
   (let [file' (change-library-typography (component-using-typography) "24")
         node  (get-in (ths/get-shape file' :main-child) [:content :children 0 :children 0 :children 0])]
     (t/is (not (contains? node :modified-at)))))
+
+(t/deftest only-the-missing-typography-reference-needs-to-sync
+  (let [file        (-> (component-using-typography)
+                        (ths/add-sample-typography :same-style :font-size "24")
+                        (update-in [:data :typographies] dissoc (thi/id :typography1)))
+        typography  (get-in file [:data :typographies (thi/id :same-style)])
+        file        (update-shape file :main-child
+                                  (fn [shape]
+                                    (update shape :content
+                                            (fn [content]
+                                              (txt/transform-nodes
+                                               txt/is-text-node?
+                                               #(merge % (select-keys typography txt/typography-fields)
+                                                       {:typography-ref-id (:id typography)})
+                                               content)))))
+        shape       (ths/get-shape file :main-child)
+        definitions (get-in file [:data :typographies])
+        changed     (ths/get-shape (sync-file file :typographies nil) :main-child)
+        root        (:content changed)
+        span        (first (txt/node-seq txt/is-text-node? root))]
+    (t/is (= #{(thi/id :typography1)}
+             (set (clla/get-typography-ids-to-sync shape (:id file) definitions))))
+    (t/is (empty? (clla/get-typography-ids-to-sync shape (thi/id :same-style) definitions))
+          "the same references do not belong to another library")
+    (t/is (= "14" (:font-size root)))
+    (t/is (not (contains? root :typography-ref-id)))
+    (t/is (not (contains? root :typography-ref-file)))
+    (t/is (= (:id typography) (:typography-ref-id span)))
+    (t/is (= "24" (:font-size span)))))
 
 (t/deftest undo-of-a-library-typography-sync-gives-back-the-text
   (let [pos-data [{:x 1 :y 2 :width 30 :height 14 :fills [] :text "hello"}]

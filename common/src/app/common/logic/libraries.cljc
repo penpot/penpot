@@ -2915,7 +2915,8 @@
   "Add to `changes` the sync of the file `file-id` with the assets of
   `asset-type` of the library `library-id` (all types when nil): its
   components, then its colors, then its typographies. Each pass reads the
-  file as the passes before it leave it."
+  file as the passes before it leave it. Mark `::component-sync` on
+  the changes when the component pass adds redo."
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id]
    (generate-sync-file-changes changes undo-group asset-type file-id asset-id library-id libraries current-file-id false))
   ([changes undo-group asset-type file-id asset-id library-id libraries current-file-id early-return?]
@@ -2926,7 +2927,9 @@
                    (let [changes' (generate-sync-file changes file-id pass-type asset-id library-id
                                                       libraries current-file-id early-return?)
                          added    (drop (count (:redo-changes changes)) (:redo-changes changes'))]
-                     [changes'
+                     [(cond-> changes'
+                        (and (= pass-type :components) (seq added))
+                        (vary-meta assoc ::component-sync true))
                       (cond-> libraries
                         (seq added)
                         (update-in [file-id :data] cfc/process-changes added false))])
@@ -3008,6 +3011,12 @@
         (mapcat (partial cfc/components-changed old-data))
         (:redo-changes changes)))
 
+(defn- append-sync
+  [changes sync]
+  (cond-> (pcb/concat-changes changes sync)
+    (::component-sync (meta sync))
+    (vary-meta assoc ::component-sync true)))
+
 (defn- sync-cascade
   "Sync the copies of the components `pending` of the file `file-id` in
    that file, one per pass, and queue the components each pass changed,
@@ -3045,7 +3054,7 @@
             data'        (cfc/process-changes data (:redo-changes sync) false)
             more         (->> (changed-components data sync)
                               (remove (set pending)))]
-        (recur (pcb/concat-changes changes sync)
+        (recur (append-sync changes sync)
                data'
                (into (subvec pending 1) more)
                (conj synced component-id)
@@ -3074,7 +3083,7 @@
                                           library-id libraries current-file-id)
         data' (cfc/process-changes data (:redo-changes sync) false)]
     (sync-cascade (-> (pcb/set-undo-group changes undo-group)
-                      (pcb/concat-changes sync))
+                      (append-sync sync))
                   data' file-id (changed-components data sync)
                   libraries current-file-id 1)))
 

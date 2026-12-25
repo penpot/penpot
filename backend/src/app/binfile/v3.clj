@@ -38,6 +38,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-snapshots :as fsnap]
    [app.storage :as sto]
    [app.storage.impl :as sto.impl]
    [app.util.events :as events]
@@ -2204,6 +2205,7 @@
                      (assoc :tokens-source (bfc/lookup-index (:tokens-source file)))))
 
           file (-> (select-keys file bfc/file-attrs)
+                   (dissoc :deleted-at)
                    (assoc :id file-id')
                    (assoc :data data)
                    (assoc :name file-name)
@@ -2525,6 +2527,7 @@
 
       (bfc/convert-deferred-files cfg)
       (bfm/apply-pending-migrations! cfg)
+      (run! #(fsnap/record-current-base cfg % nil) file-ids)
       {:file-ids   file-ids
        :resolution resolution})))
 

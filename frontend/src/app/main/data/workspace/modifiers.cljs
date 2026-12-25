@@ -23,10 +23,11 @@
    [app.common.types.shape.attrs :refer [editable-attrs]]
    [app.common.types.shape.layout :as ctl]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.comments :as-alias dwcm]
    [app.main.data.workspace.guides :as-alias dwg]
-   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
    [app.main.features :as features]
@@ -95,9 +96,9 @@
   (let [;; Set old value for previous properties
         clean-props
         (->> prev-wasm-props
-             (map (fn [[id {:keys [property] :as change}]]
-                    (let [shape (get objects id)]
-                      [id (assoc change :value (get shape property))]))))
+             (keep (fn [[id {:keys [property] :as change}]]
+                     (when-let [shape (get objects id)]
+                       [id (assoc change :value (get shape property))]))))
 
         wasm-props
         (concat clean-props wasm-props)
@@ -125,24 +126,24 @@
     (wasm.shape/process-shape-changes! objects-changed shape-changes)))
 
 (defn clear-local-transform []
-  (ptk/reify ::clear-local-transform
-    ptk/EffectEvent
-    (effect [_ state _]
-      (when (features/active-feature? state "render-wasm/v1")
-        ;; End interactive transform mode BEFORE cleaning modifiers so
-        ;; the final full-quality render triggered by subsequent shape
-        ;; updates is not still classified as "interactive" (which would
-        ;; skip shadows / blur).
-        (ensure-interactive-transform-end!)
-        (wasm.api/clean-modifiers)
-        (vreset! wasm-structure-modifiers-active? false)
-        (set-wasm-props! (dsh/lookup-page-objects state) (:wasm-props state) [])))
+  (let [props (volatile! nil)]
+    (ptk/reify ::clear-local-transform
+      ptk/UpdateEvent
+      (update [_ state]
+        (vreset! props (:wasm-props state))
+        (-> state
+            (dissoc :workspace-modifiers :workspace-modifiers-ids :wasm-props :prev-wasm-props)
+            (dissoc :app.main.data.workspace.transforms/current-move-selected)))
 
-    ptk/UpdateEvent
-    (update [_ state]
-      (-> state
-          (dissoc :workspace-modifiers :workspace-modifiers-ids :wasm-props :prev-wasm-props)
-          (dissoc :app.main.data.workspace.transforms/current-move-selected)))))
+      ptk/EffectEvent
+      (effect [_ state _]
+        (when (features/active-feature? state "render-wasm/v1")
+          ;; End interactive mode before rendering the original properties.
+          (ensure-interactive-transform-end!)
+          (wasm.api/clean-modifiers)
+          (vreset! wasm-structure-modifiers-active? false)
+          (when (seq @props)
+            (set-wasm-props! (dsh/lookup-page-objects state) @props [])))))))
 
 (defn create-modif-tree
   [ids modifiers]
@@ -325,17 +326,22 @@
    (let [page-id
          (or page-id (:current-page-id state))
 
+         file-id
+         (or (:file-id params) (:current-file-id state))
+
          objects
-         (dsh/lookup-page-objects state page-id)
+         (dsh/lookup-page-objects state file-id page-id)
 
          snap-pixel?
          (and (not ignore-snap-pixel) (contains? (:workspace-layout state) :snap-pixel-grid))]
 
      (as-> objects $
-       (apply-text-modifiers $ (get state :workspace-text-modifier))
+       (if (= file-id (:current-file-id state))
+         (apply-text-modifiers $ (get state :workspace-text-modifier))
+         $)
        ;;(apply-path-modifiers $ (get-in state [:workspace-local :edit-path]))
        (gm/set-objects-modifiers modif-tree $ (merge
-                                               params
+                                               (dissoc params :file-id)
                                                {:ignore-constraints ignore-constraints
                                                 :snap-pixel? snap-pixel?}))))))
 
@@ -634,6 +640,14 @@
              {}
              transforms))
 
+(defn- get-active-transform-undo-group
+  [state]
+  (let [{:keys [transaction invalidated-groups]} (:workspace-undo state)
+        group (or (:undo-group transaction) (:commit-group transaction))]
+    (when (and (not (:invalidated transaction))
+               (not (contains? invalidated-groups group)))
+      group)))
+
 (defn commit-wasm-transforms
   "Commit WASM layout/geometry transforms into file data for `page-id`.
 
@@ -712,6 +726,21 @@
      (if undo-transation?
        (rx/of (dwu/commit-undo-transaction undo-id))
        (rx/empty)))))
+(defn- bind-reflow-group
+  "Bind the resolver to the objects the layout engine used."
+  [options engine-objects proof?]
+  (if-let [resolve-group (::resolve-reflow-group options)]
+    (cond-> (dissoc options ::resolve-reflow-group)
+      proof?
+      (assoc ::dwsh/resolve-revision-group (partial resolve-group engine-objects)))
+    options))
+
+(defn- transform-allowed?
+  [state file-id page-id options]
+  (and (dch/restore-allows-commit? state file-id (::dch/derived-from options))
+       (if-let [gesture (::dwsh/gesture-context options)]
+         (dwsh/gesture-context-current? state page-id gesture)
+         true)))
 
 #_:clj-kondo/ignore
 (defn apply-wasm-modifiers
@@ -723,75 +752,69 @@
     (ptk/reify ::apply-wasm-modifiers
       ptk/WatchEvent
       (watch [_ state _]
-        (let [translation?
-              (every? #(ctm/only-move? (:modifiers %)) (vals modif-tree))]
-          (wasm.api/clean-modifiers)
-          (when-not translation?
-            (wasm.api/set-structure-modifiers (parse-structure-modifiers modif-tree)))
+        (when (and (= (:current-file-id state) (or (:file-id params) (:current-file-id state)))
+                   (= (:current-page-id state) (or (:page-id params) (:current-page-id state)))
+                   (transform-allowed? state (:current-file-id state) (:current-page-id state) params))
+          (let [translation?
+                (every? #(ctm/only-move? (:modifiers %)) (vals modif-tree))]
+            (wasm.api/clean-modifiers)
+            (when-not translation?
+              (wasm.api/set-structure-modifiers (parse-structure-modifiers modif-tree)))
 
-          ;; Apply property changes (e.g. grow-type) to WASM shapes before
-          ;; propagating geometry, so propagate_modifiers sees the updated state.
-          (doseq [[id {:keys [property value]}] (extract-property-changes modif-tree)]
-            (when (= property :grow-type)
-              (wselect/use-shape id)
-              (wasm.api/set-shape-grow-type value)))
+            ;; Apply property changes (e.g. grow-type) to WASM shapes before
+            ;; propagating geometry, so propagate_modifiers sees the updated state.
+            (doseq [[id {:keys [property value]}] (extract-property-changes modif-tree)]
+              (when (= property :grow-type)
+                (wselect/use-shape id)
+                (wasm.api/set-shape-grow-type value)))
 
-          (let [objects (dsh/lookup-page-objects state)
+            (let [objects (dsh/lookup-page-objects state)
 
-                geometry-entries
-                (parse-geometry-modifiers modif-tree)
+                  geometry-entries
+                  (parse-geometry-modifiers modif-tree)
 
-                snap-pixel?
-                (and (not ignore-snap-pixel) (contains? (:workspace-layout state) :snap-pixel-grid))
+                  snap-pixel?
+                  (and (not ignore-snap-pixel) (contains? (:workspace-layout state) :snap-pixel-grid))
 
-                ;; a layout places the shapes in its flow, and the groups
-                ;; and bools it places take their bounds from their shapes,
-                ;; so moving one is for the engine to lay out, not a
-                ;; translation to splat
-                laid-out?
-                (some (fn [id]
-                        (loop [shape (get objects id)]
-                          (cond
-                            (nil? shape)
-                            false
+                  ;; a layout places the shapes in its flow, and the groups
+                  ;; and bools it places take their bounds from their shapes,
+                  ;; so moving one is for the engine to lay out, not a
+                  ;; translation to splat
+                  laid-out?
+                  (some (fn [id]
+                          (loop [shape (get objects id)]
+                            (cond
+                              (nil? shape)
+                              false
 
-                            (and (ctl/any-layout-immediate-child? objects shape)
-                                 (not (ctl/position-absolute? shape)))
-                            true
+                              (and (ctl/any-layout-immediate-child? objects shape)
+                                   (not (ctl/position-absolute? shape)))
+                              true
 
-                            (cfh/group-like-shape? (get objects (:parent-id shape)))
-                            (recur (get objects (:parent-id shape)))
+                              (cfh/group-like-shape? (get objects (:parent-id shape)))
+                              (recur (get objects (:parent-id shape)))
 
-                            :else
-                            false)))
-                      (keys modif-tree))
+                              :else
+                              false)))
+                        (keys modif-tree))
 
-                transforms
-                (cond
+                  local-translation?
                   (and translation? (not snap-pixel?) (not laid-out?))
-                  ;; Mirror WASM `propagate_modifiers` in CLJS: splat the
-                  ;; translation matrix onto every descendant. Without
-                  ;; this step the commit would only touch the dragged
-                  ;; primaries and descendants would snap back to their
-                  ;; pre-drag positions on drop.
-                  ;;
-                  ;; Only without `snap-pixel?`: the delta that lands
-                  ;; the shape on the pixel grid is known to WASM alone.
-                  (reduce
-                   (fn [acc [id data]]
-                     (let [t (:transform data)
-                           subtree-ids
-                           (or (get subtree-ids-by-id id)
-                               (cfh/get-children-ids-with-self objects id))]
-                       (reduce (fn [a sid] (assoc a sid t)) acc subtree-ids)))
-                   {}
-                   geometry-entries)
 
-                  ;; Context lost / mid-reload: do not call into WASM. Use
-                  ;; root transforms (and splat translation onto descendants
-                  ;; when we can) so the commit still lands in file data.
-                  (not (wasm.api/initialized?))
-                  (if translation?
+                  initialized?
+                  (and (not local-translation?) (wasm.api/initialized?))
+
+                  transforms
+                  (cond
+                    local-translation?
+                    ;; Mirror WASM `propagate_modifiers` in CLJS: splat the
+                    ;; translation matrix onto every descendant. Without
+                    ;; this step the commit would only touch the dragged
+                    ;; primaries and descendants would snap back to their
+                    ;; pre-drag positions on drop.
+                    ;;
+                    ;; Only without `snap-pixel?`: the delta that lands
+                    ;; the shape on the pixel grid is known to WASM alone.
                     (reduce
                      (fn [acc [id data]]
                        (let [t (:transform data)
@@ -801,19 +824,36 @@
                          (reduce (fn [a sid] (assoc a sid t)) acc subtree-ids)))
                      {}
                      geometry-entries)
-                    (into {}
-                          (map (fn [[id data]] [id (:transform data)]))
-                          geometry-entries))
 
-                  :else
-                  (into {} (wasm.api/propagate-modifiers geometry-entries snap-pixel? snap-ignore-axis)))]
+                    ;; Context lost / mid-reload: do not call into WASM. Use
+                    ;; root transforms (and splat translation onto descendants
+                    ;; when we can) so the commit still lands in file data.
+                    (not initialized?)
+                    (if translation?
+                      (reduce
+                       (fn [acc [id data]]
+                         (let [t (:transform data)
+                               subtree-ids
+                               (or (get subtree-ids-by-id id)
+                                   (cfh/get-children-ids-with-self objects id))]
+                           (reduce (fn [a sid] (assoc a sid t)) acc subtree-ids)))
+                       {}
+                       geometry-entries)
+                      (into {}
+                            (map (fn [[id data]] [id (:transform data)]))
+                            geometry-entries))
 
-            (commit-wasm-transforms
-             objects transforms modif-tree
-             (assoc params
-                    :page-id (:current-page-id state)
-                    :translation? translation?
-                    :clear-local? true))))))))
+                    :else
+                    (into {} (wasm.api/propagate-modifiers geometry-entries snap-pixel? snap-ignore-axis)))]
+
+              (commit-wasm-transforms
+               objects transforms modif-tree
+               (-> params
+                   (bind-reflow-group objects (and initialized? (not translation?)))
+                   (update :undo-group #(or % (get-active-transform-undo-group state)))
+                   (assoc :page-id (:current-page-id state)
+                          :translation? translation?
+                          :clear-local? true))))))))))
 
 (def ^:private
   xf-rotation-shape
@@ -890,6 +930,13 @@
           (concat (vals (:guides page))
                   (vals (:comment-thread-positions page))))))
 
+(defn- reflow-only?
+  [{:keys [structure-parent structure-child] :as modifiers}]
+  (and (not (ctm/has-geometry? modifiers))
+       (empty? structure-child)
+       (seq structure-parent)
+       (every? #(= :reflow (:type %)) structure-parent)))
+
 (defn apply-modifiers*
   "A lower-level version of apply-modifiers, that expects receive ready
   to use objects, object-modifiers and text-modifiers."
@@ -897,77 +944,93 @@
   (ptk/reify ::apply-modifiers*
     ptk/WatchEvent
     (watch [_ state _]
-      (let [ids
-            (into [] xf:without-uuid-zero (keys object-modifiers))
+      (when (transform-allowed? state
+                                (or (:file-id options) (:current-file-id state))
+                                (or (:page-id options) (:current-page-id state))
+                                options)
+        (let [ids
+              (into [] xf:without-uuid-zero (keys object-modifiers))
 
-            frame-ids
-            (pinned-frame-ids state objects ids)
+              frame-ids
+              (when (and (= (:current-file-id state) (or (:file-id options) (:current-file-id state)))
+                         (= (:current-page-id state) (or (:page-id options) (:current-page-id state))))
+                (pinned-frame-ids state objects ids))
 
-            ;; Only decides which shapes get touched flags
-            ignore-tree
-            (when-not (:ignore-touched options)
-              (clp/calculate-ignore-tree objects (keys object-modifiers)
-                                         (clp/modifiers-transform object-modifiers)
-                                         (:user-ids options)))
+              ;; Only decides which shapes get touched flags
+              ignore-tree
+              (when-not (:ignore-touched options)
+                (clp/calculate-ignore-tree objects (keys object-modifiers)
+                                           (clp/modifiers-transform object-modifiers)
+                                           (:user-ids options)))
 
-            ;; the guides move in a commit of their own, in the undo group of
-            ;; the shapes, so the copies' sync joins them both
-            undo-group
-            (or (:undo-group options) (uuid/next))
+              ;; the guides move in a commit of their own, in the undo group of
+              ;; the shapes, so the copies' sync joins them both
+              undo-group
+              (or (:undo-group options)
+                  (when (seq frame-ids)
+                    (or (get-active-transform-undo-group state) (uuid/next))))
 
-            options
-            (-> options
-                (assoc :undo-group undo-group)
-                (assoc :reg-objects? true)
-                (assoc :ignore-tree ignore-tree)
-                (assoc :moved-bool-ids (ctm/moved-bool-ids objects object-modifiers))
-                (update :settle-component-placement? #(if (some? %) % true))
-                ;; Attributes that can change in the transform. This
-                ;; way we don't have to check all the attributes
-                (assoc :attrs ctm/transform-attrs)
-                ;; Transforms only change geometry, which can't break the
-                ;; references between components
-                (assoc :skip-validation? true))
+              options
+              (-> options
+                  (bind-reflow-group objects (empty? text-modifiers))
+                  (cond-> undo-group (assoc :undo-group undo-group))
+                  (assoc :reg-objects? true)
+                  (assoc :ignore-tree ignore-tree)
+                  (assoc :moved-bool-ids (ctm/moved-bool-ids objects object-modifiers))
+                  (update :settle-component-placement? #(if (some? %) % true))
+                  ;; Attributes that can change in the transform. This
+                  ;; way we don't have to check all the attributes
+                  (assoc :attrs ctm/transform-attrs)
+                  ;; Transforms only change geometry, which can't break the
+                  ;; references between components
+                  (assoc :skip-validation? true))
 
-            update-shape
-            (fn [shape]
-              (let [shape-id    (dm/get-prop shape :id)
-                    modifiers   (dm/get-in object-modifiers [shape-id :modifiers])
-                    text-shape? (cfh/text-shape? shape)
-                    pos-data    (when ^boolean text-shape?
-                                  (dm/get-in text-modifiers [shape-id :position-data]))]
+              update-shape
+              (fn [shape]
+                (let [shape-id    (dm/get-prop shape :id)
+                      modifiers   (dm/get-in object-modifiers [shape-id :modifiers])
+                      text-shape? (cfh/text-shape? shape)
+                      pos-data    (when ^boolean text-shape?
+                                    (dm/get-in text-modifiers [shape-id :position-data]))]
 
-                (-> shape
+                  (cond-> shape
+                    ;; The layout engine consumed the reflow request. Applying
+                    ;; its marker as an identity transform can round the size.
+                    (not (reflow-only? modifiers))
                     (gsh/transform-shape modifiers)
-                    (cond-> (d/not-empty? pos-data)
-                      (assoc-position-data pos-data shape)))))]
 
-        (rx/concat
-         (if (seq frame-ids)
-           (rx/of (ptk/event ::dwg/move-frame-guides {:ids frame-ids :modifiers object-modifiers
-                                                      :undo-group undo-group})
-                  (ptk/event ::dwcm/move-frame-comment-threads frame-ids))
-           (rx/empty))
-         (rx/of (dwsh/update-shapes ids update-shape options)))))))
+                    (d/not-empty? pos-data)
+                    (assoc-position-data pos-data shape))))]
+
+          (rx/concat
+           (if (seq frame-ids)
+             (rx/of (ptk/event ::dwg/move-frame-guides {:ids frame-ids :modifiers object-modifiers
+                                                        :undo-group undo-group})
+                    (ptk/event ::dwcm/move-frame-comment-threads frame-ids))
+             (rx/empty))
+           (rx/of (dwsh/update-shapes ids update-shape options))))))))
 
 (defn apply-modifiers
   ([]
    (apply-modifiers nil))
   ([{:keys [modifiers undo-transation? ignore-constraints
-            ignore-snap-pixel page-id]
+            ignore-snap-pixel file-id page-id]
      :or {undo-transation? true  ignore-constraints false
           ignore-snap-pixel false}
      :as options}]
    (ptk/reify ::apply-modifiers
      ptk/WatchEvent
      (watch [_ state _]
-       (let [text-modifiers (get state :workspace-text-modifier)
+       (let [file-id        (or file-id (:current-file-id state))
              page-id        (or page-id (:current-page-id state))
-             objects        (dsh/lookup-page-objects state page-id)
+             live-page?     (and (= file-id (:current-file-id state))
+                                 (= page-id (:current-page-id state)))
+             text-modifiers (when live-page? (get state :workspace-text-modifier))
+             objects        (dsh/lookup-page-objects state file-id page-id)
 
              object-modifiers
              (if (some? modifiers)
-               (calculate-modifiers state ignore-constraints ignore-snap-pixel modifiers page-id)
+               (calculate-modifiers state ignore-constraints ignore-snap-pixel modifiers page-id {:file-id file-id})
                (get state :workspace-modifiers))
 
              ;; the shapes the user transformed: those of the given
@@ -984,11 +1047,13 @@
           (if undo-transation?
             (rx/of (dwu/start-undo-transaction undo-id))
             (rx/empty))
-          (rx/of (apply-modifiers* objects object-modifiers text-modifiers (assoc options :user-ids user-ids))
-                 (fn [state]
-                   (let [ids (into [] xf:without-uuid-zero (keys object-modifiers))]
-                     (update state :workspace-text-modifier #(apply dissoc % ids)))))
-          (if (nil? modifiers)
+          (rx/of (apply-modifiers* objects object-modifiers text-modifiers
+                                   (assoc options :file-id file-id :page-id page-id :user-ids user-ids))
+                 (when live-page?
+                   (fn [state]
+                     (let [ids (into [] xf:without-uuid-zero (keys object-modifiers))]
+                       (update state :workspace-text-modifier #(apply dissoc % ids))))))
+          (if (and live-page? (nil? modifiers))
             (rx/of (clear-local-transform))
             (rx/empty))
           (if undo-transation?
@@ -997,7 +1062,15 @@
 
 (def ^:private other-page-layout-max-retries 2)
 
-(declare layout-other-page)
+(declare layout-other-page commit-other-page-layout)
+
+(defn- apply-worker-layout
+  "Keep the caller's task open until the result event and its continuations finish."
+  [page-id objects transforms modif-tree attempt context params]
+  (let [done (rx/subject)]
+    (rx/merge done
+              (rx/of (commit-other-page-layout page-id objects transforms modif-tree
+                                               attempt context params done)))))
 
 (defn- skip-layout
   "Logs why other-page layout was skipped and completes with an empty stream
@@ -1011,34 +1084,56 @@
 (defn- commit-other-page-layout
   "Commits worker transforms when page objects are still those the worker
   saw; otherwise retries the layout a bounded number of times."
-  [page-id objects transforms modif-tree attempt params]
+  [page-id objects transforms modif-tree attempt context params done]
   (ptk/reify ::commit-other-page-layout
     ptk/WatchEvent
     (watch [_ state stream]
-      (if (identical? objects (dsh/lookup-page-objects state page-id))
-        (let [commit (commit-wasm-transforms
-                      objects transforms modif-tree
-                      (-> params
-                          (dissoc :attempt :ignore-snap-pixel)
-                          (assoc :page-id page-id
-                                 :translation? false
-                                 :clear-local? false)))]
-          (if (::dwsh/update-shapes-buffer state)
-            ;; The commit lands in the open shape-update buffer; keep saves
-            ;; gated until that buffer commits.
-            (wrf/with-pending :layout-worker (keys modif-tree)
-              (rx/concat commit (dwsh/wait-buffer-commit stream)))
-            commit))
-        (if (< attempt other-page-layout-max-retries)
-          ;; The outer :layout-worker task already finished when this commit
-          ;; event ran; keep persistence gated for the retry ask.
-          (wrf/with-pending :layout-worker (keys modif-tree)
-            (apply layout-other-page state page-id modif-tree
-                   (mapcat identity (assoc params :attempt (inc attempt)))))
-          (skip-layout page-id
-                       "other-page layout skipped: page changed during worker"
-                       {:code :stale-objects
-                        :attempt attempt}))))))
+      (->> (rx/defer
+            (fn []
+              (let [file-id (:file-id context)
+                    derived (::dch/derived-from params)
+                    buffer? (and (= file-id (:current-file-id state)) (::dwsh/update-shapes-buffer state))]
+                (cond
+                  (or (not= context (dch/get-commit-context state file-id))
+                      (not (dch/restore-allows-commit? state file-id derived)))
+                  (rx/empty)
+
+                  (and derived buffer?)
+                  ;; A buffer may hold an unadmitted draft. Do not mix the
+                  ;; accepted layout with it, even before the restore begins.
+                  (->> stream
+                       (rx/filter (ptk/type? ::dwsh/update-shapes-buffer-stop))
+                       (rx/take 1)
+                       (rx/delay 0)
+                       (rx/mapcat (fn [_] (apply-worker-layout page-id objects transforms modif-tree
+                                                               attempt context params)))
+                       (rx/take-until (rx/filter #(or (ptk/type? ::dw/initialize-workspace %)
+                                                      (ptk/type? ::dw/finalize-workspace %))
+                                                 stream)))
+
+                  (identical? objects (dsh/lookup-page-objects state file-id page-id))
+                  (let [commit (commit-wasm-transforms
+                                objects transforms modif-tree
+                                (-> params
+                                    (dissoc :attempt :ignore-snap-pixel)
+                                    (bind-reflow-group objects true)
+                                    (assoc :file-id file-id
+                                           :page-id page-id
+                                           :translation? false
+                                           :clear-local? false)))]
+                    (if buffer?
+                      (rx/merge (dwsh/wait-buffer-commit stream) commit)
+                      commit))
+
+                  (< attempt other-page-layout-max-retries)
+                  (layout-other-page state page-id modif-tree (assoc params :attempt (inc attempt)))
+
+                  :else
+                  (skip-layout page-id
+                               "other-page layout skipped: page changed during worker"
+                               {:code :stale-objects
+                                :attempt attempt})))))
+           (rx/finalize #(rx/end! done))))))
 
 (defn layout-other-page
   "Stream of events that lay out `modif-tree` for `page-id` via the worker
@@ -1049,11 +1144,13 @@
   completion before finishing reflow tasks. Skips on worker failure so
   reflow tasks finish and persistence is not held open."
   [state page-id modif-tree
-   & {:keys [ignore-snap-pixel attempt]
+   & {:keys [file-id ignore-snap-pixel attempt]
       :or {ignore-snap-pixel false attempt 0}
       :as params}]
   (let [modif-tree        (without-nil-ids modif-tree)
-        objects           (dsh/lookup-page-objects state page-id)
+        file-id           (or file-id (:current-file-id state))
+        context           (dch/get-commit-context state file-id)
+        objects           (dsh/lookup-page-objects state file-id page-id)
         geometry-entries  (parse-geometry-modifiers modif-tree)
         structure-entries (parse-structure-modifiers modif-tree)
         snap-pixel?       (and (not ignore-snap-pixel)
@@ -1079,9 +1176,8 @@
                                           :data (:data result)})
 
                             (seq transforms)
-                            (rx/of (commit-other-page-layout
-                                    page-id objects transforms modif-tree
-                                    attempt params))
+                            (apply-worker-layout page-id objects transforms modif-tree
+                                                 attempt context params)
 
                             :else
                             (skip-layout page-id

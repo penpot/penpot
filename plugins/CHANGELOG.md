@@ -15,6 +15,9 @@
 - **plugin-runtime:** `Shape.isVariantHead()` returns `true` for a copy of a variant from a linked library. It used to look for the component in the file of the copy.
 - **plugin-runtime:** `addProperty()`, `removeProperty()`, `renameProperty()` and `setVariantProperty()` reject a variant of another file. `addVariant()` also needs the variant to be on the current page.
 - **plugin-types, plugin-runtime:** For a copy that was swapped for another component, `Shape.componentRefShape()` returns the shape of the main instance that it replaces.
+- **plugins-runtime:** `File.saveVersion()` returns the existing manual version when the file has not changed since that version was saved. It keeps the original label. If the snapshot for that revision cannot be reused, the promise rejects.
+- **plugin-runtime:** Plugin writes to a file being restored from History fail with a read-only error instead of being silently discarded. Reads remain available. If the restore command succeeds but the new version fails to load, the file stays locked for edits.
+- **plugin-runtime:** For the open file, `FileVersion.restore()` waits until the restored page and its token values are ready. For a file that is not open, it resolves when the server confirms the restore.
 
 ## 1.7.0 (2026-12-03)
 

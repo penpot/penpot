@@ -255,6 +255,25 @@
                    (stop-text-pipeline! store)
                    (done)))))))
 
+(t/deftest replacing-the-text-listener-releases-only-its-bridges
+  (let [store  (start-text-pipeline!)
+        id     (uuid/next)
+        old-id (uuid/next)
+        new-id (uuid/next)]
+    (try
+      (ptk/emit! store (ptk/data-event :text/reflow {:ids [id] :attempt-id old-id}))
+      (t/is (wrf/pending?))
+      (ptk/emit! store (dwtxt/initialize-text-reflow))
+      (t/is (not (wrf/pending?)))
+      (ptk/emit! store (ptk/data-event :text/reflow {:ids [id] :attempt-id new-id})
+                 (ptk/data-event :text/reflow-cancel {:attempt-id old-id}))
+      (t/is (wrf/pending?) "the stale cancellation cannot close the new listener's bridge")
+      (ptk/emit! store (ptk/data-event :app.main.data.workspace.pages/finalize-page))
+      (t/is (not (wrf/pending?)))
+      (finally
+        (stop-text-pipeline! store)
+        (rx/dispose! store)))))
+
 (t/deftest failed-wasm-font-storage-falls-back-and-drains
   (t/async done
     (let [id       (uuid/next)

@@ -34,10 +34,10 @@
         changes (atom [])]
     (await
      (mock/with-mocks*
-       {st/state           store
-        r/check-permission (constantly true)
-        dp/set-plugin-data (mock/stub (fn [& args] (swap! changes conj args)))
-        st/emit!           mock/noop}
+       {st/state                store
+        r/check-file-permission (constantly true)
+        dp/set-plugin-data      (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!                mock/noop}
        (let [proxy (file/file-proxy plugin-id (:id file))]
          (t/is (= "private" (.getPluginData proxy "old/key")))
          (t/is (= "shared" (.getSharedPluginData proxy "old/ns" "old/key")))
@@ -56,11 +56,11 @@
         errors  (atom [])]
     (await
      (mock/with-mocks*
-       {st/state           store
-        r/check-permission (constantly false)
-        u/not-valid        (mock/stub (fn [_ code _] (swap! errors conj code)))
-        dp/set-plugin-data (mock/stub (fn [& args] (swap! changes conj args)))
-        st/emit!           mock/noop}
+       {st/state                store
+        r/check-file-permission (constantly false)
+        u/not-valid             (mock/stub (fn [_ code _] (swap! errors conj code)))
+        dp/set-plugin-data      (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!                mock/noop}
        (let [proxy (file/file-proxy plugin-id (:id file))]
          (.setPluginData proxy "old/key" nil)
          (.setSharedPluginData proxy "old/ns" "old/key" nil)
@@ -102,7 +102,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -124,7 +124,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -145,7 +145,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -167,7 +167,7 @@
         calls      (atom [])]
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
        (let [version (make-version file-id
                                    {:id version-id

@@ -36,6 +36,7 @@
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence.lock :as plk]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.collapse :as dwc]
    [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.modifiers :as dwm]
@@ -50,6 +51,7 @@
    [app.util.array :as array]
    [app.util.dom :as dom]
    [app.util.keyboard :as kbd]
+   [app.util.mouse :as mse]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -144,7 +146,7 @@
   (ptk/reify ::finish-transform
     ptk/UpdateEvent
     (update [_ state]
-      (update state :workspace-local dissoc :transform :duplicate-move-started?))
+      (update state :workspace-local dissoc :transform :duplicate-move-started? :line-point-preview))
 
     ptk/EffectEvent
     (effect [_ _ _]
@@ -159,6 +161,26 @@
     (watch [_ _ _]
       (rx/of (dwm/clear-local-transform)
              (finish-transform)))))
+
+(defn- can-start-transform?
+  [state]
+  (and (dm/get-in state [:permissions :can-edit])
+       (not (dm/get-in state [:workspace-global :read-only?]))
+       (not (dm/get-in state [:workspace-global :preview-id]))
+       (not (plk/locked? state))
+       (not (dch/restore-edit-blocked? state (:current-file-id state)))))
+
+(defn- active-transform?
+  [state page-id context]
+  (and (can-start-transform? state)
+       (dwsh/gesture-context-current? state page-id context)))
+
+(defn- transform-cancellation
+  [stream page-id context cancelled?]
+  (->> stream
+       (rx/filter #(or (plk/cancel-gestures? %)
+                       (not (active-transform? @st/state page-id context))))
+       (rx/tap (fn [_] (vreset! cancelled? true)))))
 
 ;; -- Resize --------------------------------------------------------
 
@@ -343,12 +365,13 @@
     (reify
       ptk/UpdateEvent
       (update [_ state]
-        (-> state
-            (assoc-in [:workspace-local :transform] :resize)))
+        (if (and (can-start-transform? state) (not (:blocked shape)))
+          (assoc-in state [:workspace-local :transform] :resize)
+          state))
 
       ptk/WatchEvent
       (watch [_ state stream]
-        (if (:blocked shape)
+        (if (or (:blocked shape) (not (can-start-transform? state)))
           (rx/empty)
           (let [initial-position @ms/mouse-position
 
@@ -443,71 +466,88 @@
 
 (defn start-move-line-point
   "Drags one endpoint of a straight path while keeping the other fixed."
-  [shape index]
+  [selected-shape index]
   (ptk/reify ::start-move-line-point
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [id          (dm/get-prop shape :id)
-            page-id     (:current-page-id state)
-            objects     (dsh/lookup-page-objects state page-id)
-            zoom        (dm/get-in state [:workspace-local :zoom] 1)
-            layout      (:workspace-layout state)
-            focus       (:workspace-focus-selected state)
+      (let [page-id (:current-page-id state)
+            objects (dsh/lookup-page-objects state page-id)
+            id      (:id selected-shape)
+            shape   (get objects id)
+            content (:content shape)]
+        (when (and (can-start-transform? state)
+                   (not (:blocked shape))
+                   (path/single-line? content))
+          (let [context     (dch/get-commit-context state (:current-file-id state))
+                wasm?       (features/active-feature? state "render-wasm/v1")
+                zoom        (dm/get-in state [:workspace-local :zoom] 1)
+                layout      (:workspace-layout state)
+                focus       (:workspace-focus-selected state)
 
-            content     (dm/get-prop shape :content)
-            start-point (path.helpers/segment->point (nth content index))
-            other-point (path.helpers/segment->point (nth content (if (zero? index) 1 0)))
+                start-point (path.helpers/segment->point (nth content index))
+                other-point (path.helpers/segment->point (nth content (if (zero? index) 1 0)))
 
-            cancelled?  (volatile! false)
-            stopper     (plk/gesture-stopper stream cancelled?)
+                cancelled?  (volatile! false)
+                stopper     (rx/merge (mse/drag-stopper stream)
+                                      (transform-cancellation stream page-id context cancelled?))
+                current?    (fn [_]
+                              (and (not @cancelled?)
+                                   (active-transform? @st/state page-id context)))
 
-            ;; Shift constrains the endpoint around the fixed point.
-            position-stream
-            (->> ms/mouse-position
-                 (rx/filter some?)
-                 (rx/with-latest-from ms/mouse-position-shift)
-                 (rx/switch-map
-                  (fn [[pos shift?]]
-                    (if ^boolean shift?
-                      (rx/of (path.helpers/position-fixed-angle pos other-point))
-                      (snap/closest-snap-point page-id [shape] objects layout zoom focus pos))))
-                 (rx/share))
+                ;; Shift constrains the endpoint around the fixed point.
+                position-stream
+                (->> ms/mouse-position
+                     (rx/filter some?)
+                     (rx/with-latest-from ms/mouse-position-shift)
+                     (rx/switch-map
+                      (fn [[pos shift?]]
+                        (if ^boolean shift?
+                          (rx/of (path.helpers/position-fixed-angle pos other-point))
+                          (snap/closest-snap-point page-id [shape] objects layout zoom focus pos))))
+                     (rx/map (fn [pos]
+                               (let [delta (gpt/to-vec start-point pos)]
+                                 {index {:x (dm/get-prop delta :x)
+                                         :y (dm/get-prop delta :y)}})))
+                     (rx/share))
 
-            move-endpoint
-            (fn [pos save-undo?]
-              (let [delta (gpt/to-vec start-point pos)]
-                (dwsh/update-shapes
-                 [id]
-                 (fn [_]
-                   (-> shape
-                       (assoc :content (path/apply-content-modifiers
-                                        content
-                                        {index {:x (dm/get-prop delta :x)
-                                                :y (dm/get-prop delta :y)}}))
-                       (path/update-geometry)))
-                 {:reg-objects? true :save-undo? save-undo?})))]
+                move-endpoint
+                (fn [current modifiers]
+                  (path/update-geometry current (path/apply-content-modifiers content modifiers)))
 
-        ;; Hide selection controls during the drag.
-        (rx/concat
-         (rx/of #(assoc-in % [:workspace-local :transform] :move))
-         ;; Subscribe the preview and commit branches together.
-         (rx/merge
-          ;; Preview without creating undo entries.
-          (->> position-stream
-               (rx/sample mconst/move-sample-time)
-               (rx/map #(move-endpoint % false))
-               (rx/take-until stopper))
-          ;; Commit the final position as one undo step.
-          (->> position-stream
-               (rx/take-until stopper)
-               (rx/last)
-               (rx/mapcat
-                (fn [pos]
-                  (if @cancelled?
-                    (rx/of (move-endpoint start-point false))
-                    (rx/of (move-endpoint start-point false)
-                           (move-endpoint pos true)))))))
-         (rx/of #(assoc-in % [:workspace-local :transform] nil)))))))
+                preview-endpoint
+                (fn [modifiers]
+                  (if wasm?
+                    (let [preview (move-endpoint shape modifiers)
+                          props   (-> (ctm/empty)
+                                      (ctm/change-property :content (:content preview))
+                                      (ctm/change-property :selrect (:selrect preview)))]
+                      (dwm/set-wasm-modifiers {id {:modifiers props}} {:ignore-snap-pixel true}))
+                    #(assoc-in % [:workspace-local :line-point-preview id] modifiers)))]
+
+            ;; Hide selection controls during the drag.
+            (rx/concat
+             (rx/of #(assoc-in % [:workspace-local :transform] :move))
+             (rx/merge
+              ;; These samples belong only to the renderer, not to the file.
+              (->> position-stream
+                   (rx/sample mconst/move-sample-time)
+                   (rx/take-until stopper)
+                   (rx/filter current?)
+                   (rx/map preview-endpoint))
+              (->> position-stream
+                   (rx/take-until stopper)
+                   (rx/last)
+                   (rx/filter current?)
+                   (rx/mapcat (fn [modifiers]
+                                (rx/of
+                                 (when-not wasm?
+                                   #(update % :workspace-local dissoc :line-point-preview))
+                                 (dwsh/update-shapes [id] #(move-endpoint % modifiers)
+                                                     {:reg-objects? true
+                                                      :page-id page-id
+                                                      ::dwsh/gesture-context context}))))))
+             (rx/of (when wasm? (dwm/clear-local-transform))
+                    (finish-transform)))))))))
 
 (defn trigger-bounding-box-cloaking
   "Trigger the bounding box cloaking (with default timer of 1sec)
@@ -628,14 +668,13 @@
   (ptk/reify ::start-rotate
     ptk/UpdateEvent
     (update [_ state]
-      (if (scale-content-mode? state)
-        state
-        (-> state
-            (assoc-in [:workspace-local :transform] :rotate))))
+      (if (and (can-start-transform? state) (not (scale-content-mode? state)))
+        (assoc-in state [:workspace-local :transform] :rotate)
+        state))
 
     ptk/WatchEvent
     (watch [_ state stream]
-      (if (scale-content-mode? state)
+      (if (or (scale-content-mode? state) (not (can-start-transform? state)))
         (rx/empty)
         (let [cancelled?      (volatile! false)
               stopper         (plk/gesture-stopper stream cancelled?)
@@ -751,56 +790,67 @@
    (ptk/reify ::start-move-selected
      ptk/WatchEvent
      (watch [_ state stream]
-       (let [initial  (deref ms/mouse-position)
+       (when (can-start-transform? state)
+         (let [initial  (deref ms/mouse-position)
 
-             stopper (plk/gesture-stopper stream (volatile! false) {:interrupt? false})
-             zoom    (get-in state [:workspace-local :zoom] 1)
+               stopper (plk/gesture-stopper stream (volatile! false) {:interrupt? false})
+               zoom    (get-in state [:workspace-local :zoom] 1)
 
-             ;; We toggle the selection so we don't have to wait for the event
-             selected
-             (cond-> (dsh/lookup-selected state {:omit-blocked? true})
-               (some? id)
-               (d/toggle-selection id shift?))]
+               ;; We toggle the selection so we don't have to wait for the event
+               selected
+               (cond-> (dsh/lookup-selected state {:omit-blocked? true})
+                 (some? id)
+                 (d/toggle-selection id shift?))]
 
-         ;; Take the first mouse position and start a move or a duplicate
-         (when (or (d/not-empty? selected) (some? id))
-           (->> ms/mouse-position
-                (rx/map #(gpt/to-vec initial %))
-                (rx/map #(gpt/length %))
-                (rx/filter #(> % (/ mconst/drag-threshold zoom)))
-                (rx/take 1)
-                (rx/with-latest-from ms/mouse-position-alt)
-                (rx/mapcat
-                 (fn [[_ alt?]]
-                   (rx/concat
-                    (if (some? id)
-                      (rx/of (dws/select-shape id shift?))
-                      (rx/empty))
+           ;; Take the first mouse position and start a move or a duplicate
+           (when (or (d/not-empty? selected) (some? id))
+             (->> ms/mouse-position
+                  (rx/map #(gpt/to-vec initial %))
+                  (rx/map #(gpt/length %))
+                  (rx/filter #(> % (/ mconst/drag-threshold zoom)))
+                  (rx/take 1)
+                  (rx/with-latest-from ms/mouse-position-alt)
+                  (rx/mapcat
+                   (fn [[_ alt?]]
+                     (rx/concat
+                      (if (some? id)
+                        (rx/of (dws/select-shape id shift?))
+                        (rx/empty))
 
-                    (if alt?
-                      ;; When alt is down we start a duplicate+move
-                      (rx/of (start-move-duplicate initial)
-                             (dws/duplicate-selected false true))
+                      (if alt?
+                        ;; When alt is down we start a duplicate+move
+                        (rx/of (start-move-duplicate initial)
+                               (dws/duplicate-selected false true))
 
-                      ;; Otherwise just plain old move
-                      (rx/of (start-move initial selected))))))
-                (rx/take-until stopper))))))))
+                        ;; Otherwise just plain old move
+                        (rx/of (start-move initial selected))))))
+                  (rx/take-until stopper)))))))))
 
 (defn- start-move-duplicate
   [from-position]
   (ptk/reify ::start-move-duplicate
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (assoc-in [:workspace-local :transform] :move)
-          (assoc-in [:workspace-local :duplicate-move-started?] true)))
+      (if (can-start-transform? state)
+        (-> state
+            (assoc-in [:workspace-local :transform] :move)
+            (assoc-in [:workspace-local :duplicate-move-started?] true))
+        state))
 
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (->> stream
-           (rx/filter (ptk/type? ::dws/duplicate-selected))
-           (rx/take 1)
-           (rx/map #(start-move from-position nil true))))))
+    (watch [_ state stream]
+      (when-not (dch/restore-edit-blocked? state (:current-file-id state))
+        (->> (rx/merge
+              (->> stream
+                   (rx/filter (ptk/type? ::dws/duplicate-selected))
+                   (rx/map #(start-move from-position nil true)))
+              (->> stream
+                   (rx/filter plk/cancel-gestures?)
+                   (rx/map #(cancel-transform))))
+             (rx/take 1)
+             (rx/take-until (rx/filter #(or (ptk/type? ::dw/initialize-workspace %)
+                                            (ptk/type? ::dw/finalize-workspace %))
+                                       stream)))))))
 
 (defn get-drop-cell
   [target-frame objects position]
@@ -826,165 +876,215 @@
    (ptk/reify ::start-move
      ptk/UpdateEvent
      (update [_ state]
-       (-> state
-           (assoc-in [:workspace-local :transform] :move)))
+       (if (can-start-transform? state)
+         (assoc-in state [:workspace-local :transform] :move)
+         state))
 
      ptk/WatchEvent
      (watch [_ state stream]
-       (let [prev-cell-data (volatile! nil)
-             page-id   (:current-page-id state)
-             libraries (dsh/lookup-libraries state)
-             objects   (dsh/lookup-page-objects state page-id)
-             selected  (dsh/lookup-selected state {:omit-blocked? true})
-             ids       (if (nil? ids) selected ids)
-             shapes    (into []
-                             (comp (map (d/getf objects))
-                                   (remove #(let [parent (get objects (:parent-id %))]
-                                              (and (ctk/in-component-copy? parent)
-                                                   (ctl/any-layout? parent)))))
-                             ids)
+       (when (can-start-transform? state)
+         (let [prev-cell-data (volatile! nil)
+               page-id   (:current-page-id state)
+               context   (dch/get-commit-context state (:current-file-id state))
+               libraries (dsh/lookup-libraries state)
+               objects   (dsh/lookup-page-objects state page-id)
+               selected  (dsh/lookup-selected state {:omit-blocked? true})
+               ids       (if (nil? ids) selected ids)
+               shapes    (into []
+                               (comp (map (d/getf objects))
+                                     (remove #(let [parent (get objects (:parent-id %))]
+                                                (and (ctk/in-component-copy? parent)
+                                                     (ctl/any-layout? parent)))))
+                               ids)
 
-             duplicate-move-started? (get-in state [:workspace-local :duplicate-move-started?] false)
+               duplicate-move-started? (get-in state [:workspace-local :duplicate-move-started?] false)
 
-             cancelled? (volatile! false)
-             stopper    (plk/gesture-stopper stream cancelled?)
-             layout     (get state :workspace-layout)
-             zoom       (get-in state [:workspace-local :zoom] 1)
-             focus      (:workspace-focus-selected state)
+               cancelled? (volatile! false)
+               stopper    (plk/gesture-stopper stream cancelled?)
+               current?   (fn [_]
+                            (and (not @cancelled?)
+                                 (active-transform? @st/state page-id context)))
+               layout     (get state :workspace-layout)
+               zoom       (get-in state [:workspace-local :zoom] 1)
+               focus      (:workspace-focus-selected state)
 
-             exclude-frames
-             (into #{}
-                   (comp (mapcat #(cfh/get-children-ids-with-self objects %))
-                         (filter (partial cfh/frame-shape? objects)))
-                   selected)
+               exclude-frames
+               (into #{}
+                     (comp (mapcat #(cfh/get-children-ids-with-self objects %))
+                           (filter (partial cfh/frame-shape? objects)))
+                     selected)
 
-             exclude-frames-siblings
-             (into exclude-frames
-                   (comp (mapcat (partial cfh/get-siblings-ids objects))
-                         (filter (partial ctl/any-layout-immediate-child-id? objects)))
-                   selected)
+               exclude-frames-siblings
+               (into exclude-frames
+                     (comp (mapcat (partial cfh/get-siblings-ids objects))
+                           (filter (partial ctl/any-layout-immediate-child-id? objects)))
+                     selected)
 
-             ;; Frame lookups per pointer move only test frames that can be a target
-             frames
-             (ctst/get-frames objects)
+               ;; Frame lookups per pointer move only test frames that can be a target
+               frames
+               (ctst/get-frames objects)
 
-             with-target-frames
-             (fn [excluded]
-               (vary-meta objects assoc ::ctst/index-frames
-                          (into [] (remove #(contains? excluded (:id %))) frames)))
+               with-target-frames
+               (fn [excluded]
+                 (vary-meta objects assoc ::ctst/index-frames
+                            (into [] (remove #(contains? excluded (:id %))) frames)))
 
-             target-objects
-             (with-target-frames exclude-frames)
+               target-objects
+               (with-target-frames exclude-frames)
 
-             target-objects-siblings
-             (with-target-frames exclude-frames-siblings)
+               target-objects-siblings
+               (with-target-frames exclude-frames-siblings)
 
-             ;; An asset dragged from the sidebar starts its move before the
-             ;; pointer has been over the viewport, with no position yet.
-             position (->> ms/mouse-position
-                           (rx/filter some?)
-                           (rx/map #(gpt/to-vec from-position %)))
+               ;; An asset dragged from the sidebar starts its move before the
+               ;; pointer has been over the viewport, with no position yet.
+               position (->> ms/mouse-position
+                             (rx/filter some?)
+                             (rx/filter current?)
+                             (rx/map #(gpt/to-vec from-position %)))
 
-             snap-delta
-             (rx/concat
-              ;; We send the nil first so the stream is not waiting for the first value
-              (rx/of nil)
-              (->> position
-                   ;; FIXME: performance throttle
-                   (rx/throttle 20)
-                   (rx/switch-map
-                    (fn [pos]
-                      (->> (snap/closest-snap-move page-id shapes objects layout zoom focus pos)
-                           (rx/map #(array pos %)))))))]
-         (if (empty? shapes)
-           (rx/of (finish-transform))
-           ;; Per-gesture caches: `shapes`/`objects`/`libraries` are
-           ;; stable for the gesture, so build once and thread through.
-           (let [parent-validation-cache
-                 (ctn/parent-validation-cache objects shapes libraries)
+               snap-delta
+               (rx/concat
+                ;; We send the nil first so the stream is not waiting for the first value
+                (rx/of nil)
+                (->> position
+                     ;; FIXME: performance throttle
+                     (rx/throttle 20)
+                     (rx/switch-map
+                      (fn [pos]
+                        (->> (snap/closest-snap-move page-id shapes objects layout zoom focus pos)
+                             (rx/map #(array pos %)))))))]
+           (if (empty? shapes)
+             (rx/of (finish-transform))
+             ;; Per-gesture caches: `shapes`/`objects`/`libraries` are
+             ;; stable for the gesture, so build once and thread through.
+             (let [parent-validation-cache
+                   (ctn/parent-validation-cache objects shapes libraries)
 
-                 subtree-ids-by-id
-                 (into {}
-                       (map (fn [id]
-                              [id (cfh/get-children-ids-with-self objects id)]))
-                       ids)
+                   subtree-ids-by-id
+                   (into {}
+                         (map (fn [id]
+                                [id (cfh/get-children-ids-with-self objects id)]))
+                         ids)
 
-                 selection-rect-cache
-                 (volatile! nil)
+                   selection-rect-cache
+                   (volatile! nil)
 
-                 move-stream
-                 (->> position
-                      ;; We ask for the snap position but we continue even if the result is not available
-                      (rx/with-latest-from snap-delta)
+                   move-stream
+                   (->> position
+                        ;; We ask for the snap position but we continue even if the result is not available
+                        (rx/with-latest-from snap-delta)
 
-                      ;; We try to use the previous snap so we don't have to wait for the result of the new
-                      (rx/map snap/correct-snap-point)
+                        ;; We try to use the previous snap so we don't have to wait for the result of the new
+                        (rx/map snap/correct-snap-point)
 
-                      (rx/with-latest-from ms/mouse-position-mod)
+                        (rx/with-latest-from ms/mouse-position-mod)
 
-                      (rx/map
-                       (fn [[move-vector mod?]]
-                         (let [position         (gpt/add from-position move-vector)
-                               target-frame     (if mod?
-                                                  (ctst/top-nested-frame target-objects position)
-                                                  (ctst/top-nested-frame target-objects-siblings position))
-                               [target-frame _] (ctn/find-valid-parent-and-frame-ids target-frame objects shapes false libraries parent-validation-cache)
-                               flex-layout?     (ctl/flex-layout? objects target-frame)
-                               grid-layout?     (ctl/grid-layout? objects target-frame)
-                               drop-index       (when flex-layout? (gslf/get-drop-index target-frame objects position))
-                               cell-data        (when (and grid-layout? (not mod?)) (get-drop-cell target-frame objects position))]
-                           (array move-vector target-frame drop-index cell-data))))
+                        (rx/map
+                         (fn [[move-vector mod?]]
+                           (let [position         (gpt/add from-position move-vector)
+                                 target-frame     (if mod?
+                                                    (ctst/top-nested-frame target-objects position)
+                                                    (ctst/top-nested-frame target-objects-siblings position))
+                                 [target-frame _] (ctn/find-valid-parent-and-frame-ids target-frame objects shapes false libraries parent-validation-cache)
+                                 flex-layout?     (ctl/flex-layout? objects target-frame)
+                                 grid-layout?     (ctl/grid-layout? objects target-frame)
+                                 drop-index       (when flex-layout? (gslf/get-drop-index target-frame objects position))
+                                 cell-data        (when (and grid-layout? (not mod?)) (get-drop-cell target-frame objects position))]
+                             (array move-vector target-frame drop-index cell-data))))
 
-                      (rx/take-until stopper)
-                      (rx/share))
+                        (rx/take-until stopper)
+                        (rx/share))
 
-                 modifiers-stream
-                 (->> move-stream
-                      (rx/with-latest-from array/conj ms/mouse-position-shift)
-                      (rx/tap
-                       (fn [[_ _ _ cell-data _]]
-                         (when (some? cell-data)
-                           (vreset! prev-cell-data cell-data))))
+                   modifiers-stream
+                   (->> move-stream
+                        (rx/with-latest-from array/conj ms/mouse-position-shift)
+                        (rx/tap
+                         (fn [[_ _ _ cell-data _]]
+                           (when (some? cell-data)
+                             (vreset! prev-cell-data cell-data))))
 
-                      (rx/map
-                       (fn [[move-vector target-frame drop-index cell-data shift?]]
-                         (let [cell-data (or cell-data @prev-cell-data)
-                               x-disp? (> (mth/abs (:x move-vector)) (mth/abs (:y move-vector)))
-                               [move-vector snap-ignore-axis]
-                               (cond
-                                 (and shift? x-disp?)
-                                 [(assoc move-vector :y 0) :y]
+                        (rx/map
+                         (fn [[move-vector target-frame drop-index cell-data shift?]]
+                           (let [cell-data (or cell-data @prev-cell-data)
+                                 x-disp? (> (mth/abs (:x move-vector)) (mth/abs (:y move-vector)))
+                                 [move-vector snap-ignore-axis]
+                                 (cond
+                                   (and shift? x-disp?)
+                                   [(assoc move-vector :y 0) :y]
 
-                                 shift?
-                                 [(assoc move-vector :x 0) :x]
+                                   shift?
+                                   [(assoc move-vector :x 0) :x]
 
-                                 :else
-                                 [move-vector nil])]
-                           [(-> (dwm/create-modif-tree ids (ctm/move-modifiers move-vector))
-                                (dwm/build-change-frame-modifiers objects selected target-frame drop-index cell-data))
-                            snap-ignore-axis])))
-                      (rx/share))]
+                                   :else
+                                   [move-vector nil])]
+                             [(-> (dwm/create-modif-tree ids (ctm/move-modifiers move-vector))
+                                  (dwm/build-change-frame-modifiers objects selected target-frame drop-index cell-data))
+                              snap-ignore-axis])))
+                        (rx/share))]
 
-             (if (features/active-feature? state "render-wasm/v1")
-               (let [duplicate-stopper
-                     (->> ms/mouse-position-alt
-                          (rx/mapcat
-                           (fn [alt?]
-                             (if (and alt? (not from-duplicate?))
-                               (rx/of true)
-                               (rx/empty)))))]
+               (if (features/active-feature? state "render-wasm/v1")
+                 (let [duplicate-stopper
+                       (->> ms/mouse-position-alt
+                            (rx/mapcat
+                             (fn [alt?]
+                               (if (and alt? (not from-duplicate?))
+                                 (rx/of true)
+                                 (rx/empty)))))]
+                   (rx/merge
+                    (->> modifiers-stream
+                         (rx/take-until duplicate-stopper)
+                         ;; Sample at a fixed cadence to keep preview smooth. Unlike a throttle,
+                         ;; this tends to avoid perceptible "jumps" while still capping WASM work.
+                         (rx/sample mconst/move-sample-time)
+                         (rx/filter current?)
+                         (rx/map
+                          (fn [[modifiers snap-ignore-axis]]
+                            (dwm/set-wasm-modifiers modifiers
+                                                    :snap-ignore-axis snap-ignore-axis
+                                                    :subtree-ids-by-id subtree-ids-by-id
+                                                    :selection-rect-cache selection-rect-cache))))
+
+                    (->> move-stream
+                         (rx/with-latest-from ms/mouse-position-alt)
+                         (rx/filter (fn [[_ alt?]] alt?))
+                         (rx/take 1)
+                         (rx/mapcat
+                          (fn [[_ alt?]]
+                            (if (and (not from-duplicate?) alt?)
+                              (rx/of (start-move-duplicate from-position)
+                                     (dws/duplicate-selected false true))
+                              (rx/empty)))))
+
+                    ;; Last event will write the modifiers creating the changes
+                    (->> move-stream
+                         (rx/last)
+                         (rx/take-until duplicate-stopper)
+                         (rx/with-latest-from modifiers-stream)
+                         (rx/mapcat
+                          (fn [[[_ target-frame drop-index drop-cell] [modifiers snap-ignore-axis]]]
+                            (let [undo-id (js/Symbol)]
+                              (if-not (current? nil)
+                                (rx/of (cancel-transform))
+                                (rx/of
+                                 (dwu/start-undo-transaction undo-id)
+                                 (dwm/apply-wasm-modifiers modifiers
+                                                           :snap-ignore-axis snap-ignore-axis
+                                                           :undo-transation? false
+                                                           :page-id page-id
+                                                           ::dwsh/gesture-context context
+                                                           :subtree-ids-by-id subtree-ids-by-id)
+                                 (move-shapes-to-frame ids target-frame drop-index drop-cell)
+                                 (finish-transform)
+                                 (dwu/commit-undo-transaction undo-id)))))))))
+
                  (rx/merge
                   (->> modifiers-stream
-                       (rx/take-until duplicate-stopper)
-                       ;; Sample at a fixed cadence to keep preview smooth. Unlike a throttle,
-                       ;; this tends to avoid perceptible "jumps" while still capping WASM work.
+                       ;; Throttle the live preview to limit re-renders.
                        (rx/sample mconst/move-sample-time)
+                       (rx/filter current?)
                        (rx/map
                         (fn [[modifiers snap-ignore-axis]]
-                          (dwm/set-wasm-modifiers modifiers
-                                                  :snap-ignore-axis snap-ignore-axis
-                                                  :subtree-ids-by-id subtree-ids-by-id
-                                                  :selection-rect-cache selection-rect-cache))))
+                          (dwm/set-modifiers modifiers false false {:snap-ignore-axis snap-ignore-axis}))))
 
                   (->> move-stream
                        (rx/with-latest-from ms/mouse-position-alt)
@@ -992,69 +1092,32 @@
                        (rx/take 1)
                        (rx/mapcat
                         (fn [[_ alt?]]
-                          (if (and (not from-duplicate?) alt?)
+                          (if (and (not duplicate-move-started?) alt?)
                             (rx/of (start-move-duplicate from-position)
                                    (dws/duplicate-selected false true))
                             (rx/empty)))))
 
+                  (->> move-stream
+                       (rx/map (comp set-ghost-displacement first)))
+
                   ;; Last event will write the modifiers creating the changes
                   (->> move-stream
                        (rx/last)
-                       (rx/take-until duplicate-stopper)
                        (rx/with-latest-from modifiers-stream)
                        (rx/mapcat
                         (fn [[[_ target-frame drop-index drop-cell] [modifiers snap-ignore-axis]]]
                           (let [undo-id (js/Symbol)]
-                            (if @cancelled?
+                            (if-not (current? nil)
                               (rx/of (cancel-transform))
-                              (rx/of
-                               (dwu/start-undo-transaction undo-id)
-                               (dwm/apply-wasm-modifiers modifiers
-                                                         :snap-ignore-axis snap-ignore-axis
-                                                         :undo-transation? false
-                                                         :subtree-ids-by-id subtree-ids-by-id)
-                               (move-shapes-to-frame ids target-frame drop-index drop-cell)
-                               (finish-transform)
-                               (dwu/commit-undo-transaction undo-id)))))))))
-
-               (rx/merge
-                (->> modifiers-stream
-                     ;; Throttle the live preview to limit re-renders.
-                     (rx/sample mconst/move-sample-time)
-                     (rx/map
-                      (fn [[modifiers snap-ignore-axis]]
-                        (dwm/set-modifiers modifiers false false {:snap-ignore-axis snap-ignore-axis}))))
-
-                (->> move-stream
-                     (rx/with-latest-from ms/mouse-position-alt)
-                     (rx/filter (fn [[_ alt?]] alt?))
-                     (rx/take 1)
-                     (rx/mapcat
-                      (fn [[_ alt?]]
-                        (if (and (not duplicate-move-started?) alt?)
-                          (rx/of (start-move-duplicate from-position)
-                                 (dws/duplicate-selected false true))
-                          (rx/empty)))))
-
-                (->> move-stream
-                     (rx/map (comp set-ghost-displacement first)))
-
-                ;; Last event will write the modifiers creating the changes
-                (->> move-stream
-                     (rx/last)
-                     (rx/with-latest-from modifiers-stream)
-                     (rx/mapcat
-                      (fn [[[_ target-frame drop-index drop-cell] [modifiers snap-ignore-axis]]]
-                        (let [undo-id (js/Symbol)]
-                          (if @cancelled?
-                            (rx/of (cancel-transform))
-                            (rx/of (dwu/start-undo-transaction undo-id)
-                                   ;; Apply the exact final modifiers; the preview may drop the last frame.
-                                   (dwm/set-modifiers modifiers false false {:snap-ignore-axis snap-ignore-axis})
-                                   (dwm/apply-modifiers {:undo-transation? false})
-                                   (move-shapes-to-frame ids target-frame drop-index drop-cell)
-                                   (finish-transform)
-                                   (dwu/commit-undo-transaction undo-id))))))))))))))))
+                              (rx/of (dwu/start-undo-transaction undo-id)
+                                     ;; Apply the exact final modifiers; the preview may drop the last frame.
+                                     (dwm/set-modifiers modifiers false false {:snap-ignore-axis snap-ignore-axis})
+                                     (dwm/apply-modifiers {:undo-transation? false
+                                                           :page-id page-id
+                                                           ::dwsh/gesture-context context})
+                                     (move-shapes-to-frame ids target-frame drop-index drop-cell)
+                                     (finish-transform)
+                                     (dwu/commit-undo-transaction undo-id)))))))))))))))))
 
 (def valid-directions
   #{:up :down :right :left})
@@ -1164,7 +1227,8 @@
 
       ptk/UpdateEvent
       (update [_ state]
-        (if (nil? (get state ::current-move-selected))
+        (if (and (can-start-transform? state)
+                 (nil? (get state ::current-move-selected)))
           (-> state
               (assoc-in [:workspace-local :transform] :move)
               (assoc ::current-move-selected same-event))
@@ -1172,70 +1236,67 @@
 
       ptk/WatchEvent
       (watch [_ state stream]
-        (if (= same-event (get state ::current-move-selected))
-          (let [selected (dsh/lookup-selected state {:omit-blocked? true})
-                nudge (get-in state [:profile :props :nudge] {:big 10 :small 1})
+        (when (= same-event (get state ::current-move-selected))
+          (let [page-id     (:current-page-id state)
+                context     (dch/get-commit-context state (:current-file-id state))
+                options     {:page-id page-id
+                             :ignore-snap-pixel true
+                             ::dwsh/gesture-context context}
+                wasm?       (features/active-feature? state "render-wasm/v1")
+                cancelled?  (volatile! false)
+                current?    (fn [_]
+                              (and (not @cancelled?)
+                                   (active-transform? @st/state page-id context)))
+                selected    (dsh/lookup-selected state {:omit-blocked? true})
+                nudge       (get-in state [:profile :props :nudge] {:big 10 :small 1})
                 move-events (->> stream
                                  (rx/filter (ptk/type? ::nudge-selected-shapes))
                                  (rx/filter #(= direction (deref %))))
 
-                stopper
+                idle
                 (->> move-events
-                     ;; We stop when there's been 1s without movement or after 250ms after a key-up
+                     ;; We stop when there's been 1s without movement or after 250ms after a key-up.
                      (rx/switch-map #(rx/merge
                                       (rx/timer 1000)
                                       (->> stream
                                            (rx/filter kbd/keyboard-event?)
                                            (rx/filter kbd/key-up-event?)
-                                           (rx/delay 250))))
-                     (rx/take 1))
+                                           (rx/delay 250)))))
 
-                scale (if shift? (gpt/point (or (:big nudge) 10)) (gpt/point (or (:small nudge) 1)))
-                mov-vec (gpt/multiply (get-displacement direction) scale)]
+                stopper
+                (rx/merge idle (transform-cancellation stream page-id context cancelled?))
 
-            (if (features/active-feature? state "render-wasm/v1")
-              (let [modif-stream
-                    (->> move-events
-                         (rx/scan #(gpt/add %1 mov-vec) (gpt/point 0 0))
-                         (rx/map #(dwm/create-modif-tree selected (ctm/move-modifiers %)))
-                         (rx/take-until stopper))]
-                (rx/concat
-                 (rx/merge
-                  (->> modif-stream
-                       ;; Sample at a fixed cadence to cap re-renders, mirroring the
-                       ;; drag/resize/rotation paths throttled in #10560.
-                       (rx/sample mconst/move-sample-time)
-                       (rx/map #(dwm/set-wasm-modifiers % {:ignore-snap-pixel true})))
+                scale       (if shift? (gpt/point (or (:big nudge) 10)) (gpt/point (or (:small nudge) 1)))
+                mov-vec     (gpt/multiply (get-displacement direction) scale)
 
-                  (->> modif-stream
-                       (rx/last)
-                       (rx/map #(dwm/apply-wasm-modifiers % {:ignore-snap-pixel true})))
-                  (rx/of (nudge-selected-shapes direction shift?)))
-                 (rx/of (finish-transform))))
+                modif-stream
+                (->> move-events
+                     (rx/scan #(gpt/add %1 mov-vec) (gpt/point 0 0))
+                     (rx/map #(dwm/create-modif-tree selected (ctm/move-modifiers %)))
+                     (rx/take-until stopper))]
 
-              (let [modif-stream
-                    (->> move-events
-                         (rx/scan #(gpt/add %1 mov-vec) (gpt/point 0 0))
-                         (rx/map #(dwm/create-modif-tree selected (ctm/move-modifiers %)))
-                         (rx/take-until stopper))]
-                (rx/concat
-                 (rx/merge
-                  (->> modif-stream
-                       ;; Sample at a fixed cadence to cap re-renders, mirroring the
-                       ;; drag/resize/rotation paths throttled in #10560.
-                       (rx/sample mconst/move-sample-time)
-                       (rx/map #(dwm/set-modifiers % false true)))
-                  ;; Un-sampled final write ensures the modifiers atom holds the
-                  ;; exact cumulative position before `apply-modifiers` commits,
-                  ;; even if `sample` drops the tail value on completion.
-                  (->> modif-stream
-                       (rx/last)
-                       (rx/map #(dwm/set-modifiers % false true)))
-                  (rx/of (nudge-selected-shapes direction shift?)))
-
-                 (rx/of (dwm/apply-modifiers)
-                        (finish-transform))))))
-          (rx/empty))))))
+            (rx/concat
+             (rx/merge
+              (->> modif-stream
+                   ;; Sample at a fixed cadence to cap re-renders.
+                   (rx/sample mconst/move-sample-time)
+                   (rx/filter current?)
+                   (rx/map #(if wasm?
+                              (dwm/set-wasm-modifiers % {:ignore-snap-pixel true})
+                              (dwm/set-modifiers % false true))))
+              (->> modif-stream
+                   ;; Commit the last value, not the last render sample.
+                   (rx/last)
+                   (rx/filter current?)
+                   (rx/mapcat (fn [modifiers]
+                                (if wasm?
+                                  (rx/of (dwm/apply-wasm-modifiers modifiers options))
+                                  (rx/of (dwm/set-modifiers modifiers false true)
+                                         (dwm/apply-modifiers options))))))
+              (rx/of (nudge-selected-shapes direction shift?)))
+             (rx/defer #(rx/of (if (current? nil)
+                                 (finish-transform)
+                                 (cancel-transform)))))))))))
 
 (defn move-selected
   "Move shapes a fixed increment in one direction, from a keyboard action."
@@ -1247,14 +1308,15 @@
   (ptk/reify ::move-selected
     ptk/WatchEvent
     (watch [_ state _]
-      (let [objects (dsh/lookup-page-objects state)
-            selected (dsh/lookup-selected state {:omit-blocked? true})
-            selected-shapes (->> selected (map (d/getf objects)))]
-        (if (every? #(and (ctl/any-layout-immediate-child? objects %)
-                          (not (ctl/position-absolute? %)))
-                    selected-shapes)
-          (rx/of (reorder-selected-layout-child direction))
-          (rx/of (nudge-selected-shapes direction shift?)))))))
+      (when (can-start-transform? state)
+        (let [objects         (dsh/lookup-page-objects state)
+              selected        (dsh/lookup-selected state {:omit-blocked? true})
+              selected-shapes (map (d/getf objects) selected)]
+          (if (every? #(and (ctl/any-layout-immediate-child? objects %)
+                            (not (ctl/position-absolute? %)))
+                      selected-shapes)
+            (rx/of (reorder-selected-layout-child direction))
+            (rx/of (nudge-selected-shapes direction shift?))))))))
 
 (defn- calculate-delta
   [position bbox relative-to]
@@ -1291,19 +1353,17 @@
                          (cfh/get-parent-frame objects shape))
 
              delta     (calculate-delta position bbox frame)
-             modifiers (dwm/create-modif-tree [id] (ctm/move-modifiers delta))]
+             modifiers (dwm/create-modif-tree [id] (ctm/move-modifiers delta))
+             apply-opts
+             (assoc (select-keys options [:revision-tags :revision-undo-group])
+                    :ignore-constraints false
+                    :ignore-touched (:ignore-touched options)
+                    :ignore-snap-pixel true)]
 
          (if (and (features/active-feature? state "render-wasm/v1") (not no-wasm?))
-           (rx/of (dwm/apply-wasm-modifiers modifiers
-                                            {:ignore-constraints false
-                                             :ignore-touched (:ignore-touched options)
-                                             :ignore-snap-pixel true}))
+           (rx/of (dwm/apply-wasm-modifiers modifiers apply-opts))
 
-           (rx/of (dwm/apply-modifiers {:modifiers modifiers
-                                        :page-id page-id
-                                        :ignore-constraints false
-                                        :ignore-touched (:ignore-touched options)
-                                        :ignore-snap-pixel true}))))))))
+           (rx/of (dwm/apply-modifiers (assoc apply-opts :modifiers modifiers :page-id page-id)))))))))
 
 ;; -- Sidebar measures transform coalescing ----------------------------
 
@@ -1566,18 +1626,21 @@
          ;; The copy sync is computed only here, so a no-op move inside a
          ;; main does not sync every copy for a commit that is thrown away.
          (when (and (some? frame-id) (seq ids))
-           (let [{:keys [changes layout-ids events]}
+           (let [{:keys [changes layout-ids follow-up]}
                  (dwmp/propagate-main-changes state changes page-id)
                  all-layout-ids (-> #{}
                                     (into (filter (partial cfh/has-layout? objects))
                                           (cons frame-id (map #(dm/get-in objects [% :parent-id]) ids)))
                                     (into layout-ids))]
-             (rx/concat
-              (rx/of (dch/commit-changes changes))
-              events
-              (rx/of (dwc/expand-collapse frame-id))
-              (when (seq all-layout-ids)
-                (rx/of (ptk/data-event :layout/update {:ids all-layout-ids}))))))
+             (rx/of
+              (dwmp/commit-with-follow-up
+               changes
+               (fn [commit]
+                 (rx/concat
+                  (follow-up commit)
+                  (rx/of (dwc/expand-collapse frame-id)
+                         (when (seq all-layout-ids)
+                           (dwmp/layout-update commit {:page-id page-id :ids all-layout-ids})))))))))
          (when add-component-to-variant?
            (rx/of (ev/event {::ev/name "add-component-to-variant"})))
          (when add-new-variant?

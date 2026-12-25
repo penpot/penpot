@@ -44,15 +44,26 @@
                        [(set-content new-content nil)]
                        [(set-content old-content (:position-data shape))]))))
 
+(defn- sync-typography-node
+  [typographies node]
+  (if-let [typography (get typographies (:typography-ref-id node))]
+    (merge node (select-keys typography txt/typography-fields))
+    (dissoc node :typography-ref-id :typography-ref-file)))
+
+(defn get-typography-ids-to-sync
+  "IDs of this library's typography references whose style or link would change on sync."
+  [shape library-id typographies]
+  (when (= :text (:type shape))
+    (keep (fn [{:keys [typography-ref-id typography-ref-file] :as node}]
+            (when (and typography-ref-id (= typography-ref-file library-id)
+                       (not= node (sync-typography-node typographies node)))
+              typography-ref-id))
+          (txt/node-seq (:content shape)))))
+
 (defn generate-sync-typographies
   "Copy into the text `shape` the text styles of each typography of the
    library `library-id` that its runs use; a run whose typography is no
-   longer in the library loses its reference."
+  longer in the library loses its reference."
   [changes library-id container shape libraries]
-  (let [typographies  (get-in libraries [library-id :data :typographies])
-        update-node (fn [node]
-                      (if-let [typography (get typographies (:typography-ref-id node))]
-                        (merge node (select-keys typography txt/typography-fields))
-                        (dissoc node :typography-ref-id
-                                :typography-ref-file)))]
-    (generate-sync-text-shape changes shape container update-node)))
+  (let [typographies (get-in libraries [library-id :data :typographies])]
+    (generate-sync-text-shape changes shape container (partial sync-typography-node typographies))))

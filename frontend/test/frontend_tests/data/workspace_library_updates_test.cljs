@@ -10,6 +10,7 @@
    sync, the sync dialog and its update and dismiss actions, and the sync
    itself from an external library."
   (:require
+   ["react-dom/server" :as rds]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.composable.core :as tm]
    [app.common.test-helpers.compositions :as ctho]
@@ -17,15 +18,22 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.file :as ctf]
+   [app.common.types.text :as txt]
+   [app.common.uuid :as uuid]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.notifications :as dwn]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.ui.workspace.libraries :as wlu]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]
    [frontend-tests.composable-tests.interpreter :as ftm]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
-   [potok.v2.core :as ptk]))
+   [potok.v2.core :as ptk]
+   [rumext.v2 :as mf]))
 
 (t/use-fixtures :each ftm/fixture)
 
@@ -61,11 +69,13 @@
      file]))
 
 (defn- install-with-library
-  [changed?]
-  (let [[library file] (library-and-file changed?)]
-    (ftm/install-situation (-> (tm/make-situation file)
-                               (tm/with-aux-files {(:id library) library})))
-    library))
+  ([changed?] (install-with-library changed? 0))
+  ([changed? revn]
+   (let [[library file] (library-and-file changed?)
+         library        (assoc library :revn revn)]
+     (ftm/install-situation (-> (tm/make-situation file)
+                                (tm/with-aux-files {(:id library) library})))
+     library)))
 
 (defn- live-library
   []
@@ -211,13 +221,192 @@
   (await
    (mock/with-mocks*
      {dwl/fetch-library-thumbnails (mock/stub (fn [_] (ptk/data-event ::no-thumbnails)))}
-     (let [library (install-with-library true)]
-       (await (ftm/await-step [(dwl/ext-library-changed (:id library) (js/Date. 5000) 7
-                                                        [(rename-change library)])]))
+     (let [library (install-with-library true 6)
+           message {:type :library-change
+                    :library-change true
+                    :profile-id (uuid/next)
+                    :session-id (uuid/next)
+                    :file-id (:id library)
+                    :vern (:vern library)
+                    :revn 7
+                    :modified-at (js/Date. 5000)
+                    :changes [(rename-change library)]}]
+       (t/is (= :settled (await (ftm/await-step [(dwn/handle-library-change message)]))))
        (let [library' (live-library)]
          (t/is (= 7 (:revn library')))
          (t/is (= (js/Date. 5000) (:modified-at library')))
          (t/is (= "Renamed" (:name (cths/get-shape library' :lib-main-child)))))))))
+
+(defn- no-thumbnails
+  [_]
+  (ptk/reify ::no-thumbnails
+    ptk/WatchEvent
+    (watch [_ _ _] (rx/empty))))
+
+(t/deftest ^:async restoring-a-linked-library-offers-to-sync-older-content
+  (let [read (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {dwl/fetch-library-thumbnails (mock/stub no-thumbnails)
+        rp/cmd! (mock/stub
+                 (fn [cmd params & args]
+                   (if (= :get-file cmd)
+                     (rx/observe-on :async read)
+                     (apply rpc-on-subscribe cmd params args))))
+        rx/timer mock/timer-mock}
+       (let [library (install-with-library false 6)
+             team-id (uuid/next)
+             restored (-> library
+                          (cths/update-shape :lib-main-child :fills (cths/sample-fills-color
+                                                                     :fill-color new-color))
+                          (assoc :revn 7 :vern 1 :modified-at (js/Date. 900))
+                          (assoc-in [:data :components (cthi/id :lib-c) :modified-at] (js/Date. 800)))]
+         (st/emit! #(assoc % :current-team-id team-id)
+                   (dwn/handle-library-restored {:type :library-restored :topic team-id
+                                                 :file-id (:id library) :revn 7 :vern 1}))
+         (rx/push! read restored)
+         (await (await-until #(= 1 (:vern (live-library)))))
+         (t/is (= 1 (:vern (live-library))))
+         (t/is (= old-color (copy-fill)) "restore does not synchronize copies without asking")
+         (t/is (= :settled (await (await-until sync-dialog-shown?))))
+         (let [copy-id   (cthi/id :lib-c)
+               get-offer #(dwl/get-library-sync-assets (:files @st/state) (:data (ftm/current-file))
+                                                       (live-library) nil)]
+           (t/is (= [[:component copy-id]] (mapv (juxt :asset-type :asset-id) (get-offer)))
+                 "Updates lists the affected component despite its historical date")
+           (when-let [accept (get-in (notification) [:accept :callback])]
+             (accept))
+           (t/is (= :settled (await (await-sync-status-sent))))
+           (t/is (= new-color (copy-fill)))
+           (t/is (empty? (get-offer)) "syncing the restored content clears the offer")))))))
+
+(defn- ^:async with-restored-assets
+  [file library restored run]
+  (let [team-id  (uuid/next)
+        library  (assoc library :revn 6 :synced-at synced-at :modified-at library-changed-at)
+        restored (assoc restored :revn 7 :vern 1 :modified-at (js/Date. 900))]
+    (await
+     (mock/with-mocks*
+       {dwl/fetch-library-thumbnails (mock/stub no-thumbnails)
+        rp/cmd! (mock/stub (fn [cmd params & args]
+                             (if (= :get-file cmd)
+                               (rx/observe-on :async (rx/of restored))
+                               (apply rpc-on-subscribe cmd params args))))
+        rx/timer mock/timer-mock}
+       (ftm/install-situation (-> (tm/make-situation file)
+                                  (tm/with-aux-files {(:id library) library})))
+       (st/emit! #(assoc % :current-team-id team-id)
+                 (dwn/handle-library-restored {:type :library-restored :topic team-id
+                                               :file-id (:id library) :revn 7 :vern 1}))
+       (t/is (= :settled (await (await-until #(= 1 (:vern (live-library)))))))
+       (await (run))))))
+
+(defn- render-updates
+  []
+  (rds/renderToStaticMarkup
+   (mf/element @#'wlu/updates-tab*
+               {:file-id (:id (ftm/current-file))
+                :files (:files @st/state)
+                :libraries (select-keys (:files @st/state) [(cthi/id :library)])})))
+
+(defn- offers-library-update?
+  []
+  (str/includes? (render-updates) (str "data-library-id=\"" (cthi/id :library) "\"")))
+
+(defn- library-fill
+  [label color]
+  (cths/sample-fill-color :fill-color color
+                          :fill-color-ref-id (cthi/id label)
+                          :fill-color-ref-file (cthi/id :library)))
+
+(t/deftest ^:async a-missing-color-alone-makes-the-library-updatable-after-restore
+  (let [library  (-> (cthf/sample-file :library :is-shared true)
+                     (cths/add-sample-library-color :missing-color :color old-color))
+        fill     (library-fill :missing-color old-color)
+        file     (-> (cthf/sample-file :file1)
+                     (ctho/add-rect :rect :fills [fill]))
+        restored (update-in library [:data :colors] dissoc (cthi/id :missing-color))
+        get-fill #(-> (cths/get-shape (ftm/current-file) :rect) :fills first)]
+    (await
+     (with-restored-assets
+       file library restored
+       (^:async fn []
+         (t/is (= fill (get-fill)) "restore leaves the reference in place until the user updates")
+         (t/is (offers-library-update?) "the library row offers Update with no surviving asset")
+         (t/is (= :settled (await (await-until sync-dialog-shown?))))
+         (await (ftm/await-step [(dwl/update-libraries (:id file) [(:id library)])]))
+         (t/is (= :settled (await (await-sync-status-sent))))
+         (t/is (= (dissoc fill :fill-color-ref-id :fill-color-ref-file) (get-fill)))
+         (t/is (not (offers-library-update?))))))))
+
+(t/deftest ^:async updates-lists-only-the-changed-color-on-a-shape-with-two-colors
+  (let [library  (-> (cthf/sample-file :library :is-shared true)
+                     (cths/add-sample-library-color :changed-color :name "Changed swatch" :color old-color)
+                     (cths/add-sample-library-color :same-color :name "Unchanged swatch" :color old-color))
+        changed  (library-fill :changed-color old-color)
+        same     (library-fill :same-color old-color)
+        file     (-> (cthf/sample-file :file1)
+                     (ctho/add-rect :rect :fills [changed same]))
+        restored (-> library
+                     (update-in [:data :colors (cthi/id :changed-color)]
+                                assoc :color new-color :modified-at (js/Date. 800))
+                     (assoc-in [:data :colors (cthi/id :same-color) :modified-at] (js/Date. 800)))
+        fills    #(-> (cths/get-shape (ftm/current-file) :rect) :fills)]
+    (await
+     (with-restored-assets
+       file library restored
+       (^:async fn []
+         (t/is (= :settled (await (await-until sync-dialog-shown?))))
+         (let [markup (render-updates)]
+           (t/is (str/includes? markup "Changed swatch"))
+           (t/is (not (str/includes? markup "Unchanged swatch"))))
+         (t/is (= [changed same] (vec (fills))))
+         (await (ftm/await-step [(dwl/update-libraries (:id file) [(:id library)])]))
+         (t/is (= :settled (await (await-sync-status-sent))))
+         (t/is (= [(assoc changed :fill-color new-color) same] (vec (fills)))))))))
+
+(t/deftest ^:async a-missing-typography-alone-makes-the-library-updatable-after-restore
+  (let [library  (-> (cthf/sample-file :library :is-shared true)
+                     (cths/add-sample-typography :missing-style :font-size "24"))
+        file     (-> (cthf/sample-file :file1)
+                     (ctho/add-text :text "A"))
+        content  (txt/transform-nodes
+                  txt/is-text-node?
+                  #(assoc % :font-size "24"
+                          :typography-ref-id (cthi/id :missing-style)
+                          :typography-ref-file (:id library))
+                  (:content (cths/get-shape file :text)))
+        file     (cths/update-shape file :text :content content)
+        restored (update-in library [:data :typographies] dissoc (cthi/id :missing-style))
+        get-span #(->> (:content (cths/get-shape (ftm/current-file) :text))
+                       (txt/node-seq txt/is-text-node?)
+                       first)]
+    (await
+     (with-restored-assets
+       file library restored
+       (^:async fn []
+         (t/is (= (cthi/id :missing-style) (:typography-ref-id (get-span))))
+         (t/is (offers-library-update?))
+         (t/is (= :settled (await (await-until sync-dialog-shown?))))
+         (await (ftm/await-step [(dwl/update-libraries (:id file) [(:id library)])]))
+         (t/is (= :settled (await (await-sync-status-sent))))
+         (t/is (= "24" (:font-size (get-span))))
+         (t/is (not (contains? (get-span) :typography-ref-id)))
+         (t/is (not (contains? (get-span) :typography-ref-file)))
+         (t/is (not (offers-library-update?))))))))
+
+(t/deftest ^:async restoring-a-color-that-already-matches-does-not-offer-an-update
+  (let [library (-> (cthf/sample-file :library :is-shared true)
+                    (cths/add-sample-library-color :same-color :color old-color))
+        file    (-> (cthf/sample-file :file1)
+                    (ctho/add-rect :rect :fills [(library-fill :same-color old-color)]))]
+    (await
+     (with-restored-assets
+       file library library
+       (^:async fn []
+         (await (async/settle))
+         (t/is (not (offers-library-update?)))
+         (t/is (not (sync-dialog-shown?))))))))
 
 ;; ----- Sync from an external library
 

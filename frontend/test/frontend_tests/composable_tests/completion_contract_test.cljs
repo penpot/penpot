@@ -31,7 +31,9 @@
    [app.common.test-helpers.texts :as thtx]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.main.data.persistence :as dps]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.notifications :as dwn]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
@@ -587,6 +589,28 @@
   (doseq [seed (range 12)]
     (await (pending-sync-burst seed true))))
 
+(defn- start-library-situation
+  [situation]
+  (let [live (ftm/start-generated situation)]
+    ;; Reopening as another consumer installs its own loaded library bases,
+    ;; even when the previous editor has already observed a newer revision.
+    (st/emit! #(reduce dps/file-base-loaded % (vals (tm/aux-files situation))))
+    live))
+
+(defn- library-notification
+  "Deliver the peer's next revision through the team-topic handler."
+  [file-id changes]
+  (let [{:keys [revn vern]} (get-in @st/state [:files file-id])]
+    (dwn/handle-library-change {:type :library-change
+                                :library-change true
+                                :profile-id (uuid/next)
+                                :session-id (uuid/next)
+                                :file-id file-id
+                                :revn (inc revn)
+                                :vern vern
+                                :modified-at (ct/now)
+                                :changes (vec changes)})))
+
 (t/deftest ^:async library-notification-keeps-copies-stale-but-reset-uses-the-new-main
   (let [situation (cg/world [2 1 {:library true}])
         library (first (vals (tm/aux-files situation)))
@@ -603,10 +627,9 @@
         edited (thf/apply-changes library changes)
         cascaded (r/sync-cascade edited {} [(:component-id root)])
         changes (reduce pcb/concat-changes changes (:syncs cascaded))
-        live (ftm/start-generated situation)
+        live (start-library-situation situation)
         fill (fn [id] (get-in (tm/shape-by-id (ftm/refresh-generated live) id) [:fills 0 :fill-color]))]
-    (t/is (= :settled (await (ftm/await-step [(dwl/ext-library-changed (:id library) (ct/now) 1
-                                                                       (:redo-changes changes))]))))
+    (t/is (= :settled (await (ftm/await-step [(library-notification (:id library) (:redo-changes changes))]))))
     (t/is (= setup/labeled-fill (fill (:id first-copy))))
     (t/is (= setup/labeled-fill (fill (:id other-copy))))
     (t/is (= :settled (await (ftm/await-step [(dwl/reset-component (:parent-id first-copy))]))))
@@ -632,7 +655,7 @@
         ;; The notification envelope advances the loaded library revision.
         edited (update edited :situation
                        #(tm/with-aux-files % (update (tm/aux-files %) owner assoc :revn 1)))
-        _ (ftm/start-generated situation)
+        _ (start-library-situation situation)
         current-id (:id (tm/file situation))
         before (get-in (ftm/snapshot) [:files current-id])]
     (t/is (seq changes) (str "source edit changes " tuple))
@@ -640,7 +663,7 @@
       (t/is (not= (thtx/view (:content (:shape resolved)))
                   (thtx/normalize (:value (:op resolved))))
             (str "meaningful source text action " tuple)))
-    (t/is (= :settled (await (ftm/await-step [(dwl/ext-library-changed owner (ct/now) 1 changes)]))))
+    (t/is (= :settled (await (ftm/await-step [(library-notification owner changes)]))))
     (t/is (= before (get-in (ftm/snapshot) [:files current-id])) "notification keeps consumer copies stale")
     (t/is (empty? (get-in @st/state [:workspace-undo :items])) "notification creates no consumer history")
     (when transform-tuple
@@ -715,11 +738,11 @@
         upstream (-> edited (cg/step [:library-accept 0]) cg/settle-state)
         accepted (-> upstream (cg/step [:library-sync 0]) cg/settle-state)
         dependent-context (get-editor-situation situation dependent-id)
-        _ (ftm/start-generated dependent-context)
+        _ (start-library-situation dependent-context)
         before-source-notification (ftm/snapshot)]
     (t/is (not= original expected) (str "meaningful source action " tuple))
     (t/is (seq source-changes))
-    (t/is (= :settled (await (ftm/await-step [(dwl/ext-library-changed source-id (ct/now) 1 source-changes)]))))
+    (t/is (= :settled (await (ftm/await-step [(library-notification source-id source-changes)]))))
     (t/is (= (dissoc (:files before-source-notification) source-id)
              (dissoc (:files (ftm/snapshot)) source-id))
           "upstream notification changes only the loaded source")
@@ -742,10 +765,10 @@
         (t/is (uc/same-state? after (ftm/snapshot)) "dependent redo restores accepted text")
         ;; Install the separate consumer editor with its original stale data.
         ;; Deliver the real dependent acceptance changes as its notification.
-        (ftm/start-generated situation)
+        (start-library-situation situation)
         (let [before-notifications (get-in (ftm/snapshot) [:files current-id])]
-          (t/is (= :settled (await (ftm/await-step [(dwl/ext-library-changed source-id (ct/now) 1 source-changes)]))))
-          (t/is (= :settled (await (ftm/await-step [(dwl/ext-library-changed dependent-id (ct/now) 1 dependent-changes)]))))
+          (t/is (= :settled (await (ftm/await-step [(library-notification source-id source-changes)]))))
+          (t/is (= :settled (await (ftm/await-step [(library-notification dependent-id dependent-changes)]))))
           (t/is (= before-notifications (get-in (ftm/snapshot) [:files current-id])))
           (t/is (empty? (get-in @st/state [:workspace-undo :items])))
           (t/is (= expected (get-live-text source-id source-text-id)))
@@ -806,7 +829,7 @@
   []
   (let [touched (atom #{})
         sub     (rx/sub! (rx/filter (ptk/type? ::dwl/touch-component) st/stream)
-                         (fn [event] (swap! touched into @event)))]
+                         (fn [event] (swap! touched conj (first @event))))]
     [touched sub]))
 
 (t/deftest ^:async undo-and-redo-steps-wait-for-the-watcher

@@ -15,18 +15,28 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.comments :as dcmt]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
+   [app.main.data.persistence :as dps]
    [app.main.data.workspace :as dw]
+   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.repo :as rp]
+   [app.main.store :as st]
+   [app.main.worker :as mw]
+   [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.shape :as wasm.shape]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.persistence :as thp]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.tokens.helpers.state :as tohs]
    [potok.v2.core :as ptk]))
@@ -139,6 +149,16 @@
    :undo-group group
    :tags #{}
    :translation false})
+
+(defn- for-destination
+  [entry file-id vern]
+  (let [page-id   (:id (first (:redo-changes entry)))
+        page-name [file-id :page page-id :name]]
+    (assoc entry
+           :origins #{[file-id vern (:undo-group entry)]}
+           :contributions [(assoc (select-keys entry [:undo-group :undo-changes :redo-changes])
+                                  :file-id file-id :file-vern vern
+                                  ::dch/undo-footprint {:reads #{} :writes #{page-name} :unproved #{}})])))
 
 ;; Scenario: inside one transaction, a commit names another undo group (as a
 ;; component update does). Proves: the history entry records both groups,
@@ -378,9 +398,9 @@
           sub     (->> (ptk/input-stream store)
                        (rx/filter dch/commit?)
                        (rx/subs! #(swap! commits conj (deref %))))
-          item    (assoc (entry page-id "A" (uuid/next)) :undo-groups #{})]
+          item    (for-destination (entry page-id "A" (uuid/next)) (:id file) (:vern file))]
       (ths/run-store store done
-                     [#(assoc % :workspace-undo {:items [item] :index 0})
+                     [(dwu/append-undo item false)
                       dwu/undo]
                      (fn [state]
                        (rx/dispose! sub)
@@ -388,7 +408,7 @@
                          (t/is (= 1 (count @commits)))
                          (t/is (= (:undo-changes item) (:redo-changes commit)))
                          (t/is (= (:redo-changes item) (:undo-changes commit)))
-                         (t/is (= 0 (:undo-index commit)))
+                         (t/is (= 1 (count (get-in commit [:undo-index :applied]))))
                          (t/is (= -1 (get-in state [:workspace-undo :index])))))))))
 
 ;; Forgetting the undo groups of a rollback.
@@ -448,6 +468,826 @@
     (t/is (= 2 (:index (forget undo-state #{(uuid/next)} 2))))
     (t/is (= 0 (:index (forget undo-state #{g2} 2)))
           "a cut history cannot point past its end")))
+
+(t/deftest replacing-a-library-cuts-a-stacked-action-even-in-redo-history
+  (let [consumer (uuid/next)
+        library  (uuid/next)
+        page-id  (uuid/next)
+        [earlier group stacked later] (repeatedly 4 uuid/next)
+        add      (fn [state page-id name id file-id vern stack?]
+                   (ptk/update (dwu/append-undo (for-destination (entry page-id name id) file-id vern)
+                                                stack?)
+                               state))
+        state    (-> {}
+                     (add (uuid/next) "Earlier" earlier consumer 0 false)
+                     (add page-id "Start group" group consumer 0 false)
+                     (add page-id "Continue group" group consumer 0 false)
+                     (add page-id "Update library" stacked library 19 true)
+                     (add (uuid/next) "Later" later consumer 0 false))
+        with-redo (assoc-in state [:workspace-undo :index] -1)
+        cut      (:workspace-undo (dwu/forget-other-file-versions with-redo library 20))]
+    (t/is (= [earlier group group later] (mapv :undo-group (get-in state [:workspace-undo :items]))))
+    (t/is (= [earlier later] (mapv :undo-group (:items cut))))
+    (t/is (= -1 (:index cut)) "the retained entries are still in redo history")))
+
+(t/deftest replacing-a-library-discards-an-open-transaction-without-cutting-unrelated-history
+  (let [consumer (uuid/next)
+        library  (uuid/next)
+        page-id  (uuid/next)
+        earlier  (for-destination (entry (uuid/next) "Earlier" (uuid/next)) consumer 0)
+        group    (uuid/next)
+        edit     (for-destination (entry page-id "Edit library" group) library 19)
+        tx       (js/Symbol)
+        state    (ptk/update (dwu/append-undo earlier false) {})
+        open     (->> state
+                      (ptk/update (dwu/start-undo-transaction tx))
+                      (ptk/update (dwu/append-undo edit false)))
+        cut      (dwu/forget-other-file-versions open library 20)
+        closed   (ptk/update (dwu/commit-undo-transaction tx) cut)]
+    (t/is (empty? (get-in cut [:workspace-undo :transaction :undo-changes])))
+    (t/is (= group (get-in cut [:workspace-undo :transaction :commit-group])))
+    (t/is (= (get-in state [:workspace-undo :items]) (get-in closed [:workspace-undo :items]))
+          "closing the discarded transaction does not re-add its edits")
+    (t/is (= 0 (get-in closed [:workspace-undo :index])))))
+
+(t/deftest replacing-a-library-cuts-an-action-recorded-in-a-closed-transaction
+  (let [consumer (uuid/next)
+        library  (uuid/next)
+        page-id  (uuid/next)
+        [g1 g2]  (repeatedly 2 uuid/next)
+        local    (for-destination (entry page-id "Consumer" g1) consumer 0)
+        external (for-destination (entry page-id "Library" g2) library 19)
+        tx       (js/Symbol)
+        state    (->> {}
+                      (ptk/update (dwu/start-undo-transaction tx))
+                      (ptk/update (dwu/append-undo local false))
+                      (ptk/update (dwu/append-undo external false))
+                      (ptk/update (dwu/commit-undo-transaction tx)))
+        cut      (:workspace-undo (dwu/forget-other-file-versions state library 20))]
+    (t/is (= 1 (count (get-in state [:workspace-undo :items]))))
+    (t/is (= [0 -1] [(count (:items cut)) (:index cut)]))))
+
+(t/deftest replacing-a-library-keeps-history-of-the-installed-version
+  (let [library (uuid/next)
+        page-id (uuid/next)
+        group   (uuid/next)
+        tx      (js/Symbol)
+        edit    (for-destination (entry page-id "Installed version" group) library 19)
+        state   (->> {}
+                     (ptk/update (dwu/append-undo edit false))
+                     (ptk/update (dwu/start-undo-transaction tx))
+                     (ptk/update (dwu/append-undo edit false)))]
+    (t/is (= state (dwu/forget-other-file-versions state library 19))
+          "unaffected undo and an unaffected open transaction stay intact")))
+
+(defn- scoped-entry
+  [group file-id version page-id footprint]
+  (-> (for-destination (entry page-id "Name" group) file-id version)
+      (assoc-in [:contributions 0 ::dch/undo-footprint] footprint)))
+
+(t/deftest library-replacement-follows-transitive-tree-dependencies-across-the-cursor
+  (let [[consumer library other-lib page p q survivor] (repeatedly 7 uuid/next)
+        [removed old-edit dependent downstream unrelated other] (repeatedly 6 uuid/next)
+        parent   [consumer :page page :object p]
+        child    [consumer :page page :object q]
+        name     [consumer :page page :object survivor :attr :name]
+        db       [(scoped-entry old-edit consumer 0 page {:writes #{(conj parent :attr :name)}})
+                  (scoped-entry removed library 19 page {:writes #{[library]}})
+                  (scoped-entry removed consumer 0 page {:writes #{parent}})
+                  (scoped-entry unrelated consumer 0 page {:writes #{name}})
+                  (scoped-entry dependent consumer 0 page {:reads #{(conj parent :tree)} :writes #{child}})
+                  (scoped-entry downstream consumer 0 page {:reads #{(conj child :tree)}})
+                  (for-destination (entry page "Another library" other) other-lib 0)]
+        state    {:workspace-undo {:items db :index 3}}
+        compact  (:workspace-undo (dwu/forget-other-file-versions state library 20))]
+    (t/is (= [unrelated other] (mapv :undo-group (:items compact))))
+    (t/is (= 0 (:index compact)) "the earlier inverse and the dependent redo both disappear")))
+
+(t/deftest a-sync-that-only-writes-the-consumer-still-depends-on-its-library
+  (let [[consumer library page changed unrelated] (repeatedly 5 uuid/next)
+        [sync edit] (repeatedly 2 uuid/next)
+        prefix      [consumer :page page :object]
+        db          [(scoped-entry sync consumer 0 page {:reads #{[library]}
+                                                         :writes #{(conj prefix changed :attr :name)}})
+                     (scoped-entry edit consumer 0 page {:writes #{(conj prefix unrelated :attr :name)}})]
+        state       {:workspace-undo {:items db}}
+        compact     (:workspace-undo (dwu/forget-other-file-versions state library 20))]
+    (t/is (= [edit] (mapv :undo-group (:items compact))))
+    (t/is (= 0 (:index compact)) "a missing cursor starts at the last applied entry")))
+
+(t/deftest rollback-translates-the-applied-prefix-after-library-compaction
+  (let [[consumer library page generation] (repeatedly 4 uuid/next)
+        add       (fn [file-id page-id]
+                    (assoc (for-destination (entry page-id "Name" (uuid/next)) file-id 0)
+                           :history-id (uuid/next)))
+        earlier   (add consumer (uuid/next))
+        removed   (add library page)
+        later     (add consumer page)
+        entries   [earlier removed later]
+        state     {:workspace-undo {:items entries :index 0 :history-generation generation}}
+        cursor    {:generation generation :applied #{(:history-id earlier) (:history-id removed)}
+                   :entries (into #{} (map :history-id) entries)}
+        compact   (dwu/forget-other-file-versions state library 20)
+        rolled    (ptk/update (dwu/forget-undo-groups #{} cursor) compact)]
+    (t/is (= [earlier later] (get-in rolled [:workspace-undo :items])))
+    (t/is (= 0 (get-in rolled [:workspace-undo :index])) "the pending rollback does not redo the later entry")))
+
+(t/deftest keeping-an-unrelated-transaction-does-not-change-how-it-closes
+  (let [[consumer library lib-page page] (repeatedly 4 uuid/next)
+        tx      (js/Symbol)
+        old     (for-destination (entry lib-page "Library" (uuid/next)) library 19)
+        local   (for-destination (entry page "Design" (uuid/next)) consumer 0)
+        state   (->> {}
+                     (ptk/update (dwu/append-undo old false))
+                     (ptk/update (dwu/start-undo-transaction tx))
+                     (ptk/update (dwu/append-undo local false)))
+        compact (dwu/forget-other-file-versions state library 20)
+        closed  (ptk/update (dwu/commit-undo-transaction tx) compact)]
+    (t/is (= (:undo-group local) (get-in closed [:workspace-undo :items 0 :undo-group])))
+    (t/is (= 0 (get-in closed [:workspace-undo :index])))))
+
+(defn- linked-history
+  []
+  (let [file     (-> (cthf/sample-file :design :page-label :shared-page)
+                     (cths/add-sample-shape :shared-shape :name "Original"))
+        id       (:id file)
+        lib      (assoc file :id (uuid/next) :vern 19 :library-of id :library-link-id (uuid/next))
+        lib-id   (:id lib)
+        page-id  (cthf/current-page-id file)
+        store    (ths/setup-store file {:renderer :svg :libraries [lib]})
+        group    (uuid/next)
+        names    #(mapv (fn [id] (:name (dsh/lookup-page @store id page-id))) [id lib-id])
+        index    #(get-in @store [:workspace-undo :index])
+        change   (fn [name file-id & {:as opts}]
+                   (dch/commit-changes
+                    (merge {:file-id file-id :undo-group group
+                            :redo-changes [{:type :mod-page :id page-id :name name}]
+                            :undo-changes [{:type :mod-page :id page-id :name "Page 1"}]}
+                           opts)))]
+    {:store store :id id :lib-id lib-id :group group :names names :index index :change change}))
+
+(t/deftest ^:async a-transaction-replays-interleaved-contributions-on-their-own-files
+  (let [{:keys [store id lib-id names index change]} (linked-history)
+        tx      (js/Symbol)
+        applied (atom [])
+        requests (atom [])
+        sub     (->> (ptk/input-stream store)
+                     (rx/filter dch/commit?)
+                     (rx/map deref)
+                     (rx/filter (complement :save-undo?))
+                     (rx/subs! #(swap! applied conj [(:file-id %) (:undo-group %) (names) (index)])))]
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (fn [request] (swap! requests conj request) (rx/empty)))}
+         (ptk/emit! store (tohs/watch-undo-stack)
+                    (dwu/start-undo-transaction tx :timeout 0)
+                    (change "Design first" id)
+                    (change "Library" lib-id)
+                    (change "Design final" id
+                            :undo-changes [{:type :mod-page :id (:current-page-id @store) :name "Design first"}])
+                    (dwu/commit-undo-transaction tx))
+         (await (async/wait-for-store store #(= 0 (index)) "the transaction is recorded"))
+         (t/is (= [[id 0] [lib-id 19] [id 0]]
+                  (mapv (juxt :file-id :file-vern) (get-in @store [:workspace-undo :items 0 :contributions]))))
+         (reset! requests [])
+         (ptk/emit! store dwu/undo)
+         (await (async/wait-for #(= 3 (count @applied)) "the replay emits all three commits"))
+         (await (async/settle))
+         (t/is (= [id lib-id id] (mapv first @applied)))
+         (t/is (= 1 (count (into #{} (map second) @applied))) "rollback uses one fresh group")
+         (t/is (every? #(= [["Page 1" "Page 1"] -1] (subvec % 2)) @applied)
+               "all data and the cursor are already installed at the first publication")
+         (t/is (= 2 (count @requests)) "the library does not update the shared page's selection index")
+         (ptk/emit! store dwu/redo)
+         (await (async/wait-for #(= 6 (count @applied)) "redo publishes once per contribution"))
+         (t/is (= ["Design final" "Library"] (names)))
+         (t/is (= 0 (index)))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async an-intermediate-history-row-selects-the-end-of-the-whole-action
+  (let [{:keys [store id lib-id names index change]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (change "Design" id)
+                 (change "Library" lib-id))
+      (await (async/wait-for-store store #(= 1 (index)) "the shared action has two rows"))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "the whole action can be undone"))
+      (let [row (get-in @store [:workspace-undo :items 0 :history-id])]
+        (ptk/emit! store (dwu/undo-to-index 0 row))
+        (await (async/wait-for-store store #(= 1 (index)) "the click includes both rows"))
+        (t/is (= ["Design" "Library"] (names)))
+        (ptk/emit! store (dwu/undo-to-index 0 row))
+        (await (async/settle))
+        (t/is (= ["Design" "Library"] (names)))
+        (t/is (= 1 (index))))
+      (finally
+        (rx/dispose! store)))))
+
+(defn- ^:async with-page-copy-history
+  [scenario]
+  (let [library  (-> (cthf/sample-file :library)
+                     (ctho/add-simple-component :component :main :main-child)
+                     (assoc :vern 19))
+        file     (-> (cthf/sample-file :design :page-label :independent)
+                     (cthf/add-sample-page :copies :name "Copies")
+                     (cthc/instantiate-component :component :copy :library library
+                                                 :children-labels [:copy-child]))
+        lib-id   (:id library)
+        library  (assoc library :library-of (:id file) :library-link-id (uuid/next))
+        restored (assoc library :vern 20 :revn 1)
+        store    (ths/setup-store file {:renderer :svg :libraries [library]})
+        copies   (cthi/id :copies)
+        page-id  (cthi/id :independent)
+        reads    (atom [])
+        pages    #(:pages (dsh/lookup-file-data @store))
+        index    #(get-in @store [:workspace-undo :index])]
+    (try
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub (fn [cmd params]
+                               (case cmd
+                                 :get-file
+                                 (do (swap! reads conj [(:id params) (::rp/cache (meta params))])
+                                     (rx/observe-on :asap (rx/of restored)))
+                                 (rx/empty))))
+          mw/ask! (mock/stub (constantly (rx/empty)))}
+         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next) :current-page-id page-id)
+                    (tohs/watch-undo-stack)
+                    (dwpg/rename-page page-id "Independent"))
+         (await (async/wait-for-store store #(= 0 (index)) "the independent rename is recorded"))
+         (await (scenario store copies pages index))
+         (let [before (pages)]
+           (ptk/emit! store (dps/reconcile-restored-library {:file-id lib-id :vern 20 :revn 1}))
+           (await (async/wait-for-store store #(= 20 (get-in @store [:files lib-id :vern]))
+                                        "the restored library installs"))
+           (t/is (= [[lib-id "no-store"]] @reads))
+           (t/is (= before (pages)) "history invalidation does not change the consumer")
+           (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
+           (ptk/emit! store dwu/undo)
+           (await (async/wait-for-store store #(= -1 (index)) "the independent rename can be undone"))
+           (t/is (= before (pages)) "undo does not reinstall the deleted page")
+           (ptk/emit! store dwu/redo)
+           (await (async/wait-for-store store #(= 0 (index)) "the independent rename can be redone"))
+           (ptk/emit! store dwu/redo)
+           (await (async/settle))
+           (t/is (= before (pages)) "redo does not reinstall the duplicate")
+           (t/is (= "Independent" (:name (dsh/lookup-page @store (:id file) page-id)))))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async library-restore-keeps-independent-validated-edits
+  (let [library   (-> (cthf/sample-file :library)
+                      (ctho/add-simple-component :external :external-main :external-child
+                                                 :child-params {:opacity 1})
+                      (assoc :revn 0 :vern 0))
+        file      (-> (cthf/sample-file :design)
+                      (ctho/add-simple-component :local :local-main :local-child
+                                                 :child-params {:opacity 1})
+                      (cthc/instantiate-component :external :copy :library library
+                                                  :children-labels [:copy-child])
+                      (cths/add-sample-shape :independent :type :rect :name "Original"))
+        file-id   (:id file)
+        lib-id    (:id library)
+        page-id   (cthf/current-page-id file)
+        local     (cthi/id :local-child)
+        external  (cthi/id :copy-child)
+        other     (cthi/id :independent)
+        linked    (assoc library :library-of file-id :library-link-id (uuid/next))
+        store     (ths/setup-store file {:renderer :svg :libraries [linked]})
+        items     #(get-in @store [:workspace-undo :items])
+        index     #(get-in @store [:workspace-undo :index])
+        opacity   #(thp/shape-attr store file-id page-id local :opacity)
+        name      #(thp/shape-name store file-id page-id other)
+        edit      (fn [id]
+                    (dwsh/update-shapes [id] #(assoc % :opacity 0.5)
+                                        {:attrs #{:opacity} :undo-group (uuid/next)}))]
+    (try
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub (fn [cmd params]
+                               (if (= :get-file cmd)
+                                 (do (t/is (= lib-id (:id params)))
+                                     (rx/observe-on :asap (rx/of (assoc linked :vern 1 :revn 1))))
+                                 (rx/empty))))
+          mw/ask! (mock/stub (constantly (rx/empty)))}
+         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next))
+                    (tohs/watch-undo-stack)
+                    (edit local) (edit external)
+                    (dwsh/update-shapes [other] #(assoc % :name "Edited")
+                                        {:attrs #{:name} :undo-group (uuid/next)}))
+         (await (async/wait-for-store store #(= 2 (index)) "all three actions enter history"))
+         (let [[local-entry _ other-entry] (items)
+               rows [(:history-id local-entry) (:history-id other-entry)]]
+           (t/is (some #(= :validate-shapes (:type %)) (:redo-changes local-entry)))
+           (ptk/emit! store dwu/undo)
+           (await (async/wait-for-store store #(= 1 (index)) "the independent rename is in the redo suffix"))
+           (ptk/emit! store (dps/reconcile-restored-library {:file-id lib-id :vern 1 :revn 1}))
+           (await (async/wait-for-store store #(= 1 (get-in @store [:files lib-id :vern]))
+                                        "the restored library is installed"))
+           (t/is (= rows (mapv :history-id (items))) "only the action that reads the library is removed")
+           (t/is (= 0 (index)))
+           (when (= rows (mapv :history-id (items)))
+             (t/is (some #(= :validate-shapes (:type %)) (:redo-changes (first (items)))))
+             (ptk/emit! store dwu/undo)
+             (await (async/wait-for-store store #(= -1 (index)) "the local component edit can be undone"))
+             (t/is (= [1 "Original"] [(opacity) (name)]))
+             (ptk/emit! store dwu/redo)
+             (await (async/wait-for-store store #(= 0 (index)) "the local component edit can be redone"))
+             (t/is (= [0.5 "Original"] [(opacity) (name)]))
+             (ptk/emit! store (dwu/undo-to-index 1 (:history-id other-entry)))
+             (await (async/wait-for-store store #(= 1 (index)) "History reaches the independent redo row"))
+             (t/is (= [0.5 "Edited"] [(opacity) (name)]))))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async undo-of-a-deleted-page-cannot-reinstall-copies-of-a-replaced-library
+  (await
+   (with-page-copy-history
+     (^:async fn [store copies pages index]
+       (ptk/emit! store (dwpg/delete-page copies))
+       (await (async/wait-for-store store #(= 1 (index)) "the page deletion is recorded"))
+       (t/is (not-any? #{copies} (pages)))
+       (let [entry (get-in @store [:workspace-undo :items 1])]
+         (t/is (= [:del-page] (mapv :type (:redo-changes entry))))
+         (t/is (= copies (get-in entry [:undo-changes 0 :page :id]))))))))
+
+(t/deftest ^:async redo-of-a-duplicated-page-cannot-reinstall-copies-of-a-replaced-library
+  (await
+   (with-page-copy-history
+     (^:async fn [store copies pages index]
+       (ptk/emit! store (dwpg/duplicate-page copies))
+       (await (async/wait-for-store store #(= 1 (index)) "the duplicated page is recorded"))
+       (t/is (= 3 (count (pages))))
+       (let [entry (get-in @store [:workspace-undo :items 1])]
+         (t/is (= [:del-page] (mapv :type (:undo-changes entry))))
+         (t/is (= (last (pages)) (get-in entry [:redo-changes 0 :page :id]))))
+       (ptk/emit! store dwu/undo)
+       (await (async/wait-for-store store #(= 0 (index)) "the duplicate is undone"))
+       (t/is (= 2 (count (pages))))))))
+
+(defn- file-with-copy
+  [child-labels]
+  (-> (cthf/sample-file :design)
+      (ctho/add-component-with-many-children :component :main child-labels)
+      (cthc/instantiate-component :component :copy)))
+
+(defn- ^:async check-deleted-copy-replay
+  [child-labels]
+  (let [file    (file-with-copy child-labels)
+        store   (ths/setup-store file {:renderer :svg})
+        copy-id (cthi/id :copy)
+        tree    #(let [objects (dsh/lookup-page-objects @store)
+                       root    (get objects copy-id)]
+                   (when root
+                     [(select-keys root [:shapes :component-id :component-file :shape-ref :parent-id :frame-id])
+                      (mapv (fn [id] (select-keys (get objects id) [:id :shape-ref :parent-id :frame-id]))
+                            (:shapes root))
+                      (get-in objects [(:parent-id root) :shapes])]))
+        before  (tree)
+        index   #(get-in @store [:workspace-undo :index])
+        commits (atom [])
+        sub     (->> (ptk/input-stream store)
+                     (rx/filter dch/commit?)
+                     (rx/subs! #(swap! commits conj [(index) (tree) @%])))]
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (constantly (rx/empty)))}
+         (ptk/emit! store (tohs/watch-undo-stack) (dwsh/delete-shapes #{copy-id}))
+         (await (async/wait-for-store store #(= 0 (index)) "the deletion is in History"))
+         (t/is (nil? (tree)))
+         (let [row (first (get-in @store [:workspace-undo :items]))]
+           (ptk/emit! store dwu/undo)
+           (await (async/wait-for #(= 2 (count @commits)) "undo publishes the restored copy"))
+           (t/is (= [-1 before] (subvec (peek @commits) 0 2)))
+           (t/is (= (:undo-changes row) (:redo-changes (get-in @commits [1 2]))))
+           (ptk/emit! store dwu/redo)
+           (await (async/wait-for #(= 3 (count @commits)) "redo publishes the deletion"))
+           (t/is (= [0 nil] (subvec (peek @commits) 0 2)))
+           (ptk/emit! store (dwu/undo-to-index -1))
+           (await (async/wait-for #(= 4 (count @commits)) "History publishes the restored copy"))
+           (t/is (= [-1 before] (subvec (peek @commits) 0 2)))
+           (ptk/emit! store (dwu/undo-to-index 0 (:history-id row)))
+           (await (async/wait-for #(= 5 (count @commits)) "History publishes the deletion by identity"))
+           (t/is (= [0 nil] (subvec (peek @commits) 0 2))))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async undo-of-a-copy-with-one-child-accepts-the-redundant-copy-move
+  (await (check-deleted-copy-replay [:child])))
+
+(t/deftest ^:async undo-of-a-copy-with-several-children-restores-the-exact-order
+  (await (check-deleted-copy-replay [:child-a :child-b :child-c])))
+
+(t/deftest ^:async redo-of-an-unsatisfied-copy-reorder-publishes-nothing
+  (let [file    (file-with-copy [:child-a :child-b :child-c])
+        store   (ths/setup-store file {:renderer :svg})
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        copy-id (cthi/id :copy)
+        objects #(dsh/lookup-page-objects @store)
+        root    (get (objects) copy-id)
+        child   (first (:shapes root))
+        index   #(get-in @store [:workspace-undo :index])
+        name    #(:name (dsh/lookup-page @store file-id page-id))
+        change  (fn [index] {:type :mov-objects :page-id page-id :parent-id copy-id
+                             :shapes [child] :index index})
+        link    (fn [ref] (dch/rebase-commits file-id {:remote [(thp/set-attr page-id copy-id :shape-ref ref)]}))]
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (constantly (rx/empty)))
+          st/ongoing-tasks (atom #{})}
+         (ptk/emit! store (dps/initialize-persistence) (tohs/watch-undo-stack) (link nil))
+         (ptk/emit! store
+                    (rename-page page-id "Edited"
+                                 :redo-changes [{:type :mod-page :id page-id :name "Edited"} (change 3)]
+                                 :undo-changes [(change 0) {:type :mod-page :id page-id :name (name)}]))
+         (await (async/wait-for-store store #(= 0 (index)) "the unrestricted reorder is recorded"))
+         (t/is (not= (:shapes root) (get-in (objects) [copy-id :shapes])))
+         (ptk/emit! store dwu/undo)
+         (await (async/wait-for-store store #(= -1 (index)) "undo restores the original order"))
+         (t/is (= (:shapes root) (get-in (objects) [copy-id :shapes])))
+         (ptk/emit! store (link (:shape-ref root)))
+         (await (async/wait-for-store store #(= (:shape-ref root) (get-in (objects) [copy-id :shape-ref]))
+                                      "the parent is a copy again"))
+         (let [before  (dsh/lookup-file-data @store)
+               pending #(select-keys (:persistence @store) [:buffer :queue :index])
+               queue   (pending)]
+           (t/is (seq (:buffer queue)) "the preceding commits reached persistence")
+           (ptk/emit! store dwu/redo)
+           (await (async/settle))
+           (t/is (= before (dsh/lookup-file-data @store)))
+           (t/is (= -1 (index)))
+           (t/is (= queue (pending))))))
+      (finally (rx/dispose! store)))))
+
+(defn- rename-shape
+  [file-id page-id shape-id from to group]
+  (dch/commit-changes {:file-id file-id :undo-group group
+                       :redo-changes [(thp/rename page-id shape-id to)]
+                       :undo-changes [(thp/rename page-id shape-id from)]}))
+
+(defn- ^:async check-replay-with-missing-object
+  [navigation]
+  (let [{:keys [store id lib-id group index]} (linked-history)
+        page-id  (:current-page-id @store)
+        shape-id (cthi/id :shared-shape)
+        effects  (atom [])
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter dch/commit?)
+                      (rx/subs! #(swap! effects conj [:commit (:id @%)])))
+        record   (fn [effect] (fn [& _] (swap! effects conj effect) nil))
+        data     #(mapv (partial dsh/lookup-file-data @store) [id lib-id])]
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (fn [request] (swap! effects conj request) (rx/empty)))
+          wasm.api/initialized? (mock/stub (constantly true))
+          wasm.api/process-objects (mock/stub (record :wasm-objects))
+          wasm.api/request-render (mock/stub (record :wasm-render))
+          wasm.shape/process-shape-changes! (mock/stub (record :wasm-shapes))}
+         ;; Undo/History replay newest first; redo replays oldest first.
+         (ptk/emit! store (tohs/watch-undo-stack))
+         (doseq [target (if (= navigation dwu/redo) [id lib-id] [lib-id id])]
+           (ptk/emit! store (rename-shape target page-id shape-id "Original" "Edited" group)))
+         (await (async/wait-for-store store #(= 1 (index)) "the two files' edits are recorded"))
+         (when (= navigation dwu/redo)
+           (ptk/emit! store dwu/undo)
+           (await (async/wait-for-store store #(= -1 (index)) "the two files' edits are undone")))
+         (ptk/emit! store (dch/rebase-commits lib-id {:remote [{:type :del-obj :page-id page-id :id shape-id}]})
+                    #(-> %
+                         (update :features conj "render-wasm/v1")
+                         (assoc-in [:workspace-local :selected] #{shape-id})))
+         (await (async/wait-for-store store #(nil? (thp/shape-name store lib-id page-id shape-id))
+                                      "a peer deletes the library shape on the same version"))
+         (await (async/settle))
+         (let [before (data)
+               cursor (index)]
+           (reset! effects [])
+           (ptk/emit! store navigation)
+           (await (async/settle))
+           (t/is (= before (data)))
+           (t/is (= cursor (index)))
+           (t/is (= #{shape-id} (get-in @store [:workspace-local :selected])))
+           (t/is (= 19 (get-in @store [:files lib-id :vern])))
+           (t/is (empty? @effects)))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async undo-cannot-apply-one-file-when-a-peer-deleted-the-other-target
+  (await (check-replay-with-missing-object dwu/undo)))
+
+(t/deftest ^:async redo-cannot-apply-one-file-when-a-peer-deleted-the-other-target
+  (await (check-replay-with-missing-object dwu/redo)))
+
+(t/deftest ^:async history-cannot-apply-one-file-when-a-peer-deleted-the-other-target
+  (await (check-replay-with-missing-object (dwu/undo-to-index -1))))
+
+(t/deftest ^:async redo-cannot-reparent-an-inserted-object-to-root-when-its-parent-is-gone
+  (let [file     (-> (cthf/sample-file :design)
+                     (ctho/add-frame-with-child :board :child))
+        store    (ths/setup-store file {:renderer :svg})
+        page-id  (cthf/current-page-id file)
+        parent   (cthi/id :board)
+        shape-id (uuid/next)
+        shape    (cts/setup-shape {:id shape-id :type :rect :parent-id parent :frame-id parent})
+        index    #(get-in @store [:workspace-undo :index])]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (dch/commit-changes
+                  {:redo-changes [{:type :add-obj :page-id page-id :id shape-id :obj shape
+                                   :parent-id parent :frame-id parent}]
+                   :undo-changes [{:type :del-obj :page-id page-id :id shape-id}]}))
+      (await (async/wait-for-store store #(= 0 (index)) "the insertion is recorded"))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "the insertion is undone"))
+      (ptk/emit! store (dch/rebase-commits (:id file) {:remote [{:type :del-obj :page-id page-id :id parent}]}))
+      (await (async/wait-for-store store #(nil? (get (dsh/lookup-page-objects @store) parent)) "the parent is gone"))
+      (ptk/emit! store dwu/redo)
+      (await (async/settle))
+      (t/is (nil? (get (dsh/lookup-page-objects @store) shape-id)))
+      (t/is (= -1 (index)))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async redo-cannot-apply-part-of-an-action-when-a-move-would-create-a-cycle
+  (let [file (-> (cthf/sample-file :design)
+                 (ctho/add-frame :moving)
+                 (ctho/add-frame :destination))
+        store (ths/setup-store file {:renderer :svg})
+        file-id (:id file)
+        page-id (cthf/current-page-id file)
+        moving (cthi/id :moving)
+        destination (cthi/id :destination)
+        index #(get-in @store [:workspace-undo :index])
+        name-of #(:name (dsh/lookup-page @store file-id page-id))
+        original (name-of)
+        move (fn [shape-id parent-id]
+               {:type :mov-objects :page-id page-id :parent-id parent-id :shapes [shape-id]})
+        rename (fn [name] {:type :mod-page :id page-id :name name})]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (dch/commit-changes {:redo-changes [(rename "Edited") (move moving destination)]
+                                      :undo-changes [(move moving uuid/zero) (rename original)]}))
+      (await (async/wait-for-store store #(= 0 (index)) "the original move is recorded"))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "undo returns both frames to the root"))
+      (ptk/emit! store (dch/rebase-commits file-id {:remote [(move destination moving)]}))
+      (t/is (= moving (:parent-id (get (dsh/lookup-page-objects @store) destination))))
+      (ptk/emit! store dwu/redo)
+      (await (async/settle))
+      (t/is (= original (name-of)) "the page rename is just as ineligible as the move")
+      (t/is (= -1 (index)))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async redo-can-modify-a-shape-inserted-earlier-in-the-same-batch
+  (let [{:keys [store id group index]} (linked-history)
+        page-id  (:current-page-id @store)
+        shape-id (uuid/next)
+        shape    (cts/setup-shape {:id shape-id :type :rect :name "Inserted"
+                                   :parent-id uuid/zero :frame-id uuid/zero})]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (dch/commit-changes
+                  {:undo-group group
+                   :redo-changes [{:type :add-obj :page-id page-id :id shape-id :obj shape
+                                   :parent-id uuid/zero :frame-id uuid/zero}]
+                   :undo-changes [{:type :del-obj :page-id page-id :id shape-id}
+                                  {:type :reg-objects :page-id page-id :shapes [shape-id]}]})
+                 (rename-shape id page-id shape-id "Inserted" "Renamed" group))
+      (await (async/wait-for-store store #(= 1 (index)) "both edits are recorded"))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "registration after deletion stays valid"))
+      (ptk/emit! store dwu/redo)
+      (await (async/wait-for-store store #(= 1 (index)) "the full batch can be redone"))
+      (t/is (= "Renamed" (thp/shape-name store id page-id shape-id)))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async an-idempotent-assignment-can-still-undo-the-other-destination
+  (let [{:keys [store id lib-id group index]} (linked-history)
+        page-id  (:current-page-id @store)
+        shape-id (cthi/id :shared-shape)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (rename-shape lib-id page-id shape-id "Original" "Library" group)
+                 (rename-shape id page-id shape-id "Original" "Design" group))
+      (await (async/wait-for-store store #(= 1 (index)) "both edits are recorded"))
+      (ptk/emit! store (dch/rebase-commits lib-id {:remote [(thp/rename page-id shape-id "Original")]}))
+      (await (async/wait-for-store store #(= "Original" (thp/shape-name store lib-id page-id shape-id))
+                                   "the peer already installed the undo value"))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "the valid assignment did not block undo"))
+      (t/is (= "Original" (thp/shape-name store id page-id shape-id)))
+      (finally (rx/dispose! store)))))
+
+(defn- ^:async check-trimming-a-multi-file-action
+  [rows]
+  (let [{:keys [store id lib-id names index change group]} (linked-history)
+        page-id (:current-page-id @store)
+        items   #(get-in @store [:workspace-undo :items])
+        n       (- 51 rows)
+        base    (if (= rows 2) "Design" "Final")]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (change "Design" id) (change "Library" lib-id))
+      (when (= rows 3)
+        (ptk/emit! store (change base id :undo-changes [{:type :mod-page :id page-id :name "Design"}])))
+      (await (async/wait-for-store store #(= rows (count (items))) "the action has all its rows"))
+      (let [removed-id (:history-id (first (items)))
+            rename     #(str "Independent " %)]
+        (doseq [i (range n)]
+          (ptk/emit! store
+                     (change (rename i) id :undo-group (uuid/next)
+                             :undo-changes [{:type :mod-page :id page-id
+                                             :name (if (zero? i) base (rename (dec i)))}])))
+        (await (async/wait-for-store store #(= [(rename (dec n)) "Library"] (names))
+                                     "all independent edits applied"))
+        (await (async/settle))
+        (t/is (= n (count (items))))
+        (t/is (= (dec n) (index)))
+        (let [survivor-id (:history-id (first (items)))]
+          (ptk/emit! store (dwu/undo-to-index 0 removed-id))
+          (await (async/settle))
+          (t/is (= (dec n) (index)) "the cut row cannot use a survivor's index")
+          (ptk/emit! store (dwu/undo-to-index 0 survivor-id))
+          (await (async/wait-for-store store #(= 0 (index)) "History can select the first survivor"))
+          (t/is (= [(rename 0) "Library"] (names)))
+          (ptk/emit! store dwu/undo)
+          (await (async/settle))
+          (t/is (= -1 (index)))
+          (t/is (= [base "Library"] (names)) "undo stops after the discarded action")
+          (ptk/emit! store dwu/redo)
+          (await (async/wait-for-store store #(>= (index) 0) "the first survivor can be redone"))
+          (t/is (= [(rename 0) "Library"] (names))))
+        ;; A delayed producer still names the original local action explicitly.
+        (ptk/emit! store (change "Derived" lib-id ::dch/undo-origin group))
+        (await (async/wait-for-store store #(= "Derived" (second (names))) "the late data is accepted"))
+        (await (async/settle))
+        (t/is (= n (count (items))))
+        (t/is (= 0 (index))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async trimming-two-rows-leaves-forty-nine-complete-actions
+  (await (check-trimming-a-multi-file-action 2)))
+
+(t/deftest ^:async trimming-three-rows-leaves-forty-eight-complete-actions
+  (await (check-trimming-a-multi-file-action 3)))
+
+(t/deftest ^:async replay-renders-only-the-open-file-with-coincident-page-and-shape-ids
+  (let [{:keys [store id lib-id group index]} (linked-history)
+        page-id  (:current-page-id @store)
+        shape-id (uuid/next)
+        entry    (fn [file-id vern name]
+                   (let [shape (cts/setup-shape {:id shape-id :type :rect :name name
+                                                 :parent-id uuid/zero :frame-id uuid/zero})]
+                     (for-destination
+                      {:undo-group group :tags #{} :translation false
+                       :redo-changes [{:type :add-obj :id shape-id :obj shape :page-id page-id
+                                       :parent-id uuid/zero :frame-id uuid/zero}]
+                       :undo-changes [{:type :del-obj :id shape-id :page-id page-id}]}
+                      file-id vern)))
+        renders  (atom [])]
+    (try
+      (ptk/emit! store (dwu/append-undo (entry id 0 "Design object") false)
+                 (dwu/append-undo (entry lib-id 19 "Library object") false)
+                 #(assoc-in % [:workspace-undo :index] -1))
+      (await
+       (mock/with-mocks*
+         {wasm.api/initialized?    (mock/stub (constantly true))
+          wasm.api/process-objects  (mock/stub (fn [shapes _objects] (swap! renders conj (mapv :name shapes))))
+          wasm.api/request-render   (mock/stub (constantly nil))
+          wasm.shape/process-shape-changes! (mock/stub (constantly nil))
+          mw/ask!                   (mock/stub (constantly (rx/empty)))}
+         (ptk/emit! store #(update % :features conj "render-wasm/v1") dwu/redo)
+         (await (async/wait-for-store store #(= 1 (index)) "both files have replayed the insertion"))
+         (await (async/settle))
+         (t/is (= [["Design object"]] @renders) "library structure never reaches the open renderer")
+         (t/is (= "Design object" (get-in (dsh/lookup-page-objects @store id page-id) [shape-id :name])))
+         (t/is (= "Library object" (get-in (dsh/lookup-page-objects @store lib-id page-id) [shape-id :name])))))
+      (finally
+        (rx/dispose! store)))))
+
+(t/deftest ^:async a-late-contribution-to-the-current-action-retains-its-library-origin
+  (let [{:keys [store id lib-id group index change]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (dwu/start-action group) (change "Design" id)
+                 (dwu/finish-action group {:late? true}) (change "Library" lib-id))
+      (await (async/wait-for-store store
+                                   #(= 2 (count (get-in @store [:workspace-undo :items 0 :contributions])))
+                                   "the late change joins the original entry"))
+      (t/is (= #{[id 0 group] [lib-id 19 group]} (get-in @store [:workspace-undo :items 0 :origins])))
+      (ptk/emit! store #(dwu/forget-other-file-versions % lib-id 20))
+      (await (async/wait-for-store store #(= -1 (index)) "the late library write invalidates the whole action"))
+      (t/is (empty? (get-in @store [:workspace-undo :items])))
+      (finally
+        (rx/dispose! store)))))
+
+(t/deftest ^:async a-failure-preparing-the-second-target-does-not-apply-the-first
+  (let [{:keys [store id lib-id names index change]} (linked-history)
+        process  cpc/process-changes
+        seen     (atom 0)
+        lib-data #(dsh/lookup-file-data @store lib-id)
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter dch/commit?)
+                      (rx/map deref)
+                      (rx/filter (complement :save-undo?))
+                      (rx/subs! (fn [_] (swap! seen inc))))]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (change "Library" lib-id) (change "Design" id))
+      (await (async/wait-for-store store #(= 1 (index)) "both edits are recorded"))
+      (await
+       (mock/with-mocks*
+         {cpc/process-changes (mock/stub (fn [data changes verify? libraries admit?]
+                                           (if (identical? data (lib-data))
+                                             (throw (js/Error. "Cannot prepare the library edit"))
+                                             (process data changes verify? libraries admit?))))}
+         (ptk/emit! store dwu/undo)
+         (await (async/settle))
+         (t/is (= ["Design" "Library"] (names)))
+         (t/is (= 1 (index)))
+         (t/is (zero? @seen))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async a-restore-demand-between-preparation-and-admission-blocks-the-entire-replay
+  (let [{:keys [store id lib-id names index change]} (linked-history)
+        collected (atom [])
+        sub       (->> (ptk/input-stream store)
+                       (rx/filter dch/commit?)
+                       (rx/map deref)
+                       (rx/filter (complement :save-undo?))
+                       (rx/subs! #(swap! collected conj %)))]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (change "Library" lib-id) (change "Design" id))
+      (await (async/wait-for-store store #(= 1 (index)) "the action is recorded"))
+      (let [state @store
+            link  (get-in state [:files lib-id :library-link-id])
+            value (atom nil)]
+        (rx/subs! #(reset! value %) (ptk/watch dwu/undo state (rx/empty)))
+        (t/is (ptk/type? ::dch/replay-undo @value) "the replay is already prepared")
+        (ptk/emit! store #(assoc-in % [:persistence :library-restores lib-id]
+                                    {:library-consumer id
+                                     :load-id (:workspace-load-id state)
+                                     :library-link-id link :vern 20})
+                   @value)
+        (await (async/settle))
+        (t/is (= 19 (get-in @store [:files lib-id :vern])))
+        (t/is (= ["Design" "Library"] (names)))
+        (t/is (= 1 (index)))
+        (t/is (empty? @collected)))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(defn- ^:async check-changed-library-at-replay-admission
+  [attr value]
+  (let [{:keys [store id lib-id names index change]} (linked-history)
+        replay (atom nil)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (change "Library" lib-id) (change "Design" id))
+      (await (async/wait-for-store store #(= 1 (index)) "the action is recorded"))
+      (rx/subs! #(reset! replay %) (ptk/watch dwu/undo @store (rx/empty)))
+      (t/is (ptk/type? ::dch/replay-undo @replay))
+      (ptk/emit! store #(assoc-in % (into [:files lib-id] attr) value) @replay)
+      (await (async/settle))
+      (t/is (= ["Design" "Library"] (names)))
+      (t/is (= 1 (index)))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async replay-rechecks-the-library-link-after-preparation
+  (await (check-changed-library-at-replay-admission [:library-link-id] (uuid/next))))
+
+(t/deftest ^:async replay-rechecks-the-library-permission-after-preparation
+  (await (check-changed-library-at-replay-admission [:permissions :can-edit] false)))
+
+(t/deftest ^:async replay-rechecks-the-library-version-after-preparation
+  (await (check-changed-library-at-replay-admission [:vern] 20)))
+
+(t/deftest ^:async a-waiting-history-click-does-not-reuse-the-index-of-a-removed-action
+  (let [{:keys [store id lib-id group names index change]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (change "Library" lib-id)
+                 (change "Design" id :undo-group (uuid/next)))
+      (await (async/wait-for-store store #(= 1 (index)) "the library and independent rename are recorded"))
+      (ptk/emit! store (dwu/start-action group) (dwu/undo-to-index 0))
+      (await (async/settle))
+      (ptk/emit! store #(dwu/forget-other-file-versions % lib-id 20)
+                 (ptk/data-event ::dps/reconciliation-result {}))
+      (await (async/settle))
+      (t/is (= ["Design" "Library"] (names)) "compaction does not apply edits")
+      (t/is (= 0 (index)) "the retained rename remains applied")
+      ;; A deferred commit with an invalidated group no longer has a history entry.
+      (ptk/emit! store (change "Derived" id :stack-undo? true) (dwu/finish-action group))
+      (await (async/wait-for-store store #(= "Derived" (first (names))) "the deferred model change arrives"))
+      (t/is (= 1 (count (get-in @store [:workspace-undo :items]))))
+      (t/is (= "Design" (get-in @store [:workspace-undo :items 0 :redo-changes 0 :name])))
+      (finally
+        (rx/dispose! store)))))
 
 ;; Scenario: the workspace opens and then reloads twice (a peer's restore,
 ;; the rollback fallback), each reload running `initialize-workspace` again
@@ -589,11 +1429,12 @@
                     (pcb/with-objects (:objects page))
                     (pcb/update-shapes [(cthi/id label)] #(merge % attrs) options))]
     [(update file :data cpc/process-changes (:redo-changes changes))
-     {:undo-changes (vec (:undo-changes changes))
-      :redo-changes (:redo-changes changes)
-      :undo-group   (uuid/next)
-      :tags         #{}
-      :translation  false}]))
+     (for-destination {:undo-changes (vec (:undo-changes changes))
+                       :redo-changes (:redo-changes changes)
+                       :undo-group   (uuid/next)
+                       :tags         #{}
+                       :translation  false}
+                      (:id file) (:vern file))]))
 
 (defn- run-transaction
   "Runs `commits` (each `[file -> [file entry]]`) in one undo transaction.
@@ -638,6 +1479,21 @@
     (t/is (= (:content (get-shape edited :text-a))
              (:content (get-shape redone :text-a))))
     (t/is (= (into #{} (map :undo-group) entries) (:undo-groups entry)))))
+
+(t/deftest merged-transaction-preserves-origins-for-restore
+  (let [file-id   (uuid/next)
+        add-origin (fn [text]
+                     (fn [file]
+                       (let [[file entry] ((set-text :text-a text) file)]
+                         [file (for-destination entry file-id 19)])))
+        [_ entry entries] (run-transaction (text-file) [(add-origin "First")
+                                                        (add-origin "Second")])
+        state     {:workspace-undo {:items [entry] :index 0}}
+        cut       (dwu/forget-other-file-versions state file-id 20)]
+    (t/is (= 1 (count (:undo-changes entry))))
+    (t/is (= 1 (count (:redo-changes entry))))
+    (t/is (= (into #{} (mapcat :origins) entries) (:origins entry)))
+    (t/is (empty? (get-in cut [:workspace-undo :items])))))
 
 ;; Scenario: a later edit also renames the shape (the editor names a text
 ;; after its content). Proves: the merged change sets both attributes, and

@@ -19,6 +19,7 @@
    [app.common.types.shape.layout :as ctsl]
    [app.common.types.token :as ctt]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
@@ -27,6 +28,7 @@
    [app.main.data.persistence.lock :as plk]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.tokenscript :as ts]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.reflow.signals :as wrfs]
@@ -99,22 +101,28 @@
     :wasm
     :cljs))
 
+(defn- geometry-current?
+  [state page-id {:keys [file-id ::dch/derived-from]}]
+  (and (= file-id (:current-file-id state))
+       (= page-id (:current-page-id state))
+       (dch/restore-allows-commit? state file-id derived-from)))
+
 (defn- geometry-step
   "`apply-wasm-modifiers` of the modifier tree `tree`, or nil when it is empty.
   It follows token values already committed, so it goes through while saves
   fail, with the `:save-undo?` and `:undo-group` of those values."
-  [tree {:keys [save-undo? undo-group]}]
+  [tree opts]
   (when (seq tree)
     (dwm/apply-wasm-modifiers tree
-                              :ignore-touched true
-                              :ignore-snap-pixel true
-                              :ignore-save-lock true
-                              :derived? true
-                              :save-undo? save-undo?
-                              :undo-group undo-group
-                              ;; The tokens set the copies themselves
-                              :skip-component-sync? true
-                              :undo-transation? false)))
+                              (assoc opts
+                                     :ignore-touched true
+                                     :ignore-snap-pixel true
+                                     :ignore-save-lock true
+                                     :derived? true
+                                     :revision-tags #{:derived/tokens}
+                                     ;; The tokens set the copies themselves.
+                                     :skip-component-sync? true
+                                     :undo-transation? false))))
 
 (defn- apply-geometry-step
   "Apply with the renderer the modifiers that `build` makes from the
@@ -123,9 +131,10 @@
   (ptk/reify ::apply-geometry-step
     ptk/WatchEvent
     (watch [_ state _]
-      (some-> (build (dsh/lookup-page-objects state page-id))
-              (geometry-step undo)
-              (rx/of)))))
+      (when (geometry-current? state page-id undo)
+        (some-> (build (dsh/lookup-page-objects state page-id))
+                (geometry-step undo)
+                (rx/of))))))
 
 (defn- text-size-tree
   "Modifiers that resize the texts `text-ids` of `objects` to their content,
@@ -152,19 +161,20 @@
   (ptk/reify ::apply-size-step
     ptk/WatchEvent
     (watch [_ state _]
-      (let [objects (dsh/lookup-page-objects state page-id)
-            step    (if (every? #(dwwt/content-fonts-ready? (dm/get-in objects [% :content])) text-ids)
-                      (some-> (cltp/size-modif-tree objects updates layout-ids)
-                              (text-size-tree objects text-ids)
-                              (geometry-step undo)
-                              (rx/of))
-                      (->> (rx/of (apply-size-step page-id {:updates updates :layout-ids layout-ids}
-                                                   text-ids undo))
-                           (rx/delay fonts-retry-ms)))]
-        ;; Holds the texts pending across the retries, until their size is set
-        (if (seq text-ids)
-          (wrf/with-pending :text-resize text-ids (or step (rx/empty)))
-          step)))))
+      (when (geometry-current? state page-id undo)
+        (let [objects (dsh/lookup-page-objects state page-id)
+              step    (if (every? #(dwwt/content-fonts-ready? (dm/get-in objects [% :content])) text-ids)
+                        (some-> (cltp/size-modif-tree objects updates layout-ids)
+                                (text-size-tree objects text-ids)
+                                (geometry-step undo)
+                                (rx/of))
+                        (->> (rx/of (apply-size-step page-id {:updates updates :layout-ids layout-ids}
+                                                     text-ids undo))
+                             (rx/delay fonts-retry-ms)))]
+          ;; Hold the texts pending across the retries, until their size is set.
+          (if (seq text-ids)
+            (wrf/with-pending :text-resize text-ids (or step (rx/empty)))
+            step))))))
 
 (defn- apply-pending-geometry
   "Events that apply with the renderer the rotations, positions, sizes and
@@ -212,34 +222,46 @@
                                                                  (pv/changed-shape-ids changes) nil))
                    wasm? (filter (set resize-ids)))))
 
-          save-undo? (:save-undo? changes true)
-          ;; The steps that follow go to the same undo step as the values
-          undo       {:save-undo? save-undo? :undo-group (:undo-group changes)}
           geometry   (cltp/pending-geometry changes)
           ;; The texts are resized in the pass of the new sizes
-          one-pass?  (= :wasm (geometry-mode state page-id))]
+          one-pass?  (= :wasm (geometry-mode state page-id))
+          attempt-id (when text-ids (uuid/next))
+          changes    (cond-> changes
+                       derived?
+                       (-> (assoc :ignore-save-lock true
+                                  :revision-undo-group (get changes :revision-undo-group (:undo-group changes)))
+                           (update :revision-tags (fnil conj #{}) :derived/tokens)))]
       (rx/concat
        (if text-ids
-         (rx/of (ptk/data-event :text/reflow {:ids text-ids :page-id page-id}))
+         (rx/of (ptk/data-event :text/reflow {:ids text-ids :page-id page-id :attempt-id attempt-id}))
          (rx/empty))
-       (rx/of (dch/commit-changes (cond-> changes derived? (assoc :ignore-save-lock true))))
-       (cond
-         (some? geometry)
-         (apply-pending-geometry page-id geometry (when one-pass? (vec resize-ids)) undo)
+       (rx/of
+        (dwmp/commit-with-follow-up
+         changes
+         (fn [{:keys [file-id save-undo? undo-group] :as commit}]
+           (let [opts {:file-id file-id
+                       :page-id page-id
+                       :save-undo? save-undo?
+                       :undo-group undo-group
+                       :revision-undo-group (get commit :revision-undo-group undo-group)
+                       ::dch/derived-from (::dch/context commit)}]
+             (rx/concat
+              (cond
+                (some? geometry)
+                (apply-pending-geometry page-id geometry (when one-pass? (vec resize-ids)) opts)
 
-         (and one-pass? resize-ids)
-         (rx/of (apply-size-step page-id nil (vec resize-ids) undo))
+                (and one-pass? resize-ids)
+                (rx/of (apply-size-step page-id nil (vec resize-ids) opts))
 
-         :else
-         (rx/empty))
-       (if (and resize-ids (not one-pass?))
-         (rx/of (dwwt/resize-wasm-text-all (vec resize-ids)
-                                           (cond-> {:skip-component-sync? true
-                                                    :save-undo? save-undo?
-                                                    :ignore-save-lock true}
-                                             (some? (:undo-group changes))
-                                             (assoc :undo-group (:undo-group changes)))))
-         (rx/empty))))))
+                :else
+                (rx/empty))
+              (if (and resize-ids (not one-pass?))
+                (rx/of (dwwt/resize-wasm-text-all (vec resize-ids)
+                                                  (assoc opts :skip-component-sync? true :ignore-save-lock true)))
+                (rx/empty)))))
+         #(if attempt-id
+            (rx/of (ptk/data-event :text/reflow-cancel {:attempt-id attempt-id}))
+            (rx/empty))))))))
 
 ;; Events to apply / unapply tokens to shapes ------------------------------------------------------------
 

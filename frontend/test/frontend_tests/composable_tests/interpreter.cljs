@@ -484,6 +484,7 @@
       (update [_ state]
         (assoc state
                :current-file-id (:id file)
+               :workspace-load-id (uuid/next)
                :current-page-id (cthf/current-page-id file)
                :permissions {:can-edit true}
                :workspace-undo {}
@@ -1102,16 +1103,19 @@
 (defn- get-generated-editor
   [situation]
   {:situation (dissoc (refresh-generated situation) ::source-editors)
+   :load-id (:workspace-load-id @st/state)
    :undo (:workspace-undo @st/state)})
 
 (defn- resume-generated-editor
-  [{:keys [situation undo]}]
-  (let [file (tm/file situation)]
+  [{:keys [situation load-id undo]}]
+  (let [file (tm/file situation)
+        load-id (or load-id (uuid/next))]
     (uninstall-situation)
     (st/emit! (ptk/reify ::resume-generated-editor
                 ptk/UpdateEvent
                 (update [_ state]
                   (assoc state :current-file-id (:id file)
+                         :workspace-load-id load-id
                          :current-page-id (cthf/current-page-id file)
                          :workspace-undo undo)))
               (dw/initialize-edit-watchers)

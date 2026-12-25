@@ -27,6 +27,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.common :as dcm]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as dw]
@@ -241,9 +242,6 @@
 ;; Create-set / combine: every commit must be a valid file
 ;; ---------------------------------------------------------------------------
 
-(def ^:private apply-local?
-  (ptk/type? :app.main.data.changes/apply-changes-locally))
-
 (defn- simple-main-file
   []
   (-> (cthf/sample-file :file1)
@@ -326,7 +324,7 @@
    whole run-store; assertions run in the completed callback."
   [store snapshots]
   (->> (ptk/input-stream store)
-       (rx/filter apply-local?)
+       (rx/filter dch/commit?)
        (rx/subs! (fn [_]
                    (let [file (ths/get-file-from-state @store)]
                      (swap! snapshots conj {:file  file
@@ -337,7 +335,7 @@
    undo commit after the main stream."
   [stream]
   (->> stream
-       (rx/filter apply-local?)
+       (rx/filter dch/commit?)
        (rx/debounce 100)))
 
 (defn- assert-valid-snapshots

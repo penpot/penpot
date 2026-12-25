@@ -484,25 +484,36 @@
 (defn- shape-generator
   "Get the shape generator."
   []
-  (->> (sg/generator schema:shape-base-attrs)
-       (sg/mcat (fn [{:keys [type] :as shape}]
-                  (sg/let [attrs1 (sg/generator schema:shape-generic-attrs)
-                           attrs2 (if (or (= type :path)
-                                          (= type :bool))
-                                    (sg/generator schema:nilable-geom-attrs)
-                                    (sg/generator schema:shape-geom-attrs))
-                           attrs3 (case type
-                                    :text    (sg/generator schema:text-attrs)
-                                    :path    (sg/generator schema:path-attrs)
-                                    :svg-raw (sg/generator schema:svg-raw-attrs)
-                                    :image   (sg/generator schema:image-attrs)
-                                    :circle  (sg/generator schema:circle-attrs)
-                                    :rect    (sg/generator schema:rect-attrs)
-                                    :bool    (sg/generator schema:bool-attrs)
-                                    :group   (sg/generator schema:group-attrs)
-                                    :frame   (sg/generator schema:frame-attrs))]
-                    (merge attrs1 shape attrs2 attrs3))))
-       (sg/fmap create-shape)))
+  (let [generic-attrs-gen  (-> schema:shape-generic-attrs
+                               (sm/dissoc-key :component-id)
+                               (sm/dissoc-key :component-file)
+                               (sg/generator))
+        ;; Use Malli's seeded UUID generator for the link.
+        component-link-gen (sg/generator
+                            [:maybe
+                             [:map
+                              [:component-id :uuid]
+                              [:component-file :uuid]]])]
+    (->> (sg/generator schema:shape-base-attrs)
+         (sg/mcat (fn [{:keys [type] :as shape}]
+                    (sg/let [attrs1 generic-attrs-gen
+                             attrs2 (if (or (= type :path)
+                                            (= type :bool))
+                                      (sg/generator schema:nilable-geom-attrs)
+                                      (sg/generator schema:shape-geom-attrs))
+                             attrs3 (case type
+                                      :text    (sg/generator schema:text-attrs)
+                                      :path    (sg/generator schema:path-attrs)
+                                      :svg-raw (sg/generator schema:svg-raw-attrs)
+                                      :image   (sg/generator schema:image-attrs)
+                                      :circle  (sg/generator schema:circle-attrs)
+                                      :rect    (sg/generator schema:rect-attrs)
+                                      :bool    (sg/generator schema:bool-attrs)
+                                      :group   (sg/generator schema:group-attrs)
+                                      :frame   (sg/generator schema:frame-attrs))
+                             link   component-link-gen]
+                      (merge attrs1 shape attrs2 attrs3 link))))
+         (sg/fmap create-shape))))
 
 (def schema:shape-attrs
   [:multi {:dispatch :type
@@ -584,12 +595,21 @@
      schema:shape-geom-attrs
      schema:shape-base-attrs]]])
 
+(defn- paired-component-link?
+  [shape]
+  ;; Malli explains every branch of :and, even for values that fail shape?.
+  (or (not (shape? shape))
+      (= (contains? shape :component-id)
+         (contains? shape :component-file))))
+
 (def schema:shape
   [:and {:title "Shape"
          :gen/gen (shape-generator)
          :decode/json {:leave decode-shape}}
    [:fn shape?]
-   schema:shape-attrs])
+   schema:shape-attrs
+   [:fn {:error/message "component-id and component-file must be present together"}
+    paired-component-link?]])
 
 (def check-shape-generic-attrs
   (sm/check-fn schema:shape-generic-attrs))

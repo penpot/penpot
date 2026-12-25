@@ -14,7 +14,7 @@ Frontend validation: CLJS + React/Rumext + RxJS/Potok; SCSS modules; shared CLJC
 READ `mem:testing` FIRST — it defines the execution discipline (no piping, tee to file, preferred commands) that applies to all CLJS/JS test runs.
 
 Frontend unit tests live under `frontend/test/frontend_tests/` and use `cljs.test`. They should be deterministic, avoid DOM/UI integration where possible, and mock side effects such as RPC, storage, timers, or network access.
-- The test runner installs a process-wide no-op for `dwth/update-thumbnail` before any test: the thumbnail queue is global and deferred, so a render enqueued by one test can fire in another and reach `window.getComputedStyle`, which the headless runner lacks. Per-namespace `ths/stub-thumbnails` fixtures capture and restore this stub; `clear-thumbnail` stays real because `workspace-thumbnails-test` calls it directly.
+- The test runner installs a process-wide no-op for `dwth/update-thumbnail` before any test: the thumbnail queue is global and deferred, so a render enqueued by one test can fire in another and reach `window.getComputedStyle`, which the headless runner lacks. Per-namespace `ths/stub-thumbnails` fixtures capture and restore this stub; `clear-thumbnail` stays real because `workspace-thumbnails-test` calls it directly. To test a thumbnail update, restore the constructor with `ths/get-original-update-thumbnail` inside `mock/with-mocks*`, stub `q/enqueue-unique` in that same scope, and wait for the request before delivering the mocked render result.
 
 ### Async-first stance
 
@@ -52,7 +52,7 @@ To assert over emitted event sequences, observe termination: subscribe through `
 - Teardown belongs to the terminal continuation, never to `finally`-around-triggers (it would dispose in-flight flows).
 - A body that awaits must be `(^:async fn …)` even if the rest is sync; sync sequences are atomic vs the event loop.
 - The `:esm` test build cannot load the CommonJS `sax` module behind `tubax`, so SVG parsing fails in tests (`dwm/valid-svg-string?` answers false, `dwm/svg->clj` errors): mock both with the parsed data.
-- A flow left running by another test can reach a global `set!` mock. `with-persistence` admits `update-file` only if the commit ID is in the test store's persistence index, and other commands only if their file or comment thread is in that store. Foreign calls log a warning and return an empty stream; only admitted calls enter `:requests`, signal `:requests$`, or use the response mock. When asserting on saves, filter admitted calls to `update-file` if the scenario also sends other RPCs.
+- A flow left running by another test can reach a global `set!` mock. `with-persistence` admits `update-file-v2` only if the file and ordered commit IDs match a batch in the test store's persistence index, even for files not loaded in the store. Other commands must target a file or comment thread in the store. Foreign calls log a warning and return an empty stream; only admitted calls enter `:requests`, signal `:requests$`, or use the response mock. When asserting on saves, filter admitted calls to `:update-file-v2` if the scenario also sends other RPCs.
 
 From `frontend/`:
 - Full unit test run (always builds, suppressed output): `pnpm run test:quiet`.

@@ -336,8 +336,8 @@ Optional attributes available on all shapes:
 | `blocked` | boolean | Shape is locked |
 | `hidden` | boolean | Shape is hidden |
 | `collapsed` | boolean | Shape is collapsed |
-| `componentId` | UUID | Component reference |
-| `componentFile` | UUID | Component library file |
+| `componentId` | UUID | ID of the component |
+| `componentFile` | UUID | ID of the file that defines the component |
 | `shapeRef` | UUID | Shape reference for components |
 | `touched` | array | Modified component properties |
 | `interactions` | array | Prototype interactions |
@@ -352,6 +352,8 @@ When writing a file, use `constraintsH: "leftright"` to keep both horizontal mar
 Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
 
 To navigate without a transition, omit `animation` from a `navigate` interaction. For v3 imports, Penpot treats `animation: null`, `animation: {}`, and `animation: { "animationType": null }` with no other animation fields as omission. It removes only the `animation` field, so the interaction can survive the migration that drops invalid interactions. This rule does not apply to other actions, unknown animation types, or animations with settings.
+
+A stored shape either includes both `componentId` and `componentFile` as UUIDs or omits both. Neither field can be `null`.
 
 #### Type-Specific Attributes
 

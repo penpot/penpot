@@ -244,7 +244,7 @@
         (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" file-id))
         (u/not-valid plugin-id :setPluginData "Plugin doesn't have 'content:write' permission")
 
         :else
@@ -280,7 +280,7 @@
         (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" file-id))
         (u/not-valid plugin-id :setSharedPluginData "Plugin doesn't have 'content:write' permission")
 
         :else

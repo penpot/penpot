@@ -47,13 +47,15 @@
   (ptk/reify ::push-entry-without-group
     ptk/UpdateEvent
     (update [_ state]
-      (update state :workspace-undo
-              (fn [undo]
-                (let [items (conj (vec (:items undo))
-                                  {:undo-changes (:undo-changes changes)
-                                   :redo-changes (:redo-changes changes)
-                                   :tags #{}})]
-                  (assoc undo :items items :index (dec (count items)))))))))
+      (let [file-id      (:current-file-id state)
+            file-vern    (get-in state [:files file-id :vern])
+            pair         (select-keys changes [:undo-changes :redo-changes])
+            contribution (assoc pair :file-id file-id :file-vern file-vern)]
+        (update state :workspace-undo
+                (fn [undo]
+                  (let [items (conj (vec (:items undo))
+                                    (assoc pair :contributions [contribution] :tags #{}))]
+                    (assoc undo :items items :index (dec (count items))))))))))
 
 (defn- undo-index
   []

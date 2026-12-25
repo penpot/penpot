@@ -215,6 +215,7 @@
      [:id ::sm/uuid]
      [:page-id {:optional true} ::sm/uuid]
      [:component-id {:optional true} ::sm/uuid]
+     [:ignore-component-modified {:optional true} :boolean]
      [:operations [:vector {:gen/max 5} schema:operation]]]]
 
    [:del-obj
@@ -599,6 +600,9 @@
 (declare ^:private process-change-items)
 
 (defn process-changes
+  "Apply `items` in order and process touched shapes once. When supplied,
+   `admit?` checks each change against the candidate left by the preceding
+   change. If it refuses any change, return nil instead of the candidate."
   ([data items]
    (process-changes data items true nil))
 
@@ -606,13 +610,16 @@
    (process-changes data items verify? nil))
 
   ([data items verify? libraries]
+   (process-changes data items verify? libraries nil))
+
+  ([data items verify? libraries admit?]
    ;; When verify? false we spec the schema validation. Currently used
    ;; to make just 1 validation even if the changes are applied twice
    (when verify?
      (check-changes items))
 
    (binding [*touched-changes* (volatile! #{})]
-     (let [result (process-change-items data items libraries)]
+     (when-let [result (process-change-items data items libraries admit?)]
        (when verify?
          (check-flow-destination-changes data result items))
        (reduce process-touched-change result @*touched-changes*)))))
@@ -781,7 +788,7 @@
 (defn- process-shape-operations
   "`shape` with the operations of `change` applied. The `:set` operations
   that ignore touched are applied in one step."
-  [shape {:keys [page-id operations] :as change}]
+  [shape {:keys [page-id operations ignore-component-modified] :as change}]
   (let [shape      (vary-meta shape dissoc ::ctn/touched)
         operations (cond->> operations
                      (not (untouching-sets? operations))
@@ -796,7 +803,8 @@
     ;; the ::ctn/touched metadata on shapes, in this case we
     ;; need to report them for to be used in the second
     ;; phase of changes procesing
-    (when touched? (some-> *touched-changes* (vswap! conj (touched-key change))))
+    (when (and touched? (not ignore-component-modified))
+      (some-> *touched-changes* (vswap! conj (touched-key change))))
 
     (when (and *state* page-id)
       (swap! *state* collect-shape-media-refs shape page-id))
@@ -857,17 +865,20 @@
            (layout-children-stale objects updated))))))
 
 (defn- process-change-items
-  "Apply `items` to `data`. Consecutive :mod-obj changes of one page are
-  applied as one run."
-  [data items libraries]
+  "Batch consecutive :mod-obj changes of one page unless the caller needs
+   to check each change against the intermediate data."
+  [data items libraries admit?]
   (loop [data  data
          items (seq items)]
     (if-let [change (first items)]
-      (if (page-mod-obj? change)
+      (cond
+        (and (nil? admit?) (page-mod-obj? change))
         (let [page-id     (:page-id change)
               same-run?   #(and (page-mod-obj? %) (= page-id (:page-id %)))
               [run items] (split-with same-run? items)]
           (recur (process-mod-obj-run data page-id run) items))
+
+        (or (nil? admit?) (admit? data change))
         (recur (or (process-change data change libraries) data) (next items)))
       data)))
 

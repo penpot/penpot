@@ -11,6 +11,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.focus :as cff]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
    [app.common.geom.align :as gal]
@@ -21,9 +22,12 @@
    [app.common.math :as mth]
    [app.common.path-names :as cpn]
    [app.common.render-wasm.wasm :as wasm-state]
+   [app.common.thumbnails :as thc]
    [app.common.transit :as t]
+   [app.common.types.color :as clr]
    [app.common.types.component :as ctc]
    [app.common.types.shape :as cts]
+   [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
@@ -64,8 +68,10 @@
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.texts :as dwtxt]
    [app.main.data.workspace.thumbnails :as dwth]
+   [app.main.data.workspace.thumbnails-wasm :as dwth.wasm]
    [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.data.workspace.tokens.progress :as dwtpr]
+   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.variants :as dwva]
@@ -78,6 +84,7 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.worker :as mw]
    [app.render-wasm :as wasm]
    [app.render-wasm.api :as wasm.api]
    [app.util.dom :as dom]
@@ -169,48 +176,42 @@
           (->> (rx/of (dwl/notify-sync-file))
                (rx/delay 1000)))))))
 
-(defn- library-resolved
-  [library]
-  (ptk/reify ::library-resolved
-    ptk/UpdateEvent
-    (update [_ state]
-      (update state :files assoc (:id library) library))))
-
 (defn- fetch-libraries
   [file-id features]
   (ptk/reify ::fetch-libries
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
+    (watch [_ state stream]
+      (let [load-id   (:workspace-load-id state)
+            stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                      (ptk/type? ::initialize-workspace %))
+                                 stream)]
         (->> (rx/concat
               (->> (rp/cmd! :get-file-libraries {:file-id file-id})
                    (rx/mapcat
                     (fn [libraries]
-                      (rx/concat
-                       (rx/of (dwl/libraries-fetched file-id libraries))
-                       (rx/merge
-                        (->> (rx/from libraries)
-                             (rx/merge-map
-                              (fn [{:keys [id synced-at is-indirect] :as library}]
-                                (->> (rp/cmd! :get-file {:id id :features features})
-                                     (rx/map (fn [file]
-                                               (-> file
-                                                   (assoc :synced-at synced-at)
-                                                   (assoc :library-of file-id)
-                                                   (assoc :is-indirect is-indirect))))
-                                     (rx/mapcat resolve-file)
-                                     (rx/map library-resolved)
-                                     ;; A broken library must not break the whole file
-                                     (rx/catch (fn [cause]
-                                                 (if (dwl/broken-library-error? cause)
-                                                   (rx/of (dwl/library-load-failed file-id library cause))
-                                                   (rx/throw cause))))))))
-                        (->> (rx/from libraries)
-                             (rx/map :id)
-                             (rx/mapcat (fn [file-id]
-                                          (rp/cmd! :get-file-object-thumbnails {:file-id file-id :tag "component"})))
-                             (rx/map dwl/library-thumbnails-fetched)))
-                       (rx/of (check-libraries-synchronization file-id libraries))))))
+                      (let [libraries (mapv #(assoc % :library-link-id [load-id (uuid/next)]) libraries)
+                            scope     (fn [library]
+                                        {:library-consumer file-id :load-id load-id
+                                         :library-link-id (:library-link-id library)})]
+                        (rx/concat
+                         (rx/of (dwl/libraries-fetched file-id load-id libraries))
+                         (rx/merge
+                          (->> (rx/from libraries)
+                               (rx/merge-map
+                                (fn [{:keys [id] :as library}]
+                                  (->> (rp/cmd! :get-file {:id id :features features})
+                                       (rx/mapcat resolve-file)
+                                       (rx/map (partial dps/linked-library-loaded (scope library)))
+                                       (rx/catch #(rx/of (dwl/library-load-failed file-id library % (scope library))))))))
+                          (->> (rx/from libraries)
+                               (rx/mapcat (fn [{:keys [id] :as library}]
+                                            (->> (rp/cmd! :get-file-object-thumbnails {:file-id id :tag "component"})
+                                                 (rx/map (fn [thumbnails]
+                                                           (fn [state]
+                                                             (if (dps/library-link-current? state id (scope library))
+                                                               (ptk/update (dwl/library-thumbnails-fetched thumbnails) state)
+                                                               state)))))))))
+                         (rx/of (check-libraries-synchronization file-id libraries)))))))
 
               ;; This events marks that all the libraries have been resolved
               (rx/of (ptk/data-event ::all-libraries-resolved {:file-id file-id})))
@@ -255,6 +256,8 @@
     :origin it
     :file-id file-id
     :tags #{:position-data}
+    :revision-tags #{:derived/position-data}
+    :revision-undo-group nil
     :skip-component-sync? true
     ;; position-data is not a WASM attribute; skip the no-op sync/render
     :ignore-wasm? true
@@ -286,12 +289,13 @@
 (defn- fill-position-data-chunk
   "Re-read each id from current state so a later chunk cannot commit a
   stale snapshot after a page change or a newer text edit."
-  [origin file-id page-id ids]
+  [origin file-id page-id context ids]
   (ptk/reify ::fill-position-data-chunk
     ptk/WatchEvent
     (watch [_ state _]
       (if-not (and (= file-id (:current-file-id state))
-                   (= page-id (:current-page-id state)))
+                   (= page-id (:current-page-id state))
+                   (= context (dch/get-commit-context state file-id)))
         (rx/empty)
         (let [objects (dsh/lookup-page-objects state file-id page-id)
               changes (->> ids
@@ -319,6 +323,7 @@
      (watch [it state stream]
        (let [file-id (or file-id (:current-file-id state))
              page-id (or page-id (:current-page-id state))
+             context (dch/get-commit-context state file-id)
              ids     (->> (shapes-missing-position-data
                            (dsh/lookup-page-objects state file-id page-id))
                           (mapv :id))]
@@ -327,7 +332,7 @@
            (->> (rx/from (partition-all position-data-chunk-size ids))
                 (rx/mapcat
                  (fn [chunk]
-                   (->> (rx/of (fill-position-data-chunk it file-id page-id chunk))
+                   (->> (rx/of (fill-position-data-chunk it file-id page-id context chunk))
                         (rx/observe-on :async))))
                 (rx/take-until (position-data-stopper stream)))))))))
 
@@ -347,6 +352,27 @@
              (rx/map (fn [_] (update-page-position-data file-id page-id))))
         (rx/of (update-page-position-data file-id page-id))))))
 
+(defn- text-position-change?
+  [objects {:keys [type id]}]
+  (and (contains? #{:mod-obj :add-obj} type)
+       (cfh/text-shape? objects id)))
+
+(defn- get-position-data-revision-group
+  [commits objects page-id file-id file-vern]
+  (when (some? file-vern)
+    (let [contributes? (fn [commit]
+                         (and (= file-id (:file-id commit))
+                              (= file-vern (:file-vern commit))
+                              (some #(and (= page-id (:page-id %))
+                                          (text-position-change? objects %))
+                                    (:redo-changes commit))))
+          groups       (into #{}
+                             (comp (filter contributes?)
+                                   (map #(get % :revision-undo-group (:undo-group %))))
+                             commits)]
+      (when (= 1 (count groups))
+        (first groups)))))
+
 (defn get-text-position-data
   "Pairs of `[id position-data]` for the texts added or modified by `commits`.
   Nil while shapes load; `update-page-position-data` fills nil data when the
@@ -355,12 +381,49 @@
   (let [loading? @wasm.api/shapes-loading?]
     (->> commits
          (mapcat :redo-changes)
-         (filter #(contains? #{:mod-obj :add-obj} (:type %)))
-         (filter #(cfh/text-shape? objects (:id %)))
+         (filter #(text-position-change? objects %))
          (map #(vector
                 (:id %)
                 (when-not loading?
                   (wasm.api/calculate-position-data (get objects (:id %)))))))))
+
+(defn- commit-text-position-data
+  [commits objects page-id]
+  (ptk/reify ::commit-text-position-data
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [file-id (:current-file-id state)
+            context (dch/get-commit-context state file-id)
+            locked? (dch/restore-edit-blocked? state file-id)
+            ;; Outside the drain a buffered notification can still trigger
+            ;; regeneration on the new file. It is not a cause on that base
+            ;; and cannot authorize a commit while the restore gate is set.
+            commits (if locked?
+                      (filter #(= context (::dch/context %)) commits)
+                      commits)
+            changes (->> (get-text-position-data commits objects)
+                         (mapv (fn [[id position-data]]
+                                 {:type :mod-obj
+                                  :id id
+                                  :page-id page-id
+                                  :operations
+                                  [{:type :set
+                                    :attr :position-data
+                                    :val position-data
+                                    :ignore-touched true
+                                    :ignore-geometry true}]})))]
+        (when (and (= page-id (:current-page-id state)) (seq changes))
+          (rx/of (dch/commit-changes
+                  (cond-> {:redo-changes changes :undo-changes []
+                           :save-undo? false
+                           :tags #{:position-data}
+                           :revision-tags #{:derived/position-data}
+                           ::dch/resolve-revision-undo-group
+                           (partial get-position-data-revision-group commits objects page-id)
+                           :skip-component-sync? true
+                           :ignore-save-lock true}
+                    locked?
+                    (assoc ::dch/derived-from context)))))))))
 
 (defn- workspace-initialized
   [file-id]
@@ -448,18 +511,167 @@
 
 (defn- bundle-fetched
   [{:keys [file file-id thumbnails] :as bundle}]
-  (ptk/reify ::bundle-fetched
-    IDeref
-    (-deref [_] bundle)
+  (let [compensation-skipped (volatile! false)]
+    (ptk/reify ::bundle-fetched
+      IDeref
+      (-deref [_] bundle)
 
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [[state skipped?] (dps/prepare-file-load state file)
+              restored         (restore-pending-changes state file)]
+          (vreset! compensation-skipped skipped?)
+          (-> state
+              (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
+              (update :files assoc file-id restored)
+              (dps/forget-other-versions file)
+              (dps/file-base-loaded file))))
 
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [file (restore-pending-changes state file)]
-        (-> state
-            (assoc :thumbnails (d/update-vals thumbnails (fn [uri] {:uri uri :rendered-at nil})))
-            (update :files assoc file-id file)
-            (dps/forget-other-versions file))))))
+      ptk/WatchEvent
+      (watch [_ _ _]
+        (if @compensation-skipped
+          (rx/of (dps/notify-kept-compensations))
+          (rx/empty))))))
+
+(declare clear-version-preview)
+(declare resume-plugin-restore)
+
+(defn get-live-file-for-restore
+  [state]
+  (or (get-in state [:workspace-versions :backup])
+      (dsh/lookup-file state)))
+
+(defn- restore-read-current?
+  [state restore-read]
+  (let [restore (dch/get-active-restore state)]
+    (and (= (:opening restore-read) (select-keys state [:current-file-id :workspace-load-id]))
+         (= (:id restore-read) (get-in state [:workspace-versions :restore-read :id]))
+         (if-let [token (:token restore-read)]
+           (and (= token (:token restore)) (= :loading (:phase restore)))
+           (not (dch/restore-edit-blocked? state (:current-file-id state)))))))
+
+(defn- get-covered-plugin-confirmation
+  [state {:keys [covered-plugin]}]
+  (when (= covered-plugin (get-in state [:workspace-versions :plugin-restore :id]))
+    covered-plugin))
+
+(defn- report-restore-read-error
+  [state {:keys [opening token] :as restore-read} cause]
+  (let [confirmation-id (get-covered-plugin-confirmation state restore-read)]
+    (rx/concat
+     (if confirmation-id
+       (rx/of (ptk/data-event ::plugin-restore-failed
+                              {:opening opening :confirmation-id confirmation-id :cause cause}))
+       (rx/empty))
+     ;; A direct read failure still follows the direct error path. Its gate
+     ;; and any newer plugin confirmation remain in state.
+     (if (or token (nil? confirmation-id))
+       (rx/throw cause)
+       (rx/empty)))))
+
+(defn- plugin-restore-installed
+  [state opening confirmation-id same-version]
+  (let [file (get-live-file-for-restore state)
+        page-id (:current-page-id state)]
+    (ptk/data-event ::plugin-restore-installed
+                    {:opening opening
+                     :confirmation-id confirmation-id
+                     :file-id (:id file)
+                     :vern (:vern file)
+                     :page-id (if (dsh/lookup-page state (:id file) page-id)
+                                page-id
+                                (first (get-in file [:data :pages])))
+                     :same-version same-version})))
+
+(defn- restored-bundle-fetched
+  [restore-read {:keys [file file-id] :as bundle}]
+  (let [install   (bundle-fetched bundle)
+        outcome   (volatile! nil)
+        plugin    (volatile! nil)
+        current?  #(restore-read-current? % restore-read)
+        covered?  #(get-covered-plugin-confirmation % restore-read)
+        finish    (fn [state]
+                    (cond-> (update state :workspace-versions dissoc :restore-read)
+                      (covered? state) (update :workspace-versions dissoc :plugin-restore)))]
+    (ptk/reify ::restored-bundle-fetched
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (current? state)
+          (let [live         (get-live-file-for-restore state)
+                replaced     (:replaced restore-read)
+                plugin?      (nil? (:token restore-read))
+                confirmation (dch/get-active-restore state)
+                same-version (and plugin? (= (:vern file) (:vern live)))]
+            (if (and (= file-id (:id file))
+                     (int? (:vern file))
+                     (not= (:vern file) (:vern replaced))
+                     (int? (:revn file))
+                     (> (:revn file) (:revn replaced -1))
+                     (or same-version (>= (:revn file) (or (:revn live) 0)))
+                     (some? (:data file)))
+              (if same-version
+                (do (vreset! outcome :same-version) state)
+                (do
+                  (vreset! outcome :installed)
+                  (when (covered? state)
+                    (vreset! plugin (:covered-plugin restore-read)))
+                  (cond-> (-> (ptk/update install state)
+                              (assoc :workspace-undo {})
+                              (clear-version-preview))
+                    (and plugin? (= :confirm-restore (:phase confirmation)))
+                    (assoc-in [:workspace-versions :restore] confirmation)
+                    (covered? state)
+                    (update :workspace-versions dissoc :plugin-restore))))
+              (do
+                (vreset! outcome :stale-file)
+                state)))
+          state))
+
+      ptk/WatchEvent
+      (watch [_ state stream]
+        (case @outcome
+          :installed
+          (do
+            ;; The replacement can reuse a page ID that was already scanned.
+            (fdf/clear-fixed-pages-state)
+            (rx/concat
+             (ptk/watch install state stream)
+             ;; Existing bundle consumers only see a result that installed.
+             (rx/of (ptk/data-event ::bundle-fetched bundle))
+             (when @plugin
+               (rx/of (plugin-restore-installed state (:opening restore-read) @plugin false)))
+             (when-let [page-id (:current-page-id state)]
+               (rx/of (dwpg/initialize-page file-id page-id)))
+             (when (:token restore-read)
+               (rx/of (resume-plugin-restore)))))
+
+          :same-version
+          (let [installed (volatile! nil)
+                finish    (fn [state]
+                            (when (covered? state)
+                              (vreset! installed (plugin-restore-installed
+                                                  state (:opening restore-read)
+                                                  (:covered-plugin restore-read) true)))
+                            (finish state))]
+            (rx/merge
+             ;; `finish` is called only by the update that actually settles the read.
+             (->> stream
+                  (rx/filter (ptk/type? ::dps/reconcile-plugin-restore-read))
+                  (rx/map (fn [_] @installed))
+                  (rx/filter some?)
+                  (rx/take 1)
+                  (rx/take-until
+                   (rx/filter #(contains? #{::initialize-workspace ::finalize-workspace ::initialize-file}
+                                          (ptk/type %))
+                              stream)))
+             (rx/of (dps/reconcile-plugin-restore-read file current? finish))))
+
+          :stale-file
+          (report-restore-read-error state restore-read
+                                     (ex-info "Restore did not load a newer file version"
+                                              {:type :internal :code :stale-restored-file}))
+
+          (rx/empty))))))
 
 (defn zoom-to-frame
   []
@@ -480,41 +692,125 @@
 ;; FIXME: rename to `fetch-file`
 (defn- fetch-bundle
   "Multi-stage file bundle fetch coordinator"
-  [file-id features]
+  [file-id features restore-read]
   (ptk/reify ::fetch-bundle
     ptk/WatchEvent
-    (watch [_ _ stream]
-      (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
+    (watch [_ state stream]
+      (when (or (nil? restore-read) (restore-read-current? state restore-read))
+        (log/debug :hint "fetch bundle" :file-id (dm/str file-id))
 
-      (let [stopper-s (rx/filter (ptk/type? ::finalize-workspace) stream)]
-        (->> (rx/zip (rp/cmd! :get-file {:id file-id :features features})
-                     (get-file-object-thumbnails file-id))
-             (rx/take 1)
-             (rx/mapcat
-              (fn [[file thumbnails]]
-                (->> (resolve-file file)
-                     (rx/map (fn [file]
-                               (log/trace :hint "file resolved" :file-id file-id)
-                               {:file file
-                                :file-id file-id
-                                :features features
-                                :thumbnails thumbnails})))))
-             (rx/map bundle-fetched)
-             (rx/take-until stopper-s))))))
+        (let [stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                        (and restore-read (ptk/type? ::initialize-workspace %)))
+                                   stream)
+              restore-read (when restore-read
+                             (assoc restore-read :covered-plugin
+                                    (get-in state [:workspace-versions :plugin-restore :id])))
+              fresh-read (or restore-read (contains? cf/flags :file-catch-up))
+              params    (cond-> {:id file-id :features features}
+                          fresh-read (with-meta {::rp/cache "no-store"}))]
+          (->> (rx/zip (rp/cmd! :get-file params)
+                       (get-file-object-thumbnails file-id))
+               (rx/take 1)
+               (rx/mapcat
+                (fn [[file thumbnails]]
+                  (->> (resolve-file file)
+                       (rx/map (fn [file]
+                                 (log/trace :hint "file resolved" :file-id file-id)
+                                 {:file (cond-> file
+                                          fresh-read (vary-meta assoc ::dps/fresh-file-read true))
+                                  :file-id file-id
+                                  :features features
+                                  :thumbnails thumbnails})))))
+               (rx/map #(if restore-read
+                          (restored-bundle-fetched restore-read %)
+                          (bundle-fetched %)))
+               (rx/catch (fn [cause]
+                           (if restore-read
+                             (rx/of (ptk/reify ::restore-read-failed
+                                      ptk/WatchEvent
+                                      (watch [_ state _]
+                                        (when (restore-read-current? state restore-read)
+                                          (report-restore-read-error state restore-read cause)))))
+                             (rx/throw cause))))
+               (rx/take-until stopper-s)))))))
 
 (defn initialize-file
-  [team-id file-id]
-  (assert (uuid? team-id) "expected valud uuid for `team-id`")
-  (assert (uuid? file-id) "expected valud uuid for `file-id`")
+  ([team-id file-id] (initialize-file team-id file-id nil))
+  ([team-id file-id restore-read]
+   (assert (uuid? team-id) "expected valud uuid for `team-id`")
+   (assert (uuid? file-id) "expected valud uuid for `file-id`")
 
-  (ptk/reify ::initialize-file
-    ptk/WatchEvent
-    (watch [_ state _]
-      (let [features (features/get-enabled-features state team-id)]
-        (log/dbg :hint "initialize-file"
-                 :team-id (dm/str team-id)
-                 :file-id (dm/str file-id))
-        (rx/of (fetch-bundle file-id features))))))
+   (ptk/reify ::initialize-file
+     ptk/WatchEvent
+     (watch [_ state _]
+       (when (or (nil? restore-read) (restore-read-current? state restore-read))
+         (let [features (features/get-enabled-features state team-id)]
+           (log/dbg :hint "initialize-file"
+                    :team-id (dm/str team-id)
+                    :file-id (dm/str file-id))
+           (rx/of (fetch-bundle file-id features restore-read)))))
+
+     ptk/EffectEvent
+     (effect [_ state _]
+       (when (and restore-read (restore-read-current? state restore-read))
+         (dwth/clear-queue!))))))
+
+(defn resume-plugin-restore
+  "Load the confirmed plugin restore when no direct restore owns the gate."
+  []
+  (let [started (volatile! nil)]
+    (ptk/reify ::resume-plugin-restore
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [{:keys [opening replaced]} (get-in state [:workspace-versions :plugin-restore])
+              file-id (:current-file-id state)]
+          (if (and (= opening (select-keys state [:current-file-id :workspace-load-id]))
+                   (not (dch/restore-edit-blocked? state file-id)))
+            (let [request {:opening opening :replaced replaced :id (uuid/next)}]
+              (vreset! started request)
+              (assoc-in state [:workspace-versions :restore-read] request))
+            state)))
+      ptk/WatchEvent
+      (watch [_ state _]
+        (when-let [request @started]
+          (rx/of (initialize-file (:current-team-id state) (:current-file-id state) request)))))))
+
+(defn clear-version-preview
+  "Drops the historical session without replacing the displayed file."
+  [state]
+  (let [preview-id (dm/get-in state [:workspace-global :preview-id])
+        read-only  (dm/get-in state [:workspace-versions :preview :prior-read-only])
+        locked?    (dm/get-in state [:workspace-global :persistence-lock])
+        lost?      (dm/get-in state [:render-state :lost])
+        state      (-> state
+                       (d/update-in-when [:workspace-versions] dissoc :backup :preview :restore :restore-read)
+                       (d/update-in-when [:workspace-global] dissoc :preview-id))]
+    (if preview-id
+      (cond
+        locked?
+        (assoc-in state [:workspace-global :persistence-lock :read-only?] (boolean read-only))
+
+        lost?
+        (assoc-in state [:render-state :pre-context-lost-read-only?] read-only)
+
+        (some? read-only)
+        (assoc-in state [:workspace-global :read-only?] read-only)
+
+        :else
+        (update state :workspace-global dissoc :read-only?))
+      state)))
+
+(defmethod ptk/resolve ::replace-restored-file
+  [_ {:keys [id] :as file}]
+  (ptk/reify ::replace-restored-file
+    ptk/UpdateEvent
+    (update [_ state]
+      (-> state
+          (clear-version-preview)
+          (assoc-in [:files id] file)
+          (assoc :workspace-undo {})
+          (update :workspace-local dissoc :edition :edit-path)
+          (assoc-in [:workspace-local :selected] (d/ordered-set))))))
 
 (defn finalize-edit-watchers
   "Stops the watchers started by `initialize-edit-watchers`."
@@ -535,9 +831,11 @@
   (ptk/reify ::initialize-edit-watchers
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [stopper-s            (rx/merge
-                                  (rx/filter (ptk/type? ::finalize-edit-watchers) stream)
-                                  (rx/filter (ptk/type? ::initialize-edit-watchers) stream))
+      (let [stopper-s            (rx/filter #(contains? #{::finalize-edit-watchers
+                                                          ::initialize-edit-watchers
+                                                          ::initialize-workspace}
+                                                        (ptk/type %))
+                                            stream)
             render-wasm-enabled? (features/active-feature? state "render-wasm/v1")
             render-wasm-ready?   #(and render-wasm-enabled?
                                        (wasm-state/ready?))]
@@ -583,53 +881,12 @@
                  (->> local-commits-s
                       (rx/buffer-until notifier-s)
                       (rx/with-latest-from objects-s)
-                      (rx/map
-                       (fn [[commits objects]]
-                         (get-text-position-data commits objects)))
-
                       (rx/with-latest-from current-page-id-s)
                       (rx/map
-                       (fn [[text-position-data page-id]]
-                         (let [changes
-                               (->> text-position-data
-                                    (mapv (fn [[id position-data]]
-                                            {:type :mod-obj
-                                             :id id
-                                             :page-id page-id
-                                             :operations
-                                             [{:type :set
-                                               :attr :position-data
-                                               :val position-data
-                                               :ignore-touched true
-                                               :ignore-geometry true}]})))]
-                           (when (d/not-empty? changes)
-                             (dch/commit-changes
-                              {:redo-changes changes :undo-changes []
-                               :save-undo? false
-                               :tags #{:position-data}
-                               :skip-component-sync? true
-                               ;; Derived from commits already made, rollbacks included
-                               :ignore-save-lock true})))))
-                      (rx/take-until stopper-s)))
+                       (fn [[[commits objects] page-id]]
+                         (commit-text-position-data commits objects page-id)))))
 
-               (->> stream
-                    (rx/filter dch/changes-applied?)
-                    (rx/map deref)
-                    (rx/mapcat
-                     (fn [{:keys [commit] :as transition}]
-                       (let [{:keys [file-id save-undo? undo-changes redo-changes undo-group
-                                     tags stack-undo? selected-before translation?]} commit]
-                         (rx/concat
-                          (if (and save-undo? (seq undo-changes))
-                            (let [entry {:undo-changes (mapv #(assoc % ::dwu/file-id file-id) undo-changes)
-                                         :redo-changes (mapv #(assoc % ::dwu/file-id file-id) redo-changes)
-                                         :undo-group undo-group
-                                         :tags tags
-                                         :selected-before selected-before
-                                         :translation (boolean translation?)}]
-                              (rx/of (dwu/append-undo entry stack-undo?)))
-                            (rx/empty))
-                          (rx/of (dch/changes-recorded transition))))))))
+               (dwu/watch-commits stream))
               (rx/take-until stopper-s)))))))
 
 (defn initialize-workspace
@@ -640,13 +897,22 @@
   (ptk/reify ::initialize-workspace
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (assoc :recent-colors (:recent-colors storage/user))
-          (assoc :recent-fonts (:recent-fonts storage/user))
-          (assoc :current-file-id file-id)
-          (assoc :workspace-presence {})
-          (update :workspace-global dissoc :default-font)
-          (update :comments-local dcmt/merge-persisted-filters)))
+      (let [backup (dm/get-in state [:workspace-versions :backup])
+            ;; A reload can skip finalize-workspace. Do not leave the
+            ;; historical data in :files as the new opening's live file.
+            state  (cond-> state
+                     (and backup (= (:id backup) (:current-file-id state)))
+                     (assoc-in [:files (:id backup)] backup))]
+        (-> state
+            (clear-version-preview)
+            (d/update-in-when [:workspace-versions] dissoc :plugin-restore)
+            (assoc :recent-colors (:recent-colors storage/user))
+            (assoc :recent-fonts (:recent-fonts storage/user))
+            (assoc :current-file-id file-id)
+            (assoc :workspace-load-id (uuid/next))
+            (assoc :workspace-presence {})
+            (update :workspace-global dissoc :default-font)
+            (update :comments-local dcmt/merge-persisted-filters))))
 
     ptk/WatchEvent
     (watch [_ state stream]
@@ -665,6 +931,7 @@
                    :file-id (dm/str file-id))
 
         (rx/concat
+         (rx/of (finalize-edit-watchers))
          (->> (rx/merge
                (rx/concat
                 ;; Fetch all essential data that should be loaded before the file
@@ -771,6 +1038,7 @@
            :current-file-id
            :workspace-ready
            :workspace-editor-state
+           :workspace-load-id
            :workspace-wasm-editor-styles
            :workspace-media-objects
            :workspace-presence
@@ -810,6 +1078,133 @@
 
 ;; Make this event callable through dynamic resolution
 (defmethod ptk/resolve ::reload-current-file [_ _] (reload-current-file))
+
+(defn- refresh-reconciled-viewport
+  [file-id page-id load-id]
+  (ptk/reify ::refresh-reconciled-viewport
+    ptk/EffectEvent
+    (effect [_ state _]
+      (when (and (= file-id (:current-file-id state))
+                 (= page-id (:current-page-id state))
+                 (= load-id (:workspace-load-id state))
+                 (not (dm/get-in state [:workspace-global :preview-id]))
+                 (wasm.api/initialized?))
+        (let [page           (dsh/lookup-page state file-id page-id)
+              {:keys [zoom vbox]} (:workspace-local state)]
+          (when (and page vbox)
+            (let [objects (:objects page)
+                  focus   (into (d/ordered-set)
+                                (filter #(contains? objects %))
+                                (:workspace-focus-selected state))]
+              (wasm.api/initialize-viewport
+               (cff/focus-objects objects focus)
+               (d/check-num zoom 1) vbox
+               :background (get page :background clr/canvas)
+               ;; A new local or remote edit must not be overwritten by a
+               ;; later chunk from this snapshot.
+               :force-sync true))))))))
+
+(defn- refresh-reconciled-thumbnails
+  [state file-id wasm? missing-thumbnail-ids]
+  (let [page-id (:current-page-id state)]
+    (->> (rx/from (keys (:thumbnails state)))
+         (rx/filter #(thc/file-id? % file-id))
+         (rx/map
+          (fn [object-id]
+            (let [{thumbnail-page-id :page-id :keys [frame-id tag]} (thc/parse-object-id object-id)
+                  shape (get (dsh/lookup-page-objects state file-id thumbnail-page-id) frame-id)]
+              (cond
+                (and (nil? shape) (contains? missing-thumbnail-ids object-id))
+                (dwth/clear-thumbnail file-id object-id)
+
+                (and shape wasm? (= tag "component") (ctc/main-instance? shape))
+                (dwth.wasm/render-thumbnail file-id thumbnail-page-id frame-id)
+
+                (and shape (not wasm?) (= page-id thumbnail-page-id))
+                (dwth/update-thumbnail file-id thumbnail-page-id frame-id tag "reconciled-file")))))
+         (rx/filter some?)
+         ;; Clear-thumbnail batches deletes by watching subsequent clears.
+         (rx/observe-on :async))))
+
+(defmethod ptk/resolve ::reconciled-library-effects
+  [_ {:keys [file-id library-change tokens-changed] :as params}]
+  (ptk/reify ::reconciled-library-effects
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [context                (select-keys params [:file-id :load-id :vern])
+            {:keys [is-shared]} (dsh/lookup-file state file-id)]
+        ;; The installed metadata is current, but a reconciled message may
+        ;; describe an earlier save while shared.
+        (if (dwtp/reconciliation-context-current? state context)
+          (rx/from
+           (cond-> []
+             (or library-change is-shared) (conj (dwl/notify-sync-file))
+             tokens-changed (conj (dwtp/propagate-workspace-tokens {:context context :recovery true}))))
+          (rx/empty))))))
+
+(defmethod ptk/resolve ::reconciled-file
+  [_ {:keys [file-id tokens-changed consumer-context missing-thumbnail-ids] :as params}]
+  (ptk/reify ::reconciled-file
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [page-id (:current-page-id state)]
+        (if (and (= file-id (:current-file-id state))
+                 (some? page-id)
+                 (not (dm/get-in state [:workspace-global :preview-id])))
+          (dsh/update-page state file-id page-id #(update % :objects ctst/update-page-index))
+          state)))
+
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [current-file-id (:current-file-id state)
+            page-id         (:current-page-id state)
+            file            (dsh/lookup-file state file-id)
+            stopper-s       (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                            (ptk/type? ::initialize-workspace %))
+                                       stream)]
+        (cond
+          (or (nil? current-file-id) (nil? (:data file)))
+          (rx/empty)
+
+          (= current-file-id file-id)
+          (if (dm/get-in state [:workspace-global :preview-id])
+            (rx/empty)
+            (let [page  (dsh/lookup-page state file-id page-id)
+                  wasm? (features/active-feature? state "render-wasm/v1")]
+              (->> (rx/merge
+                    (when page
+                      (->> (mw/ask! {:cmd :index/initialize :page page})
+                           (rx/ignore)))
+                    (when (and page wasm? (wasm.api/initialized?))
+                      (let [refresh (refresh-reconciled-viewport file-id page-id (:workspace-load-id state))]
+                        (if @wasm.api/shapes-loading?
+                          ;; Finish any bulk load of the old shapes before
+                          ;; replacing the pool with the live page.
+                          (->> (rx/from-event ug/document "penpot:wasm:set-objects")
+                               (rx/filter (fn [_] (not @wasm.api/shapes-loading?)))
+                               (rx/take 1)
+                               (rx/map (constantly refresh))
+                               (rx/take-until (rx/filter (ptk/type? ::dwpg/finalize-page) stream)))
+                          (rx/of refresh))))
+                    (refresh-reconciled-thumbnails state file-id wasm? missing-thumbnail-ids)
+                    (rx/of (ptk/event ::reconciled-library-effects params))
+                    (when (and page-id (nil? page))
+                      (when-let [next-page-id (first (get-in file [:data :pages]))]
+                        (rx/of (dcm/go-to-workspace :file-id file-id :page-id next-page-id ::rt/replace true)))))
+                   (rx/take-until stopper-s))))
+
+          (= current-file-id (:library-of file))
+          (->> (rx/merge
+                (when-not (dm/get-in state [:workspace-global :preview-id])
+                  (rx/of (dwl/notify-sync-file)))
+                (when (and tokens-changed consumer-context)
+                  (rx/of (dwtp/propagate-workspace-tokens {:context consumer-context :recovery true})))
+                (->> (ptk/watch (dwl/fetch-library-thumbnails file-id) state stream)
+                     (rx/catch rx/empty)))
+               (rx/take-until stopper-s))
+
+          :else
+          (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; WORKSPACE File Actions

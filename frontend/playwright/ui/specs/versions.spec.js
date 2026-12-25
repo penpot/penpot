@@ -10,15 +10,10 @@ test.beforeEach(async ({ page }) => {
 test("Save and restore version", async ({ page }) => {
   const workspacePage = new WasmWorkspacePage(page);
 
-  await workspacePage.mockRPC(/get\-file\?/, "workspace/versions-init.json");
+  await workspacePage.mockGetFile("workspace/versions-init.json");
   await workspacePage.mockRPC(
     "get-file-fragment?file-id=*&fragment-id=406b7b01-d3e2-80e4-8005-3138b7cc5f0b",
     "workspace/versions-init-fragment.json",
-  );
-
-  await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
   );
 
   await workspacePage.mockRPC(
@@ -35,6 +30,8 @@ test("Save and restore version", async ({ page }) => {
     fileId: "406b7b01-d3e2-80e4-8005-3138ac5d449c",
     pageId: "406b7b01-d3e2-80e4-8005-3138ac5d449d",
   });
+  await expect(workspacePage.layerRow("Board")).toBeVisible();
+  await expect(workspacePage.layerRow("Restored board")).toHaveCount(0);
 
   await workspacePage.moveButton.click();
 
@@ -82,20 +79,57 @@ test("Save and restore version", async ({ page }) => {
     .nth(3)
     .hover();
 
-  await workspacePage.mockRPC(
-    "restore-file-snapshot",
-    "workspace/versions-restore-snapshot-1.json",
+  await page.route(
+    "**/api/main/methods/restore-file-snapshot",
+    async (route) => {
+      await workspacePage.mockGetFile("workspace/versions-init-2.json");
+      await route.fulfill({ status: 204 });
+    },
   );
-
-  await workspacePage.mockRPC(/get\-file\?/, "workspace/versions-init-2.json");
-
 
   await page.getByRole("button", { name: "Open version menu" }).click();
   await page.getByRole("menuitem", { name: "Restore" }).click();
   await page.getByRole("button", { name: "Restore" }).click();
 
-  // check that the history panel is closed after restore
   await expect(page.getByRole("tab", { name: "design" })).toBeVisible();
+  await expect(workspacePage.layerRow("Restored board")).toBeVisible();
+  await expect(workspacePage.layerRow("Board")).toHaveCount(0);
+
+  await workspacePage.layers
+    .getByText("Restored board", { exact: true })
+    .dblclick();
+  const layerName = workspacePage.layers.getByRole("textbox");
+  const editedName = "Edited after restore";
+  await layerName.fill(editedName);
+  const saved = page.waitForResponse((response) => {
+    const request = response.request();
+    if (
+      request.method() !== "POST" ||
+      new URL(request.url()).pathname !== "/api/main/methods/update-file-v2"
+    ) {
+      return false;
+    }
+
+    const commits = request.postDataJSON()["~:commits"];
+    return commits.some((commit) =>
+      commit["~:changes"].some((change) =>
+        change["~:operations"]?.some(
+          (operation) =>
+            operation["~:attr"] === "~:name" &&
+            operation["~:val"] === editedName,
+        ),
+      ),
+    );
+  });
+  await layerName.press("Enter");
+
+  await expect(workspacePage.layerRow(editedName)).toBeVisible();
+  const saveResponse = await saved;
+  expect(saveResponse.ok()).toBe(true);
+  expect(saveResponse.request().postDataJSON()).toMatchObject({
+    "~:revn": 3,
+    "~:vern": 2,
+  });
 });
 
 test("BUG 11006 - Fix history panel shortcut", async ({ page }) => {
@@ -115,14 +149,19 @@ test("BUG 11006 - Fix history panel shortcut", async ({ page }) => {
   ).toBeVisible();
 });
 
-test("BUG 13385 - Fix viewport not updating when restoring version", async ({ page }) => {
+test("BUG 13385 - Fix viewport not updating when restoring version", async ({
+  page,
+}) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockGetFile("workspace/get-file-13385.json");
-  await workspacePage.mockRPC("get-profiles-for-file-comments?file-id=*", "workspace/get-profiles-for-file-comments-13385.json");
+  await workspacePage.mockRPC(
+    "get-profiles-for-file-comments?file-id=*",
+    "workspace/get-profiles-for-file-comments-13385.json",
+  );
 
   await workspacePage.mockRPC(
-    "update-file?id=*",
+    "update-file-v2?id=*",
     "workspace/update-file-empty.json",
   );
 
@@ -132,14 +171,21 @@ test("BUG 13385 - Fix viewport not updating when restoring version", async ({ pa
 
   // mock network requests to restore the version
   await workspacePage.mockGetFile("workspace/get-file-13385-2.json");
-  await workspacePage.mockRPC("get-file-snapshots?file-id=*", "workspace/get-file-snapshots-13385.json");
+  await workspacePage.mockRPC(
+    "get-file-snapshots?file-id=*",
+    "workspace/get-file-snapshots-13385.json",
+  );
   await workspacePage.mockRPC("restore-file-snapshot", "", {
     status: 204,
   });
 
   // request to restore the version
-  await workspacePage.rightSidebar.getByRole("button", { name: "History" }).click();
-  await workspacePage.rightSidebar.getByRole("button", { name: "Open version menu" }).click();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "History" })
+    .click();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "Open version menu" })
+    .click();
   await page.getByRole("menuitem", { name: "Restore" }).click();
   // confirm modal
   await workspacePage.page.getByRole("button", { name: /Restore/i }).click();
@@ -148,20 +194,34 @@ test("BUG 13385 - Fix viewport not updating when restoring version", async ({ pa
   await expect(workspacePage.layers.getByText("Ellipse")).toBeVisible();
 });
 
-test("BUG 14289 - Fix WASM crash when restoring version directly without preview", async ({ page }) => {
+test("BUG 14289 - Fix WASM crash when restoring version directly without preview", async ({
+  page,
+}) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockGetFile("versions/get-file-14289.json");
-  await workspacePage.mockRPC("get-profiles-for-file-comments?file-id=*", "versions/get-profiles-for-file-comments-14289.json");
-  await workspacePage.mockRPC("get-file-snapshots?file-id=*", "versions/get-file-snapshots-14289.json");
+  await workspacePage.mockRPC(
+    "get-profiles-for-file-comments?file-id=*",
+    "versions/get-profiles-for-file-comments-14289.json",
+  );
+  await workspacePage.mockRPC(
+    "get-file-snapshots?file-id=*",
+    "versions/get-file-snapshots-14289.json",
+  );
 
   await workspacePage.goToWorkspace();
 
-  await workspacePage.rightSidebar.getByRole("button", { name: "History" }).click();
-  await workspacePage.rightSidebar.getByRole("button", { name: "Open version menu" }).click();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "History" })
+    .click();
+  await workspacePage.rightSidebar
+    .getByRole("button", { name: "Open version menu" })
+    .click();
   await page.getByRole("menuitem", { name: "Restore" }).click();
 
-  const dismissButton = workspacePage.page.getByRole("button", { name: /Dismiss/i });
+  const dismissButton = workspacePage.page.getByRole("button", {
+    name: /Dismiss/i,
+  });
   await dismissButton.click();
 
   await expect(dismissButton).toBeHidden();

@@ -12,6 +12,7 @@
    [app.common.types.plugins :as ctp]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.util.object :as obj]
@@ -338,7 +339,7 @@
   "Why plugin writes must fail in `state`, or nil when they can go ahead.
   The read-only flag alone is not a reason: the Inspect tab sets it too,
   and it only hides the editing tools."
-  [state]
+  [state file-id]
   (let [wglobal (:workspace-global state)]
     (cond
       (some? (:persistence-lock wglobal))
@@ -350,29 +351,43 @@
       (some? (:preview-id wglobal))
       "while a version is being previewed"
 
+      (and (some? file-id) (dch/restore-edit-blocked? state file-id))
+      "while a version is being restored"
+
       (dm/get-in state [:render-state :lost])
       "because the canvas stopped rendering")))
 
 (defn check-writable
-  "Throws while saves are failing, the user cannot edit, a version is
-  being previewed or the render context is lost. A write made then would
-  be lost or edit the wrong data, so it fails whatever the plugin's
-  validation flag."
-  []
-  (when-let [reason (read-only-reason @st/state)]
-    (throw (ex-info (str "[PENPOT PLUGIN] The workspace is read-only " reason)
-                    {:type ::read-only}))))
+  "Throws when the workspace cannot accept a plugin write. An explicit
+  target scopes the direct-restore gate; the other reasons apply to the
+  workspace. Passing nil skips only the direct-restore gate."
+  ([] (check-writable (:current-file-id @st/state)))
+  ([file-id]
+   (when-let [reason (read-only-reason @st/state file-id)]
+     (throw (ex-info (str "[PENPOT PLUGIN] The workspace is read-only " reason)
+                     {:type ::read-only})))))
 
 (def ^:private write-permissions
   #{"content:write" "library:write"})
+
+(defn check-file-permission
+  "Check a permission for a write that targets an explicit file."
+  [plugin-id permission file-id]
+  (when (contains? write-permissions permission)
+    (check-writable file-id))
+  (has-permission? plugin-id permission))
 
 (defn check-permission
   "True when the plugin was granted `permission`. A write permission also
   runs `check-writable`, which throws while the workspace is read-only."
   [plugin-id permission]
-  (when (contains? write-permissions permission)
-    (check-writable))
-  (has-permission? plugin-id permission))
+  (check-file-permission plugin-id permission (:current-file-id @st/state)))
+
+(defn check-version-restore-permission
+  "The restore coordinator can accept a plugin restore without taking
+  ownership of a direct restore's edit gate."
+  [plugin-id]
+  (check-file-permission plugin-id "content:write" nil))
 
 (defn get-plugin-data
   [state plugin-id]
