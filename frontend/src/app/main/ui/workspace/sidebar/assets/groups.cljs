@@ -17,7 +17,9 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -157,36 +159,27 @@
                (accept path asset-name))
              (modal/hide!))))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:h2  {:class (stl/css :modal-title)}
-        (if create?
-          (tr "workspace.assets.create-group")
-          (tr "workspace.assets.rename-group"))]
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (if create?
+                                 (tr "workspace.assets.create-group")
+                                 (tr "workspace.assets.rename-group"))}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:& fm/form {:form form :on-submit on-accept}
-        [:& fm/input {:name :name
-                      :class (stl/css :input-wrapper)
-                      :auto-focus? true
-                      :label (tr "workspace.assets.group-name")
-                      :hint (tr "workspace.assets.create-group-hint")}]]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:& fm/form {:form form :on-submit on-accept}
+       [:& fm/input {:name :name
+                     :class (stl/css :input-wrapper)
+                     :auto-focus? true
+                     :label (tr "workspace.assets.group-name")
+                     :hint (tr "workspace.assets.create-group-hint")}]]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :type "button"
-                     :on-click modal/hide!}
-         (tr "labels.cancel")]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click modal/hide!}
+       (tr "labels.cancel")]
 
-        [:> button* {:variant "primary"
-                     :type "button"
-                     :disabled (not (:valid @form))
-                     :on-click on-accept}
-         (if create? (tr "labels.create") (tr "labels.rename"))]]]]]))
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :disabled (not (:valid @form))
+                   :on-click on-accept}
+       (if create? (tr "labels.create") (tr "labels.rename"))]]]))
