@@ -46,3 +46,11 @@ test("format puts the status first and appends stderr after stdout", () => {
         "FAIL (exit 1)\n[test-repl] boom"
     );
 });
+
+test("a known exit status gets its own label", () => {
+    const runner = new ScriptRunner("/tmp");
+    const labels = { ...LABELS, byExitCode: { 3: "RELOAD FAILED" } };
+
+    assert.equal(runner.format({ exitCode: 3, stdout: "", stderr: "" }, labels), "RELOAD FAILED (exit 3)");
+    assert.equal(runner.format({ exitCode: 1, stdout: "", stderr: "" }, labels), "FAIL (exit 1)");
+});
