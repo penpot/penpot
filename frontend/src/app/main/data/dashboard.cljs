@@ -622,7 +622,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id origin-project] :as params}]
+  [{:keys [ids project-id origin-project team-id source-team-id] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -630,7 +630,10 @@
     ev/Event
     (-data [_]
       {:num-files (count ids)
-       :project-id project-id})
+       :project-id project-id
+       :team-id team-id
+       :source-team-id source-team-id
+       :dest-team-id team-id})
 
     ptk/UpdateEvent
     (update [_ state]
@@ -657,10 +660,10 @@
   "Move the files currently selected in the dashboard to `project-id`.
 
   The destination project id travels in `params`; the callbacks
-  (`:on-success` and `:on-error`) travel in its metadata. The selection and
-  the origin project are read from the store snapshot that Potok passes to
-  the watch, so a drag that ends before the next React render still uses
-  the current state. Do nothing when there is no selection, the origin is
+  (`:on-success` and `:on-error`) travel in its metadata. The selection,
+  origin project and known team ids are read from the store snapshot that
+  Potok passes to the watch, so a drag that ends before the next React render
+  still uses the current state. Do nothing when there is no selection, the origin is
   unknown or the destination is the origin: `move-files` updates projects
   optimistically even with an empty id set."
   [{:keys [project-id] :as params}]
@@ -668,13 +671,17 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [ids            (set (get state :selected-files))
-            origin-project (:selected-project state)]
+            origin-project (:selected-project state)
+            team-id        (get-in state [:projects project-id :team-id])
+            source-team-id (get-in state [:projects origin-project :team-id])]
         (if (and (seq ids)
                  (some? origin-project)
                  (not= origin-project project-id))
-          (rx/of (move-files (with-meta {:ids ids
-                                         :project-id project-id
-                                         :origin-project origin-project}
+          (rx/of (move-files (with-meta (cond-> {:ids ids
+                                                 :project-id project-id
+                                                 :origin-project origin-project}
+                                          (uuid? team-id) (assoc :team-id team-id)
+                                          (uuid? source-team-id) (assoc :source-team-id source-team-id))
                                (meta params))))
           (rx/empty))))))
 

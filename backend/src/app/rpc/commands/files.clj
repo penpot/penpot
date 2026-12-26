@@ -1071,10 +1071,12 @@
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
   (check-edition-permissions! conn profile-id id)
-  (let [file (rename-file conn params)]
+  (let [file    (rename-file conn params)
+        team-id (perms/get-team-id-for-project conn (:project-id file))]
     (rph/with-meta
       (select-keys file [:id :name :created-at :modified-at])
-      {::audit/props {:project-id (:project-id file)
+      {::audit/props {:team-id team-id
+                      :project-id (:project-id file)
                       :created-at (:created-at file)
                       :modified-at (:modified-at file)}})))
 
@@ -1163,7 +1165,8 @@
 (defn- set-file-shared
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
   (check-edition-permissions! conn profile-id id)
-  (let [file (db/get-by-id conn :file id {:columns [:id :name :is-shared]})
+  (let [team-id (perms/get-team-id-for-file conn id)
+        file (db/get-by-id conn :file id {:columns [:id :name :is-shared]})
         file (cond
                (and (true? (:is-shared file))
                     (false? (:is-shared params)))
@@ -1206,7 +1209,8 @@
       (select-keys file [:id :name :is-shared])
       {::audit/props {:name (:name file)
                       :project-id (:project-id file)
-                      :is-shared (:is-shared file)}})))
+                      :is-shared (:is-shared file)
+                      :team-id team-id}})))
 
 (def ^:private
   schema:set-file-shared
@@ -1290,22 +1294,21 @@
 
 ;; --- Library relation helpers
 
-(defn- check-library-team-ownership!
+(defn- check-library-team-ownership
   "Verify that file and library belong to the same team.
   Prevents cross-team library relation injection."
   [conn file-id library-id]
-  (let [sql "SELECT EXISTS (
-               SELECT 1 FROM file AS f
-               JOIN project AS fp ON (fp.id = f.project_id)
-               JOIN file AS l ON (l.id = ?)
-               JOIN project AS lp ON (lp.id = l.project_id)
-               WHERE f.id = ? AND fp.team_id = lp.team_id
-             ) AS ok"
+  (let [sql "SELECT fp.team_id FROM file AS f
+                JOIN project AS fp ON (fp.id = f.project_id)
+                JOIN file AS l ON (l.id = ?)
+                JOIN project AS lp ON (lp.id = l.project_id)
+                WHERE f.id = ? AND fp.team_id = lp.team_id"
         row (db/exec-one! conn [sql library-id file-id])]
-    (when-not (:ok row)
+    (when-not row
       (ex/raise :type :not-found
                 :code :object-not-found
-                :hint "file and library must belong to the same team"))))
+                :hint "file and library must belong to the same team"))
+    (:team-id row)))
 
 ;; --- MUTATION COMMAND: link-file-to-library
 
@@ -1342,15 +1345,14 @@
 
   (check-edition-permissions! conn profile-id file-id)
   (check-edition-permissions! conn profile-id library-id)
-  (check-library-team-ownership! conn file-id library-id)
-
-  (when (= :circular (bfc/library-link-status cfg file-id library-id))
-    (ex/raise :type :validation
-              :code :circular-library-reference
-              :hint "linking this library would create a circular dependency"))
-
-  (link-file-to-library conn params)
-  (bfc/get-libraries cfg [library-id]))
+  (let [team-id (check-library-team-ownership conn file-id library-id)]
+    (when (= :circular (bfc/library-link-status cfg file-id library-id))
+      (ex/raise :type :validation
+                :code :circular-library-reference
+                :hint "linking this library would create a circular dependency"))
+    (link-file-to-library conn params)
+    (rph/with-meta (bfc/get-libraries cfg [library-id])
+      {::audit/props {:team-id team-id}})))
 
 ;; --- MUTATION COMMAND: unlink-file-from-library
 
@@ -1373,9 +1375,9 @@
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id library-id] :as params}]
   (check-edition-permissions! conn profile-id file-id)
   (check-edition-permissions! conn profile-id library-id)
-  (check-library-team-ownership! conn file-id library-id)
-  (unlink-file-from-library conn params)
-  nil)
+  (let [team-id (check-library-team-ownership conn file-id library-id)]
+    (unlink-file-from-library conn params)
+    (rph/wrap nil {::audit/props {:team-id team-id}})))
 
 ;; --- MUTATION COMMAND: update-sync
 
@@ -1398,7 +1400,7 @@
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id library-id] :as params}]
   (check-edition-permissions! conn profile-id file-id)
   (check-edition-permissions! conn profile-id library-id)
-  (check-library-team-ownership! conn file-id library-id)
+  (check-library-team-ownership conn file-id library-id)
   (update-sync conn params))
 
 ;; --- MUTATION COMMAND: ignore-sync

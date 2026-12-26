@@ -266,7 +266,7 @@
    ::sm/params schema:notify-user-added-to-organization
    ::rpc/auth false}
   [cfg {:keys [profile-id organization-id]}]
-  (db/tx-run! cfg teams/create-default-organization-team profile-id organization-id))
+  (db/tx-run! cfg teams/create-default-organization-team profile-id organization-id uuid/zero))
 
 
 ;; ---- API: get-managed-profiles
@@ -446,7 +446,7 @@ RETURNING id, deleted_at;")
                                organization-prefix
                                (db/create-array conn "uuid" teams-to-prefix)])
                ;; Without the organization nobody is a Viewer in it.
-               (teams/restore-read-only-owners conn teams-to-prefix))
+               (teams/restore-read-only-owners cfg teams-to-prefix))
 
              ;; Empty imported Personal Projects teams disappear entirely.
              (soft-delete-teams! cfg teams-to-delete)
@@ -978,7 +978,9 @@ RETURNING id")
     ;; organization owner joins the teams it takes over and is not in.
     (doseq [{:keys [id reassign-to]} teams-to-transfer
             :when (= reassign-to organization-owner-id)]
-      (teams/assign-team-owner cfg id organization-owner-id))
+      (teams/assign-team-owner cfg id organization-owner-id {:actor-id actor-profile-id
+                                                             :rpc-params params
+                                                             :prev-owner-id profile-id}))
 
     (cnit/leave-organization cfg (assoc params
                                         :id organization-id
@@ -1069,6 +1071,10 @@ RETURNING id")
       (db/update! conn :team-profile-rel
                   flags
                   {:team-id team-id :profile-id profile-id})
+      (teams/submit-membership-change-event
+       cfg
+       (merge flags {:team-id team-id :profile-id profile-id})
+       {:actor-id profile-id})
       (db/after-commit
        (fn []
          (mbus/pub! msgbus
@@ -1630,13 +1636,13 @@ RETURNING id")
    caller so duplicates are skipped instead of aborting the whole batch."
   [cfg email password]
   (let [fullname (-> (str/split email "@") first)]
-    (->> {:email email
-          :fullname fullname
-          :password password
-          :is-active true
-          :props {:onboarding-viewed true}}
-         (auth/create-profile cfg)
-         (auth/create-profile-rels cfg))
+    (auth/create-profile-rels cfg
+                              (auth/create-profile cfg {:email email
+                                                        :fullname fullname
+                                                        :password password
+                                                        :is-active true
+                                                        :props {:onboarding-viewed true}})
+                              {:actor-id uuid/zero})
     nil))
 
 (sv/defmethod ::bulk-create-profiles

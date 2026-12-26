@@ -21,6 +21,7 @@
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
+   [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
    [app.util.ssrf :as ssrf]
    [backend-tests.helpers :as th]
@@ -35,6 +36,44 @@
                        th/init-system))
 
 (t/use-fixtures :each th/database-reset)
+
+(def ^:private real-audit-submit audit/submit)
+
+(t/deftest bulk-create-profiles-emits-default-teams
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}
+               nitrate-mock {:target 'app.nitrate/call
+                             :return (fn [_cfg method _params]
+                                       (case method
+                                         :get-organization-membership-by-team
+                                         {:is-member false :organization-id nil}
+                                         (throw (ex-info "Unexpected Nitrate call" {:method method}))))}]
+    (th/with-audit-config (conj cf/flags :nexus :admin-console-bulk-create-profiles)
+      (let [email       "bulk-audit@example.com"
+            params      {::th/type :bulk-create-profiles
+                         :password "Test123!"
+                         :emails [email]}
+            out         (th/management-command! params)
+            retry       (th/management-command! params)
+            person      (th/db-get :profile {:email email})
+            events      (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "create-team" (:name %))))
+            event       (first events)
+            memberships (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "add-team-member" (:name %)))
+                             (filter #(= (:default-team-id person) (get-in % [:props :team-id]))))]
+        (t/is (th/success? out))
+        (t/is (th/success? retry))
+        (t/is (= [email] (get-in retry [:result :skipped])))
+        (t/is (= 1 (count events)))
+        (t/is (= uuid/zero (:profile-id event)))
+        (t/is (= (:default-team-id person) (get-in event [:props :id])
+                 (get-in event [:props :team-id])))
+        (t/is (true? (get-in event [:props :is-default])))
+        (t/is (= 1 (count memberships)))
+        (t/is (= uuid/zero (:profile-id (first memberships))))
+        (t/is (= (:id person) (get-in (first memberships) [:props :member-id])))))))
 
 (t/deftest authenticate-success
   (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
@@ -110,6 +149,35 @@
                      (get-in event [:props :member-id]))))
 
           (t/is (not (contains? (:props external-event) :member-id))))))))
+
+(t/deftest invite-to-organization-direct-add-attributes-initialization-to-inviter
+  (let [owner-id-ref   (atom nil)
+        initialization (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method params]
+                                         (when (= method :get-organization-summary)
+                                           {:id (:organization-id params)
+                                            :name "Acme"
+                                            :owner-id @owner-id-ref
+                                            :teams []}))}]
+      (let [owner        (th/create-profile* 101 {:is-active true})
+            invitee      (th/create-profile* 102 {:is-active true})
+            organization {:id (uuid/random)
+                          :name "Acme"
+                          :initials "AC"
+                          :logo nil
+                          :avatar-bg-url nil}
+            _            (reset! owner-id-ref (:id owner))]
+        (with-redefs [cf/flags (-> cf/flags (conj :admin-console) (disj :email-verification))
+                      teams/initialize-user-in-organization (fn [_ & args]
+                                                              (swap! initialization conj (vec args)))]
+          (let [out (th/management-command! {::th/type :invite-to-organization
+                                             ::rpc/profile-id (:id owner)
+                                             :email (:email invitee)
+                                             :organization organization})]
+            (t/is (th/success? out))
+            (t/is (= [[(:id invitee) (:id organization) (:email invitee) :editor (:id owner)]]
+                     @initialization))))))))
 
 (t/deftest invite-to-organization-rejects-non-owner
   (let [organization-summary-ref (atom nil)]
@@ -2707,6 +2775,52 @@
           (t/is (= "admin-console" (get-in event [:context :initiator])))
           (t/is (string? (get-in event [:context :initiator]))))))))
 
+(t/deftest push-audit-events-keeps-file-event-without-team
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config #{:nexus}
+      (let [prof   (th/create-profile* 1 {:is-active true})
+            file   (th/create-file* 1 {:profile-id (:id prof)
+                                       :project-id (:default-project-id prof)})
+            params {::th/type :push-audit-events
+                    :events [{:name "nitrate-action"
+                              :profile-id (:id prof)
+                              :props {:file-id (:id file)}
+                              :type "action"}]}
+            _      (th/reset-mock! audit-mock)
+            out    (th/management-command!
+                    (with-meta params {::http/request http-request}))
+            [_ event] (:call-args @audit-mock)]
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (:call-count @audit-mock)))
+        (t/is (= (:id file) (get-in event [:props :file-id])))
+        (t/is (not (contains? (:props event) :team-id)))))))
+
+(t/deftest push-audit-events-preserves-team-types-in-full-and-shadow-rows
+  (th/with-audit-config #{:nexus :telemetry} [audit/submit real-audit-submit]
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          team-id (:default-team-id prof)
+          params  {::th/type :push-audit-events
+                   :events [{:name "nitrate-uuid-team"
+                             :profile-id (:id prof)
+                             :props {:team-id team-id}}
+                            {:name "nitrate-string-team"
+                             :profile-id (:id prof)
+                             :props {:team-id (str team-id)
+                                     :label "text"}}]}
+          out     (th/management-command! (with-meta params {::http/request http-request}))
+          rows    (->> (th/db-exec! ["select * from audit_log where name in ('nitrate-uuid-team', 'nitrate-string-team')"])
+                       (mapv #(update % :props db/decode-transit-pgobject)))
+          by-key  (into {} (map (juxt (juxt :name :source) identity)) rows)]
+      (t/is (nil? (:error out)))
+      (t/is (= 4 (count rows)))
+      (t/is (every? #(= (:id prof) (:profile-id %)) rows))
+      (t/is (= team-id (get-in by-key [["nitrate-uuid-team" "backend"] :props :team-id])))
+      (t/is (= team-id (get-in by-key [["nitrate-uuid-team" "telemetry:backend"] :props :team-id])))
+      (t/is (= (str team-id) (get-in by-key [["nitrate-string-team" "backend"] :props :team-id])))
+      (t/is (= "text" (get-in by-key [["nitrate-string-team" "backend"] :props :label])))
+      (t/is (not (contains? (:props (get by-key ["nitrate-string-team" "telemetry:backend"])) :team-id)))
+      (t/is (not (contains? (:props (get by-key ["nitrate-string-team" "telemetry:backend"])) :label))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Tests: send-renewal-email
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2945,6 +3059,69 @@
                    {:organization-id org-id :team-id (:id admin-team)
                     :email "member@example.com" :role :viewer}}
                  (into #{} (map :props) events)))))))
+
+(t/deftest set-organization-member-viewer-emits-membership-change-events
+  ;; The downgrades themselves (not only the invitation downgrades)
+  ;; record update-team-member-role events with explicit flags, so a
+  ;; projection can follow ownership transfers and viewer limits.
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (let [owner         (th/create-profile* 1 {:is-active true})
+            member        (th/create-profile* 2 {:is-active true})
+            other         (th/create-profile* 3 {:is-active true})
+            owned-team    (th/create-team* 1 {:profile-id (:id member)})
+            editor-team   (th/create-team* 2 {:profile-id (:id other)})
+            personal-team (th/create-team* 3 {:profile-id (:id member)})
+            viewer-team   (th/create-team* 4 {:profile-id (:id other)})
+            _             (th/create-team-role* {:team-id (:id editor-team)
+                                                 :profile-id (:id member)
+                                                 :role :editor})
+            _             (th/create-team-role* {:team-id (:id viewer-team)
+                                                 :profile-id (:id member)
+                                                 :role :viewer})
+            _             (th/db-exec! ["DELETE FROM audit_log"])
+            params        {::th/type :set-organization-member-viewer
+                           ::rpc/profile-id (:id owner)
+                           :profile-id (:id member)
+                           :organization-owner-id (:id owner)
+                           :team-ids [(:id owned-team) (:id editor-team) (:id viewer-team)]
+                           :default-team-id (:id personal-team)}
+            out           (th/management-command! params)
+            events        (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name IN ('update-team-member-role', 'add-team-member') ORDER BY seq"])
+                               (mapv #(update % :props db/decode-transit-pgobject)))
+            updates       (filterv #(= "update-team-member-role" (:name %)) events)
+            find-event    (fn [team-id member-id]
+                            (first (filter #(and (= team-id (get-in % [:props :team-id]))
+                                                 (= member-id (get-in % [:props :member-id])))
+                                           updates)))]
+        (t/is (th/success? out))
+        ;; The organization owner joins the owned team first (an insert).
+        (let [adds (filterv #(= "add-team-member" (:name %)) events)]
+          (t/is (= 1 (count adds)))
+          (t/is (= (:id owner) (get-in (first adds) [:profile-id])))
+          (t/is (= (:id owner) (get-in (first adds) [:props :member-id])))
+          (t/is (= (:id owned-team) (get-in (first adds) [:props :team-id]))))
+        (t/is (= 3 (count updates)))
+        ;; The former owner is downgraded after the takeover, in seq order.
+        (let [owned-updates (filterv #(= (:id owned-team) (get-in % [:props :team-id])) updates)]
+          (t/is (= [(:id member)] (mapv #(get-in % [:props :member-id]) owned-updates)))
+          (t/is (= {:is-owner false :is-admin false :can-edit false}
+                   (select-keys (get-in (first owned-updates) [:props]) [:is-owner :is-admin :can-edit]))))
+        (let [props (:props (find-event (:id editor-team) (:id member)))]
+          (t/is (= :viewer (:role props)))
+          (t/is (= {:is-owner false :is-admin false :can-edit false}
+                   (select-keys props [:is-owner :is-admin :can-edit]))))
+        (let [props (:props (find-event (:id personal-team) (:id member)))]
+          (t/is (= :owner (:role props)))
+          (t/is (= {:is-owner true :is-admin false :can-edit false}
+                   (select-keys props [:is-owner :is-admin :can-edit]))))
+        (t/is (nil? (find-event (:id viewer-team) (:id member))))
+        (t/is (every? #(not (contains? (:props %) :team-is-default)) events))
+        (t/is (= (:id owner) (:profile-id (find-event (:id editor-team) (:id member)))))
+        (t/is (th/success? (th/management-command! params)))
+        (t/is (= 3 (count (th/db-exec! ["SELECT id FROM audit_log WHERE name = 'update-team-member-role'"]))))))))
 
 (t/deftest set-organization-member-viewer-records-invitations-without-an-organization
   ;; An older Nitrate does not send the organization: the event keeps the

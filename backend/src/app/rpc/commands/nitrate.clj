@@ -369,7 +369,21 @@
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
-      (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
+      (let [actor-id (or user-who-delete-member profile-id)
+            params   {:profile-id profile-id :id id :reassign-to reassign-to
+                      :actor-id actor-id}]
+        (teams/leave-team cfg params)
+        (when cf/audit-persist?
+          (audit/submit cfg
+                        (-> (audit/event-from-rpc-params params)
+                            (assoc :name "leave-team"
+                                   :type "action"
+                                   :profile-id actor-id)
+                            (assoc :props (d/without-nils
+                                           {:id id
+                                            :team-id id
+                                            :member-id profile-id
+                                            :reassign-to reassign-to})))))))
 
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
@@ -395,7 +409,8 @@
                    :throw-on-error? restore-default-team?})
 
     (when restore-default-team?
-      (teams/restore-read-only-owners conn [default-team-id]))
+      (teams/restore-read-only-owners cfg [default-team-id]
+                                      :actor-id (or user-who-delete-member profile-id)))
 
     ;; Leaving takes the profile off the organization's SSO exceptions list,
     ;; so a cached pass must not outlive it if the profile is invited back.
@@ -631,7 +646,7 @@
                                 (remove #{profile-id})
                                 (remove organization-member-ids-before))]
         (doseq [member-id new-member-ids]
-          (teams/initialize-user-in-organization cfg member-id organization-id)))
+          (teams/initialize-user-in-organization cfg member-id organization-id nil nil profile-id)))
 
       ;; Api call to nitrate
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id

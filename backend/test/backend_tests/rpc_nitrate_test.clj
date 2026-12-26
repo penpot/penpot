@@ -19,6 +19,7 @@
    [app.http.errors :as http-errors]
    [app.http.session :as session]
    [app.loggers.audit :as audit]
+   [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
    [app.rpc :as rpc]
    [app.rpc.commands.nitrate]
@@ -37,6 +38,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Helpers
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(def ^:private real-audit-submit audit/submit)
 
 (defn- make-organization-summary
   [& {:keys [organization-id organization-name owner-id your-penpot-teams organization-teams]
@@ -1503,6 +1506,84 @@
         (let [team (th/db-get :team {:id (:id team1)})]
           (t/is (nil? (:deleted-at team))))))))
 
+(t/deftest leave-organization-emits-leave-team-for-internal-exits
+  ;; The internal leave bypasses the public RPC wrapper, so the
+  ;; internal path emits the event itself, exactly once per team left,
+  ;; with the leaver as :member-id separate from the actor.
+  (let [profile-owner  (th/create-profile* 1 {:is-active true})
+        profile-user   (th/create-profile* 2 {:is-active true})
+        team1          (th/create-team* 1 {:profile-id (:id profile-owner)})
+        _              (th/create-team-role* {:team-id    (:id team1)
+                                              :profile-id (:id profile-user)
+                                              :role       :editor})
+        organization-default-team (th/create-team* 99 {:profile-id (:id profile-user)})
+        organization-id         (uuid/random)
+        your-penpot-id (:id organization-default-team)
+        organization-summary    (make-organization-summary
+                                 :organization-id            organization-id
+                                 :organization-name          "Test Org"
+                                 :owner-id          (:id profile-owner)
+                                 :your-penpot-teams [your-penpot-id]
+                                 :organization-teams         [(:id team1)])]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (th/db-exec! ["DELETE FROM audit_log"])
+      (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+        (let [out (th/command! {::th/type        :leave-organization
+                                ::rpc/profile-id (:id profile-user)
+                                :id          organization-id
+                                :name        "Test Org"
+                                :default-team-id your-penpot-id
+                                :teams-to-delete []
+                                :teams-to-leave  [{:id (:id team1)}]})]
+          (t/is (th/success? out))
+          (let [events (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'leave-team'"])
+                            (mapv #(update % :props db/decode-transit-pgobject)))]
+            (t/is (= 1 (count events)))
+            (let [event (first events)]
+              (t/is (= (:id profile-user) (:profile-id event)))
+              (t/is (= (:id team1) (get-in event [:props :id])))
+              (t/is (= (:id team1) (get-in event [:props :team-id])))
+              (t/is (= (:id profile-user) (get-in event [:props :member-id]))))))))))
+
+(t/deftest leave-organization-does-not-notify-if-leave-team-audit-fails
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        member  (th/create-profile* 2 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id owner)})
+        _       (th/create-team-role* {:team-id (:id team)
+                                       :profile-id (:id member)
+                                       :role :editor})
+        default-team (th/create-team* 99 {:profile-id (:id member)})
+        organization-id (uuid/random)
+        summary (make-organization-summary
+                 :organization-id organization-id
+                 :organization-name "Test Org"
+                 :owner-id (:id owner)
+                 :your-penpot-teams [(:id default-team)]
+                 :organization-teams [(:id team)])
+        messages (atom [])
+        audit-called (atom false)]
+    (with-redefs [cf/audit-persist? true
+                  nitrate/call (nitrate-call-mock summary)
+                  audit/submit (fn [_ event]
+                                 (when (= "leave-team" (:name event))
+                                   (reset! audit-called true)
+                                   (throw (ex-info "audit failed" {}))))
+                  mbus/pub! (fn [_ & {:keys [message]}]
+                              (swap! messages conj message))]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id member)
+                              :id organization-id
+                              :name "Test Org"
+                              :default-team-id (:id default-team)
+                              :teams-to-delete []
+                              :teams-to-leave [{:id (:id team)}]})]
+        (t/is @audit-called)
+        (t/is (some? (:error out)))
+        (t/is (some? (th/db-get :team-profile-rel {:team-id (:id team)
+                                                   :profile-id (:id member)})))
+        (t/is (not-any? #(= :team-membership-change (:type %)) @messages))))))
+
 (t/deftest get-leave-organization-summary-counts-default-team-as-delete-when-empty
   (let [profile-owner    (th/create-profile* 1 {:is-active true})
         profile-user     (th/create-profile* 2 {:is-active true})
@@ -2149,6 +2230,7 @@
         _               (th/create-team-role* {:team-id (:id team) :profile-id (:id viewer) :role :admin})
         _               (th/create-team-role* {:team-id (:id team) :profile-id (:id editor) :role :editor})
         organization-id (uuid/random)
+        initializations (atom [])
         get-rel         (fn [profile]
                           (db/get th/*pool* :team-profile-rel {:team-id (:id team)
                                                                :profile-id (:id profile)}))]
@@ -2168,12 +2250,17 @@
                                  :team-id (:id team)
                                  :sso-active? false
                                  :viewer-ids [(:id viewer)]})
-                  teams/initialize-user-in-organization (fn [& _] nil)]
+                  teams/initialize-user-in-organization (fn [_ & args]
+                                                          (swap! initializations conj (vec args)))]
       (let [out (th/command! {::th/type :add-team-to-organization
                               ::rpc/profile-id (:id owner)
                               :team-id (:id team)
                               :organization-id organization-id})]
-        (t/is (th/success? out))))
+        (t/is (th/success? out))
+        (t/is (= #{[(:id viewer) organization-id nil nil (:id owner)]
+                   [(:id editor) organization-id nil nil (:id owner)]}
+                 (set @initializations)))
+        (t/is (= 2 (count @initializations)))))
 
     (t/testing "the Viewer of the organization becomes viewer in the team"
       (let [rel (get-rel viewer)]

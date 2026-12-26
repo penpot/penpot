@@ -115,12 +115,19 @@
                     (db/exec-one! conn ["SET CONSTRAINTS ALL DEFERRED"])
 
                     (binding [bfc/*state* (volatile! {:index {file-id (uuid/next)}})]
-                      (-> (duplicate-file (assoc cfg ::bfc/timestamp (ct/now))
-                                          (-> params
-                                              (assoc :profile-id profile-id)
-                                              (assoc :reset-shared-flag true)))
-                          ;; Clients only need the metadata, don't send the full file contents.
-                          (dissoc :data))))))
+                      (let [file (duplicate-file (assoc cfg ::bfc/timestamp (ct/now))
+                                                 (-> params
+                                                     (assoc :profile-id profile-id)
+                                                     (assoc :reset-shared-flag true)))]
+                        (-> file
+                            ;; Clients only need the metadata, don't send the full file contents.
+                            (dissoc :data)
+                            (vary-meta assoc ::audit/props
+                                       (assoc (select-keys file [:id :project-id :name :created-at
+                                                                 :modified-at :revn])
+                                              :team-id (:team-id file)
+                                              :source-team-id (:team-id file)
+                                              :dest-team-id (:team-id file)))))))))
 
 ;; --- COMMAND: Duplicate Project
 
@@ -194,8 +201,10 @@
   (db/tx-run! cfg (fn [cfg]
                     ;; Defer all constraints
                     (db/exec-one! cfg ["SET CONSTRAINTS ALL DEFERRED"])
-                    (-> (assoc cfg ::bfc/timestamp (ct/now))
-                        (duplicate-project (assoc params :profile-id profile-id))))))
+                    (let [project (-> (assoc cfg ::bfc/timestamp (ct/now))
+                                      (duplicate-project (assoc params :profile-id profile-id)))]
+                      (rph/with-meta project
+                        {::audit/props {:team-id (:team-id project)}})))))
 
 (defn duplicate-team
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} & {:keys [profile-id team-id name] :as params}]
@@ -231,6 +240,10 @@
       ;; FIXME: disallow clone default team
       ;; Create the new team in the database
       (db/insert! conn :team team)
+      (audit/submit-create-event cfg {::rpc/profile-id (or profile-id uuid/zero)}
+                                 "create-team"
+                                 (assoc (select-keys team [:id :name :is-default :created-at :modified-at])
+                                        :team-id (:id team)))
 
       ;; Duplicate team <-> profile relations
       (doseq [params frels]
@@ -239,7 +252,7 @@
                          (update :team-id bfc/lookup-index)
                          (assoc :created-at timestamp)
                          (assoc :modified-at timestamp))]
-          (teams/add-profile-to-team! cfg params)))
+          (teams/add-profile-to-team! cfg params nil {:actor-id profile-id})))
 
       ;; Duplicate team fonts
       (doseq [font fonts]
@@ -262,7 +275,10 @@
                           (assoc :modified-at timestamp)
                           (update :id bfc/lookup-index)
                           (update :team-id bfc/lookup-index))]
-          (teams/create-project conn project)
+          (let [project (teams/create-project conn project)]
+            (audit/submit-create-event cfg {::rpc/profile-id (or profile-id uuid/zero)}
+                                       "create-project"
+                                       (select-keys project [:id :team-id :name :is-default :created-at :modified-at])))
 
           ;; The project profile creation is optional, so when no profile is
           ;; present (when this function is called from profile less
@@ -387,7 +403,8 @@
       ;; never joins production tables.
       (rph/with-meta (rph/wrap)
         {::audit/props {:source-team-id (first source-teams)
-                        :dest-team-id (:id dest-team)}}))))
+                        :dest-team-id (:id dest-team)
+                        :team-id (:id dest-team)}}))))
 
 (def ^:private
   schema:move-files
@@ -552,7 +569,8 @@
                 :code :template-not-found
                 :hint "template not found"))
 
-    (sse/response #(clone-template cfg params template))))
+    (vary-meta (sse/response #(clone-template cfg params template))
+               assoc ::audit/props {:team-id (:team-id project)})))
 
 ;; --- COMMAND: Get list of builtin templates
 

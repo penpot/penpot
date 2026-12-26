@@ -459,7 +459,8 @@
      (#'teams/create-team-role {::db/conn conn}
                                {:team-id team-id
                                 :profile-id profile-id
-                                :role role}))))
+                                :role role}
+                               profile-id))))
 
 (defn create-project-role*
   ([params] (create-project-role* *system* params))

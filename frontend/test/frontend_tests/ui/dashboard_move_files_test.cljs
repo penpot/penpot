@@ -13,21 +13,39 @@
   runner has no DOM."
   (:require
    ["jsdom" :refer [JSDOM]]
+   ["react" :as react]
    ["react-dom" :as rd]
    ["react-dom/client" :as rdc]
    [app.common.uuid :as uuid]
+   [app.main.data.event :as ev]
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.ui.context :as ctx]
+   [app.main.ui.dashboard.file-menu :as file-menu]
    [app.main.ui.dashboard.grid :refer [grid-item* line-grid*]]
    [app.main.ui.dashboard.sidebar :refer [sidebar-project*]]
+   [app.main.ui.ds.layout.menu :as menu]
    [app.util.globals :as globals]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [potok.v2.core :as ptk]
    [rumext.v2 :as mf]))
+
+(mf/defc test-menu-item
+  [{:keys [id onAction children]}]
+  [:button {:data-id id :on-click onAction} children])
+
+(mf/defc test-sub-menu
+  [{:keys [children]}]
+  [:div children])
+
+(mf/defc test-separator
+  [_]
+  [:span])
 
 (defn- data-transfer
   [types]
@@ -592,3 +610,77 @@
   (let [{:keys [moves]}
         (await (run-sidebar-drop true "penpot/files" {:dragend? true}))]
     (t/is (empty? moves))))
+
+(t/deftest ^:async cross-team-file-menu-move-emits-destination-and-runs-success
+  (let [dom       (JSDOM. "<!doctype html><html><body><div id='root'></div></body></html>")
+        window    (.-window dom)
+        document  (.-document window)
+        container (.getElementById document "root")
+        prev-win  (.-window js/globalThis)
+        prev-doc  (.-document js/globalThis)
+        prev-act  (.-IS_REACT_ACT_ENVIRONMENT js/globalThis)
+        previous  @st/state
+        source    (uuid/next)
+        dest      (uuid/next)
+        project   (uuid/next)
+        file-id   (uuid/next)
+        emitted   (atom [])
+        calls     (atom [])]
+    (set! (.-window js/globalThis) window)
+    (set! (.-document js/globalThis) document)
+    (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) true)
+    (try
+      (reset! st/state {:current-team-id source})
+      (await
+       (mock/with-mocks*
+         {globals/document document
+          globals/window window
+          refs/permissions (atom {:can-edit true})
+          menu/menu-item* test-menu-item
+          menu/sub-menu* test-sub-menu
+          menu/menu-separator* test-separator
+          st/emit! (mock/stub (fn [event] (swap! emitted conj event)))
+          rp/cmd! (mock/stub
+                   (fn
+                     ([cmd]
+                      (if (= cmd :get-all-projects)
+                        (rx/of [{:id project :name "Target" :team-id dest :team-name "Destination"}])
+                        (rx/empty)))
+                     ([cmd params]
+                      (swap! calls conj [cmd params])
+                      (rx/of nil))))}
+         (let [root (rdc/createRoot container)]
+           (try
+             (await
+              (react/act
+               #(.render root
+                         (mf/html [:> (mf/provider ctx/current-team-id) {:value source}
+                                   [:> file-menu/file-menu-items*
+                                    {:files [{:id file-id :name "File" :project-id (uuid/next)}]
+                                     :on-edit identity :navigate false :origin :files
+                                     :can-edit true :can-restore false}]]))))
+             (await (async/wait-for #(.querySelector container (str "[data-id='" project "']"))
+                                    "destination project in file menu"))
+             (let [button (.querySelector container (str "[data-id='" project "']"))]
+               (await (react/act #(.click button))))
+             (t/is (seq @emitted) (str "emitted types: " (map ptk/type @emitted)))
+             (let [move (first (filter #(= :app.main.data.dashboard/move-files (ptk/type %)) @emitted))
+                   prepared (#'ev/make-event (uuid/next) move)]
+               (t/is (= dest (get-in prepared [:props :team-id])))
+               (t/is (= dest (get-in prepared [:props :dest-team-id])))
+               (t/is (= source (get-in prepared [:props :source-team-id])))
+               (await (async/->promise (ptk/watch move @st/state (rx/empty))))
+               (t/is (= [[:move-files {:ids #{file-id} :project-id project}]] @calls))
+               (let [go (first (filter #(= :app.main.data.common/go-to-dashboard-files
+                                           (ptk/type %)) @emitted))
+                     nav (await (async/->promise (ptk/watch go @st/state (rx/empty))))]
+                 (t/is (= {:team-id dest :project-id project} (:params @nav)))))
+             (finally
+               (await (react/act #(.unmount root)))
+               (await (async/settle)))))))
+      (finally
+        (reset! st/state previous)
+        (.close window)
+        (set! (.-window js/globalThis) prev-win)
+        (set! (.-document js/globalThis) prev-doc)
+        (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) prev-act)))))

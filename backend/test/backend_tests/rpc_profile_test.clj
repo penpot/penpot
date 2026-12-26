@@ -527,7 +527,29 @@
 
     (let [profile (-> (th/db-get :profile {:email "user@example.com"})
                       (profile/decode-row))]
-      (t/is (= :wasm (get-in profile [:props :renderer]))))))
+      (t/is (= :wasm (get-in profile [:props :renderer])))
+      (t/is (= (:default-team-id profile) (:default-team-id props)))
+      (t/is (true? (:is-default (th/db-get :team {:id (:default-team-id profile)})))))))
+
+(t/deftest register-profile-emits-default-team-and-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [token    (prepare-register-token "register-audit@example.com")
+            result   (th/command-raw! {::th/type :register-profile :token token})
+            props    (:app.loggers.audit/replace-props (meta result))
+            events   (map second (:call-args-list @audit-mock))
+            teams    (filter #(= "create-team" (:name %)) events)
+            projects (filter #(= "create-project" (:name %)) events)
+            team     (th/db-get :team {:id (:default-team-id props)})
+            profile  (th/db-get :profile {:email "register-audit@example.com"})]
+        (t/is (uuid? (:default-team-id props)))
+        (t/is (true? (:is-default team)))
+        (t/is (= 1 (count teams) (count projects)))
+        (t/is (= (:id profile) (:profile-id (first teams)) (:profile-id (first projects))))
+        (t/is (= (:id team) (get-in (first teams) [:props :id])
+                 (get-in (first projects) [:props :team-id])))
+        (t/is (= (:default-project-id profile) (get-in (first projects) [:props :id])))
+        (t/is (true? (get-in (first projects) [:props :is-default])))))))
 
 (t/deftest register-profile-retry-has-no-renderer-default
   (with-redefs [cf/flags (conj cf/flags :email-verification)]

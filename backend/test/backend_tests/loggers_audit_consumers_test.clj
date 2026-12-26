@@ -603,6 +603,31 @@
           (t/is (= "kept@example.com" (:member-email with-email)))
           (t/is (not (contains? invite :member-name))))))))
 
+(t/deftest consumer-admin-console-forwards-membership-change-props
+  ;; Historical events can carry the team default marker; the archive
+  ;; forwards them with the member email like any other role event.
+  (let [actor  (th/create-profile* 18 {:is-active true})
+        member (th/create-profile* 19 {:is-active true})
+        team   (th/create-team* 18 {:profile-id (:id actor)})]
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id actor) "update-team-member-role"
+                          {:team-id (str (:id team))
+                           :member-id (str (:id member))
+                           :role "viewer"
+                           :is-owner false
+                           :is-admin false
+                           :can-edit false
+                           :team-is-default true})
+        (run-admin-console)
+        (t/is (= 1 (:call-count @admin-console-mock)))
+        (let [[_ _ params] (:call-args @admin-console-mock)
+              props        (:props (first (:events params)))]
+          (t/is (= (:email member) (:member-email props)))
+          (t/is (= false (:is-owner props)))
+          (t/is (= false (:can-edit props)))
+          (t/is (= true (:team-is-default props))))))))
+
 (t/deftest consumer-admin-console-advances-over-non-matching-rows
   ;; A selective consumer that finds nothing must still move: otherwise
   ;; the GC would wait for it forever and the buffer would grow.
