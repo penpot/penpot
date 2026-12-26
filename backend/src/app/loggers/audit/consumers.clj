@@ -345,27 +345,18 @@
           (recur))
         @totals))))
 
-(def ^:private sql:lag
-  "Events confirmed in the buffer that this consumer has not processed
-  yet, capped: past 10000 the gauge reads 10000, so a long backlog does
-  not turn every pass into an O(backlog) count. It rises when the stream
-  falls behind (a slow destination, or a big transaction that just
-  committed); while a transaction is open its rows are invisible to
-  everybody, so they cannot be counted here."
-  "SELECT count(*) AS lag
-     FROM (SELECT 1
-             FROM audit_log a
-            WHERE (a.xid, a.seq) > (?::xid8, ?::bigint)
-            LIMIT 10000) s")
-
 (defn- record-lag
   [conn metrics consumer]
   (when-let [cursor (db/exec-one! conn [sql:get-cursor (:id consumer)])]
-    (let [lag (:lag (db/exec-one! conn [sql:lag (:xid-text cursor) (:seq cursor)]))]
+    (let [frontier (db/exec-one! conn [sql:last-visible])
+          behind   (and frontier
+                        (pos? (compare [(bigint (:xid-text frontier)) (:seq frontier)]
+                                       [(bigint (:xid-text cursor)) (:seq cursor)])))
+          distance (if behind (max 0 (-' (:seq frontier) (:seq cursor))) 0)]
       (mtx/run! metrics
                 :id :audit-consumer-lag
                 :labels [(:label consumer)]
-                :val lag))))
+                :val distance))))
 
 (defn- record-totals
   "Record the event counters of the chunks a pass committed. Called on the

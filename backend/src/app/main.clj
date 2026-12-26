@@ -401,7 +401,7 @@
 
    :audit-consumer-lag
    {::mdef/name "penpot_audit_consumer_lag_events"
-    ::mdef/help "Audit log events confirmed in the buffer that a consumer has not processed yet (capped at 10000)."
+    ::mdef/help "Approximate audit lag from the nonnegative seq difference to the visible frontier; not an exact event count."
     ::mdef/labels ["destination"]
     ::mdef/type :gauge}
 

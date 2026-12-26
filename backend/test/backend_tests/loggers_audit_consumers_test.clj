@@ -1584,7 +1584,7 @@
           (t/is (= 1 (unread-count consumer/admin-console)))
           (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["admin-console" "failed"]))))))))
 
-(t/deftest consumer-empty-pass-records-lag-zero
+(t/deftest consumer-empty-pass-records-frontier-metrics-zero
   (let [metrics (make-consumer-metrics)]
     (with-redefs [cf/flags #{:nexus}]
       (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
@@ -1608,15 +1608,52 @@
         (t/is (= 0 (unread-count consumer/nexus)))
         (t/is (= 0 (unread-count consumer/admin-console)))))))
 
-(t/deftest consumer-records-the-lag-gauge
+(t/deftest consumer-records-estimated-lag
   (let [prof    (th/create-profile* 41 {:is-active true})
         metrics (make-consumer-metrics)]
-    (insert-audit-row (:id prof) "create-project")
-    (insert-audit-row (:id prof) "create-file")
-    ;; The cursor is still at zero: two confirmed events behind.
+    (insert-audit-row (:id prof) "first-event")
+    (set-cursor-to-event consumer/nexus "first-event")
+    (insert-audit-row (:id prof) "second-event")
+    (let [cursor-seq (:seq (cursor-of consumer/nexus))
+          last-seq  (:seq (th/db-exec-one! ["SELECT seq FROM audit_log WHERE name = 'second-event'"]))]
+      (with-open [conn (db/open th/*system*)]
+        (#'consumer/record-lag conn metrics consumer.nexus/consumer))
+      (t/is (= (double (- last-seq cursor-seq))
+               (gauge-value metrics :audit-consumer-lag ["nexus"]))))))
+
+(t/deftest consumer-behind-with-a-lower-frontier-seq
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)]
+    (insert-audit-row (:id prof) "frontier-event")
+    (let [frontier-seq (:seq (th/db-exec-one! ["SELECT seq FROM audit_log WHERE name = 'frontier-event'"]))]
+      (th/db-exec! ["UPDATE audit_log_consumer_cursor SET xid = '0'::xid8, seq = ? WHERE consumer = ?"
+                    (inc frontier-seq) consumer/nexus]))
     (with-open [conn (db/open th/*system*)]
       (#'consumer/record-lag conn metrics consumer.nexus/consumer))
-    (t/is (= 2.0 (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+    (t/is (zero? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+
+(t/deftest consumer-caught-up-with-the-frontier
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)]
+    (insert-audit-row (:id prof) "frontier-event")
+    (set-cursor-to-event consumer/nexus "frontier-event")
+    (with-open [conn (db/open th/*system*)]
+      (#'consumer/record-lag conn metrics consumer.nexus/consumer))
+    (t/is (zero? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+
+(t/deftest frontier-metrics-do-not-count-the-audit-buffer
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)
+        queries (atom [])
+        exec    db/exec-one!]
+    (insert-audit-row (:id prof) "frontier-event")
+    (with-open [conn (db/open th/*system*)]
+      (with-redefs [db/exec-one! (fn [cfg sql & args]
+                                   (swap! queries conj (first sql))
+                                   (apply exec cfg sql args))]
+        (#'consumer/record-lag conn metrics consumer.nexus/consumer)))
+    (t/is (not-any? #(str/includes? % "count(") @queries))
+    (t/is (pos? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
 
 (t/deftest consumer-pass-counter-records-ok-and-busy
   (let [prof    (th/create-profile* 39 {:is-active true})
@@ -1735,6 +1772,7 @@
 
 (t/deftest consumer-pass-sends-full-chunks-under-continuous-traffic
   (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
         arrived (atom 0)]
     (with-redefs [cf/flags #{:nexus}]
       (with-mocks [http-mock {:target 'app.http.client/req
@@ -1745,12 +1783,13 @@
         (with-open [conn (db/open th/*system*)]
           (insert-rows-in-one-transaction conn "lote-" 300)
           (db/exec! conn ["COMMIT"]))
-        (run-nexus {:uri archive-uri})
+        (invoke-nexus metrics {:uri archive-uri})
         (let [bodies (map #(transit/decode (:body (second %)))
                           (:call-args-list @http-mock))]
           (t/is (= [128 128 44] (mapv #(count (:events %)) bodies))))
         ;; The rows that arrived during the pass wait for the next one.
-        (t/is (= 3 (unread-count consumer/nexus)))))))
+        (t/is (= 3 (unread-count consumer/nexus)))
+        (t/is (pos? (gauge-value metrics :audit-consumer-lag ["nexus"])))))))
 
 (t/deftest consumer-component-does-not-start-on-a-read-only-database
   (let [pool (make-pool 1 {::db/read-only true})]
@@ -1760,19 +1799,6 @@
                                  (merge (nexus-cfg archive-uri) {::db/pool pool})))))
       (finally
         (ig/halt-key! :app.db/pool pool)))))
-
-(t/deftest consumer-lag-gauge-is-capped
-  ;; The gauge counts behind the cursor once per pass; past 10000 it
-  ;; saturates, so a long backlog does not turn every pass into an
-  ;; O(backlog) count. Remove the LIMIT and this test fails.
-  (let [prof    (th/create-profile* 44 {:is-active true})
-        metrics (make-consumer-metrics)]
-    (with-open [conn (db/open th/*system*)]
-      (insert-rows-in-one-transaction conn "lote-" 10001)
-      (db/exec! conn ["COMMIT"]))
-    (with-open [conn (db/open th/*system*)]
-      (#'consumer/record-lag conn metrics consumer.nexus/consumer))
-    (t/is (= 10000.0 (gauge-value metrics :audit-consumer-lag ["nexus"])))))
 
 (t/deftest consumer-nexus-transport-failure-records-failed
   (let [prof    (th/create-profile* 42 {:is-active true})
