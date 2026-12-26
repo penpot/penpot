@@ -100,6 +100,8 @@ The `manifest.json` file is the root of the archive and contains metadata about 
 
 New exports with manifest version `2` or `3` add `binfile/compact-v1` to each file's manifest features. This package-only signal makes older importers that check supported features reject the package instead of silently importing incomplete files. The signal is not written to the exported file's own features or persisted on import. Compact packages generated before this signal was added remain readable by the new importer but do not gain this protection on older installations.
 
+The public SSE `import-binfile` RPC is removed. Clients that used it must upload in chunks, call `create-import-binfile-job`, and monitor the job outcome. Requests to the removed RPC return 404.
+
 Compact is the default export layout for both the frontend and the backend when no `:variant` is requested. `disable-binfile-v3-compact` only stops the frontend from sending `:variant :compact`; it does not restore the verbose backend default. Upgrade every RPC server and `binfile` worker before deploying this default: older workers reject the `:variant` job parameter, and older importers reject compact packages through the `binfile/compact-v1` signal. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
 
 ### Example

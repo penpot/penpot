@@ -871,32 +871,6 @@
                (select-keys error [:type :code])))
       (assert-safe-corruption-hint (:hint error)))))
 
-(t/deftest legacy-import-sends-a-validation-error-after-reading-the-manifest
-  (let [profile (th/create-profile* 1 {:is-active true})
-        project-id (:default-project-id profile)
-        {:keys [path file-id page-id]} (binfile-test/prepare-v3-missing-shape-id-bundle profile)
-        before  (into #{} (map :id) (th/db-query :file {:project-id project-id}))
-        out     (th/multipart-command! {::th/type :import-binfile
-                                        ::rpc/profile-id (:id profile)
-                                        :project-id project-id
-                                        :name "Imported"
-                                        :file {:filename "package.penpot"
-                                               :size (fs/size path)
-                                               :path path
-                                               :mtype "application/zip"}})]
-    (t/is (nil? (:error out)))
-    (when-let [stream (:result out)]
-      (let [events       (th/consume-sse stream)
-            [event body] (last events)]
-        (t/is (some (fn [[type data]] (and (= type :progress) (= :manifest (:section data)))) events))
-        (t/is (= :error event))
-        (t/is (not-any? #(= :end (first %)) events))
-        (t/is (= {:type :validation :code :binfile-invalid-shape-identity
-                  :reason :missing-shape-id :file-id file-id :page-id page-id}
-                 (select-keys body [:type :code :reason :file-id :page-id])))
-        (assert-safe-corruption-hint (:hint body))))
-    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))))
-
 (t/deftest the-import-result-keeps-the-type-of-its-ids
   "The resolution of an import is a map keyed by the new file id, and it
   crosses a plain JSON column: the result schema the job-def declares is

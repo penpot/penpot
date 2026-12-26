@@ -12,7 +12,7 @@
 
     1. create-upload-session  – obtain a session-id
     2. upload-chunk           – upload each slice, one at a time
-    3. caller-specific step   – e.g. assemble-file-media-object or import-binfile
+    3. caller-specific step   – e.g. assemble-file-media-object or create-import-binfile-job
 
   `upload-blob-chunked` drives steps 1 and 2 and emits the completed
   `{:session-id …}` map so that the caller can proceed with its own

@@ -232,9 +232,6 @@
    ::sse/clone-template
    {:stream? true}
 
-   ::sse/import-binfile
-   {:stream? true}
-
    ::sse/permanently-delete-team-files
    {:stream? true}
 
