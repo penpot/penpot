@@ -166,7 +166,16 @@ export class PenpotUtils {
      * @returns The shape with the matching ID, or null if not found
      */
     public static findShapeById(id: string): Shape | null {
-        return this.findShape((shape) => shape.id === id);
+        if (!penpot.currentFile) {
+            return null;
+        }
+        for (const page of penpot.currentFile.pages) {
+            const shape = page.getShapeById(id);
+            if (shape) {
+                return shape;
+            }
+        }
+        return null;
     }
 
     public static findPage(predicate: (page: Page) => boolean): Page | null {
