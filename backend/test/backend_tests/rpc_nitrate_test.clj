@@ -1186,6 +1186,45 @@
           (t/is (false? (:is-default team)))
           (t/is (nil? (:deleted-at team))))))))
 
+(t/deftest leave-organization-emits-update-team-when-keeping-default
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        team                 (th/create-team* 97 {:profile-id (:id profile-user)})
+        _                    (th/db-update! :team {:is-default true} {:id (:id team)})
+        project              (th/create-project* 97 {:profile-id (:id profile-user)
+                                                     :team-id (:id team)})
+        _                    (th/create-file* 97 {:profile-id (:id profile-user)
+                                                  :project-id (:id project)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id    organization-id
+                              :organization-name  "Test Org"
+                              :owner-id           (:id profile-owner)
+                              :your-penpot-teams  [(:id team)]
+                              :organization-teams [])]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (th/db-exec! ["DELETE FROM audit_log"])
+      (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+        (let [out (th/command! {::th/type        :leave-organization
+                                ::rpc/profile-id (:id profile-user)
+                                :id             organization-id
+                                :name           "Test Org"
+                                :default-team-id (:id team)
+                                :teams-to-delete []
+                                :teams-to-leave  []})]
+          (t/is (th/success? out))
+          (let [events (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'update-team'"])
+                            (mapv #(update % :props db/decode-transit-pgobject)))]
+            (t/is (= 1 (count events)))
+            (let [event (first events)]
+              (t/is (= (:id profile-user) (:profile-id event)))
+              (t/is (= (:id team) (get-in event [:props :id])))
+              (t/is (= (:id team) (get-in event [:props :team-id])))
+              (t/is (= (str "[Test Org] " (:name team))
+                       (get-in event [:props :name])))
+              (t/is (false? (get-in event [:props :is-default]))))))))))
+
 (t/deftest leave-organization-gives-a-kept-read-only-personal-projects-back
   ;; A Viewer keeps their Personal Projects as a read-only owner; once it
   ;; leaves the organization with them it is theirs again.

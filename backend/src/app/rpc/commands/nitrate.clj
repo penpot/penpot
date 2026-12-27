@@ -146,7 +146,8 @@
   "UPDATE team
       SET name = ? || name,
           is_default = FALSE
-    WHERE id = ?;")
+    WHERE id = ?
+RETURNING id, name;")
 
 (def ^:private sql:get-member-teams-info
   "SELECT t.id,
@@ -343,7 +344,8 @@
 (defn leave-organization
   [{:keys [::db/conn] :as cfg}
    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
-           user-who-delete-member deleted-by-role]}]
+           user-who-delete-member deleted-by-role]
+    :as params}]
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
@@ -388,7 +390,21 @@
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
       (if keep-default-team?
-        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+        (let [actor-id (or user-who-delete-member profile-id)
+              team     (db/exec-one! conn [sql:prefix-team-name-and-unset-default
+                                           organization-prefix default-team-id])]
+          (when cf/audit-persist?
+            (audit/submit
+             cfg
+             (-> (audit/event-from-rpc-params params)
+                 (assoc :name "update-team"
+                        :type "action"
+                        :profile-id actor-id)
+                 (assoc :props (d/without-nils
+                                {:id (:id team)
+                                 :team-id (:id team)
+                                 :name (:name team)
+                                 :is-default false}))))))
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id})))
 

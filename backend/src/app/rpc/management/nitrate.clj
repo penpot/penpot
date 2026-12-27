@@ -412,7 +412,7 @@ RETURNING id, deleted_at;")
 (defn manage-deleted-organization-teams
   "For a deleted organization, preserve organization teams unchanged and only prefix or
   delete member Personal Projects teams depending on whether they still contain files."
-  [cfg {:keys [organization-id organization-name teams]}]
+  [cfg {:keys [organization-id organization-name teams event]}]
   (let [all-team-ids (->> teams
                           (map :id)
                           (filter uuid?)
@@ -442,11 +442,23 @@ RETURNING id, deleted_at;")
              ;; Organization teams move to the fallback organization unchanged. Only imported
              ;; Personal Projects teams keep the organization prefix when they still have files.
              (when (seq teams-to-prefix)
-               (db/exec! conn [sql:prefix-teams-name-and-unset-default
-                               organization-prefix
-                               (db/create-array conn "uuid" teams-to-prefix)])
-               ;; Without the organization nobody is a Viewer in it.
-               (teams/restore-read-only-owners cfg teams-to-prefix))
+               (let [updated-teams (db/exec! conn [sql:prefix-teams-name-and-unset-default
+                                                   organization-prefix
+                                                   (db/create-array conn "uuid" teams-to-prefix)])]
+                 (when cf/audit-persist?
+                   (doseq [team updated-teams]
+                     (audit/submit
+                      cfg
+                      (-> event
+                          (assoc :name "update-team"
+                                 :type "action")
+                          (assoc :props (d/without-nils
+                                         {:id (:id team)
+                                          :team-id (:id team)
+                                          :name (:name team)
+                                          :is-default false}))))))
+                 ;; Without the organization nobody is a Viewer in it.
+                 (teams/restore-read-only-owners cfg teams-to-prefix)))
 
              ;; Empty imported Personal Projects teams disappear entirely.
              (soft-delete-teams! cfg teams-to-delete)
@@ -462,12 +474,13 @@ RETURNING id, deleted_at;")
    ::rpc/allowed-shared-keys allowed-shared-key-ids
    ::sm/params schema:notify-organization-deletion
    ::rpc/auth false}
-  [cfg {:keys [organization-id]}]
+  [cfg {:keys [organization-id] :as params}]
   (let [organization-summary (nitrate/call cfg :get-organization-summary {:organization-id organization-id})
         teams       (:teams organization-summary)]
     (manage-deleted-organization-teams cfg {:organization-name (:name organization-summary)
                                             :organization-id (:id organization-summary)
-                                            :teams teams})
+                                            :teams teams
+                                            :event (audit/event-from-rpc-params params)})
     nil))
 
 ;; ---- API: notify-user-organizations-deletion
@@ -483,14 +496,15 @@ RETURNING id, deleted_at;")
    ::rpc/allowed-shared-keys allowed-shared-key-ids
    ::sm/params schema:notify-user-organizations-deletion
    ::nitrate/sso false}
-  [cfg {:keys [profile-id]}]
+  [cfg {:keys [profile-id] :as params}]
   (let [owned-organizations (nitrate/call cfg :get-owned-organizations {:profile-id profile-id})]
     (doseq [organization owned-organizations]
       (let [organization-name (:name organization)
             teams             (:teams organization)]
         (manage-deleted-organization-teams cfg {:organization-name organization-name
                                                 :organization-id (:id organization)
-                                                :teams teams}))))
+                                                :teams teams
+                                                :event (audit/event-from-rpc-params params)}))))
   nil)
 
 

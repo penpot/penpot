@@ -777,6 +777,42 @@
           (t/is (= #{(:id empty-team)}
                    (set (:deleted-teams (:message msg))))))))))
 
+(t/deftest notify-organization-deletion-emits-team-update-for-kept-default
+  (let [summary-ref (atom nil)]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg _method _params] @summary-ref)}
+                 wrk-mock     {:target 'app.jobs/submit :return nil}
+                 mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+      (let [profile           (th/create-profile* 1 {:is-active true})
+            team              (th/db-get :team {:id (:default-team-id profile)})
+            project           (th/create-project* 1 {:profile-id (:id profile)
+                                                     :team-id (:id team)})
+            _                 (th/create-file* 1 {:profile-id (:id profile)
+                                                  :project-id (:id project)})
+            organization-id   (uuid/random)
+            _                 (reset! summary-ref
+                                      {:id organization-id
+                                       :name "Acme"
+                                       :teams [{:id (:id team)
+                                                :is-your-penpot true}]})
+            _                 (th/db-exec! ["DELETE FROM audit_log"])]
+        (with-redefs [audit/submit      real-audit-submit
+                      cf/audit-persist? true]
+          (let [out    (th/management-command! {::th/type :notify-organization-deletion
+                                                ::rpc/profile-id (:id profile)
+                                                :organization-id organization-id})
+                events (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'update-team'"])
+                            (mapv #(update % :props db/decode-transit-pgobject)))]
+            (t/is (th/success? out))
+            (t/is (= 1 (count events)))
+            (let [event (first events)]
+              (t/is (= (:id profile) (:profile-id event)))
+              (t/is (= (:id team) (get-in event [:props :id])))
+              (t/is (= (:id team) (get-in event [:props :team-id])))
+              (t/is (= (str "[Acme] " (:name team))
+                       (get-in event [:props :name])))
+              (t/is (false? (get-in event [:props :is-default]))))))))))
+
 (t/deftest notify-organization-change-sso-publishes-event
   (let [organization-id (uuid/random)
         calls           (atom [])
