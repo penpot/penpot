@@ -55,9 +55,7 @@
        ;; Capture mouse pointer to detect the movements even if cursor
        ;; leaves the viewport or the browser itself
        ;; https://developer.mozilla.org/en-US/docs/Web/API/Element/setPointerCapture
-       (if editor
-         (.setPointerCapture editor (.-pointerId event))
-         (.setPointerCapture target (.-pointerId event))))
+       (dom/set-pointer-capture (or editor target) (.-pointerId event)))
 
      (when (or (dom/class? (dom/get-target event) "viewport-controls")
                (dom/class? (dom/get-target event) "viewport-selrect")
@@ -216,7 +214,8 @@
    (mf/deps @hover @hover-ids selected @hover-top-frame-id drawing-path? edition drawing-tool @z? read-only?)
    (fn [event]
      (dom/stop-propagation event)
-     (when-not @z?
+     (when-not (or @z?
+                   (dom/get-parent-with-selector (dom/get-target event) ".text-editor"))
        (let [ctrl? (kbd/ctrl? event)
              shift? (kbd/shift? event)
              alt? (kbd/alt? event)
@@ -297,9 +296,8 @@
    (fn [event]
      (dom/stop-propagation event)
 
-     (let [target (dom/get-target event)]
-       ;; Release pointer on mouse up
-       (.releasePointerCapture target (.-pointerId event)))
+     ;; Release pointer on mouse up
+     (dom/release-pointer event)
 
      (let [native-event (dom/event->native-event event)
            ctrl? (kbd/ctrl? native-event)

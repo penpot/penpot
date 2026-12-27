@@ -6,6 +6,7 @@
 
 (ns frontend-tests.errors-test
   (:require
+   [app.common.exceptions :as ex]
    [app.main.errors :as errors]
    [app.util.globals :as g]
    [cljs.test :as t :include-macros true]))
@@ -29,6 +30,20 @@
     (let [cause (make-error "Error" "some error"
                             :stack "Error: some error\n    at chrome-extension://abc123/content.js:1:1")]
       (t/is (true? (errors/is-ignorable-exception? cause))))))
+
+(t/deftest test-ignorable-handled-cause
+  (t/testing "An error marked as handled is ignorable, an equal one is not"
+    (let [message "Aborted(CompileError: Wasm SIMD unsupported)"
+          stack   (str "RuntimeError: " message "\n"
+                       "    at abort (https://design.penpot.app/js/render-wasm.js:425:17)")
+          handled (make-error "RuntimeError" message :stack stack)
+          other   (make-error "RuntimeError" message :stack stack)]
+      (ex/mark-handled! handled)
+      (t/is (true? (ex/handled? handled)))
+      (t/is (false? (ex/handled? other)))
+      (t/is (false? (ex/handled? nil)))
+      (t/is (true? (errors/is-ignorable-exception? handled)))
+      (t/is (not (errors/is-ignorable-exception? other))))))
 
 (t/deftest test-ignorable-moz-extension
   (t/testing "Errors from Firefox extensions are ignorable"
@@ -71,6 +86,20 @@
                                       "    at Object.insertBefore (https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:519062)\n"
                                       "    at https://unpkg.com/@inkeep/cxkit-js@0.5.119/dist/embed.js:70:572605"))]
     (t/is (true? (errors/is-ignorable-exception? cause)))))
+
+(t/deftest test-ignorable-inkeep-readonly-error-firefox
+  ;; Firefox words the error its own way and keeps the version range the
+  ;; widget was requested with in the URL
+  (let [cause (make-error "TypeError" "\"constructor\" is read-only"
+                          :stack (str "insertBefore@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:70:519038\n"
+                                      "Inkeep<@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:70:572605\n"
+                                      "@https://unpkg.com/@inkeep/cxkit-js@%5E0.5.40/dist/embed.js:82:375234"))]
+    (t/is (true? (errors/is-ignorable-exception? cause)))))
+
+(t/deftest test-application-firefox-readonly-error-is-not-ignored
+  (let [cause (make-error "TypeError" "\"constructor\" is read-only"
+                          :stack "insertBefore@https://design.penpot.app/js/main.js:1:2")]
+    (t/is (false? (errors/is-ignorable-exception? cause)))))
 
 (t/deftest test-application-readonly-constructor-error-is-not-ignored
   (let [cause (make-error "TypeError"

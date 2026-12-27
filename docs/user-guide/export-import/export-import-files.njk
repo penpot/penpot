@@ -44,7 +44,7 @@ desc: Learn how to import and export files in Penpot, the free, open-source desi
 <h2 id="files-import">Import Penpot files</h2>
 <p class="advice">Each .penpot file can be up to 500MB. Penpot also limits what a file can contain. See <a href="#import-limits">Import limits</a>.</p>
 
-<p>The import option is at the projects menu. Press “Import files” and then select one or more .penpot files to import. You can import a .zip file as well.</p>
+<p>The import option is at the projects menu. Press “Import Penpot files” and then select one or more .penpot files to import. You can import a .zip file as well.</p>
 <figure><img src="/img/import-export/import-menu.webp" alt="Import penpot file" /></figure>
 <p>Right before importing the files to your project, you’ll still have the opportunity to review the items to be imported, have the information about the ones that can not be imported and also the chance to discard files. Each file shows its size.</p>
 <figure><img src="/img/import-export/import-selection.webp" alt="Import penpot file" /></figure>
@@ -54,6 +54,7 @@ desc: Learn how to import and export files in Penpot, the free, open-source desi
   <li><strong>Upload</strong>: the files are sent to Penpot, with a progress bar.</li>
   <li><strong>Import</strong>: Penpot rebuilds the pages, components and assets in your project. Large files can take several minutes.</li>
 </ol>
+<p>When importing a v3 file, Penpot can skip a fill if it contains only a gradient with no color stops and has no link to a library color. The layer and its other fills stay in place. If the skipped fill was the layer’s only fill, the layer is imported without a fill. Penpot cannot recover the missing colors.</p>
 <p>If you cancel an import, files that are still importing are not added. Files that already finished stay in your project.</p>
 
 <h3 id="import-limits">Import limits</h3>
@@ -76,8 +77,8 @@ desc: Learn how to import and export files in Penpot, the free, open-source desi
 <p>For a detailed look at what's inside a .penpot file, see <a href="/user-guide/export-import/penpot-file-format/">The .penpot file format</a>. Developers can also check the <a href="/technical-guide/developer/data-model/penpot-file-format/">technical specification</a>.</p>
 
 <h3>Deprecated Penpot file formats</h3>
-<p class="advice">These formats can only be exported from version 2.3 or earlier versions, but can be imported to any Penpot version.</p>
-<p>There are two different deprecated Penpot file formats in which you can import/export Penpot files. A standard one and a binary one. You always have the chance to use both for any file.</p>
+<p class="advice">These formats can only be exported from version 2.3 or earlier versions. Imports of v1 files are off by default; add <code class="language-text">enable-binfile-v1</code> to <code class="language-text">PENPOT_FLAGS</code> on both the frontend and the backend to accept them.</p>
+<p>There are two deprecated Penpot file formats: a standard one and a binary one. Current versions do not export either of them.</p>
 <h4>[Deprecated] Binary file (.penpot) — v1</h4>
 <p>The fast one. Binary Penpot specific.</p>
 <ul>

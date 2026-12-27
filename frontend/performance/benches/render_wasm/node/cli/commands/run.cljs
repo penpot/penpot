@@ -58,6 +58,7 @@ Managed output: frontend/target/performance/render-wasm/runs/<run-id>/run.transi
 (defn check-options
   "Checks measurement feature policy for the selected build source."
   [options]
+  (shared/check-case-selection options)
   (when (= :prepare (get-in options [:build :kind]))
     (build/check-options (:build options)))
   options)

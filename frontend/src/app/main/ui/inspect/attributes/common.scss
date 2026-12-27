@@ -4,6 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
+// Only for %attr-row, the attribute row shared by the Inspect modules,
+// which moves to the DS with them.
 @use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_utils.scss" as *;
 @use "ds/_sizes.scss" as *;
@@ -16,14 +18,12 @@
 }
 
 .attributes-color-row {
+  @extend %attr-row;
+
   display: grid;
   grid-template-columns: auto auto 1fr;
   gap: var(--sp-xs);
   align-items: center;
-}
-
-.attributes-color-row {
-  @extend %attr-row;
 }
 
 .bullet-wrapper {
@@ -46,18 +46,10 @@
   color: var(--color-foreground-secondary);
 }
 
-.select-format-wrapper {
-  inline-size: 100%;
-  padding: var(--sp-s) var(--sp-xxs);
-  background-color: transparent;
-  border-color: transparent;
-  color: var(--color-foreground-secondary);
-}
-
 .format-info {
   @include use-typography("body-small");
 
-  padding-left: var(--sp-xxs);
+  padding-inline-start: var(--sp-xxs);
   color: var(--color-foreground-secondary);
 }
 
@@ -67,15 +59,6 @@
   gap: var(--sp-xs);
   flex-grow: 1;
   max-inline-size: px2rem(144);
-
-  button {
-    visibility: hidden;
-    min-inline-size: px2rem(28);
-  }
-
-  &:hover button {
-    visibility: visible;
-  }
 }
 
 .one-line {
@@ -86,18 +69,6 @@
   display: grid;
   grid-template-rows: auto 1fr;
   gap: var(--sp-xs);
-}
-
-.color-name-wrapper {
-  @include use-typography("body-small");
-
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-  padding: var(--sp-s);
-  padding-inline-end: var(--sp-xs);
-  block-size: $sz-32;
-  max-inline-size: px2rem(80);
 }
 
 .first-row {
@@ -115,7 +86,7 @@
   @include use-typography("body-small");
   @include text-ellipsis;
 
-  color: var(--menu-foreground-color);
+  color: var(--color-foreground-primary);
   text-transform: uppercase;
 }
 
@@ -126,7 +97,7 @@
 .opacity-info {
   @include use-typography("body-small");
 
-  color: var(--menu-foreground-color);
+  color: var(--color-foreground-primary);
   text-transform: uppercase;
   inline-size: 100%;
 }
@@ -157,7 +128,7 @@
 }
 
 .image-wrapper {
-  background-color: var(--menu-background-color);
+  background-color: var(--color-background-tertiary);
   position: relative;
   display: flex;
   justify-content: center;

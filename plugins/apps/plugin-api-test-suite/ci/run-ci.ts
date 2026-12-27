@@ -5,6 +5,12 @@ import { chromium, type Page } from 'playwright';
 import { TEMPORARY_PREFIX } from '../src/framework/temporary';
 import type { CoverageReport, TestResult } from '../src/framework/types';
 import { startStaticServer, type StaticServer } from './static-server.ts';
+import {
+  createUpdateFileV2Response,
+  UPDATE_FILE_RESPONSE,
+  UPDATE_FILE_ROUTE,
+  UPDATE_FILE_V2_ROUTE,
+} from '../../../ci/update-file-mock.ts';
 
 // Out-of-sandbox CI driver (Node + Playwright). Injects the prebuilt
 // `headless.js` bundle (built from the in-sandbox entry `src/ci/headless.ts` —
@@ -234,11 +240,6 @@ const MOCK_RPCS: Record<string, string> = {
   'update-profile-props': 'workspace/update-profile-empty.json',
 };
 
-// Persistence (`update-file`) response shape the frontend expects: it reads
-// `revn`/`lagged` (persistence.cljs `update-file-revn`). `revn` is merged with
-// `max`, so a low value is harmless.
-const UPDATE_FILE_RESPONSE = JSON.stringify({ '~:revn': 1, '~:lagged': [] });
-
 async function waitForServer(url: string, timeoutMs = 30000): Promise<void> {
   const start = Date.now();
   for (;;) {
@@ -335,14 +336,19 @@ async function setupMockedRoutes(page: Page): Promise<void> {
     }),
   );
 
-  // Blanket no-op persistence: most of the Plugin API mutates the in-memory
-  // store optimistically, so a 200 `update-file` mock is enough for the bulk of
-  // the suite to run against in-memory state.
-  await page.route(/\/api\/main\/methods\/update-file\b/, (route) =>
+  // Acknowledge saves without persisting the edited document.
+  await page.route(UPDATE_FILE_ROUTE, (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/transit+json',
       body: UPDATE_FILE_RESPONSE,
+    }),
+  );
+  await page.route(UPDATE_FILE_V2_ROUTE, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/transit+json',
+      body: createUpdateFileV2Response(route.request().postData() ?? ''),
     }),
   );
 }

@@ -13,15 +13,19 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
+   [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.schema.generators :as sg]
    [app.common.schema.test :as smt]
+   [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.test-helpers.variants :as thv]
    [app.common.time :as ct]
+   [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
    [app.common.types.shape :as cts]
@@ -41,6 +45,156 @@
   [file-id page-id]
   (binding [ffeat/*current* #{"components/v2"}]
     (ctf/make-file-data file-id page-id)))
+
+(t/deftest a-storage-rewrite-does-not-mark-the-component-modified
+  (let [file    (-> (thf/sample-file :file)
+                    (tho/add-simple-component :component :main :child))
+        page-id (thf/current-page-id file)
+        path    [:components (thi/id :component) :modified-at]
+        before  (ct/inst 0)
+        data    (assoc-in (:data file) path before)
+        child   (thi/id :child)
+        change  {:type :mod-obj :page-id page-id :id child
+                 :ignore-component-modified true
+                 :operations [{:type :set :attr :opacity :val 0.6 :ignore-touched true}]}
+        result  (ch/process-changes data [change])]
+    (t/is (= 0.6 (get-in result [:pages-index page-id :objects child :opacity])))
+    (t/is (= before (get-in result path)))
+    (t/is (not= before (get-in (ch/process-changes data [(dissoc change :ignore-component-modified)])
+                               path)))))
+
+(t/deftest checked-replay-sees-a-page-created-by-the-previous-change
+  (let [data    (make-file-data (uuid/next) (uuid/next))
+        page-id (uuid/next)
+        changes [{:type :add-page :id page-id :name "New page"}
+                 {:type :mod-page :id page-id :name "Renamed page"}]
+        admit?  (fn [candidate {:keys [type id]}]
+                  (or (= :add-page type) (contains? (:pages-index candidate) id)))
+        result  (ch/process-changes data changes false nil admit?)]
+    (t/is (= "Renamed page" (get-in result [:pages-index page-id :name])))))
+
+(t/deftest checked-replay-does-not-return-a-partial-candidate
+  (let [data    (make-file-data (uuid/next) (uuid/next))
+        page-id (uuid/next)
+        changes [{:type :add-page :id page-id :name "New page"}
+                 {:type :mod-page :id (uuid/next) :name "Missing page"}]
+        admit?  (fn [candidate {:keys [type id]}]
+                  (or (= :add-page type) (contains? (:pages-index candidate) id)))]
+    (t/is (nil? (ch/process-changes data changes false nil admit?)))))
+
+(t/deftest set-flow-rejects-missing-board
+  (let [page-id (uuid/next)
+        flow-id (uuid/next)
+        data    (make-file-data (uuid/next) page-id)
+        change  {:type :set-flow :page-id page-id :id flow-id
+                 :params {:id flow-id :name "Start" :starting-frame (uuid/next)}}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [change])))))
+
+(t/deftest set-flow-accepts-a-board-added-later-in-the-batch
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (make-file-data (uuid/next) page-id)
+        changes  [{:type :set-flow :page-id page-id :id flow-id
+                   :params {:id flow-id :name "Start" :starting-frame board-id}}
+                  {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero
+                   :obj (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                          :frame-id uuid/zero :parent-id uuid/zero})}]
+        result   (ch/process-changes data changes)]
+    (t/is (= board-id (get-in result [:pages-index page-id :flows flow-id :starting-frame])))))
+
+(t/deftest deleting-a-board-without-its-flow-is-rejected
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                                 :frame-id uuid/zero :parent-id uuid/zero}))
+                     (assoc-in [:pages-index page-id :flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame board-id}))
+        changes  [{:type :del-obj :page-id page-id :id board-id}]]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data changes)))))
+
+(t/deftest replacing-a-flow-board-with-a-non-board-is-rejected
+  (let [page-id  (uuid/next)
+        flow-id  (uuid/next)
+        board-id (uuid/next)
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                                 :frame-id uuid/zero :parent-id uuid/zero}))
+                     (assoc-in [:pages-index page-id :flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame board-id}))
+        change   {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero
+                  :obj (cts/setup-shape {:id board-id :type :rect :name "Rectangle"
+                                         :frame-id uuid/zero :parent-id uuid/zero})}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [change])))))
+
+(t/deftest adding-a-page-rejects-a-flow-with-a-mismatched-id
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        board-id (uuid/next)
+        flow-id  (uuid/next)
+        page     (-> (get-in (make-file-data file-id page-id) [:pages-index page-id])
+                     (assoc-in [:objects board-id]
+                               (cts/setup-shape {:id board-id :type :frame}))
+                     (assoc-in [:flows flow-id]
+                               {:id (uuid/next) :name "Start" :starting-frame board-id}))
+        change   {:type :add-page :page page}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes (make-file-data file-id old-page) [change])))))
+
+(t/deftest adding-a-page-checks-the-effective-page-id
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        flow-id  (uuid/next)
+        page     (-> (get-in (make-file-data file-id page-id) [:pages-index page-id])
+                     (assoc-in [:flows flow-id]
+                               {:id flow-id :name "Start" :starting-frame (uuid/next)}))
+        change   {:type :add-page :id (uuid/next) :page page}]
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes (make-file-data file-id old-page) [change])))))
+
+(t/deftest adding-a-page-rejects-an-explicit-nil-flow-container
+  (let [file-id  (uuid/next)
+        old-page (uuid/next)
+        page-id  (uuid/next)
+        page     (get-in (make-file-data file-id page-id) [:pages-index page-id])
+        data     (make-file-data file-id old-page)]
+    (t/is (some? (get-in (ch/process-changes data [{:type :add-page :page page}])
+                         [:pages-index page-id])))
+    (t/is (thrown? #?(:clj Exception :cljs js/Error)
+                   (ch/process-changes data [{:type :add-page :page (assoc page :flows nil)}])))))
+
+(t/deftest deleting-and-restoring-a-board-and-shared-flows
+  (let [page-id  (uuid/next)
+        flow-a   (uuid/next)
+        flow-b   (uuid/next)
+        board-id (uuid/next)
+        board    (cts/setup-shape {:id board-id :type :frame :name "Board"
+                                   :frame-id uuid/zero :parent-id uuid/zero})
+        flow     {:id flow-a :name "Start" :starting-frame board-id}
+        other    {:id flow-b :name "Other" :starting-frame board-id}
+        data     (-> (make-file-data (uuid/next) page-id)
+                     (assoc-in [:pages-index page-id :objects board-id] board)
+                     (assoc-in [:pages-index page-id :flows] {flow-a flow flow-b other}))
+        delete   [{:type :set-flow :page-id page-id :id flow-a :params nil}
+                  {:type :set-flow :page-id page-id :id flow-b :params nil}
+                  {:type :del-obj :page-id page-id :id board-id}]
+        restore  [{:type :set-flow :page-id page-id :id flow-a :params flow}
+                  {:type :set-flow :page-id page-id :id flow-b :params other}
+                  {:type :add-obj :page-id page-id :id board-id :frame-id uuid/zero :obj board}]
+        deleted  (ch/process-changes data delete)
+        restored (ch/process-changes deleted restore)
+        redone   (ch/process-changes restored delete)]
+    (t/is (= {flow-a flow flow-b other} (get-in restored [:pages-index page-id :flows])))
+    (t/is (nil? (get-in redone [:pages-index page-id :flows])))))
 
 (defn- without-modified-at
   [data]
@@ -229,6 +383,280 @@
                                              :id component-id :objects {}}])]
         (t/is (= {} (get-in data' [:components component-id :objects])))))))
 
+(defn- make-variant-file
+  []
+  (-> (thf/sample-file :file1)
+      (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+      (thc/update-component :c01 {:annotation "Server note"})))
+
+(defn- stale-library-data
+  "The library data of a session that has not received the variant data, the
+  annotation, the name and the path of the component `label`."
+  [file label]
+  (let [id (thi/id label)]
+    (update-in (:data file) [:components id]
+               #(-> %
+                    (dissoc :variant-id :variant-properties :annotation)
+                    (assoc :name "Stale name" :path "Stale path")))))
+
+(defn- apply-undo-changes
+  [file changes]
+  (ctf/update-file-data file #(ch/process-changes % (:undo-changes changes) true)))
+
+(defn- touch-change
+  [data id modified-at]
+  (-> (pcb/empty-changes nil)
+      (pcb/with-library-data data)
+      (pcb/touch-component id modified-at)))
+
+(t/deftest touch-from-a-stale-copy-changes-only-modified-at
+  (let [file     (make-variant-file)
+        id       (thi/id :c01)
+        before   (thc/get-component file :c01)
+        stale    (stale-library-data file :c01)
+        later    (ct/inst 1000)
+        changes  (touch-change stale id later)
+        file'    (thf/apply-changes file changes)
+        after    (thc/get-component file' :c01)]
+
+    (t/is (= later (:modified-at after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))
+    (t/is (= "Server note" (:annotation after)))
+    (t/is (= (:name before) (:name after)))
+    (t/is (= (:path before) (:path after)))))
+
+(t/deftest touch-ignores-the-outdated-values-it-carries
+  (let [file   (make-variant-file)
+        id     (thi/id :c01)
+        before (thc/get-component file :c01)
+        stale  (update-in (:data file) [:components id] assoc
+                          :annotation "Old note"
+                          :variant-id (uuid/next)
+                          :variant-properties [{:name "Old" :value "Old"}])
+        file'  (thf/apply-changes file (touch-change stale id (ct/inst 1000)))
+        after  (thc/get-component file' :c01)]
+
+    (t/is (= (:annotation before) (:annotation after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))))
+
+(t/deftest rename-from-a-stale-copy-keeps-variant-data
+  (let [file    (make-variant-file)
+        id      (thi/id :c01)
+        before  (thc/get-component file :c01)
+        stale   (stale-library-data file :c01)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data stale)
+                    (pcb/update-component id #(assoc % :name "Renamed")))
+        change  (first (:redo-changes changes))
+        file'   (thf/apply-changes file changes :validate? false)
+        after   (thc/get-component file' :c01)]
+
+    (t/is (= "Renamed" (:name after)))
+    (t/is (= (:variant-id before) (:variant-id after)))
+    (t/is (= (:variant-properties before) (:variant-properties after)))
+    (t/is (= "Server note" (:annotation after)))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(t/deftest rename-of-a-plain-component-carries-no-optional-keys
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01) #(assoc % :name "Renamed")))]
+    (doseq [change (concat (:redo-changes changes) (:undo-changes changes))]
+      (t/is (= [] (:removed-attrs change)))
+      (t/is (not (contains? change :annotation)))
+      (t/is (not (contains? change :variant-id)))
+      (t/is (not (contains? change :variant-properties))))))
+
+(t/deftest touch-carries-the-optional-fields-for-consumers-without-the-marker
+  (let [file      (make-variant-file)
+        id        (thi/id :c01)
+        component (thc/get-component file :c01)
+        change    (first (:redo-changes (touch-change (:data file) id (ct/inst 1000))))]
+
+    (t/is (true? (:only-modified-at change)))
+    (t/is (= [] (:removed-attrs change)))
+    (t/is (= (select-keys component [:annotation :variant-id :variant-properties])
+             (select-keys change [:annotation :variant-id :variant-properties])))
+    (t/is (not (contains? change :name)))
+    (t/is (not (contains? change :path)))))
+
+(t/deftest touch-of-a-missing-component-emits-no-change
+  (let [file    (make-variant-file)
+        changes (touch-change (:data file) (uuid/next) (ct/inst 1000))]
+    (t/is (empty? (:redo-changes changes)))))
+
+(t/deftest mod-component-removes-variant-data-and-annotation-on-explicit-nil
+  (let [file  (make-variant-file)
+        id    (thi/id :c01)
+        data' (ch/process-changes (:data file)
+                                  [{:type :mod-component
+                                    :id id
+                                    :variant-id nil
+                                    :variant-properties nil
+                                    :annotation nil}]
+                                  false)
+        comp' (get-in data' [:components id])]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))
+    (t/is (not (contains? comp' :annotation)))))
+
+(defn- apply-mod-component
+  "Apply a `:mod-component` change with `attrs` to the component `label`, and
+  return that component."
+  [file label attrs]
+  (let [id (thi/id label)]
+    (-> (:data file)
+        (ch/process-changes [(merge {:type :mod-component :id id} attrs)])
+        (get-in [:components id]))))
+
+(t/deftest mod-component-without-removed-attrs-removes-absent-fields
+  (let [file  (make-variant-file)
+        comp' (apply-mod-component file :c01 {:modified-at (ct/inst 1000)})]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))
+    (t/is (not (contains? comp' :annotation)))))
+
+(t/deftest mod-component-with-empty-removed-attrs-keeps-absent-fields
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:removed-attrs []})]
+
+    (t/is (= (:variant-id before) (:variant-id comp')))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest mod-component-removes-only-the-listed-attrs
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:removed-attrs [:variant-id]})]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest mod-component-only-modified-at-removes-nothing
+  (let [file   (make-variant-file)
+        before (thc/get-component file :c01)
+        comp'  (apply-mod-component file :c01 {:modified-at (ct/inst 1000)
+                                               :only-modified-at true
+                                               :removed-attrs [:annotation]})]
+
+    (t/is (= (:variant-id before) (:variant-id comp')))
+    (t/is (= (:variant-properties before) (:variant-properties comp')))
+    (t/is (= "Server note" (:annotation comp')))))
+
+(t/deftest update-component-removal-lists-the-removed-fields
+  (let [file    (make-variant-file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01)
+                                          #(dissoc % :variant-id :variant-properties :annotation)))
+        change  (first (:redo-changes changes))]
+
+    (t/is (= #{:annotation :variant-id :variant-properties}
+             (set (:removed-attrs change))))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(t/deftest update-component-undo-of-an-addition-lists-the-removed-fields
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data (:data file))
+                    (pcb/update-component (thi/id :c01)
+                                          #(assoc % :annotation "Added"
+                                                  :variant-id (uuid/next)
+                                                  :variant-properties [{:name "P" :value "V"}])))
+        change  (first (:undo-changes changes))]
+
+    (t/is (= #{:annotation :variant-id :variant-properties}
+             (set (:removed-attrs change))))
+    (t/is (not (contains? change :annotation)))
+    (t/is (not (contains? change :variant-id)))
+    (t/is (not (contains? change :variant-properties)))))
+
+(defn- without-removed-attrs
+  "Encode `change` as a session that does not know `:removed-attrs` sends it: a
+  removed field is just absent."
+  [change]
+  (if (= :mod-component (:type change))
+    (into {}
+          (remove (fn [[k v]]
+                    (or (= :removed-attrs k)
+                        (and (#{:annotation :variant-id :variant-properties} k)
+                             (nil? v)))))
+          change)
+    change))
+
+(t/deftest variant-moved-out-of-its-set-without-removed-attrs-leaves-a-valid-file
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02))
+        page    (thf/current-page file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page page)
+                    (pcb/with-objects (:objects page))
+                    (pcb/with-library-data (:data file))
+                    (cls/generate-relocate uuid/zero 0 #{(thi/id :m01)})
+                    (update :redo-changes #(mapv without-removed-attrs %)))
+        file'   (thf/apply-changes file changes)
+        comp'   (thc/get-component file' :c01)]
+
+    (t/is (not (contains? comp' :variant-id)))
+    (t/is (not (contains? comp' :variant-properties)))))
+
+(t/deftest update-component-removal-round-trips-through-undo
+  (let [file    (make-variant-file)
+        id      (thi/id :c01)
+        before  (thc/get-component file :c01)
+        data    (:data file)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data data)
+                    (pcb/update-component id #(dissoc % :variant-id :variant-properties :annotation)))
+        removed (thf/apply-changes file changes :validate? false)
+        comp-r  (thc/get-component removed :c01)
+        undone  (apply-undo-changes removed changes)
+        comp-u  (thc/get-component undone :c01)]
+
+    (t/testing "the redo change removes the fields"
+      (t/is (not (contains? comp-r :variant-id)))
+      (t/is (not (contains? comp-r :variant-properties)))
+      (t/is (not (contains? comp-r :annotation))))
+
+    (t/testing "the undo change restores them"
+      (t/is (= (:variant-id before) (:variant-id comp-u)))
+      (t/is (= (:variant-properties before) (:variant-properties comp-u)))
+      (t/is (= (:annotation before) (:annotation comp-u))))))
+
+(t/deftest undo-of-an-update-component-that-adds-fields-removes-them
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02))
+        id      (thi/id :c01)
+        data    (update-in (:data file) [:components id]
+                           dissoc :variant-id :variant-properties :annotation)
+        file    (assoc file :data data)
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-library-data data)
+                    (pcb/update-component id #(assoc % :annotation "Added"
+                                                     :variant-id (thi/id :v01)
+                                                     :variant-properties [{:name "P" :value "V"}])))
+        added   (thf/apply-changes file changes :validate? false)
+        undone  (apply-undo-changes added changes)
+        comp-u  (thc/get-component undone :c01)]
+
+    (t/is (= "Added" (:annotation (thc/get-component added :c01))))
+    (t/is (not (contains? comp-u :variant-id)))
+    (t/is (not (contains? comp-u :variant-properties)))
+    (t/is (not (contains? comp-u :annotation)))))
+
 (t/deftest shape-change-scoped-to-a-component-matches-the-whole-map-change
   (let [{:keys [data child-id component-id]} (make-deleted-component)
         objects (:objects (get-in data [:components component-id]))
@@ -243,6 +671,38 @@
 
     (t/is (= (without-modified-at (ch/process-changes data [whole-map-change]))
              (without-modified-at (ch/process-changes data [scoped-change]))))))
+
+#?(:clj
+   (t/deftest mod-component-rejects-objects-with-empty-gradients
+     (let [component-id (uuid/custom 11 1)
+           shape-id     (uuid/custom 11 2)
+           data         {:components {component-id {:id component-id :name "Component"}}}
+           gradient     {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1
+                         :width 1 :stops []}
+           shape        {:id shape-id :type :rect :fills [{:fill-color-gradient gradient}]}
+           change       {:type :mod-component :id component-id :objects {shape-id shape}}]
+       (t/is (thrown-with-msg? clojure.lang.ExceptionInfo
+                               #"invalid shape gradient"
+                               (ch/process-changes data [change]))))))
+
+(t/deftest mod-component-retains-objects-with-valid-gradients
+  (let [component-id (uuid/custom 11 1)
+        shape-id     (uuid/custom 11 2)
+        data         {:components {component-id {:id component-id :name "Component"}}}
+        gradient     {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+                      :stops [{:color "#fabada" :offset 0}]}
+        shape        {:id shape-id :type :rect :fills [{:fill-color-gradient gradient}]}
+        change       {:type :mod-component :id component-id :objects {shape-id shape}}]
+    (t/is (= shape (get-in (ch/process-changes data [change])
+                           [:components component-id :objects shape-id])))))
+
+(t/deftest component-gradient-check-rejects-invalid-legacy-text-gradients
+  (let [gradient {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1
+                  :width 1 :stops []}
+        shape    {:type :text :position-data [{:fill-color-gradient gradient}]}]
+    (t/is (thrown-with-msg? #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo)
+                            #"invalid shape gradient"
+                            (cts/check-shape-gradients shape)))))
 
 (t/deftest token-changes-are-idempotent
   (let [set-id      (uuid/custom 20 1)
@@ -1382,11 +1842,15 @@
 (t/deftest set-flow-1
   (let [file-id (uuid/custom 2 2)
         page-id (uuid/custom 1 1)
-        data    (make-file-data file-id page-id)]
+        board-id (uuid/custom 3 3)
+        data    (assoc-in (make-file-data file-id page-id)
+                          [:pages-index page-id :objects board-id]
+                          (cts/setup-shape {:id board-id :type :frame}))]
 
     (smt/check!
      (smt/for [change (sg/generator ch/schema:set-flow-change)]
-       (let [change (assoc change :page-id page-id)
+       (let [change (cond-> (assoc change :page-id page-id)
+                      (:params change) (assoc-in [:params :starting-frame] board-id))
              result (ch/process-changes data [change])]
          (= (:params change)
             (get-in result [:pages-index page-id :flows (:id change)]))))
@@ -1395,12 +1859,17 @@
 (t/deftest set-flow-2
   (let [file-id (uuid/custom 2 2)
         page-id (uuid/custom 1 1)
-        data    (make-file-data file-id page-id)]
+        board-id (uuid/custom 3 3)
+        data    (assoc-in (make-file-data file-id page-id)
+                          [:pages-index page-id :objects board-id]
+                          (cts/setup-shape {:id board-id :type :frame}))]
 
     (smt/check!
      (smt/for [change (->> (sg/generator ch/schema:set-flow-change)
                            (sg/filter :params))]
-       (let [change1 (assoc change :page-id page-id)
+       (let [change1 (-> change
+                         (assoc :page-id page-id)
+                         (assoc-in [:params :starting-frame] board-id))
              result1 (ch/process-changes data [change1])
 
              change2 (assoc change1 :params nil)
@@ -1640,7 +2109,10 @@
 (t/deftest set-token-values-operation
   (let [page-id (uuid/custom 1 1)
         rect-id (uuid/custom 3 2)
-        data    (make-token-values-data page-id (uuid/custom 3 1) rect-id {})
+        data    (make-token-values-data page-id (uuid/custom 3 1) rect-id
+                                        {:applied-tokens {:fill "color.brand"
+                                                          :r1 "radius"
+                                                          :opacity "opacity"}})
         set-op  (fn [values]
                   {:type :mod-obj
                    :page-id page-id
@@ -1687,34 +2159,49 @@
                (process (mod-obj {:type :set-touched :touched nil})))))
 
     (t/testing "a write to an attribute that no token sets"
-      ;; Marking it costs one recompute on the editors that keep the values
-      (t/is (= {} (process (mod-obj {:type :set :attr :hidden :val true})))))
-
-    (t/testing "a move to another parent"
-      (t/is (= {} (process {:type :mov-objects
-                            :page-id page-id
-                            :parent-id frame-id
-                            :shapes [rect-id]}))))
-
-    (t/testing "a move in the same parent"
       (t/is (= {:fill "#ff0000"}
-               (process {:type :mov-objects
-                         :page-id page-id
-                         :parent-id uuid/zero
-                         :index 0
-                         :shapes [rect-id]}))))
+               (process (mod-obj {:type :set :attr :hidden :val true})))))))
 
-    (t/testing "an added shape"
-      (let [id  (uuid/custom 3 3)
-            obj (-> (get-in data [:pages-index page-id :objects rect-id])
+(def ^:private placed-token-values-attrs
+  {:applied-tokens {:fill "color.brand" :m1 "space"}
+   :token-values {:fill "#ff0000" :m1 4}})
+
+(t/deftest a-move-to-another-parent-marks-the-margins-stale
+  (let [page-id  (uuid/custom 1 1)
+        frame-id (uuid/custom 3 1)
+        rect-id  (uuid/custom 3 2)
+        data     (make-token-values-data page-id frame-id rect-id placed-token-values-attrs)
+        res      (ch/process-changes data [{:type :mov-objects
+                                            :page-id page-id
+                                            :parent-id frame-id
+                                            :shapes [rect-id]}])]
+    (t/is (= {:fill "#ff0000"} (get-token-values res page-id rect-id)))))
+
+(t/deftest a-move-in-the-same-parent-keeps-the-values
+  (let [page-id (uuid/custom 1 1)
+        rect-id (uuid/custom 3 2)
+        data    (make-token-values-data page-id (uuid/custom 3 1) rect-id placed-token-values-attrs)
+        res     (ch/process-changes data [{:type :mov-objects
+                                           :page-id page-id
+                                           :parent-id uuid/zero
+                                           :index 0
+                                           :shapes [rect-id]}])]
+    (t/is (= {:fill "#ff0000" :m1 4} (get-token-values res page-id rect-id)))))
+
+(t/deftest an-added-shape-gets-its-margins-stale
+  (let [page-id (uuid/custom 1 1)
+        rect-id (uuid/custom 3 2)
+        id      (uuid/custom 3 3)
+        data    (make-token-values-data page-id (uuid/custom 3 1) rect-id placed-token-values-attrs)
+        obj     (-> (get-in data [:pages-index page-id :objects rect-id])
                     (assoc :id id))
-            res (ch/process-changes data [{:type :add-obj
+        res     (ch/process-changes data [{:type :add-obj
                                            :page-id page-id
                                            :id id
                                            :parent-id uuid/zero
                                            :frame-id uuid/zero
                                            :obj obj}])]
-        (t/is (= {} (get-token-values res page-id id)))))))
+    (t/is (= {:fill "#ff0000"} (get-token-values res page-id id)))))
 
 (t/deftest writes-keep-shapes-without-token-values
   (let [page-id  (uuid/custom 1 1)
@@ -1819,3 +2306,89 @@
   (let [file    (move-fixture)
         changes [(move-change file (uuid/next) [])]]
     (t/is (nil? (raised-data #(process-rejecting file changes))))))
+
+(t/deftest apply-changes-local-skips-validate-shapes
+  ;; The builder applies pending changes to a local copy of the data, which
+  ;; has neither the real file id nor the libraries, so a :validate-shapes
+  ;; change must not run there. On CLJS it would report false errors.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+        comp-id (:id (thc/get-component file :c01))
+
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page-id (:id page))
+                    (pcb/with-library-data (:data file))
+                    (pcb/with-objects (:objects page))
+                    (pcb/validate-shapes (:id page) [(:id main)] "test")
+                    (pcb/update-component comp-id (fn [c] (assoc c :name "New name"))
+                                          {:apply-changes-local-library? true}))]
+
+    (t/is (= 2 (count (:redo-changes changes))))))
+
+(t/deftest update-shapes-without-page-skips-validation
+  ;; generate-update-shapes only validates when the changes have a page. For
+  ;; changes on a component container it must not fail on the page-id getter.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+        comp    (thc/get-component file :c01)
+
+        changes (cls/generate-update-shapes (-> (pcb/empty-changes nil)
+                                                (pcb/with-container (ctn/make-container comp :component)))
+                                            [(:id main)]
+                                            #(assoc % :name "New name")
+                                            (:objects page)
+                                            {})]
+
+    (t/is (seq (:redo-changes changes)))
+    (t/is (not-any? #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest update-shapes-on-page-validates-the-instance
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+
+        changes (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                            [(:id main)]
+                                            #(assoc % :x 10)
+                                            (:objects page)
+                                            {})]
+
+    (t/is (some #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest update-shapes-with-skip-validation-does-not-validate
+  ;; Transforms only change geometry, so they skip the validation of the
+  ;; whole instance, which could stop on copies not synced yet.
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :c01 :m01 :r01))
+        page    (thf/current-page file)
+        main    (ths/get-shape file :m01)
+
+        changes (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                            [(:id main)]
+                                            #(assoc % :x 10)
+                                            (:objects page)
+                                            {:skip-validation? true})]
+
+    (t/is (seq (:redo-changes changes)))
+    (t/is (not-any? #(= :validate-shapes (:type %)) (:redo-changes changes)))))
+
+(t/deftest skip-validate-changes
+  (let [changes [{:type :mod-obj :id (uuid/next)}
+                 {:type :validate-shapes :page-id (uuid/next) :shape-ids []}
+                 {:type :del-obj :id (uuid/next)}]]
+    (t/is (= [:mod-obj :del-obj]
+             (map :type (ch/skip-validate-changes changes))))))
+(t/deftest structural-changes-in-a-deleted-main-trigger-its-component-sync
+  (let [component-id (uuid/next)
+        id (uuid/next)
+        parent-id (uuid/next)]
+    (doseq [change [{:type :add-obj :id id :parent-id parent-id}
+                    {:type :del-obj :id id}
+                    {:type :mov-objects :parent-id parent-id :shapes [id]}]]
+      (t/is (= #{component-id}
+               (ch/components-changed {} (assoc change :component-id component-id)))))))

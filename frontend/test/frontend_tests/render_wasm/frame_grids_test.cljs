@@ -176,7 +176,7 @@
                        "_init_shapes_pool"       (record :pool)
                        "_set_frame_grids_visible" (record :visible)
                        "_read_error_code"        (fn [] 0)}
-                  ;; Multi-arity, so the direct arity-4 call finds it.
-                  api/set-objects     (fn ([_ _]) ([_ _ _ _]))]
+                  ;; Multi-arity, so the direct arity-5 call finds it.
+                  api/set-objects     (fn ([_ _]) ([_ _ _ _]) ([_ _ _ _ _]))]
       (api/initialize-viewport {} 1 {:x 0 :y 0} :background "#ffffff"))
     (t/is (= [:background :view :pool] (mapv first @calls)))))

@@ -122,10 +122,11 @@
                                                                       :text file-name}]
                                                  tokens-source-icon]))}
       (when-not ^boolean is-local
-        [:span {:title (tr "workspace.assets.open-library")}
+        [:> tooltip* {:content (tr "workspace.assets.open-library")}
          [:a {:class (stl/css :file-link)
               :href url
               :target "_blank"
+              :aria-label (tr "workspace.assets.open-library")
               :on-click on-click}
           [:> icon* {:icon-id i/open-link
                      :size "m"
@@ -245,8 +246,6 @@
              (st/emit! (dwu/start-undo-transaction undo-id))
              (run! st/emit! (map delete-component
                                  (:components selected)))
-             (run! st/emit! (map #(dwl/delete-media {:id %})
-                                 (:graphics selected)))
              (run! st/emit! (map #(dwl/delete-color {:id %})
                                  (:colors selected)))
              (run! st/emit! (map #(dwl/delete-typography %)
@@ -346,7 +345,7 @@
         (mf/with-memo [filters library]
           (as-> (into [] (ctkl/components-seq library)) $
             (cmm/apply-filters $ filters)
-            (remove #(cfv/is-secondary-variant? % library) $)))
+            (remove #(cfv/is-secondary-variant? library %) $)))
 
         filtered-typographies
         (mf/with-memo [filters typographies]

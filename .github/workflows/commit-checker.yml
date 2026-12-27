@@ -1,6 +1,10 @@
 name: 'Commit Message Check'
+# pull_request_target, not pull_request: the jobs only read the pull request
+# commits and run the trusted scripts from the base branch, so fork runs do
+# not need approval. `edited` stays because the first job also checks the
+# title and description.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - opened
       - edited

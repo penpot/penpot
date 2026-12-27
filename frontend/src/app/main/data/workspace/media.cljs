@@ -109,12 +109,14 @@
 
 (defn upload-media-url
   [name file-id url]
-  (rp/cmd!
-   :create-file-media-object-from-url
-   {:name name
-    :file-id file-id
-    :url url
-    :is-local true}))
+  (if (svg/valid-media-url? url)
+    (rp/cmd!
+     :create-file-media-object-from-url
+     {:name name
+      :file-id file-id
+      :url url
+      :is-local true})
+    (rx/throw (ex/error :type :validation :code :invalid-url))))
 
 ;; Size of each upload chunk in bytes — read from config directly,
 ;; same source used by the uploads namespace.

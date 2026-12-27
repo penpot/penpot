@@ -10,7 +10,9 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
+   [app.common.geom.shapes.transforms :as gtr]
    [app.common.math :as mth]
+   [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
@@ -411,3 +413,97 @@
          (t/is (mth/close? 200 (:width child')))
          (t/is (mth/close? 1000 (:x child')))))))
 
+(defn- reflow
+  [objects ids]
+  (->> objects
+       (gm/set-objects-modifiers (into {} (map #(vector % {:modifiers (ctm/reflow-modifiers)})) ids))
+       (gtr/apply-objects-modifiers objects)))
+
+(defn- edges
+  [{:keys [points]}]
+  (let [[p0 p1 _ p3] points]
+    [(gpt/to-vec p0 p1) (gpt/to-vec p0 p3)]))
+
+(t/deftest grid-child-skews-with-its-skewed-grid
+  (t/testing "a grid board skewed by its turned parent filling a flex skews its children too"
+    (let [file    (-> (thf/sample-file :file1)
+                      (tho/add-frame :outer :width 340 :height 200 :layout :flex :layout-flex-dir :row
+                                     :layout-align-items :center :layout-justify-content :center
+                                     :layout-padding-type :simple :layout-padding {:p1 30 :p2 30 :p3 30 :p4 30})
+                      (tho/add-frame :card :parent-label :outer :x 120 :y 50 :width 100 :height 100)
+                      (tho/add-grid-frame :inner :parent-label :card :x 140 :y 70 :width 60 :height 60)
+                      (add-rect-child :cell :inner :x 140 :y 70 :width 20 :height 20)
+                      (tho/place-in-grid-columns :inner 1 {1 :cell}))
+          ids     [(thi/id :outer) (thi/id :inner)]
+          objects (reflow (:objects (thf/current-page file)) ids)
+          card    (get objects (thi/id :card))
+          objects (->> objects
+                       (gm/set-objects-modifiers
+                        {(:id card) {:modifiers (ctm/rotation-modifiers card (gsh/shape->center card) 45)}})
+                       (gtr/apply-objects-modifiers objects))
+          objects (reflow (assoc-in objects [(:id card) :layout-item-h-sizing] :fill) ids)
+          inner   (get objects (thi/id :inner))
+          cell    (get objects (thi/id :cell))
+          [inner-h inner-v] (edges inner)
+          [cell-h cell-v] (edges cell)]
+
+      (t/is (gpt/close? (gpt/scale inner-h (/ 1 3)) cell-h))
+      (t/is (gpt/close? (gpt/scale inner-v (/ 1 3)) cell-v))
+      (t/is (gpt/close? (first (:points inner)) (first (:points cell)))))))
+
+(t/deftest grid-fill-keeps-a-turned-child-at-least-one-pixel-thick
+  ;; a fill child turned in its grid fills along the grid's axes, which skews
+  ;; it; a fixed sibling leaves its column no width, and the child narrows
+  ;; only until it is 1px thick in its own axes
+  (let [file    (-> (thf/sample-file :file)
+                    (ths/add-sample-shape :grid {:type :frame :name "Grid" :width 100 :height 100
+                                                 :layout :grid :layout-grid-dir :row
+                                                 :layout-grid-rows [{:type :flex :value 1}]
+                                                 :layout-grid-columns [{:type :flex :value 1} {:type :flex :value 1}
+                                                                       {:type :flex :value 1}]
+                                                 :layout-gap {:row-gap 5 :column-gap 9}
+                                                 :layout-padding {:p1 8 :p2 8 :p3 8 :p4 8}})
+                    (ths/add-sample-shape :child {:type :frame :name "Child" :parent-label :grid
+                                                  :width 100 :height 100 :layout-item-h-sizing :fill})
+                    (ths/add-sample-shape :rect {:type :rect :name "Rect" :parent-label :grid
+                                                 :width 70 :height 30}))
+        page    (thf/current-page file)
+        objects (:objects page)
+        child   (get objects (thi/id :child))
+        turned  (gsh/transform-shape child (ctm/rotation-modifiers child (gsh/shape->center child) 45))
+        grid    (-> (get objects (thi/id :grid))
+                    (assoc :shapes [(thi/id :child) (thi/id :rect)])
+                    (assoc :layout-grid-cells
+                           {(thi/new-id! :cell-1) {:id (thi/id :cell-1) :row 1 :column 1 :row-span 1 :column-span 1
+                                                   :position :manual :shapes [(thi/id :child)]}
+                            (thi/new-id! :cell-2) {:id (thi/id :cell-2) :row 1 :column 2 :row-span 1 :column-span 1
+                                                   :position :manual :shapes [(thi/id :rect)]}
+                            (thi/new-id! :cell-3) {:id (thi/id :cell-3) :row 1 :column 3 :row-span 1 :column-span 1
+                                                   :position :auto :shapes []}}))
+        objects (assoc objects (thi/id :child) turned (thi/id :grid) grid)
+        tree    (gm/set-objects-modifiers {(thi/id :grid) {:modifiers (ctm/reflow-modifiers)}} objects)
+        result  (gsh/transform-shape turned (get-in tree [(thi/id :child) :modifiers]))
+        [p1 p2 _ p4] (:points result)
+        e1      (gpt/to-vec p1 p2)
+        e2      (gpt/to-vec p1 p4)
+        area    (abs (- (* (:x e1) (:y e2)) (* (:y e1) (:x e2))))]
+    (t/is (>= (/ area (max (gpt/length e1) (gpt/length e2))) 0.999))))
+
+(t/deftest a-turned-board-narrowed-to-its-minimum-keeps-a-left-child-width
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-frame :board :width 120 :height 140)
+                    (add-rect-child :child :board :width 70 :height 25 :constraints-h :left :constraints-v :top))
+        objects (:objects (thf/current-page file))
+        board   (get objects (thi/id :board))
+        objects (->> objects
+                     (gm/set-objects-modifiers
+                      {(:id board) {:modifiers (ctm/rotation-modifiers board (gsh/shape->center board) 45)}})
+                     (gtr/apply-objects-modifiers objects))
+        board   (get objects (thi/id :board))
+        objects (->> objects
+                     (gm/set-objects-modifiers
+                      {(:id board) {:modifiers (ctm/change-size board 0.01 140)}})
+                     (gtr/apply-objects-modifiers objects))
+        child   (get objects (thi/id :child))]
+    (t/is (< (abs (- 70 (:width child))) 0.001))
+    (t/is (< (abs (- 25 (:height child))) 0.001))))

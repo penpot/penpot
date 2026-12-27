@@ -11,6 +11,7 @@
    [app.common.types.grid :as ctg]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.uuid :as uuid]
+   [app.plugins.fills :as fills]
    [app.plugins.format :as format]
    [app.plugins.parser :as parser]
    [app.plugins.strokes :as strokes]
@@ -262,3 +263,19 @@
     (let [stroke (parser/parse-stroke
                   #js {:strokeColor "#000000" :strokeWidth 8 :strokeWidthRight right})]
       (t/is (= stroke (parser/parse-stroke (format/format-stroke stroke)))))))
+
+(t/deftest test-parse-hex-expands-shorthand
+  (t/is (= "#eeeeee" (parser/parse-hex "#eee")))
+  (t/is (= "#aabbcc" (parser/parse-hex "#ABC")))
+  (t/is (= "#123456" (parser/parse-hex "#123456")))
+  (t/is (nil? (parser/parse-hex nil)))
+  (t/is (= "#eeeeee" (:fill-color (parser/parse-fill #js {:fillColor "#eee"}))))
+  (t/is (= "#eeeeee" (:stroke-color (parser/parse-stroke #js {:strokeColor "#eee"})))))
+
+(t/deftest test-proxy-setters-expand-shorthand-hex
+  (let [^js fill   (fills/fill-proxy {:fill-color "#000000" :fill-opacity 1} (fn [] nil))
+        ^js stroke (strokes/stroke-proxy {:stroke-color "#000000" :stroke-width 1} (fn [_] nil))]
+    (set! (.-fillColor fill) "#EEE")
+    (set! (.-strokeColor stroke) "#eee")
+    (t/is (= "#eeeeee" (.-fillColor fill)))
+    (t/is (= "#eeeeee" (.-strokeColor stroke)))))

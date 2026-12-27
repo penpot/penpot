@@ -13,8 +13,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.assets.raw-svg :refer [raw-svg*]]
+   [app.main.ui.ds.layout.modal :refer [modal-content*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.nitrate.nitrate-code-activation-modal]
    [app.util.i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -60,69 +61,68 @@
                                 :product "nitrate:enterprise"}))
            (modal/hide!)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :subscription-success)}
-      [:button {:class (stl/css :close-btn) :on-click on-close}
-       [:> icon* {:icon-id "close"
-                  :size "m"}]]
-      [:div {:class (stl/css :modal-success-content)}
-       [:div {:class (stl/css :modal-start)}
-        [:> raw-svg* {:id "nitrate-welcome-light"
-                      :class (stl/css :welcome-illustration-light)}]
-        [:> raw-svg* {:id "nitrate-welcome"
-                      :class (stl/css :welcome-illustration-dark)}]]
+    ;; Illustration on the left, text on the right: the title stays in
+    ;; the text column instead of the DS header.
+    [:> dialog* {:size "xlarge"
+                 :on-close on-close}
+     [:> modal-content* {:class (stl/css :modal-success-content)}
+      [:div {:class (stl/css :modal-start)}
+       [:> raw-svg* {:id "nitrate-welcome-light"
+                     :class (stl/css :welcome-illustration-light)}]
+       [:> raw-svg* {:id "nitrate-welcome"
+                     :class (stl/css :welcome-illustration-dark)}]]
 
-       [:div {:class (stl/css :modal-end)}
-        [:div {:class (stl/css :modal-title)}
-         (tr "nitrate.form.title")]
+      [:div {:class (stl/css :modal-end)}
+       [:div {:class (stl/css :modal-title)}
+        (tr "nitrate.form.title")]
 
-        [:p {:class (stl/css :modal-text-large)}
-         (tr "nitrate.form.enterprise-intro" ":")]
-        [:ul
-         [:li {:class (stl/css :modal-text-large)}
-          "- " (tr "nitrate.form.enterprise-feature-1")]
-         [:li {:class (stl/css :modal-text-large)}
-          "- " (tr "nitrate.form.enterprise-feature-2")]
-         [:li {:class (stl/css :modal-text-large)}
-          "- " (tr "nitrate.form.enterprise-feature-3")]]
+       [:p {:class (stl/css :modal-text-large)}
+        (tr "nitrate.form.enterprise-intro" ":")]
+       [:ul
+        [:li {:class (stl/css :modal-text-large)}
+         "- " (tr "nitrate.form.enterprise-feature-1")]
+        [:li {:class (stl/css :modal-text-large)}
+         "- " (tr "nitrate.form.enterprise-feature-2")]
+        [:li {:class (stl/css :modal-text-large)}
+         "- " (tr "nitrate.form.enterprise-feature-3")]]
 
-        (if online?
-          [[:div {:class (stl/css :modal-text-large :price-text)}
-            [:span {:class (stl/css :price-value)} "25$"]
-            (tr "nitrate.form.enterprise.price")]
+       (if online?
+         [[:div {:class (stl/css :modal-text-large :price-text)}
+           [:span {:class (stl/css :price-value)} "25$"]
+           (tr "nitrate.form.enterprise.price")]
 
-           [:div {:class (stl/css :modal-text-large :modal-buttons-section)}
-            [:div {:class (stl/css :modal-buttons-section)}
-             [:> button* {:variant "primary"
-                          :on-click on-click
-                          :class (stl/css :modal-button)}
-              (if (:subscription profile)
-                (tr "nitrate.form.start-enterprise")
-                (tr "nitrate.form.try-free"))]
-             [:div {:class (stl/css :modal-text-small :modal-info)}
-              (tr "nitrate.form.cancel-anytime")]]]
+          [:div {:class (stl/css :modal-text-large :modal-buttons-section)}
+           [:div {:class (stl/css :modal-buttons-section)}
+            [:> button* {:variant "primary"
+                         :on-click on-click
+                         :class (stl/css :modal-button)}
+             (if (:subscription profile)
+               (tr "nitrate.form.start-enterprise")
+               (tr "nitrate.form.try-free"))]
+            [:div {:class (stl/css :modal-text-small :modal-info)}
+             (tr "nitrate.form.cancel-anytime")]]]
 
-           [:p {:class (stl/css :modal-text-medium)}
+          [:p {:class (stl/css :modal-text-medium)}
+           [:a {:class (stl/css :link)
+                :on-click on-activate-click}
+            (tr "nitrate.form.subscribe-with-code")]]
+
+          [:p {:class (stl/css :modal-text-medium)}
+           [:a {:class (stl/css :link)
+                :href dnt/go-to-subscription-url
+                :on-click on-see-plan-click}
+            (tr "nitrate.form.see-plan")]]]
+
+         [:div {:class (stl/css :contact)}
+          [:p {:class (stl/css :modal-text-large)}
+           (if (:subscription profile)
+             (tr "nitrate.form.contact-upgrade")
+             (tr "nitrate.form.contact-trial"))]
+          [:p {:class (stl/css :modal-text-large)}
+           [:a {:class (stl/css :link) :href "mailto:sales@penpot.app"}
+            "sales@penpot.app"]]
+          [:div  {:class (stl/css :activation-code)}
+           [:p {:class (stl/css :modal-text-large)}
             [:a {:class (stl/css :link)
                  :on-click on-activate-click}
-             (tr "nitrate.form.subscribe-with-code")]]
-
-           [:p {:class (stl/css :modal-text-medium)}
-            [:a {:class (stl/css :link)
-                 :href dnt/go-to-subscription-url
-                 :on-click on-see-plan-click}
-             (tr "nitrate.form.see-plan")]]]
-
-          [:div {:class (stl/css :contact)}
-           [:p {:class (stl/css :modal-text-large)}
-            (if (:subscription profile)
-              (tr "nitrate.form.contact-upgrade")
-              (tr "nitrate.form.contact-trial"))]
-           [:p {:class (stl/css :modal-text-large)}
-            [:a {:class (stl/css :link) :href "mailto:sales@penpot.app"}
-             "sales@penpot.app"]]
-           [:div  {:class (stl/css :activation-code)}
-            [:p {:class (stl/css :modal-text-large)}
-             [:a {:class (stl/css :link)
-                  :on-click on-activate-click}
-              (tr "nitrate.form.subscribe-with-code")]]]])]]]]))
+             (tr "nitrate.form.subscribe-with-code")]]]])]]]))

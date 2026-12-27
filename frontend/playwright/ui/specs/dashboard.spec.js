@@ -220,3 +220,31 @@ test("Bug 10141, The team does not disappear from the team list after deletion",
   await dashboardPage.teamDropdown.click();
   await expect(page.getByText("Second Team")).not.toBeVisible();
 });
+
+test("The empty project cards explain their action in a tooltip", async ({
+  page,
+}) => {
+  const dashboardPage = new DashboardPage(page);
+  await dashboardPage.setupDraftsEmpty();
+  await dashboardPage.goToDashboard();
+  await dashboardPage.draftsLink.click();
+
+  await page.getByText("Create new file").hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Add file");
+
+  await page.getByText("Add a Library or a Template").hover();
+  await expect(page.getByRole("tooltip")).toHaveText(
+    "Go to Libraries and Templates",
+  );
+});
+
+test("A webhook shows its last delivery in a tooltip", async ({ page }) => {
+  const dashboardPage = new DashboardPage(page);
+  await dashboardPage.setupDashboardFull();
+  await dashboardPage.setupTeamWebhooks();
+  await dashboardPage.goToSecondTeamWebhooksSection();
+
+  await page.locator("[class*='last-delivery'] svg").first().hover();
+
+  await expect(page.getByRole("tooltip")).toContainText("Last delivery");
+});

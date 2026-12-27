@@ -21,8 +21,8 @@ async function openRectangleFill(page) {
     "workspace/get-file-not-empty.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
   await workspacePage.goToWorkspace(RECTANGLE_FILE);
   await workspacePage.clickLeafLayer("Rectangle");
@@ -100,18 +100,34 @@ test("The fill picker creates a linear and a radial gradient", async ({
   const removeStop = colorpicker.getByRole("button", {
     name: "Remove color",
   });
-  const addStop = page.getByRole("button", { name: "Add stop" });
+  const addStop = colorpicker.getByRole("button", { name: "Add stop" });
 
-  // Both steps add three stops and remove two on their own gradient; counting
-  // them is what proves the step did the work instead of inheriting it.
-  const addAndRemoveStops = async () => {
-    const stopsBefore = await removeStop.count();
-    await addStop.click();
-    await addStop.click();
-    await addStop.click();
-    await removeStop.last().click();
-    await removeStop.last().click();
-    await expect(removeStop).toHaveCount(stopsBefore + 1);
+  const addAndRemoveStops = async (gradientName, stopsBefore) => {
+    const fill = workspacePage.rightSidebar
+      .getByRole("button", { name: gradientName, exact: true })
+      .locator("[style*='background-image']");
+
+    // The picker can render a stop before it reaches the shape's fill.
+    // Wait for both before sending the next edit.
+    const expectStops = async (count) => {
+      await expect(removeStop).toHaveCount(count);
+      await expect(fill).toHaveCSS(
+        "background-image",
+        new RegExp(
+          `^(?:linear|radial)-gradient\\((?:[^()]*rgba?\\([^)]*\\)){${count}}[^()]*\\)`,
+        ),
+      );
+    };
+
+    await expectStops(stopsBefore);
+    for (const delta of [1, 2, 3]) {
+      await addStop.click();
+      await expectStops(stopsBefore + delta);
+    }
+    for (const delta of [2, 1]) {
+      await removeStop.last().click();
+      await expectStops(stopsBefore + delta);
+    }
   };
 
   const setEdgeStops = async (lastOpacity) => {
@@ -131,7 +147,7 @@ test("The fill picker creates a linear and a radial gradient", async ({
     await page.getByText("Solid").click();
     await page.getByText("Gradient").click();
 
-    await addAndRemoveStops();
+    await addAndRemoveStops("Linear gradient", 2);
     await setEdgeStops("40");
 
     await expect(page.getByText("Linear gradient")).toBeVisible();
@@ -144,7 +160,7 @@ test("The fill picker creates a linear and a radial gradient", async ({
       .click();
     await page.getByRole("option", { name: "Radial" }).click();
 
-    await addAndRemoveStops();
+    await addAndRemoveStops("Radial gradient", 3);
     await setEdgeStops("100");
 
     await expect(page.getByText("Radial gradient")).toBeVisible();
@@ -191,8 +207,8 @@ test("Color picker color list", async ({ page }) => {
     "workspace/get-file-not-empty.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({

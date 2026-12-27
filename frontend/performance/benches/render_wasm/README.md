@@ -473,8 +473,9 @@ parameters. These inputs give load, pan, and zoom cases the same starting
 content across case bodies, collection orders, attempt counts, and feature
 configurations. They also give A/B configurations matching scene content.
 
-A filter selects cases by a substring of the case id. An empty selection is an
-error. Declarations outside the filter are still validated.
+`run` and `ab` accept either a substring (`--filter`) or exact IDs
+(`--case`). Repeat `--case` to choose the order. The collector validates
+all declarations and rejects an unknown ID or an empty result.
 
 ### Snapshots and upload order
 
@@ -510,6 +511,13 @@ calls the bare `camera/restore` to return to the case view without recording an
 event. `rects/blocking-full` is another fresh cold case and calls
 `camera/render-sync*`. `rects/mixed-pans` runs two measured pans around one bare
 pan and resets with measured `camera/restore*`.
+
+Both `swatch-page/open-near` and `swatch-page/open-far` open the same page
+in a fresh context. Each view shows 64 blue swatches. Only the near view
+has a strip of 2,048 green swatches in the next tile. Compare the change
+in preparation's `:view-finalization-ms` across builds for each case, then
+subtract the far change from the near change. Check `:upload-ms` and the
+main phase's first draw separately.
 
 Scene recipes supply canonical geometry for rendering and camera workloads.
 Camera sessions submit view updates and wait for settling before their final
@@ -604,6 +612,18 @@ Measured variants record time for propagation, preview application, and renderin
 plus the active interval spanning those stages. The command interval includes
 frame waits and ends at the last renderer return.
 
+`modifiers/translate` takes the same arguments as `modifiers/drag`. Use a
+top-level frame without layout. Start with snapping off and all previous
+previews committed. Supply a positive integer step count and a nonzero
+displacement that fits in two finite 32-bit floats. Keep the translated
+frame and its contents within the signed 32-bit coordinate range.
+
+Each preview sends one translation for the frame. The renderer moves its
+descendants. `translate*` records preview application and renderer calls
+for each step. The command clock ends at the final renderer return. The
+main phase also includes expanding the last translation to the frame and
+its descendants before `commit` starts.
+
 `modifiers/set-snap` takes a boolean and sets pixel snapping for subsequent
 modifier poses. It preserves the ignored axis and leaves the current preview
 untouched.
@@ -641,6 +661,18 @@ The group scene uses a nested 8 × 8 grid. `groups/drag-child` measures a
 snapped tile drag. `groups/resize-inner` measures an unsnapped resize of the
 inner group. `groups/drag-resize-pan-zoom` measures the four gestures
 separately and resets the reused scene after each successful attempt.
+
+In `mosaics/drag-coarse` and `mosaics/drag-fine`, both boards show the same
+four quadrants. One board has four squares and the other has 2,304. Each
+case moves one board by (48, 32) in eight steps, commits, then draws through
+`Full`. Sum the eight `:modifier/apply-preview-elapsed` values per drag.
+Compare builds within each case, then subtract the coarse change from the
+fine change. Report elapsed time for the whole main phase separately.
+
+The `large-board/drag` and `large-board/move` cases move a board with
+20 groups and 5,000 swatches by (120, 80) in eight steps. The drag sends
+5,021 transforms per preview. The move sends one. Compare preview application
+as for the mosaics, then check the commit and final draw separately.
 
 The flex cases resize a row or column with one fill item between two fixed
 items. `flex/resize-row` and `flex/resize-column` measure one 12-pose resize.
@@ -1458,7 +1490,7 @@ compares each edge once, in the direction from off to on. For features
 
 `--max-features` accepts 1 through 6 and defaults to 3. When `--dry-run`
 is absent, the command requires `--confirm` for more than 8 configurations
-or a filter that is absent, empty, or contains only whitespace. `--dry-run`
+or when you supply neither `--case` nor a nonblank `--filter`. `--dry-run`
 checks the requested features using Cargo metadata, selects cases from their
 declarations, and prints the browsers, build and run counts, features,
 configurations, edges, selected case count, and time limits. It creates no
@@ -1683,7 +1715,17 @@ Run a selection with the default sampling:
 pnpm run render-bench run --filter rects
 ```
 
-Require hardware rendering for rectangle load, pan, and zoom in a GPU container:
+For example, `--filter flex/resize-row` also selects
+`flex/resize-row-round-trip`. Use the full IDs from `list` to run just
+the column resize followed by the row resize:
+
+```bash
+pnpm run render-bench run --case flex/resize-column --case flex/resize-row
+```
+
+Give each ID once. Use `--repetitions` for repeated measurements.
+
+Require hardware rendering for the rectangle cases in a GPU container:
 
 ```bash
 pnpm run render-bench run --filter rects --require-gpu
@@ -1815,12 +1857,11 @@ Interruption uses those statuses to report aborted work. Errors writing the
 command's record or log also produce diagnostics.
 
 `--warmups` defaults to 3, `--repetitions` to 10, `--timeout-ms` (the case
-deadline) to 30000, and `--startup-timeout-ms` (host and initial browser
+deadline) to 120000, and `--startup-timeout-ms` (host and initial browser
 readiness) to 30000. `build`, a run that prepares its build, and an A/B
 experiment use a default `--build-timeout-ms` of 300000; a run with `--build`
 uses the retained build's recorded provenance. The master seed defaults to 42
-and accepts a 32-bit unsigned integer. A filter matches a substring of the case
-id.
+and accepts a 32-bit unsigned integer.
 
 Memory sampling is off by default. The [memory example](#wasm-memory-snapshots)
 shows how to enable it with `--memory`.

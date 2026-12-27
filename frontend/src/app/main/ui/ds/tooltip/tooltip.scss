@@ -12,6 +12,7 @@
 $arrow-side: 12px;
 
 .tooltip {
+  pointer-events: none;
   position: fixed;
   max-inline-size: $sz-352;
   background-color: transparent;

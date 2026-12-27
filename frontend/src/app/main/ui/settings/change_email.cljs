@@ -14,8 +14,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.forms :as fm]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.buttons.button :refer [button*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.main.ui.notifications.context-notification :refer [context-notification]]
    [app.util.i18n :as i18n :refer [tr]]
    [beicon.v2.core :as rx]
@@ -80,46 +81,40 @@
          (mf/deps profile)
          (partial on-submit profile))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:& fm/form {:form form
-                   :on-submit on-submit}
+    [:> dialog* {:size "medium"}
+     ;; The form wraps header, content and footer, and takes no room in
+     ;; the DS layout.
+     [:& fm/form {:form form
+                  :on-submit on-submit
+                  :class (stl/css :dialog-form)}
 
-       [:div {:class (stl/css :modal-header)}
-        [:h2 {:class (stl/css :modal-title)
-              :data-testid "change-email-title"}
-         (tr "modals.change-email.title")]
-        [:> icon-button* {:variant "ghost"
-                          :tooltip-class (stl/css :modal-close-btn)
-                          :aria-label (tr "labels.close")
-                          :icon i/close
-                          :on-click modal/hide!}]]
+      [:> modal-header* {:title (tr "modals.change-email.title")
+                         :data-testid "change-email-title"}]
 
-       [:div {:class (stl/css :modal-content)}
-        [:& context-notification
-         {:level :info
-          :content (tr "modals.change-email.info" (:email profile))}]
+      [:> modal-content* {:class (stl/css :modal-content)}
+       [:& context-notification
+        {:level :info
+         :content (tr "modals.change-email.info" (:email profile))}]
 
-        [:div {:class (stl/css :fields-row)}
-         [:& fm/input {:type "email"
-                       :name :email-1
-                       :label (tr "modals.change-email.new-email")
-                       :trim true
-                       :show-success? true}]]
+       [:div {:class (stl/css :fields-row)}
+        [:& fm/input {:type "email"
+                      :name :email-1
+                      :label (tr "modals.change-email.new-email")
+                      :trim true
+                      :show-success? true}]]
 
-        [:div {:class (stl/css :fields-row)}
-         [:& fm/input {:type "email"
-                       :name :email-2
-                       :label (tr "modals.change-email.confirm-email")
-                       :trim true
-                       :show-success? true}]]]
+       [:div {:class (stl/css :fields-row)}
+        [:& fm/input {:type "email"
+                      :name :email-2
+                      :label (tr "modals.change-email.confirm-email")
+                      :trim true
+                      :show-success? true}]]]
 
-       [:div {:class (stl/css :modal-footer)}
-        [:div {:class (stl/css :action-buttons)
-               :data-testid "change-email-submit"}
-         [:> fm/submit-button*
-          {:label (tr "modals.change-email.submit")
-           :class (stl/css :submit-button)}]]]]]]))
+      [:> modal-footer* {:data-testid "change-email-submit"}
+       [:> button* {:variant "primary"
+                    :type "submit"
+                    :disabled (not (:valid @form))}
+        (tr "modals.change-email.submit")]]]]))
 
 
 

@@ -134,10 +134,8 @@ $font-preview-box-height: 28px;
 }
 
 .adv-typography-name {
-  // TODO: No exact DS typography match found. Rename input of a
-  // typography; only the font size is set.
-  // Closest match: body-small (12px).
-  font-size: px2rem(12);
+  @include t.use-typography("body-small");
+
   color: var(--font-name-wrapper-foreground-color);
   flex-grow: 1;
   min-inline-size: 0;
@@ -341,25 +339,6 @@ $font-preview-box-height: 28px;
     svg {
       @extend %button-icon-small;
     }
-  }
-}
-
-.text-transform {
-  --text-transform-background-color: var(--color-background-tertiary);
-
-  @include t.use-typography("body-small");
-
-  display: flex;
-  align-items: center;
-  block-size: $sz-32;
-  inline-size: fit-content;
-  padding: 0;
-  border-radius: $br-8;
-  background-color: var(--text-transform-background-color);
-  color: var(--color-foreground-primary);
-
-  &:hover {
-    --text-transform-background-color: var(--color-background-quaternary);
   }
 }
 

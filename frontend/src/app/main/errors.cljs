@@ -476,26 +476,31 @@
   (try
     (when-let [{:keys [rounds trips stack last-stack events objects]} @update-loop-run]
       (vreset! update-loop-run nil)
-      (let [cause (ex-info "update loop throttled"
-                           (cond-> {:type :internal
-                                    :code :update-loop-throttled
-                                    :rounds rounds
-                                    :trips trips
-                                    :observed-ms update-loop-observe-ms}
-                             (some? objects)
-                             (assoc :page-objects objects)
+      (if (< trips 2)
+        ;; One trip is a long chain of updates that ended (per example a
+        ;; burst of plugin changes), not a loop: no report, and the window
+        ;; stays open for a real loop
+        (vreset! update-loop-warned-at 0)
+        (let [cause (ex-info "update loop throttled"
+                             (cond-> {:type :internal
+                                      :code :update-loop-throttled
+                                      :rounds rounds
+                                      :trips trips
+                                      :observed-ms update-loop-observe-ms}
+                               (some? objects)
+                               (assoc :page-objects objects)
 
-                             (some? last-stack)
-                             (assoc :last-trip-stack (stack-head last-stack))))]
-        ;; The trace must show where the first trip happened, not this
-        ;; delayed call.
-        (set! (.-stack cause) stack)
-        (when (seq events)
-          (.set in-flight-by-cause cause (in-flight-lines events)))
-        (submit-report :event-name "unhandled-exception"
-                       :hint (ex-message cause)
-                       :report (fn [] (generate-report cause))
-                       :cause cause)))
+                               (some? last-stack)
+                               (assoc :last-trip-stack (stack-head last-stack))))]
+          ;; The trace must show where the first trip happened, not this
+          ;; delayed call.
+          (set! (.-stack cause) stack)
+          (when (seq events)
+            (.set in-flight-by-cause cause (in-flight-lines events)))
+          (submit-report :event-name "unhandled-exception"
+                         :hint (ex-message cause)
+                         :report (fn [] (generate-report cause))
+                         :cause cause))))
     (catch :default _
       nil)))
 
@@ -503,7 +508,8 @@
   "Handler for the rumext update scheduler trips: logs the throttled
   update loop and reports it as an unhandled exception with the events
   being processed, at most once per `report-window-ms`. The report waits
-  `update-loop-observe-ms` and counts the trips meanwhile. Runs inside
+  `update-loop-observe-ms` and counts the trips meanwhile; a single trip
+  is not reported. Runs inside
   store watchers and effect bodies, so it never throws."
   [{:keys [rounds]}]
   (try
@@ -1006,6 +1012,18 @@
       (st/async-emit! (rt/assign-exception (assoc error :type :sso-error)))
       (st/async-emit! (rt/assign-exception error)))
 
+    (= code :referential-integrity)
+    ;; A rejected local change: validating the shapes of the commit found
+    ;; referential integrity errors, so applying it locally aborted. Keep the
+    ;; app running and tell the user; the edit was not applied. Report it as
+    ;; unhandled too, so the validation details reach the internal reports.
+    (let [message (tr "errors.referential-integrity")]
+      (flash :cause (get error ::instance)
+             :type :unhandled
+             :hint message
+             :timeout nil
+             :report-link? true))
+
     :else
     (st/async-emit! (rt/assign-exception error))))
 
@@ -1074,11 +1092,6 @@
 (defmethod ptk/handle-error :restriction
   [{:keys [code] :as error}]
   (cond
-    (= :migration-in-progress code)
-    (let [message    (tr "errors.migration-in-progress" (:feature error))
-          on-accept  (constantly nil)]
-      (st/emit! (modal/show {:type :alert :message message :on-accept on-accept})))
-
     (= :team-feature-mismatch code)
     (let [message    (tr "errors.team-feature-mismatch" (:feature error))
           on-accept  (constantly nil)]
@@ -1193,14 +1206,17 @@
                (and (some? (seq frames))
                     (not (some located-frame? frames))))))))
 
-;; Inkeep's widget throws the same readonly-property failure in Safari and
-;; Chrome, but each browser gives it a different message and stack format.
+;; Inkeep's widget throws the same readonly-property failure in Safari,
+;; Chrome and Firefox, but each browser gives it a different message and
+;; stack format. The URL may carry the exact version or the range the widget
+;; was requested with (`@%5E0.5.40` in Firefox).
 (def ^:private inkeep-readonly-messages
   #{"Attempted to assign to readonly property."
-    "Cannot assign to read only property 'constructor' of object '[object Object]'"})
+    "Cannot assign to read only property 'constructor' of object '[object Object]'"
+    "\"constructor\" is read-only"})
 
 (def ^:private inkeep-insert-before-frame-rx
-  #"^(?:insertBefore@https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+|at Object\.insertBefore \(https://unpkg\.com/@inkeep/cxkit-js@0\.5\.119/dist/embed\.js:\d+:\d+\))$")
+  #"^(?:insertBefore@https://unpkg\.com/@inkeep/cxkit-js@[^/]+/dist/embed\.js:\d+:\d+|at Object\.insertBefore \(https://unpkg\.com/@inkeep/cxkit-js@[^/]+/dist/embed\.js:\d+:\d+\))$")
 
 (defn- inkeep-readonly-error?
   [cause]
@@ -1217,7 +1233,8 @@
    should NOT be surfaced to the user."
   [cause]
   (let [message (ex-message cause)]
-    (or (from-extension? cause)
+    (or (ex/handled? cause)
+        (from-extension? cause)
         (from-posthog? cause)
         (from-injected-code? cause)
         (inkeep-readonly-error? cause)

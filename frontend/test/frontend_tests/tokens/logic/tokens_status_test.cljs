@@ -1,18 +1,22 @@
 (ns frontend-tests.tokens.logic.tokens-status-test
   (:require
-   [app.common.files.helpers :as cfh]
    [app.common.test-helpers.compositions :as ctho]
+   [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as tho]
+   [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.main.data.persistence :as dps]
    [app.main.data.style-dictionary :as sd]
+   [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.modifiers :as dwm]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.data.workspace.tokens.page-values :as pv]
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.undo :as dwu]
    [app.main.data.workspace.wasm-text :as dwwt]
@@ -24,6 +28,7 @@
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
+   [frontend-tests.helpers.persistence :as thps]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
@@ -62,6 +67,19 @@
 
 (defn- get-tokens-status [file]
   (get-in file [:data :tokens-status]))
+
+(defn- setup-file-with-missing-set
+  "Create a file with a theme that references a set the library does not have."
+  []
+  (-> (tho/sample-file-with-tokens
+       :lib-fn #(-> %
+                    (ctob/add-set (ctob/make-token-set :id (thi/new-id! :set-active)
+                                                       :name "set-active"))
+                    (ctob/add-theme (ctob/make-token-theme :id (thi/new-id! :theme-missing-set)
+                                                           :name "theme-missing-set"
+                                                           :group "group-1"
+                                                           :sets #{"set-active" "missing-set"})))
+       :status-fn #(ctos/set-tokens-status % #{} #{}))))
 
 (t/deftest test-set-token-theme-active-deactivate
   (t/async
@@ -350,11 +368,14 @@
          (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
            (await (start-store store))
            (await
-            ;; Fails inside the propagation, once the shape buffer is started
-            (mock/with-mocks* {cfh/get-shape-id-root-frame
+            ;; Fails inside the propagation of the page
+            (mock/with-mocks* {pv/page-propagation
                                (mock/stub (fn [& _] (throw (ex-info "propagation failed" {}))))}
               (st/emit! (event))
               (await (async/wait-for #(seq @errors) "the error is reported"))))
+           ;; The scope reports the error; its run ends right after
+           (await (async/wait-for-store store #(empty? (dwtp/running-propagations @store))
+                                        "propagation ended"))
            (await (wait-action-done store "action done"))
            (assert-released store)
            (await (assert-later-edit-undoes-alone store))))
@@ -383,7 +404,11 @@
                     (ctob/add-token (thi/id :set-desktop)
                                     (ctob/make-token {:name "size" :value "24" :type :font-size})))
        :status-fn #(ctos/set-tokens-status % #{(thi/id :mobile)} #{(thi/id :set-mobile)}))
-      (ctho/add-text :text-1 "Hello" :text-params {:grow-type :auto-width :width 70 :height 14})
+      ;; Built with its size, so its selrect is 70x14 from the start
+      (cths/add-sample-shape :text-1
+                             :type :text :x 0 :y 0 :width 70 :height 14 :grow-type :auto-width
+                             :content (txt/change-text (:content (cts/setup-shape {:type :text :x 0 :y 0}))
+                                                       "Hello"))
       (tho/apply-token-to-shape :text-1 "size" [:font-size] [:font-size] "14")))
 
 (defn- font-size-of
@@ -392,6 +417,13 @@
        (txt/content->text+styles)
        (keep (comp :font-size first))
        (first)))
+
+(defn- propagated?
+  "True when no propagation is running and the text holds the size of its
+  token."
+  [store]
+  (and (empty? (dwtp/running-propagations @store))
+       (= "14" (font-size-of store))))
 
 (defn- text-size
   [store]
@@ -426,7 +458,7 @@
                           ([id opts] (request id (assoc opts :skip-component-sync? true))))}
        (st/emit! (tohs/watch-undo-stack)
                  (dwtp/propagate-workspace-tokens))
-       (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
+       (await (async/wait-for-store store #(propagated? store) "file propagated"))
        (await (wait-action-done store "nothing pending"))
        (st/emit! dwu/reinitialize-undo)
 
@@ -462,7 +494,7 @@
   [store font-ready]
   (st/emit! (tohs/watch-undo-stack)
             (dwtp/propagate-workspace-tokens))
-  (await (async/wait-for-store store #(= [70 14] (text-size store)) "file propagated"))
+  (await (async/wait-for-store store #(propagated? store) "file propagated"))
   (await (wait-action-done store "nothing pending"))
   (st/emit! dwu/reinitialize-undo)
 
@@ -617,18 +649,79 @@
       (ptk/emit! store (dwsl/finalize-shape-layout))
       (rx/dispose! store))))
 
-(t/deftest ^:async test-edit-before-the-layout-reflow-stays-apart
-  (t/testing "an edit made before the board is laid out again is its own entry"
+(defn- get-token-activation-post-commits
+  [requests]
+  (->> @requests
+       (keep (fn [[cmd params]]
+               (when (= :update-file-v2 cmd)
+                 (:commits params))))
+       (mapcat identity)
+       ;; The initial layout also produces commits, before the set is activated.
+       (drop-while #(not-any? (fn [change] (= :set-tokens-status (:type change)))
+                              (:changes %)))))
+
+(t/deftest ^:async test-token-padding-and-layout-save-their-cause-before-a-board-rename
+  (await
+   (thps/with-persistence
+     (^:async fn [{:keys [file-id store requests requests$]}]
+       (let [file (-> (setup-file-with-padding)
+                      (assoc :id file-id)
+                      (assoc-in [:data :id] file-id))]
+         (await
+          (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
+            (try
+              (ptk/emit! store #(-> %
+                                    (assoc :current-page-id (cthf/current-page-id file)
+                                           :features (disj (:features file) "render-wasm/v1"))
+                                    (assoc-in [:files file-id] file)))
+              (await (start-layout-store store))
+
+              (st/emit! (dwtl/set-enabled-token-set (thi/id :set-desktop) true))
+              (await (async/wait-for-store store #(= 16 (padding-of store)) "padding committed"))
+              (t/is (= 16 (child-x store)) "the padding and layout land together")
+              (await (wait-action-done store "the token action finishes"))
+              (st/emit! (rename :board-1 "Renamed board"))
+              (await (async/wait-for-store store #(= "Renamed board" (:name (shape-of store :board-1)))
+                                           "the same board is renamed"))
+              (st/emit! ::dps/force-persist)
+              (await (async/wait-for
+                      #(some (fn [commit] (= [:derived/tokens] (:tags commit)))
+                             (get-token-activation-post-commits requests))
+                      "token propagation is posted" {:signal requests$}))
+              (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                           "the save settles"))
+              (let [[activation propagation rename-commit :as commits]
+                    (get-token-activation-post-commits requests)
+
+                    token-group  (:undo-group activation)
+                    rename-group (:undo-group rename-commit)
+                    shape-ids    (into #{} (comp (filter #(= :mod-obj (:type %))) (map :id))
+                                       (:changes propagation))]
+                (t/is (= [[] [:derived/tokens] []] (mapv :tags commits)))
+                (t/is (uuid? token-group))
+                (t/is (= token-group (:undo-group propagation)))
+                (t/is (every? shape-ids [(thi/id :board-1) (thi/id :rect-1)]))
+                (t/is (uuid? rename-group))
+                (t/is (not= token-group rename-group)))
+              (finally
+                (ptk/emit! store (dwsl/finalize-shape-layout) (ptk/data-event ::dw/finalize-workspace))))))))
+     (fn [cmd {:keys [revn vern]}]
+       (if (= :update-file-v2 cmd)
+         (rx/of (thps/save-response revn vern))
+         (rx/empty))))))
+
+(t/deftest ^:async test-edit-after-the-layout-reflow-stays-apart
+  (t/testing "an edit made once the board is laid out again is its own entry"
     (let [store (ths/setup-store (setup-file-with-padding) {:renderer :svg})]
       (await
        (mock/with-mocks* {st/state store st/stream (ptk/input-stream store)}
          (await (start-layout-store store))
          (st/emit! (dwtl/set-token-theme-active (thi/id :desktop) true))
-         ;; The reflow waits for the layout updates of the next 100 ms
+         ;; The board is laid out in the commit that sets the padding
          (await (async/wait-for-store store #(= 16 (padding-of store)) "padding propagated"))
-         (t/is (= 8 (child-x store)) "not laid out yet")
+         (t/is (= 16 (child-x store)) "laid out with the padding")
          (st/emit! (rename :rect-2 "during"))
-         (await (async/wait-for-store store #(= 16 (child-x store)) "laid out again"))
+         (await (async/wait-for-store store #(= "during" (:name (shape-of store :rect-2))) "edited"))
          (await (wait-action-done store "action done"))
          (t/is (= 2 (count (get-in @store [:workspace-undo :items]))))
 
@@ -643,3 +736,43 @@
          (t/is (= 8 (child-x store)) "the second undo reverts the change and its reflow")))
       (ptk/emit! store (dwsl/finalize-shape-layout))
       (rx/dispose! store))))
+
+(t/deftest test-toggle-token-theme-active-with-missing-set
+  (t/async
+    done
+    (let [file      (setup-file-with-missing-set)
+          store     (ths/setup-store file)
+          theme-id  (thi/id :theme-missing-set)
+          events    [(dwtl/toggle-token-theme-active theme-id)]]
+
+      (tohs/run-store-async
+       store done events
+       (fn [new-state]
+         (let [status (get-tokens-status (ths/get-file-from-state new-state))]
+           (t/is (ctos/theme-active? status theme-id)
+                 "theme should be active after toggle")
+           (t/is (= #{(thi/id :set-active)}
+                    (ctos/get-active-set-ids status))
+                 "only the sets of the library are active")
+           (t/is (not (contains? (ctos/get-active-set-ids status) nil))
+                 "the tokens status does not carry a nil set id")))))))
+
+(t/deftest activating-a-theme-saves-a-status-in-a-file-without-one
+  ;; A file with tokens and no status reads as every theme inactive; the
+  ;; first activation saves a status with the theme and its sets
+  (t/async
+    done
+    (let [file     (update (setup-file) :data dissoc :tokens-status)
+          store    (ths/setup-store file)
+          theme-id (thi/id :theme-inactive)
+          set-id   (thi/id :set-inactive)
+          events   [(dwtl/set-token-theme-active theme-id true)]]
+
+      (tohs/run-store-async
+       store done events
+       (fn [new-state]
+         (let [status (get-tokens-status (ths/get-file-from-state new-state))]
+           (t/is (ctos/tokens-status? status) "the file has a status")
+           (t/is (ctos/theme-active? status theme-id))
+           (t/is (ctos/set-active? status set-id))
+           (t/is (not (ctos/theme-active? status (thi/id :theme-active))))))))))

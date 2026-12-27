@@ -8,8 +8,9 @@
   #?(:clj
      (:import app.common.svg.path.Parser
               app.common.svg.path.Parser$Segment))
-  #?(:cljs
-     (:require ["./path/parser.js" :as parser])))
+  (:require
+   #?(:clj [app.common.exceptions :as ex])
+   #?(:cljs ["./path/parser.js" :as parser])))
 
 (defn arc->beziers
   "A function for convert Arcs to Beziers, used only for testing
@@ -31,10 +32,17 @@
   (if (empty? path-str)
     path-str
     #?(:clj
-       (into []
-             (map (fn [segment]
-                    (.toPersistentMap ^Parser$Segment segment)))
-             (Parser/parse path-str))
+       ;; Invalid path data comes from the client, not from a Penpot
+       ;; failure: it is a validation error (400 on the backend)
+       (try
+         (into []
+               (map (fn [segment]
+                      (.toPersistentMap ^Parser$Segment segment)))
+               (Parser/parse path-str))
+         (catch IllegalArgumentException cause
+           (ex/raise :type :validation
+                     :code :invalid-path-data
+                     :hint (ex-message cause))))
        :cljs
        (into []
              (map (fn [segment]

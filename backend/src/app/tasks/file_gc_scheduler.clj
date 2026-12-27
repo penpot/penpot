@@ -5,8 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.file-gc-scheduler
-  "A maintenance task that is responsible of properly scheduling the
-  file-gc task for all files that matches the eligibility threshold."
+  "Legacy file-gc scheduler, paused until the separate GC jobs are integrated."
   (:require
    [app.common.logging :as l]
    [app.common.schema :as sm]
@@ -48,8 +47,6 @@
                       (db/plan conn [sql:get-candidates threshold] {:fetch-size 10}))]
     {:processed total}))
 
-(declare execute-file-gc-scheduler)
-
 (defmethod ig/assert-key ::job-def
   [_ params]
   (assert (db/pool? (::db/pool params)) "expected a valid database pool"))
@@ -65,17 +62,16 @@
    [:min-age {:optional true} [:or :int :string ::ct/duration]]])
 
 (defmethod ig/init-key ::job-def
-  [_ cfg]
+  [_ _]
   {::jobs/name      :file-gc-scheduler
    ::jobs/schema    schema:file-gc-scheduler-params
-   ::jobs/handler
-   (fn [_context params]
-     (execute-file-gc-scheduler cfg params))
+   ;; An already queued scheduler must not enqueue more file-gc jobs.
+   ::jobs/handler   (constantly nil)
    ::jobs/decoder   (sm/decoder schema:file-gc-scheduler-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:file-gc-scheduler-params)})
 
 (defn execute-file-gc-scheduler
-  "Plain job handler: select the file gc candidates (media-trim pending
+  "Run the legacy scheduler: select the file gc candidates (media-trim pending
   files before threshold) and schedule one file-gc job per file; no props
   needed (min-age default from config; overridable for the repl runs)."
   [cfg params]

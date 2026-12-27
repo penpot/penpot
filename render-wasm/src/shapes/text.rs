@@ -3395,6 +3395,35 @@ pub(crate) mod tests {
         content
     }
 
+    #[test]
+    fn export_bounds_hold_a_text_that_was_never_in_view() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        for grow_type in [GrowType::Fixed, GrowType::AutoHeight, GrowType::AutoWidth] {
+            let mut pool = crate::state::ShapesPool::new();
+            pool.initialize(1);
+            let id = Uuid::new_v4();
+            let shape = pool.add_shape(id);
+            shape.set_selrect(3000.0, 3000.0, 3200.0, 3100.0);
+            let content = TextContent::new(shape.selrect(), grow_type);
+            shape.set_shape_type(shapes::Type::Text(content));
+            // An upload reads the bounds before the text has its paragraphs.
+            pool.get(&id).expect("text").extrect(&pool, 1.0);
+            pool.get_mut(&id)
+                .expect("text")
+                .add_paragraph(test_paragraph(&["HOLA"]))
+                .expect("paragraph");
+
+            pool.with_export_root(&id, |tree| {
+                let bounds = tree.get(&id).expect("text").export_root_bounds(tree, 1.0);
+                assert!(
+                    bounds.width() > 10.0 && bounds.height() > 5.0,
+                    "{grow_type:?}: {bounds:?}"
+                );
+            });
+        }
+    }
+
     /// Glyphs Skia paints for each paragraph of `builders` laid out at `width`.
     fn painted_glyphs(builders: &mut [ParagraphBuilderGroup], width: f32) -> Vec<usize> {
         build_paragraphs_from_paragraph_builders(builders, width)

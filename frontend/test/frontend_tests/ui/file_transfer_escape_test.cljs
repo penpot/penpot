@@ -30,10 +30,14 @@
    [potok.v2.core :as ptk]))
 
 (defn- press-escape
+  "Press Escape where the user does: inside the DS dialog, which handles
+  it. Before the dialog renders, the key goes to the document."
   [window]
-  (.dispatchEvent (.-document window)
-                  (new (.-KeyboardEvent window) "keydown"
-                       #js {:key "Escape" :bubbles true :cancelable true})))
+  (let [document (.-document window)
+        target   (or (.querySelector document "[role='dialog']") document)]
+    (.dispatchEvent target
+                    (new (.-KeyboardEvent window) "keydown"
+                         #js {:key "Escape" :bubbles true :cancelable true}))))
 
 (defn- get-button
   [container label]
@@ -879,12 +883,12 @@
 (t/deftest ^:async repeated-continue-before-render-starts-only-one-import
   (await
    (with-import-dialog
-     (^:async fn [{:keys [options starts cancelled document window]}]
+     (^:async fn [{:keys [options starts cancelled window]}]
        (let [job-id (random-uuid)]
          (t/is (= 1 @starts))
          ((:on-job @options) job-id)
          ((:on-package @options) :settled)
-         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (press-escape window)
          (await (async/settle))
          (t/is (= [job-id] @cancelled))))
      2)))
@@ -925,21 +929,82 @@
 (t/deftest ^:async ambiguous-creation-blocks-dismissal-until-the-warning-renders
   (await
    (with-import-dialog
-     (^:async fn [{:keys [container document window options hidden cancelled]}]
+     (^:async fn [{:keys [container window options hidden cancelled]}]
        ((:on-package @options) :pending)
        ((:on-package @options) :ambiguous)
-       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (press-escape window)
        (t/is (empty? @hidden))
        (await (async/wait-for #(str/includes? (.-textContent container)
                                               (i18n/tr "jobs.creation-ambiguous-warning"))
                               "ambiguous warning"))
        (t/is (not (.-disabled ^js (get-button container (i18n/tr "labels.cancel")))))
-       (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+       (press-escape window)
        (t/is (seq @hidden))
        (let [job-id (random-uuid)]
          ((:on-job @options) job-id)
          ((:on-package @options) :settled)
-         (.dispatchEvent document (new (.-KeyboardEvent window) "keydown" #js {:key "Escape" :bubbles true}))
+         (press-escape window)
          (t/is (empty? @cancelled)))
        (await (async/settle))
        (t/is (seq @hidden))))))
+
+(defn- ^:async import-with-a-broken-file
+  "Import a valid file and one that fails its analysis, whose results
+  arrive in the order of `results`, up to the outcome of the import."
+  [results f]
+  (let [job-id   (random-uuid)
+        good     (get-import-entry "good")
+        broken   {:name "broken.penpot" :uri "blob:broken" :size 10
+                  :status :error :error "cannot be read"}
+        analyzed (mapv {:good good :broken broken} results)
+        dropped  [(select-keys good [:name :uri :blob :size])
+                  (select-keys broken [:name :uri :size])]
+        mocks    (assoc (get-mocks (rx/of {:id job-id})
+                                   (rx/of {:status "completed" :result {}})
+                                   (atom []) (atom []))
+                        :analyze (fn [_] (rx/from analyzed)))]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid) :entries dropped} mocks
+       (^:async fn [container _ _]
+         (await (async/wait-for #(some? (get-button container "labels.continue"))
+                                "the valid file can be imported" {:max-ticks 1000}))
+         (t/is (.includes (.-textContent container) "cannot be read"))
+         (t/is (.includes (.-textContent container) "dashboard.import.import-error.message2")
+               "the dialog says that the broken file is left out")
+         (t/is (nil? (.querySelector container "[aria-label='labels.delete']"))
+               "the only file to import cannot be removed")
+         (rd/flushSync #(.click (get-button container "labels.continue")))
+         (await (async/wait-for #(.includes (.-textContent container) "dashboard.import.import-message")
+                                "the import reaches its outcome" {:max-ticks 1000}))
+         (f container mocks))))))
+
+(t/deftest ^:async import-goes-on-when-the-broken-file-fails-first
+  (await
+   (import-with-a-broken-file
+    [:broken :good]
+    (fn [container mocks]
+      (t/is (= 1 (count @(:requests mocks))))
+      (t/is (.includes (.-textContent container) "cannot be read"))))))
+
+(t/deftest ^:async import-goes-on-when-the-broken-file-fails-last
+  (await
+   (import-with-a-broken-file
+    [:good :broken]
+    (fn [container mocks]
+      (t/is (= 1 (count @(:requests mocks))))
+      (t/is (.includes (.-textContent container) "cannot be read"))))))
+
+(t/deftest ^:async import-without-broken-files-shows-no-notice-about-them
+  (let [entry (get-import-entry "good")
+        mocks (assoc (get-mocks (rx/empty) (rx/empty) (atom []) (atom []))
+                     :analyze (fn [_] (rx/of entry)))]
+    (await
+     (with-dialog
+       :import #js {:project-id (random-uuid)
+                    :entries [(select-keys entry [:name :uri :blob :size])]} mocks
+       (^:async fn [container _ _]
+         (await (async/wait-for #(some? (get-button container "labels.continue"))
+                                "the file can be imported" {:max-ticks 1000}))
+         (t/is (not (.includes (.-textContent container)
+                               "dashboard.import.import-error.message2"))))))))

@@ -117,6 +117,34 @@
   white-space: nowrap;
 }
 
+// The tick of a selected item, at the end of its row (same box and color
+// as the tick of a selected DS option).
+.menuItemCheck {
+  flex: 0 0 auto;
+  inline-size: $sz-16;
+  block-size: $sz-16;
+  margin-inline-start: auto;
+  color: var(--color-accent-primary);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xxs);
+}
+
+// Same look as the group headings of the DS options dropdown
+// (ds/controls/shared/render_option.scss).
+.sectionHeader {
+  @include use-typography("body-small");
+
+  display: flex;
+  align-items: center;
+  block-size: var(--sp-xxxl);
+  padding-inline: var(--sp-s);
+  color: var(--color-foreground-secondary);
+}
+
 .separator {
   flex: 0 0 auto;
   block-size: $b-1;

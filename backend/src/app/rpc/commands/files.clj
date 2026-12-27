@@ -16,6 +16,7 @@
    [app.common.files.stats :as cfs]
    [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
+   [app.common.logic.tokens-propagation :as cltp]
    [app.common.schema :as sm]
    [app.common.schema.desc-js-like :as-alias smdj]
    [app.common.time :as ct]
@@ -24,6 +25,7 @@
    [app.common.types.file :as ctf]
    [app.common.types.plugins :as ctpg]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.types.tokens-status :as ctos]
    [app.common.uri :as uri]
    [app.config :as cf]
    [app.db :as db]
@@ -136,7 +138,7 @@
    [:comment-thread-seqn [::sm/int {:min 0}]]
    [:name [:string {:max 250}]]
    [:revn [::sm/int {:min 0}]]
-   [:vern [::sm/int {:min 0}]]
+   [:vern ::sm/safe-int]
    [:modified-at ::ct/inst]
    [:is-shared ::sm/boolean]
    [:project-id ::sm/uuid]
@@ -428,6 +430,27 @@
                                     [id-or-ids]
                                     id-or-ids)))))
 
+(defn- prune-for-reader
+  "`page` with the objects a reader needs to show `id-or-ids`. When the page
+  applies tokens, their layout scope (`cltp/layout-scope`), or the whole
+  page when they hold the root: a token out of date around them may change
+  them, and the reader sets those shapes before reducing the page to them.
+  Otherwise they and their children."
+  [page id-or-ids]
+  (let [objects (:objects page)
+        ids     (filterv #(contains? objects %)
+                         (if (uuid? id-or-ids) [id-or-ids] id-or-ids))]
+    (if (and (some? (:tokens page)) (seq ids))
+      (if-let [scope (cltp/layout-scope objects ids)]
+        (assoc page :objects
+               (into {}
+                     (keep (fn [id]
+                             (when-let [object (get objects id)]
+                               [id object])))
+                     scope))
+        page)
+      (prune-objects page ids))))
+
 (defn- prune-thumbnails
   "Given the page data, removes the `:thumbnail` prop from all
   shapes."
@@ -474,9 +497,9 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (cond-> (prune-thumbnails page)
+    (cond-> (prune-thumbnails (bfc/assoc-page-tokens cfg file page))
       (some? object-id)
-      (prune-objects object-id))))
+      (prune-for-reader object-id))))
 
 (def schema:get-page
   [:map {:title "get-page"}
@@ -543,9 +566,34 @@
                   (sort-by #(str/lower (:name %)))
                   (into [] (take limit)))}))
 
+(defn- tokens-source-revn
+  "`{:id :revn}` of the library the file of `data` takes its tokens from;
+  nil when it takes its own."
+  [cfg data]
+  (let [source-id (cfo/get-tokens-source data)]
+    (when (and (some? source-id) (not= source-id (:id data)))
+      {:id source-id
+       :revn (:revn (bfc/get-file cfg source-id :load-data? false :throw-if-not-exists? false))})))
+
+(defn- summary-tokens
+  "What a reader needs to set the component `samples` of the library `file`
+  to the current values of their tokens: the tokens they apply and the ones
+  these reference, the rem base and the revision of the tokens source, kept
+  to know when they change. Nil when the file doesn't keep the values of
+  its tokens or the samples apply none."
+  [cfg {:keys [data] :as file} samples]
+  (when (bfc/token-values? file)
+    (when-let [tokens (cfo/get-pages-tokens data
+                                            (bfc/get-tokens-source-lib cfg data)
+                                            (map #(select-keys % [:objects]) samples))]
+      (cond-> {:tokens tokens
+               :base-font-size (ctf/get-base-font-size data)}
+        (some? (cfo/get-tokens-source data))
+        (assoc :tokens-source (tokens-source-revn cfg data))))))
+
 (defn- calculate-library-summary
   "Calculate the file library summary (counters and samples)"
-  [{:keys [data] :as file}]
+  [cfg {:keys [data] :as file}]
   (let [load-objects
         (fn [sample]
           (mapv #(ctf/load-component-objects data %) sample))
@@ -562,13 +610,23 @@
         token-sets-count   (if (some? tokens-lib) (count (ctob/get-sets tokens-lib)) 0)
         token-themes-count (if (some? tokens-lib) (count (ctob/get-themes-no-hidden tokens-lib)) 0)]
 
-    {:components components-sample
-     :variants {:count (count variant-ids)}
-     :colors (sample-assets (:colors data) 3)
-     :typographies (sample-assets (:typographies data) 3)
-     :tokens-count tokens-count
-     :token-sets-count token-sets-count
-     :token-themes-count token-themes-count}))
+    (merge
+     {:components components-sample
+      :variants {:count (count variant-ids)}
+      :colors (sample-assets (:colors data) 3)
+      :typographies (sample-assets (:typographies data) 3)
+      :tokens-count tokens-count
+      :token-sets-count token-sets-count
+      :token-themes-count token-themes-count}
+     (summary-tokens cfg file (:sample components-sample)))))
+
+(defn- summary-tokens-current?
+  "False when `summary` carries the tokens of a tokens source that has
+  changed since: they are calculated again."
+  [cfg {:keys [tokens-source]}]
+  (or (nil? tokens-source)
+      (= (:revn tokens-source)
+         (:revn (bfc/get-file cfg (:id tokens-source) :load-data? false :throw-if-not-exists? false)))))
 
 (def ^:private file-summary-cache-key-ttl
   (ct/duration {:days 30}))
@@ -585,17 +643,18 @@
   (let [get-from-cache
         (fn [{:keys [::rds/conn]} cache-key]
           (when-let [result (rds/get conn cache-key)]
-            (let [file    (bfc/get-file cfg id :load-data? false)
-                  summary (t/decode-str result)]
-              (-> (assoc file :library-summary summary)
-                  (dissoc :data :migrations)
-                  (bfc/file->response)))))
+            (let [summary (t/decode-str result)]
+              (when (summary-tokens-current? cfg summary)
+                (let [file (bfc/get-file cfg id :load-data? false)]
+                  (-> (assoc file :library-summary summary)
+                      (dissoc :data :migrations)
+                      (bfc/file->response)))))))
 
         calculate-from-db
         (fn []
           (let [file   (bfc/get-file cfg id)
                 result (feat.fdata/with-pointers cfg
-                         (calculate-library-summary file))]
+                         (calculate-library-summary cfg file))]
             ;; The storage pointer is internal bookkeeping: this summary is an
             ;; RPC response and must not expose it. The applied migrations go
             ;; for the same reason: this endpoint is not where a client
@@ -817,7 +876,10 @@
   (let [{:keys [data]} (bfc/get-file cfg file-id)]
     (feat.fdata/with-pointers cfg
       (when-let [tokens-lib (cfo/get-tokens-lib data)]
-        (ctob/export-dtcg-json tokens-lib (cfo/get-tokens-status data))))))
+        ;; A file can hold tokens without a status: export it with
+        ;; every theme and set inactive
+        (ctob/export-dtcg-json tokens-lib (or (cfo/get-tokens-status data)
+                                              ctos/empty-tokens-status))))))
 
 
 ;; --- COMMAND QUERY: get-file-libraries
@@ -918,7 +980,7 @@
             f.created_at,
             f.modified_at,
             f.name,
-            f.deleted_at AS will_be_deleted_at,
+            LEAST(f.deleted_at, p.deleted_at) AS will_be_deleted_at,
             ft.media_id AS thumbnail_id,
             row_number() OVER w AS row_num,
             p.team_id
@@ -927,8 +989,7 @@
        LEFT JOIN file_thumbnail AS ft on (ft.file_id = f.id
                                           AND ft.revn = f.revn)
       WHERE p.team_id = ?
-        AND (p.deleted_at > ?::timestamptz OR
-             f.deleted_at > ?::timestamptz)
+         AND LEAST(f.deleted_at, p.deleted_at) > ?::timestamptz
      WINDOW w AS (PARTITION BY f.project_id
                       ORDER BY f.modified_at DESC)
       ORDER BY f.modified_at DESC
@@ -937,8 +998,7 @@
 
 (defn get-team-deleted-files
   [conn team-id]
-  (let [now (ct/now)]
-    (db/exec! conn [sql:team-deleted-files team-id now now])))
+  (db/exec! conn [sql:team-deleted-files team-id (ct/now)]))
 
 (def ^:private schema:get-team-deleted-files
   [:map {:title "get-team-deleted-files"}
@@ -1164,24 +1224,27 @@
 
 ;; --- MUTATION COMMAND: delete-file
 
-(defn- mark-file-deleted
-  [{:keys [::db/conn] :as cfg} team file-id]
-  (let [delay (ldel/get-deletion-delay team)
-        file  (db/update! conn :file
-                          {:deleted-at (ct/in-future delay)}
-                          {:id file-id}
-                          {::db/return-keys [:name :deleted-at
-                                             :project-id :created-at :modified-at]})]
-    ;; Only the mark happens here, so the file disappears at once. The
-    ;; cascade job captures the files using this one as a library,
-    ;; removes the relations and absorbs them: the relations must still
-    ;; exist when the job runs.
+(def ^:private sql:mark-file-deleted
+  "UPDATE file
+      SET deleted_at = LEAST(deleted_at, ?::timestamptz)
+    WHERE id = ?
+   RETURNING name, deleted_at, project_id, created_at, modified_at")
+
+(defn- schedule-file-deletion
+  [{:keys [::db/conn] :as cfg} file-id deleted-at]
+  (when-let [file (db/exec-one! conn [sql:mark-file-deleted deleted-at file-id])]
     (jobs/submit cfg
                  {::jobs/name :delete-object
                   ::jobs/params {:object :file
                                  :deleted-at (:deleted-at file)
                                  :id file-id}})
     file))
+
+(defn- mark-file-deleted
+  [cfg team file-id]
+  ;; The file disappears at once. The job absorbs it into its dependents
+  ;; if it was a library, so its relations must stay until the job runs.
+  (schedule-file-deletion cfg file-id (ct/in-future (ldel/get-deletion-delay team))))
 
 (def ^:private
   schema:delete-file
@@ -1367,22 +1430,26 @@
 ;; --- MUTATION COMMAND: delete-files-immediatelly
 
 (def ^:private sql:get-delete-team-files-candidates
-  "SELECT f.id
+  "SELECT f.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
     FROM file AS f
     JOIN project AS p ON (p.id = f.project_id)
     JOIN team AS t ON (t.id = p.team_id)
    WHERE t.deleted_at IS NULL
      AND t.id = ?
-     AND f.id = ANY(?::uuid[])")
+     AND f.id = ANY(?::uuid[])
+   ORDER BY f.project_id, f.id
+     FOR UPDATE OF f")
 
 (def ^:private sql:get-delete-team-projects-candidates
-  "SELECT p.id
+  "SELECT p.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
     FROM project AS p
     JOIN team AS t ON (t.id = p.team_id)
    WHERE t.deleted_at IS NULL
      AND t.id = ?
      AND p.deleted_at IS NOT NULL
-     AND p.id = ANY(?::uuid[])")
+     AND p.id = ANY(?::uuid[])
+   ORDER BY p.id
+     FOR UPDATE OF p")
 
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
@@ -1395,45 +1462,33 @@
   `request-at`. Projects of another team or not in the trash are left
   alone."
   [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
-  (let [ids (into #{}
-                  d/xf:map-id
-                  (db/exec! conn [sql:get-delete-team-projects-candidates team-id
-                                  (db/create-array conn "uuid" project-ids)]))]
-    (doseq [id ids]
+  (let [projects (db/exec! conn [sql:get-delete-team-projects-candidates request-at team-id
+                                 (db/create-array conn "uuid" project-ids)])]
+    (doseq [{:keys [id deleted-at]} projects]
       (db/update! conn :project
-                  {:deleted-at request-at}
+                  {:deleted-at deleted-at}
                   {:id id}
                   {::db/return-keys false})
       (jobs/submit cfg
                    {::jobs/name :delete-object
                     ::jobs/params {:object :project
-                                   :deleted-at request-at
+                                   :deleted-at deleted-at
                                    :id id}}))))
 
 (defn- permanently-delete-team-files
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
-  (let [ids (into #{}
-                  d/xf:map-id
-                  (db/exec! conn [sql:get-delete-team-files-candidates team-id
-                                  (db/create-array conn "uuid" ids)]))]
+  ;; Match restore and the project cascade: lock projects before files.
+  (when (seq project-ids)
+    (permanently-delete-team-projects cfg request-at team-id project-ids))
+  (let [files (db/exec! conn [sql:get-delete-team-files-candidates request-at team-id
+                              (db/create-array conn "uuid" ids)])]
 
-    (when (seq project-ids)
-      (permanently-delete-team-projects cfg request-at team-id project-ids))
-
-    (reduce (fn [acc id]
-              (events/tap :progress {:file-id id :index (inc (count acc)) :total (count ids)})
-              (db/update! conn :file
-                          {:deleted-at request-at}
-                          {:id id}
-                          {::db/return-keys false})
-              (jobs/submit cfg
-                           {::jobs/name :delete-object
-                            ::jobs/params {:object :file
-                                           :deleted-at request-at
-                                           :id id}})
+    (reduce (fn [acc {:keys [id deleted-at]}]
+              (events/tap :progress {:file-id id :index (inc (count acc)) :total (count files)})
+              (schedule-file-deletion cfg id deleted-at)
               (conj acc id))
             #{}
-            ids)))
+            files)))
 
 (sv/defmethod ::permanently-delete-team-files
   "Mark the specified files, and the given trashed projects
@@ -1452,39 +1507,63 @@
 
 ;; --- MUTATION COMMAND: restore-files-immediatelly
 
-(def ^:private sql:resolve-editable-files
-  "SELECT f.id, f.project_id
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
+(def ^:private sql:lock-restore-projects
+  "SELECT p.id
+     FROM project AS p
      JOIN team AS t ON (t.id = p.team_id)
     WHERE t.deleted_at IS NULL
       AND t.id = ?
-      AND f.id = ANY(?::uuid[])")
+      AND EXISTS (SELECT 1 FROM file AS f
+                   WHERE f.project_id = p.id
+                     AND f.id = ANY(?::uuid[])
+                     AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
+    ORDER BY p.id
+      FOR UPDATE OF p")
+
+(def ^:private sql:lock-restore-files
+  "SELECT f.id,
+          f.project_id,
+          f.deleted_at AS file_deleted_at,
+          p.deleted_at AS project_deleted_at,
+          LEAST(f.deleted_at, p.deleted_at) AS will_be_deleted_at,
+          f.id = ANY(?::uuid[]) AS requested
+     FROM file AS f
+     JOIN project AS p ON (p.id = f.project_id)
+    WHERE f.project_id = ANY(?::uuid[])
+      AND ((f.id = ANY(?::uuid[])
+            AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
+           OR (p.deleted_at IS NOT NULL
+               AND (f.deleted_at IS NULL OR f.deleted_at > p.deleted_at)))
+    ORDER BY f.project_id, f.id
+      FOR UPDATE OF f")
 
 (def ^:private sql:restore-files
   "UPDATE file SET deleted_at = null, has_media_trimmed = false
     WHERE id = ANY(?::uuid[])")
 
-(def ^:private sql:restore-file-media-objects
-  "UPDATE file_media_object SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
-
 (def ^:private sql:restore-file-changes
-  ;; Only durable history comes back: a snapshot, the rows that carry `label`.
-  ;; Everything else is deliberately left alone. Revisions are born already
-  ;; scheduled for deletion one hour later, and the collector only looks at
-  ;; rows that carry a date, so unmarking one here would keep it in the table
-  ;; for ever. Rows that still carry a legacy payload without a label are
-  ;; garbage that no read path reaches; 0157-migrate-legacy-file-data deletes
-  ;; them, so they must keep their date and go with the collector.
-  ;; Every write moves `updated_at`: the delta passes copy the rows whose
-  ;; `updated_at` changed, so a restore that left it stale could be missed.
-  "UPDATE file_change SET deleted_at = null, updated_at = now()
-    WHERE file_id = ANY(?::uuid[])
-      AND label IS NOT NULL")
+  ;; Keep the old restore behavior for snapshots. Clear a revision date
+  ;; only if an old writer copied the file's date onto a retained revision.
+  "UPDATE file_change AS fc
+      SET deleted_at = NULL, updated_at = now()
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fc.file_id = f.id
+      AND fc.deleted_at IS NOT NULL
+      AND (fc.kind = 1
+           OR (fc.kind = 2 AND fc.deleted_at = f.deleted_at))")
 
 (def ^:private sql:restore-file-data
-  "UPDATE file_data SET deleted_at = null
+  "UPDATE file_data AS fd
+      SET deleted_at = NULL
+     FROM file AS f
+    WHERE f.id = ANY(?::uuid[])
+      AND fd.file_id = f.id
+      AND fd.deleted_at IS NOT NULL
+      AND (fd.type <> 'revision' OR fd.deleted_at = f.deleted_at)")
+
+(def ^:private sql:restore-file-media-objects
+  "UPDATE file_media_object SET deleted_at = null
     WHERE file_id = ANY(?::uuid[])")
 
 (def ^:private sql:restore-file-thumbnails
@@ -1540,10 +1619,12 @@
 (defn- restore-files
   [conn file-ids]
   (let [file-ids (db/create-array conn "uuid" file-ids)]
-    (db/exec-one! conn [sql:restore-files file-ids])
-    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
+    ;; Match snapshot deletion's lock order. Keep the file's date until
+    ;; both statements have cleared marks inherited from it.
     (db/exec-one! conn [sql:restore-file-changes file-ids])
     (db/exec-one! conn [sql:restore-file-data file-ids])
+    (db/exec-one! conn [sql:restore-files file-ids])
+    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
     (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
     (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
 
@@ -1563,10 +1644,18 @@
          (db/get-update-count))))
 
 (defn- restore-deleted-team-files
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id team-id ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id team-id ids]}]
   (teams/check-edition-permissions! conn profile-id team-id)
-  (let [total-files
-        (count ids)
+  (let [requested-ids (db/create-array conn "uuid" ids)
+        project-ids   (into [] d/xf:map-id
+                            (db/exec! conn [sql:lock-restore-projects team-id requested-ids]))
+        candidates    (db/exec! conn [sql:lock-restore-files requested-ids
+                                      (db/create-array conn "uuid" project-ids)
+                                      requested-ids])
+        ;; Use the clock after the locks, not the request or transaction
+        ;; start. A file may expire while waiting for another writer.
+        now           (ct/now)
+        total-files   (count ids)
 
         {:keys [files projects]}
         (reduce (fn [result {:keys [id project-id]}]
@@ -1576,8 +1665,22 @@
                         (update :files conj id)
                         (update :projects conj project-id))))
                 {:files #{} :projects #{}}
-                (db/plan conn [sql:resolve-editable-files team-id
-                               (db/create-array conn "uuid" ids)]))]
+                (filter (fn [{:keys [requested will-be-deleted-at]}]
+                          (and requested
+                               (some? will-be-deleted-at)
+                               (ct/is-after? will-be-deleted-at now)))
+                        candidates))]
+
+    ;; If the project job has not run, removing the project's deletion
+    ;; mark must not restore files the caller did not ask for. Preserve
+    ;; their effective deadline and leave the child cleanup to the worker.
+    (doseq [{:keys [id project-id file-deleted-at project-deleted-at]} candidates]
+      (when (and (contains? projects project-id)
+                 (not (contains? files id))
+                 (some? project-deleted-at)
+                 (or (nil? file-deleted-at)
+                     (ct/is-after? file-deleted-at project-deleted-at)))
+        (schedule-file-deletion cfg id project-deleted-at)))
 
     (when (seq files)
       (restore-files conn files))

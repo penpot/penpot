@@ -59,6 +59,23 @@
     ptk/WatchEvent
     (watch [_ _ _] (rx/empty))))
 
+(defonce ^:private thumbnail-rendering-original (atom nil))
+
+(defn stub-thumbnail-rendering
+  "Replaces `dwth/update-thumbnail` with a no-op event for the whole test
+  process. The thumbnail queue is global and deferred, so work enqueued in
+  one test can render in another one; rendering needs a DOM that the headless
+  runner lacks. Installed once by the test runner before any test runs."
+  []
+  (when (nil? @thumbnail-rendering-original)
+    (reset! thumbnail-rendering-original dwth/update-thumbnail)
+    (set! dwth/update-thumbnail (fn [& _] (noop-thumbnail-event)))))
+
+(defn get-original-update-thumbnail
+  "Returns the real event constructor for tests that stub the render queue."
+  []
+  (or @thumbnail-rendering-original dwth/update-thumbnail))
+
 (defn- noop-update-thumbnail
   [_file-id _page-id _frame-id _tag _requester]
   (noop-thumbnail-event))
@@ -89,6 +106,11 @@
     (reset! thumbnail-originals nil)))
 
 (defn run-store
+  "Run `events` through `store` until it terminates.
+
+  `done` is called once when the run finishes, on success or on a stream
+  error, so `t/async` tests can complete. `completed-cb` receives the final
+  state just before a successful completion."
   ([store done events completed-cb]
    (run-store store done events completed-cb nil))
   ([store done events completed-cb stopper]
@@ -115,6 +137,25 @@
        (ptk/emit! store event))
 
      (ptk/emit! store :the/end))))
+
+(defn run-store-promise
+  "Like `run-store`, but resolves with the final state and rejects on stream
+  errors. Intended for `^:async` tests that await instead of using `done`."
+  [store events]
+  (js/Promise.
+   (fn [resolve reject]
+     ;; `run-store` calls `done` on success too, and calls `completed-cb`
+     ;; before it. Track the resolved state so only a real stream error
+     ;; rejects the promise.
+     (let [resolved? (volatile! false)]
+       (run-store store
+                  (fn []
+                    (when-not @resolved?
+                      (reject (js/Error. "Store stream error"))))
+                  events
+                  (fn [state]
+                    (vreset! resolved? true)
+                    (resolve state)))))))
 
 (defn get-file-from-state
   [state]

@@ -236,6 +236,11 @@
   }
 }
 
+// The tooltip wraps each action button, which fills the row height.
+.element-actions .element-action-tooltip {
+  block-size: 100%;
+}
+
 .toggle-element,
 .block-element {
   --layer-row-action-btn-background: none;

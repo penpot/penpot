@@ -17,6 +17,8 @@
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
    [app.common.math :as mth]
+   [app.common.schema :as sm]
+   [app.common.uuid :as uuid]
    [benches.render-wasm.runtime.commands :refer [defcommand]]
    [benches.render-wasm.runtime.protocol :as protocol]))
 
@@ -42,13 +44,17 @@
   ((get-in rtx [:hooks :modifier-end]))
   rtx)
 
+(defn- prepare-pose
+  [rtx transforms]
+  (assoc rtx :modifier-update {:transforms transforms
+                               :preview (get-in rtx [:modifier-update :preview] [])
+                               :applied false}))
+
 (defn- propagate-pose
   [rtx transforms snap-pixel snap-ignore-axis]
   (let [entries  (mapv (fn [[id matrix]] [id {:transform matrix :kind :child}]) transforms)
         resolved ((get-in rtx [:hooks :propagate-modifiers]) entries snap-pixel snap-ignore-axis)]
-    (assoc rtx :modifier-update {:transforms resolved
-                                 :preview (get-in rtx [:modifier-update :preview] [])
-                                 :applied false})))
+    (prepare-pose rtx resolved)))
 
 (defcommand propagate
   "Propagates a pose preview through all geometry, including shapes affected
@@ -84,24 +90,33 @@
 (defn- valid-gesture?
   [{:keys [hooks]} steps]
   (and (js/Number.isSafeInteger steps) (pos? steps)
-       (fn? (:propagate-modifiers hooks))
        (fn? (:apply-modifier-preview hooks))))
 
-(defn- draw-pose
-  [{:keys [hooks snap-pixel snap-ignore-axis] :or {snap-pixel false} :as rtx}
-   transforms timestamp]
-  (let [{:keys [now check]} hooks
-        started-ms          (now)
-        rtx                 (propagate-pose rtx transforms snap-pixel snap-ignore-axis)
-        propagated-ms       (now)
-        rtx                 (apply-pose rtx)
-        applied-ms          (now)
-        rendered            (protocol/render-frame hooks timestamp 0)
-        status              (get-in rendered [:slice :frame-type])]
-    (check)
+(defn- valid-propagated-gesture?
+  [rtx steps]
+  (and (valid-gesture? rtx steps)
+       (fn? (get-in rtx [:hooks :propagate-modifiers]))))
+
+(defn- render-pose
+  [hooks timestamp]
+  (let [rendered (protocol/render-frame hooks timestamp 0)
+        status   (get-in rendered [:slice :frame-type])]
+    ((:check hooks))
     (when-not (protocol/valid-frame-type? status)
       (throw (ex-info "Unexpected modifier frame type"
                       {:type ::protocol/unexpected-frame-type :frame-type status})))
+    rendered))
+
+(defn- draw-propagated-pose
+  [{:keys [hooks snap-pixel snap-ignore-axis] :or {snap-pixel false} :as rtx}
+   transforms timestamp]
+  (let [now           (:now hooks)
+        started-ms    (now)
+        rtx           (propagate-pose rtx transforms snap-pixel snap-ignore-axis)
+        propagated-ms (now)
+        rtx           (apply-pose rtx)
+        applied-ms    (now)
+        rendered      (render-pose hooks timestamp)]
     [rtx (assoc rendered
                 :update-ms (- (:end-ms rendered) started-ms)
                 :propagate-ms (- propagated-ms started-ms)
@@ -110,36 +125,38 @@
 (defn- gesture-evidence
   [rtx observations]
   {:end-ms (:end-ms (peek observations))
-   :metrics {:modifier/update-elapsed (mapv :update-ms observations)
-             :modifier/propagate-elapsed (mapv :propagate-ms observations)
-             :modifier/apply-preview-elapsed (mapv :apply-preview-ms observations)
-             :renderer/call-elapsed (mapv #(get-in % [:slice :duration-ms]) observations)}
+   :metrics (cond-> {:modifier/apply-preview-elapsed (mapv :apply-preview-ms observations)
+                     :renderer/call-elapsed (mapv #(get-in % [:slice :duration-ms]) observations)}
+              (contains? (first observations) :propagate-ms)
+              (assoc :modifier/update-elapsed (mapv :update-ms observations)
+                     :modifier/propagate-elapsed (mapv :propagate-ms observations)))
    :trace {:poses (mapv :slice observations)
            :snap-pixel (get rtx :snap-pixel false)
            :snap-ignore-axis (:snap-ignore-axis rtx)}})
 
 (defn- ^:async advance-pose
-  [rtx request-at index]
+  [rtx draw-at index]
   (let [{:keys [now check frame]} (:hooks rtx)]
     (check)
     (let [requested-ms (now)
           timestamp    (await (frame))
           wait-ms      (- (now) requested-ms)]
       (check)
-      (let [[rtx observation] (draw-pose rtx (request-at index) timestamp)]
+      (let [[rtx observation] (draw-at rtx index timestamp)]
         [rtx (assoc-in observation [:slice :wait-ms] wait-ms)]))))
 
 (defn- ^:async observe-poses
-  [rtx request-at indices observations]
+  [rtx draw-at indices observations]
   (if-some [index (first indices)]
-    (let [[rtx observation] (await (advance-pose rtx request-at index))]
-      (recur rtx request-at (next indices) (conj observations observation)))
+    (let [[rtx observation] (await (advance-pose rtx draw-at index))]
+      (recur rtx draw-at (next indices) (conj observations observation)))
     [rtx observations]))
 
 (defn- ^:async run-gesture
-  [rtx target steps matrix-at complete]
-  (let [request-at         (fn [index] [[target (matrix-at (/ index steps))]])
-        [rtx observations] (await (observe-poses rtx request-at (range 1 (inc steps)) []))]
+  [rtx target steps matrix-at draw complete]
+  (let [draw-at            (fn [rtx index timestamp]
+                             (draw rtx [[target (matrix-at (/ index steps))]] timestamp))
+        [rtx observations] (await (observe-poses rtx draw-at (range 1 (inc steps)) []))]
     (complete rtx (gesture-evidence rtx observations))))
 
 (defcommand drag
@@ -147,8 +164,57 @@
   Leaves the final pose available to commit."
   {:async [complete _fail]}
   [rtx target steps dx dy]
-  {:pre [(valid-gesture? rtx steps)]}
-  (run-gesture rtx target steps #(gmt/translate-matrix (* % dx) (* % dy)) complete))
+  {:pre [(valid-propagated-gesture? rtx steps)]}
+  (run-gesture rtx target steps
+               #(gmt/translate-matrix (* % dx) (* % dy))
+               draw-propagated-pose complete))
+
+(defn- valid-translation?
+  [board dx dy]
+  (and (cfh/root-frame? board)
+       (uuid/zero? (:parent-id board))
+       (nil? (:layout board))
+       (number? dx)
+       (number? dy)
+       (let [{:keys [x1 y1 x2 y2]} (:selrect board)
+             x                     (js/Math.fround dx)
+             y                     (js/Math.fround dy)]
+         (and (not (and (zero? x) (zero? y)))
+              (<= sm/min-safe-int (+ x1 x) (+ x2 x) sm/max-safe-int)
+              (<= sm/min-safe-int (+ y1 y) (+ y2 y) sm/max-safe-int)))))
+
+(defn- draw-translation
+  [{:keys [hooks] :as rtx} transforms timestamp]
+  (let [now        (:now hooks)
+        rtx        (prepare-pose rtx transforms)
+        started-ms (now)
+        rtx        (apply-pose rtx)
+        applied-ms (now)
+        rendered   (render-pose hooks timestamp)]
+    [rtx (assoc rendered :apply-preview-ms (- applied-ms started-ms))]))
+
+(defn- expand-translation
+  [rtx]
+  (let [[target matrix] (get-in rtx [:modifier-update :preview 0])
+        objects         (get-in rtx [:scene :objects])
+        ids             (cfh/get-children-ids-with-self objects target)]
+    (assoc-in rtx [:modifier-update :transforms] (mapv (fn [id] [id matrix]) ids))))
+
+(defcommand translate
+  "Previews a nonzero translation of one top-level frame without layout.
+  Requires snapping off and a committed scene. Sends one transform per
+  frame and leaves the whole subtree ready to commit."
+  {:async [complete _fail]}
+  [rtx target steps dx dy]
+  {:pre [(valid-gesture? rtx steps)
+         (valid-translation? (get-in rtx [:scene :objects target]) dx dy)
+         (not (:snap-pixel rtx))
+         (nil? (:modifier-update rtx))]}
+  (run-gesture rtx target steps
+               #(gmt/translate-matrix (js/Math.fround (* % dx)) (js/Math.fround (* % dy)))
+               draw-translation
+               (fn [rtx evidence]
+                 (complete (expand-translation rtx) evidence))))
 
 (defn- resize-matrix
   [anchor sx sy fraction]
@@ -169,8 +235,10 @@
          (js/Number.isFinite (:y anchor))
          (positive-scale? sx)
          (positive-scale? sy)
-         (valid-gesture? rtx steps)]}
-  (run-gesture rtx target steps #(resize-matrix anchor sx sy %) complete))
+         (valid-propagated-gesture? rtx steps)]}
+  (run-gesture rtx target steps
+               #(resize-matrix anchor sx sy %)
+               draw-propagated-pose complete))
 
 (defn- affected-geometry
   [objects transforms]

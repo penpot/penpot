@@ -30,6 +30,7 @@
    [app.main.worker :as mw]
    [app.plugins :as plugins]
    [app.util.dom :as dom]
+   [app.util.dom.foreign-changes :as foreign-changes]
    [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
@@ -137,6 +138,9 @@
       (cur/init-styles)
 
       (mf/set-update-scheduler {:on-trip errors/on-update-loop})
+
+      ;; Before the first render: browser extensions move nodes React owns
+      (foreign-changes/init)
 
       (init-ui)
       (st/emit! (plugins/initialize)

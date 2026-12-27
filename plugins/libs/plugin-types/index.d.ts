@@ -1574,7 +1574,9 @@ export interface Context {
    * The active page is the one all shape creation and structural operations
    * (`createBoard`, `appendChild`, `insertChild`, property setters, etc.) act upon,
    * so call this (and `await` it) after {@link Context.createPage} before adding
-   * shapes to the newly created page. Requires `content:read` permission.
+   * shapes to the newly created page. The promise resolves once the page is
+   * active and, with the WebGL renderer, once its shapes and pending images
+   * are ready to export. Requires `content:read` permission.
    * @param page the page to open (a Page object or a page UUID string)
    * @param newWindow if true opens the page in a new window, defaults to false
    *
@@ -1949,6 +1951,35 @@ export interface Export {
 }
 
 /**
+ * Options for the options-map overload of `File.export`.
+ */
+export interface FileExportOptions {
+  /**
+   * Type of file to generate. `'zip'` is an alias of `'penpot'`; both produce
+   * a `.penpot` v3 file. Defaults to `'penpot'`.
+   */
+  format?: 'penpot' | 'zip';
+  /**
+   * What to do with the linked libraries of the file when exporting it.
+   * Defaults to `'include-libraries'`.
+   * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
+   * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
+   * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
+   * - `'link-later'` will preserve component metadata so instances can be relinked on import
+   */
+  exportType?:
+    'include-libraries' | 'merge-libraries' | 'detach-libraries' | 'link-later';
+  /**
+   * Layout of the exported package. Defaults to the instance configuration
+   * (`'compact'`).
+   * - `'compact'` writes chunked pages and packed collections (manifest version 2)
+   * - `'compact-zstd'` writes the chunks as zstd frames (manifest version 3)
+   * - `'verbose'` writes one JSON entry per shape and per collection object (manifest version 1)
+   */
+  variant?: 'compact' | 'compact-zstd' | 'verbose';
+}
+
+/**
  * File represents a file in the Penpot application.
  * It includes properties for the file's identifier, name, and revision number.
  */
@@ -1992,24 +2023,40 @@ export interface File extends PluginData {
 
   /**
    * Export the current file to an archive.
-   * @param `exportType` indicates the type of file to generate.
+   *
+   * Pass an options map to choose the format, the linked-library mode and the
+   * package layout. All fields are optional; `variant` defaults to the instance
+   * configuration (`'compact'`). `exportType` also accepts `libraryExportType`
+   * as a legacy alias.
+   *
+   * @example
+   * ```js
+   * const exportedData = await file.export({
+   *   format: 'penpot',
+   *   exportType: 'include-libraries',
+   *   variant: 'compact',
+   * });
+   * ```
+   */
+  export(options: FileExportOptions): Promise<Uint8Array>;
+
+  /**
+   * Legacy positional form, kept for compatibility. Prefer the options-map
+   * overload.
+   * @deprecated Use `file.export({ format, exportType, variant })` instead.
+   * @param `format` indicates the type of file to generate.
    * - `'penpot'` will create a *.penpot file with a binary representation of the file
-   * - `'zip'` will create a *.zip with the file exported in several SVG files with some JSON metadata
-   * @param `libraryExportType` indicates what to do with the linked libraries of the file when
+   * - `'zip'` is an alias of `'penpot'`: it also creates a *.penpot file
+   * @param `exportType` indicates what to do with the linked libraries of the file when
    * exporting it. Defaults to `'include-libraries'` if not sent.
    * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
    * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
    * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
    * - `'link-later'` will preserve component metadata so instances can be relinked on import
-   *
-   * @example
-   * ```js
-   * const exportedData = await file.export('penpot', 'include-libraries');
-   * ```
    */
   export(
-    exportType: 'penpot' | 'zip',
-    libraryExportType?:
+    format: 'penpot' | 'zip',
+    exportType?:
       | 'include-libraries'
       | 'merge-libraries'
       | 'detach-libraries'
@@ -2328,7 +2375,9 @@ export interface FontsContext {
   readonly all: Font[];
 
   /**
-   * Finds a font by its unique identifier.
+   * Finds a font by its unique identifier. The font whose ID equals `id`,
+   * ignoring case, comes first; without one, the first font whose ID contains
+   * it.
    * @param id - The ID of the font to find.
    * @return Returns the `Font` object if found, otherwise `null`.
    *
@@ -2343,7 +2392,9 @@ export interface FontsContext {
   findById(id: string): Font | null;
 
   /**
-   * Finds a font by its name.
+   * Finds a font by its name. The font whose name equals `name`, ignoring
+   * case, comes first (`'Inter'` finds Inter, not Inter Tight); without one,
+   * the first font whose name contains it.
    * @param name - The name of the font to find.
    * @return Returns the `Font` object if found, otherwise `null`.
    *
@@ -2358,7 +2409,8 @@ export interface FontsContext {
   findByName(name: string): Font | null;
 
   /**
-   * Finds all fonts matching a specific ID.
+   * Finds all fonts matching a specific ID: every font whose ID contains `id`,
+   * ignoring case.
    * @param id - The ID to match against.
    * @return Returns an array of `Font` objects matching the provided ID.
    *
@@ -2371,7 +2423,8 @@ export interface FontsContext {
   findAllById(id: string): Font[];
 
   /**
-   * Finds all fonts matching a specific name.
+   * Finds all fonts matching a specific name: every font whose name contains
+   * `name`, ignoring case (`'Inter'` finds Inter and Inter Tight).
    * @param name - The name to match against.
    * @return Returns an array of `Font` objects matching the provided name.
    *
@@ -3206,7 +3259,8 @@ export interface LibraryVariantComponent extends LibraryComponent {
   variantError: string;
 
   /**
-   * Creates a duplicate of the current VariantComponent on its Variant
+   * Creates a duplicate of the current VariantComponent on its Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 
@@ -3901,15 +3955,19 @@ export interface PluginData {
   /**
    * Sets the plugin-specific data for the given key.
    *
+   * Non-null writes require a non-empty key containing only ASCII letters,
+   * digits, `.`, `_` or `-`. Existing keys remain readable and can be deleted.
+   * The value is required: `undefined` and omitted values are rejected.
+   *
    * @param key The key for which to set the data.
-   * @param value The data to set for the key.
+   * @param value The data to set, or null to delete the entry.
    *
    * @example
    * ```js
    * shape.setPluginData('exampleKey', 'exampleValue');
    * ```
    */
-  setPluginData(key: string, value: string): void;
+  setPluginData(key: string, value: string | null): void;
 
   /**
    * Retrieves all the keys for the plugin-specific data.
@@ -3942,16 +4000,24 @@ export interface PluginData {
   /**
    * Sets the shared plugin-specific data for the given namespace and key.
    *
+   * Non-null writes require a non-empty namespace and key containing only ASCII
+   * letters, digits, `.`, `_` or `-`. Existing names remain readable and can be deleted.
+   * The value is required: `undefined` and omitted values are rejected.
+   *
    * @param namespace The namespace for the shared data.
    * @param key The key for which to set the data.
-   * @param value The data to set for the key.
+   * @param value The data to set, or null to delete the entry.
    *
    * @example
    * ```js
    * shape.setSharedPluginData('exampleNamespace', 'exampleKey', 'exampleValue');
    * ```
    */
-  setSharedPluginData(namespace: string, key: string, value: string): void;
+  setSharedPluginData(
+    namespace: string,
+    key: string,
+    value: string | null,
+  ): void;
 
   /**
    * Retrieves all the keys for the shared plugin-specific data in the given namespace.
@@ -4381,7 +4447,8 @@ export interface ShapeBase extends PluginData {
 
   /**
    * @return Returns the equivalent shape in the component main instance. If the current shape is inside a
-   * main instance will return `null`;
+   * main instance will return `null`; For a copy that was swapped for another component, returns the shape
+   * of the main instance that it replaces.
    */
   componentRefShape(): Shape | null;
 
@@ -4405,14 +4472,15 @@ export interface ShapeBase extends PluginData {
 
   /**
    * If the current shape is a component it will remove the component information and leave the
-   * shape as a "basic shape"
+   * shape as a "basic shape". The shape must be a component copy that is not inside another copy.
    */
   detach(): void;
 
   /**
-   * Swaps the component instance for another component, keeping the overrides
-   * when possible. Similar to the "swap component" action on the Penpot interface.
-   * The current shape must be a component copy instance.
+   * Swaps the component instance for another component. The overrides are kept only
+   * when both components are variants of the same set. Similar to the "swap component"
+   * action on the Penpot interface.
+   * The current shape must be the head of a component copy.
    * @param component The new component to replace the current one
    */
   swapComponent(component: LibraryComponent): void;
@@ -4502,6 +4570,8 @@ export interface ShapeBase extends PluginData {
 
   /**
    * Generates an export from the current shape.
+   * With the WebGL renderer, rejects when the shape's page is not the
+   * open page. Rejects when the renderer returns an empty or invalid image.
    *
    * @example
    * ```js
@@ -6215,7 +6285,8 @@ export interface Variants {
   variantComponents(): LibraryComponent[];
 
   /**
-   * Creates a duplicate of the main VariantComponent of this Variant
+   * Creates a duplicate of the main VariantComponent of this Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 

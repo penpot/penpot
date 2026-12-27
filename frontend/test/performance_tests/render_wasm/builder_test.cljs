@@ -201,14 +201,87 @@
   (let [data (helpers/failure-data #(b/scene {:seed 1} (b/rect "hero" {})))]
     (t/is (= ::b/invalid-label (:type data)))))
 
-(t/deftest protected-keys-cannot-be-overridden
-  (let [other    (uuid/custom 9 9)
+(t/deftest explicit-ids-identify-nested-shapes
+  (let [board    (uuid/custom 9 1)
+        tile     (uuid/custom 9 2)
         instance (b/scene {:seed 1}
-                          (b/rect {:type :circle :id other :parent-id other}))
-        rect     (first (helpers/root-shapes instance))]
-    (t/is (= :rect (:type rect)))
-    (t/is (not= other (:id rect)))
-    (t/is (= uuid/zero (:parent-id rect)))))
+                          (b/frame :board {:id board :x 0 :y 0 :width 200 :height 200}
+                                   (b/rect :tile {:id tile :type :circle
+                                                  :parent-id uuid/zero :frame-id uuid/zero})))
+        shape    (get-in instance [:objects tile])]
+    (t/is (= [uuid/zero board tile] (mapv :id (snapshot/upload-order instance))))
+    (t/is (= {:board board :tile tile} (:refs instance)))
+    (t/is (= {:type :rect :parent-id board :frame-id board}
+             (select-keys shape [:type :parent-id :frame-id])))))
+
+(t/deftest explicit-ids-preserve-later-generated-shapes
+  (let [frame {:x 0 :y 0 :width 200 :height 200}
+        build (fn [frame-attrs rect-attrs]
+                (b/scene {:seed 7 :defaults {:rect {:x (b/gen-int 1 50)}}}
+                         (b/frame frame-attrs
+                                  (b/rect rect-attrs))
+                         (b/rect :tail)))
+        auto  (build frame {})
+        fixed (build (assoc frame :id (uuid/custom 9 1)) {:id (uuid/custom 9 2)})
+        tail  (snapshot/ref-id auto :tail)]
+    (t/is (= (get-in auto [:objects tail])
+             (get-in fixed [:objects (snapshot/ref-id fixed :tail)])))))
+
+(t/deftest duplicate-id-cannot-replace-an-open-container
+  (let [board    (uuid/custom 9 1)
+        failure  (volatile! nil)
+        instance (b/scene {:seed 1}
+                          (b/frame :board {:id board :x 0 :y 0 :width 200 :height 200}
+                                   (vreset! failure
+                                            (helpers/failure-data
+                                             #(b/group :duplicate {:id board} (b/rect :duplicate-child))))
+                                   (b/rect :tile)))]
+    (t/is (= ::b/duplicate-id (:type @failure)))
+    (t/is (= board (:id @failure)))
+    (t/is (= [board] (helpers/child-ids instance uuid/zero)))
+    (t/is (= [(snapshot/ref-id instance :tile)] (helpers/child-ids instance board)))
+    (t/is (= #{:board :tile} (set (keys (:refs instance)))))))
+
+(t/deftest generated-id-cannot-replace-an-explicit-shape
+  (let [params {:seed 1}
+        id     (snapshot/ref-id (b/scene params (b/rect) (b/rect :second)) :second)
+        data   (helpers/failure-data
+                #(b/scene params
+                          (b/rect {:id id})
+                          (b/rect)))]
+    (t/is (= ::b/duplicate-id (:type data)))
+    (t/is (= id (:id data)))))
+
+(t/deftest malformed-explicit-id-is-rejected
+  (let [data (helpers/failure-data #(b/scene {:seed 1}
+                                             (b/rect {:id (uuid/uuid "invalid")})))]
+    (t/is (= ::b/invalid-id (:type data)))))
+
+(t/deftest root-id-is-reserved
+  (let [data (helpers/failure-data #(b/scene {:seed 1} (b/rect {:id uuid/zero})))]
+    (t/is (= ::b/invalid-id (:type data)))
+    (t/is (= uuid/zero (:id data)))))
+
+(t/deftest shape-defaults-reject-id
+  (let [data (helpers/failure-data
+              #(b/scene {:seed 1 :defaults {:rect {:id (uuid/custom 9 1)}}}
+                        (b/rect)))]
+    (t/is (= ::b/invalid-defaults (:type data)))
+    (t/is (= :rect (:shape-type data)))))
+
+(t/deftest explicit-id-cannot-replace-a-generated-shape
+  (let [data (helpers/failure-data
+              #(b/scene {:seed 1}
+                        (let [id (b/rect :tile)]
+                          (b/rect {:id id}))))]
+    (t/is (= ::b/duplicate-id (:type data)))))
+
+(t/deftest rebound-shape-defaults-reject-id
+  (let [data (helpers/failure-data
+              #(b/scene {:seed 1}
+                        (binding [b/*defaults* {:rect {:id (uuid/custom 9 1)}}]
+                          (b/rect))))]
+    (t/is (= ::b/invalid-defaults (:type data)))))
 
 (t/deftest root-protected-keys-cannot-be-overridden
   (let [other    (uuid/custom 9 8)

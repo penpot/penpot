@@ -14,6 +14,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon-list]]
    [app.util.dom :as dom]
+   [app.util.object :as obj]
    [rumext.v2 :as mf]
    [rumext.v2.util :as mfu]))
 
@@ -22,6 +23,7 @@
    [:id :string]
    [:icon {:optional true}
     [:and :string [:fn #(contains? icon-list %)]]]
+   [:icon-class {:optional true} :string]
    [:label :string]
    [:value [:or :keyword :string]]
    [:disabled {:optional true} [:maybe :boolean]]])
@@ -82,7 +84,7 @@
                                                             :extended extended)]})]
 
     [:> :div props
-     (for [[idx {:keys [id class value label icon disabled]}] (d/enumerate options)]
+     (for [[idx {:keys [id class value label icon icon-class disabled]}] (d/enumerate options)]
        (let [value-str (d/name value)
              selected-str (when selected (d/name selected))
              checked? (= selected-str value-str)
@@ -95,12 +97,16 @@
                                               :extended extended)]}
 
           (if (some? icon)
-            [:> icon-button* {:variant variant
-                              :on-click handle-click
-                              :aria-pressed checked?
-                              :aria-label label
-                              :icon icon
-                              :disabled (or disabled wrapper-disabled)}]
+            (let [button-props (mf/props {:variant variant
+                                          :on-click handle-click
+                                          :aria-pressed checked?
+                                          :aria-label label
+                                          :icon icon
+                                          :disabled (or disabled wrapper-disabled)})]
+              ;; icon-button* does not take a nil :icon-class
+              (when (some? icon-class)
+                (obj/set! button-props "iconClass" icon-class))
+              [:> icon-button* button-props])
             [:> button* {:variant variant
                          :on-click handle-click
                          :aria-pressed checked?

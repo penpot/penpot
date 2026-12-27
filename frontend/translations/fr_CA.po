@@ -1335,16 +1335,12 @@ msgstr "Sauvegarder les paramètres"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Tu n'es plus membre de l'organisation %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Bêta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Le rendu WebGL peut améliorer la performance, mais est en bêta et peut être "
-"moins stable. Des différences visuelles peuvent apparaître entre le "
-"canevas, les exportations (SVG/PDF) et le mode visionnement."
+"Le rendu WebGL peut améliorer la performance. Des différences visuelles "
+"peuvent apparaître entre le canevas, les exportations (SVG/PDF) et le mode "
+"visionnement."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1705,10 +1701,6 @@ msgid "errors.member-is-muted"
 msgstr ""
 "Le profil invité a tu ses courriels (selon les rapports de pourriels ou un "
 "haut taux de rebond)."
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "Migration en cours"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"
@@ -6025,6 +6017,12 @@ msgstr "Consulte notre "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "guide de dépannage WebGL"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"Le moteur de rendu du canevas n'a pas pu démarrer. "
+"Recharge la page pour réessayer."
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "Rendu WebGL désactivé"
@@ -6389,7 +6387,7 @@ msgstr "Désactiver l'accrochage aux guides règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "Désactiver le rendu WebGL (bêta)"
+msgstr "Désactiver le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6413,7 +6411,7 @@ msgstr "Accrochage aux règles guides"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "Activer le rendu WebGL (bêta)"
+msgstr "Activer le rendu WebGL"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

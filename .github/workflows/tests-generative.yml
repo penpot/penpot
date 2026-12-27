@@ -1,0 +1,57 @@
+name: "CI: Generative"
+
+# The generated component programs, which take too long for every PR. Started
+# by hand on a branch, before merging a change to the component logic.
+
+defaults:
+  run:
+    shell: bash
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-generative:
+    name: "Generative Tests (${{ matrix.name }})"
+    runs-on: penpot-extended-runner
+    timeout-minutes: 120
+    container:
+      image: penpotapp/devenv:latest
+      volumes:
+        - /var/cache/github-runner/m2:/root/.m2
+        - /var/cache/github-runner/gitlib:/root/.gitlibs
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: common JVM
+            module: common
+            script: test:generative
+          - name: common JS
+            module: common
+            script: test:generative:js
+          - name: frontend
+            module: frontend
+            script: test:generative
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Tests
+        working-directory: ${{ matrix.module }}
+        env:
+          TEST_SCRIPT: ${{ matrix.script }}
+        run: |
+          pnpm install
+          pnpm run "$TEST_SCRIPT"

@@ -1324,16 +1324,11 @@ msgstr "Einstellungen aktualisieren"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "Sie sind kein Mitglied der Organisation %s mehr"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Beta"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Die WebGL-Darstellung kann die Leistung verbessern, befindet sich aber in "
-"der Beta und kann weniger stabil sein. Zwischen Arbeitsfläche, Exporten "
-"(SVG/PDF) und der Ansicht können sichtbare Unterschiede auftreten."
+"Die WebGL-Darstellung kann die Leistung verbessern. Zwischen Arbeitsfläche, "
+"Exporten (SVG/PDF) und der Ansicht können sichtbare Unterschiede auftreten."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1684,10 +1679,6 @@ msgid "errors.member-is-muted"
 msgstr ""
 "In dem von Ihnen eingeladenen Profil sind E-Mails stummgeschaltet "
 "(Spam-Berichte oder hohe Unzustellbarkeitsberichte)."
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "Migration wird durchgeführt"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"
@@ -5116,6 +5107,12 @@ msgstr "Interaktionen beim Klicken anzeigen"
 #: src/app/main/ui/viewer/header.cljs:248
 msgid "viewer.header.sitemap"
 msgstr "Sitemap"
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"Penpot konnte die Darstellung der Arbeitsfläche nicht starten. "
+"Laden Sie die Seite neu und versuchen Sie es erneut."
 
 #: src/app/main/ui/dashboard/team.cljs:1498
 msgid "webhooks.last-delivery.success"

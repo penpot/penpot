@@ -23,11 +23,15 @@
              "right" "right top" "right bottom"]]]
    [:on-action {:optional true} [:maybe fn?]]
    [:max-width {:optional true} [:maybe [:or :int :string]]]
-   [:is-dense {:optional true} [:maybe :boolean]]])
+   [:is-dense {:optional true} [:maybe :boolean]]
+   [:selection-mode {:optional true} [:maybe [:enum "single" "multiple"]]]
+   [:selected-keys {:optional true} [:maybe :any]]
+   [:on-selection-change {:optional true} [:maybe fn?]]])
 
 (mf/defc menu*
   {::mf/schema schema:menu}
-  [{:keys [class is-open on-open-change trigger placement on-action max-width is-dense children] :rest props}]
+  [{:keys [class is-open on-open-change trigger placement on-action max-width is-dense
+           selection-mode selected-keys on-selection-change children] :rest props}]
   (let [placement (d/nilv placement "bottom start")
         props
         (mf/spread-props props
@@ -38,7 +42,10 @@
                           :placement placement
                           :on-action on-action
                           :max-width max-width
-                          :is-dense is-dense})]
+                          :is-dense is-dense
+                          :selection-mode selection-mode
+                          :selected-keys selected-keys
+                          :on-selection-change on-selection-change})]
     [:> menu/Menu props
      children]))
 
@@ -48,18 +55,20 @@
    [:class {:optional true} [:maybe :string]]
    [:is-disabled {:optional true} [:maybe :boolean]]
    [:on-action {:optional true} [:maybe fn?]]
-   [:text-value {:optional true} [:maybe :string]]])
+   [:text-value {:optional true} [:maybe :string]]
+   [:should-close-on-select {:optional true} [:maybe :boolean]]])
 
 (mf/defc menu-item*
   {::mf/schema schema:menu-item}
-  [{:keys [id class is-disabled on-action text-value children] :rest props}]
+  [{:keys [id class is-disabled on-action text-value should-close-on-select children] :rest props}]
   (let [props
         (mf/spread-props props
                          {:id id
                           :class class
                           :is-disabled is-disabled
                           :on-action on-action
-                          :text-value text-value})]
+                          :text-value text-value
+                          :should-close-on-select should-close-on-select})]
     [:> menu/MenuItem props
      children]))
 
@@ -91,6 +100,28 @@
     [:> menu/SubMenu props
      children]))
 
+(def ^:private schema:menu-section
+  [:map
+   [:class {:optional true} [:maybe :string]]
+   [:title {:optional true} [:maybe :any]]
+   [:selection-mode {:optional true} [:maybe [:enum "single" "multiple"]]]
+   [:selected-keys {:optional true} [:maybe :any]]
+   [:on-selection-change {:optional true} [:maybe fn?]]])
+
+(mf/defc menu-section*
+  "Groups menu items under an optional heading, with its own selection."
+  {::mf/schema schema:menu-section}
+  [{:keys [class title selection-mode selected-keys on-selection-change children] :rest props}]
+  (let [props
+        (mf/spread-props props
+                         {:class class
+                          :title title
+                          :selection-mode selection-mode
+                          :selected-keys selected-keys
+                          :on-selection-change on-selection-change})]
+    [:> menu/MenuSection props
+     children]))
+
 (def ^:private schema:menu-separator
   [:map
    [:class {:optional true} [:maybe :string]]])
@@ -115,11 +146,15 @@
    [:on-action {:optional true} [:maybe fn?]]
    [:max-width {:optional true} [:maybe [:or :int :string]]]
    [:is-dense {:optional true} [:maybe :boolean]]
-   [:on-open-change {:optional true} [:maybe fn?]]])
+   [:on-open-change {:optional true} [:maybe fn?]]
+   [:selection-mode {:optional true} [:maybe [:enum "single" "multiple"]]]
+   [:selected-keys {:optional true} [:maybe :any]]
+   [:on-selection-change {:optional true} [:maybe fn?]]])
 
 (mf/defc context-menu*
   {::mf/schema schema:context-menu}
-  [{:keys [class aria-label trigger placement is-disabled on-action max-width is-dense on-open-change children] :rest props}]
+  [{:keys [class aria-label trigger placement is-disabled on-action max-width is-dense on-open-change
+           selection-mode selected-keys on-selection-change children] :rest props}]
   (let [placement (d/nilv placement "bottom start")
         props
         (mf/spread-props props
@@ -131,6 +166,9 @@
                           :on-action on-action
                           :max-width max-width
                           :is-dense is-dense
-                          :on-open-change on-open-change})]
+                          :on-open-change on-open-change
+                          :selection-mode selection-mode
+                          :selected-keys selected-keys
+                          :on-selection-change on-selection-change})]
     [:> menu/ContextMenu props
      children]))

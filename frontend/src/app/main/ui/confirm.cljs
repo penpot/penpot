@@ -10,17 +10,14 @@
    [app.main.data.modal :as modal]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
-   [goog.events :as events]
-   [rumext.v2 :as mf])
-  (:import
-   goog.events.EventType))
+   [rumext.v2 :as mf]))
 
 (mf/defc confirm-dialog
   {::mf/register modal/components
@@ -45,72 +42,70 @@
         accept-style (or accept-style :danger)
         title        (or title (tr "ds.confirm-title"))
 
-        accept-fn
-        (mf/use-callback
-         (fn [event]
-           (dom/prevent-default event)
+        accept
+        (mf/use-fn
+         (fn []
            (st/emit! (modal/hide))
            (on-accept props)))
 
-        cancel-fn
-        (mf/use-callback
+        accept-fn
+        (mf/use-fn
+         (mf/deps accept)
          (fn [event]
            (dom/prevent-default event)
+           (accept)))
+
+        ;; The close button, Escape and the cancel button all cancel.
+        cancel
+        (mf/use-fn
+         (fn []
            (st/emit! (modal/hide))
-           (on-cancel props)))]
+           (on-cancel props)))
 
-    (mf/with-effect
-      (letfn [(on-keydown [event]
-                (when (k/enter? event)
-                  (dom/prevent-default event)
-                  (dom/stop-propagation event)
-                  (st/emit! (modal/hide))
-                  (on-accept props)))]
-        (->> (events/listen js/document EventType.KEYDOWN on-keydown)
-             (partial events/unlistenByKey))))
+        cancel-fn
+        (mf/use-fn
+         (mf/deps cancel)
+         (fn [event]
+           (dom/prevent-default event)
+           (cancel)))]
 
+    ;; A list of components needs more room than a plain question.
+    [:> dialog* {:size (if (seq items) "medium" "small")
+                 :on-close cancel
+                 :on-enter accept}
+     [:> modal-header* {:title title}]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:> heading* {:level 2 :typography "headline-medium" :class (stl/css :modal-title)} title]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click cancel-fn
-                         :icon i/close
-                         :class (stl/css :modal-close-btn)}]]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      (when (and (string? message) (not= message ""))
+        [:> heading* {:level 3 :typography "body-large" :class (stl/css :modal-msg)} message])
+      (when (and (string? scd-message) (not= scd-message ""))
+        [:> heading* {:level 3 :typography "body-large" :class (stl/css :modal-scd-msg)} scd-message])
+      (when (string? hint)
+        [:> context-notification* {:level (or hint-level :info)
+                                   :appearance :ghost}
+         hint])
+      (when (string? error-msg)
+        [:> context-notification* {:level :error :class (stl/css :modal-error-msg)}
+         error-msg])
+      (when (> (count items) 0)
+        [:*
+         [:p {:class (stl/css :modal-subtitle)}
+          (tr "ds.component-subtitle")]
+         [:ul {:class (stl/css :component-list)}
+          (for [item items]
+            [:li {:class (stl/css :modal-item-element)}
+             [:> icon* {:icon-id i/component
+                        :class (stl/css :modal-component-icon)
+                        :size "s"}]
+             [:span {:class (stl/css :modal-component-name)}
+              (:name item)]])]])]
 
-      [:div {:class (stl/css :modal-content)}
-       (when (and (string? message) (not= message ""))
-         [:> heading* {:level 3 :typography "body-large" :class (stl/css :modal-msg)} message])
-       (when (and (string? scd-message) (not= scd-message ""))
-         [:> heading* {:level 3 :typography "body-large" :class (stl/css :modal-scd-msg)} scd-message])
-       (when (string? hint)
-         [:> context-notification* {:level (or hint-level :info)
-                                    :appearance :ghost}
-          hint])
-       (when (string? error-msg)
-         [:> context-notification* {:level :error :class (stl/css :modal-error-msg)}
-          error-msg])
-       (when (> (count items) 0)
-         [:*
-          [:p {:class (stl/css :modal-subtitle)}
-           (tr "ds.component-subtitle")]
-          [:ul {:class (stl/css :component-list)}
-           (for [item items]
-             [:li {:class (stl/css :modal-item-element)}
-              [:> icon* {:icon-id i/component
-                         :class (stl/css :modal-component-icon)
-                         :size "s"}]
-              [:span {:class (stl/css :modal-component-name)}
-               (:name item)]])]])]
-
-      [:div {:class (stl/css :modal-footer)}
-       (when-not (= cancel-label :omit)
-         [:> button* {:variant "secondary"
-                      :on-click cancel-fn}
-          cancel-label])
-       [:> button* {:variant (cond (= accept-style :danger)  "destructive"
-                                   (= accept-style :primary) "primary")
-                    :on-click accept-fn}
-        accept-label]]]]))
+     [:> modal-footer* {}
+      (when-not (= cancel-label :omit)
+        [:> button* {:variant "secondary"
+                     :on-click cancel-fn}
+         cancel-label])
+      [:> button* {:variant (cond (= accept-style :danger)  "destructive"
+                                  (= accept-style :primary) "primary")
+                   :on-click accept-fn}
+       accept-label]]]))

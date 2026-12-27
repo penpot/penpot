@@ -11,8 +11,7 @@ User-friendly alternative to `find` with smart defaults.
 
 ## When to use
 
-- Locating files or directories by name or pattern — prefer it over
-  plain `find`: simpler syntax, smart defaults, respects `.gitignore`.
+- Locating files or directories by name or pattern — prefer it over plain `find`: simpler syntax, smart defaults, respects `.gitignore`.
 
 ## Quick Start
 
@@ -195,5 +194,5 @@ fd -e md | xargs bat
 
 ## Documentation
 
-GitHub: https://github.com/sharkdp/fd
-Man page: `man fd`
+- GitHub: https://github.com/sharkdp/fd
+- Man page: `man fd`

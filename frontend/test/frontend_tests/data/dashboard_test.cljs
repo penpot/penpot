@@ -16,8 +16,10 @@
    [app.main.data.websocket :as dws]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.store :as st]
    [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n]
+   [app.util.sse :as sse]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cuerdas.core :as str]
@@ -389,3 +391,308 @@
     (t/is (= :error (:level notification)))
     (t/is (= (i18n/tr "errors.generic") (:content notification)))
     (t/is (= ntf/default-timeout (:timeout notification)))))
+
+;; Scenario: the dashboard has just cleared the selection and the user toggles
+;; a file. Proves: the root selection is stored as a set, not a list.
+(t/deftest ^:async toggle-file-select-stores-a-set
+  (let [file-id    (uuid/next)
+        project-id (uuid/next)
+        store      (ptk/store {:state {}})]
+    (ptk/emit! store (dd/toggle-file-select {:id file-id :project-id project-id}))
+    (await (async/settle))
+    (t/is (= #{file-id} (:selected-files @store)))
+    (t/is (= project-id (:selected-project @store)))
+    (ptk/emit! store (dd/toggle-file-select {:id file-id :project-id project-id}))
+    (await (async/settle))
+    (t/is (= #{} (:selected-files @store)))))
+
+;; Scenario: the store still holds a selection as a list from older state.
+;; Proves: toggling normalizes it to a set before adding another id.
+(t/deftest ^:async toggle-file-select-normalizes-an-old-list-selection
+  (let [selected-id (uuid/next)
+        file-id     (uuid/next)
+        project-id  (uuid/next)
+        store       (ptk/store {:state {:selected-files (list selected-id)
+                                        :selected-project project-id}})]
+    (ptk/emit! store (dd/toggle-file-select {:id file-id :project-id project-id}))
+    (await (async/settle))
+    (t/is (= #{selected-id file-id} (:selected-files @store)))))
+
+;; Scenario: the user drops with an empty selection but a known origin.
+;; Proves: no RPC is sent and the projects keep their counts.
+(t/deftest ^:async move-selected-files-does-nothing-without-a-selection
+  (let [origin-id (uuid/next)
+        target-id (uuid/next)
+        calls     (atom [])
+        store     (ptk/store {:state {:files {}
+                                      :selected-files #{}
+                                      :selected-project origin-id
+                                      :projects {origin-id {:id origin-id :count 0}
+                                                 target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of nil)))}
+       (ptk/emit! store (dd/move-selected-files {:project-id target-id}))
+       (await (async/settle))
+       (t/is (empty? @calls))
+       (t/is (= {:id origin-id :count 0} (get-in @store [:projects origin-id])))
+       (t/is (= {:id target-id :count 0} (get-in @store [:projects target-id])))))))
+
+;; Scenario: the user drops the selection on its own project.
+;; Proves: no RPC is sent and the optimistic project update does not run.
+(t/deftest ^:async move-selected-files-does-nothing-on-the-origin-project
+  (let [project-id (uuid/next)
+        file-id    (uuid/next)
+        calls      (atom [])
+        store      (ptk/store {:state {:files {file-id {:id file-id :project-id project-id}}
+                                       :selected-files #{file-id}
+                                       :selected-project project-id
+                                       :projects {project-id {:id project-id :count 1}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of nil)))}
+       (ptk/emit! store (dd/move-selected-files {:project-id project-id}))
+       (await (async/settle))
+       (t/is (empty? @calls))
+       (t/is (= 1 (get-in @store [:projects project-id :count])))
+       (t/is (nil? (get-in @store [:projects project-id :modified-at])))))))
+
+;; Scenario: the selection has ids but the origin project is missing.
+;; Proves: the move does nothing instead of guessing the origin.
+(t/deftest ^:async move-selected-files-does-nothing-without-an-origin
+  (let [file-id   (uuid/next)
+        target-id (uuid/next)
+        calls     (atom [])
+        store     (ptk/store {:state {:files {file-id {:id file-id :project-id (uuid/next)}}
+                                      :selected-files #{file-id}
+                                      :projects {target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of nil)))}
+       (ptk/emit! store (dd/move-selected-files {:project-id target-id}))
+       (await (async/settle))
+       (t/is (empty? @calls))))))
+
+;; Scenario: the user selects one file and drops it on another project.
+;; Proves: the move reads the current selection at event time, sends one move
+;; and calls on-success only when the response arrives.
+(t/deftest ^:async move-selected-files-moves-the-current-selection
+  (let [origin-id (uuid/next)
+        target-id (uuid/next)
+        file-id   (uuid/next)
+        calls     (atom [])
+        success   (atom nil)
+        answer    (rx/subject)
+        store     (ptk/store {:state {:files {file-id {:id file-id :project-id origin-id}}
+                                      :projects {origin-id {:id origin-id :count 1}
+                                                 target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (->> answer (rx/take 1) (rx/observe-on :async))))}
+       (ptk/emit! store (dd/clear-selected-files))
+       (ptk/emit! store (dd/toggle-file-select {:id file-id :project-id origin-id}))
+       (await (async/settle))
+       (ptk/emit! store (dd/move-selected-files
+                         (with-meta {:project-id target-id}
+                           {:on-success #(reset! success %)})))
+       (await (async/wait-for #(= 1 (count @calls)) "the move is requested"))
+       (t/is (= [:move-files {:ids #{file-id} :project-id target-id}]
+                (first @calls)))
+       (t/is (= 0 (get-in @store [:projects origin-id :count])))
+       (t/is (= 1 (get-in @store [:projects target-id :count])))
+       (t/is (nil? @success))
+       (rx/push! answer {:moved 1})
+       (await (async/wait-for #(some? @success) "the callback waits for the response"))
+       (t/is (= {:moved 1} @success))))))
+
+;; Scenario: the user selects two files and drops them together.
+;; Proves: every selected id travels in the same request.
+(t/deftest ^:async move-selected-files-moves-every-selected-file
+  (let [origin-id (uuid/next)
+        target-id (uuid/next)
+        file-a    (uuid/next)
+        file-b    (uuid/next)
+        calls     (atom [])
+        store     (ptk/store {:state {:files {file-a {:id file-a :project-id origin-id}
+                                              file-b {:id file-b :project-id origin-id}}
+                                      :projects {origin-id {:id origin-id :count 2}
+                                                 target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of {})))}
+       (ptk/emit! store (dd/clear-selected-files))
+       (ptk/emit! store (dd/toggle-file-select {:id file-a :project-id origin-id}))
+       (ptk/emit! store (dd/toggle-file-select {:id file-b :project-id origin-id}))
+       (await (async/settle))
+       (ptk/emit! store (dd/move-selected-files {:project-id target-id}))
+       (await (async/wait-for #(= 1 (count @calls)) "the move is requested"))
+       (t/is (= [:move-files {:ids #{file-a file-b} :project-id target-id}]
+                (first @calls)))
+       (t/is (= 0 (get-in @store [:projects origin-id :count])))
+       (t/is (= 2 (get-in @store [:projects target-id :count])))))))
+
+(defn- ^:async run-open-selected
+  [selected]
+  (let [calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {dcm/go-to-workspace (fn [& args]
+                              (swap! calls conj (apply hash-map args))
+                              (ptk/data-event ::opened))}
+       (await (async/observe (ptk/watch (dd/open-selected-file)
+                                        {:selected-files selected}
+                                        nil)))))
+    @calls))
+
+;; Scenario: one file is selected and the user presses Enter.
+;; Proves: the set selection is read without positional destructuring.
+(t/deftest ^:async open-selected-file-opens-the-only-selected-file
+  (let [file-id (uuid/next)]
+    (t/is (= [{:file-id file-id}]
+             (await (run-open-selected #{file-id}))))
+    (t/is (= [{:file-id file-id}]
+             (await (run-open-selected (list file-id)))))))
+
+;; Scenario: nothing is selected or more than one file is selected.
+;; Proves: Enter is a no-op and does not throw on the set.
+(t/deftest ^:async open-selected-file-ignores-empty-and-multiple-selections
+  (let [file-a (uuid/next)
+        file-b (uuid/next)]
+    (t/is (empty? (await (run-open-selected #{}))))
+    (t/is (empty? (await (run-open-selected #{file-a file-b}))))))
+
+;; Scenario: the selected id is a shared library that is not in :files.
+;; Proves: the known origin updates its counter without changing the RPC.
+(t/deftest ^:async move-selected-files-updates-a-shared-library-origin
+  (let [origin-id (uuid/next)
+        target-id (uuid/next)
+        file-id   (uuid/next)
+        calls     (atom [])
+        store     (ptk/store {:state {:files {}
+                                      :shared-files {file-id {:id file-id
+                                                              :project-id origin-id}}
+                                      :selected-files #{file-id}
+                                      :selected-project origin-id
+                                      :projects {origin-id {:id origin-id :count 1}
+                                                 target-id {:id target-id :count 0}}}})]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of {})))}
+       (ptk/emit! store (dd/move-selected-files {:project-id target-id}))
+       (await (async/wait-for #(= 1 (count @calls)) "the move is requested"))
+       (t/is (= [:move-files {:ids #{file-id} :project-id target-id}]
+                (first @calls)))
+       (t/is (= 0 (get-in @store [:projects origin-id :count])))
+       (t/is (= 1 (get-in @store [:projects target-id :count])))))))
+
+(t/deftest ^:async search-files-sends-the-team-id-from-its-parameters
+  (let [team-id  (uuid/next)
+        other-id (uuid/next)
+        calls    (atom [[:unrelated {}]])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub (fn [cmd params]
+                             (swap! calls conj [cmd params])
+                             (rx/of [])))}
+       (let [event (dd/search {:team-id team-id :search-term "logo"})]
+         (await (async/observe (ptk/watch event
+                                          {:current-team-id other-id
+                                           :teams {other-id {:id other-id}}}
+                                          (rx/empty)))))))
+    (t/is (= [[:search-files {:team-id team-id :search-term "logo"}]]
+             (filterv #(= :search-files (first %)) @calls)))))
+
+(t/deftest search-files-requires-a-team-id
+  (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
+  (t/is (thrown? js/Error (dd/search {:team-id nil :search-term "logo"}))))
+
+(defn- ^:async get-restore-toasts
+  [event deleted-files restored-ids]
+  (let [store  (ptk/store {:state {:deleted-files deleted-files}
+                           :on-error #(t/is false (str %))})
+        toasts (atom [])
+        sub    (->> (ptk/input-stream store)
+                    (rx/filter (ptk/type? ::ntf/show))
+                    (rx/subs! (fn [_]
+                                (swap! toasts conj (select-keys (:notification @store) [:content :level])))))]
+    (try
+      (await
+       (mock/with-mocks*
+         {st/state store
+          i18n/tr  (fn ([key] (pr-str [key]))
+                     ([key & args] (pr-str (into [key] args))))
+          rp/cmd!  (mock/stub (fn [cmd _]
+                                (->> (case cmd
+                                       ::sse/restore-deleted-team-files (rx/of #js {:type "end" :data restored-ids})
+                                       :get-projects (rx/of [])
+                                       :get-team-deleted-files (rx/of []))
+                                     (rx/observe-on :async))))}
+         (ptk/emit! store event)
+         (await (async/wait-for-store store #(and (empty? (:deleted-files @store))
+                                                  (not (contains? @store :progress)))
+                                      "the trash refreshes and restore progress clears"))
+         @toasts))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)))))
+
+(t/deftest ^:async restoring-no-files-shows-the-existing-error
+  (let [file-id (uuid/next)
+        restore (dd/restore-files-immediately {:team-id (uuid/next) :ids #{file-id}})
+        toasts  (await (get-restore-toasts restore {file-id {:name "Expired"}} #{}))]
+    (t/is (= [{:level :error
+               :content (pr-str ["dashboard.errors.error-on-restore-file" "Expired"])}]
+             toasts))))
+
+(t/deftest ^:async a-partial-file-restore-names-the-only-restored-file
+  (let [kept-id (uuid/next)
+        lost-id (uuid/next)
+        restore (dd/restore-files-immediately {:team-id (uuid/next) :ids #{kept-id lost-id}})
+        files   {kept-id {:name "Restored"} lost-id {:name "Expired"}}
+        toasts  (await (get-restore-toasts restore files #{kept-id}))]
+    (t/is (= [{:level :success
+               :content (pr-str ["dashboard.restore-success-notification" "Restored"])}]
+             toasts))))
+
+(t/deftest ^:async a-partial-file-restore-counts-only-the-restored-files
+  (let [first-id  (uuid/next)
+        second-id (uuid/next)
+        lost-id   (uuid/next)
+        restore   (dd/restore-files-immediately {:team-id (uuid/next) :ids #{first-id second-id lost-id}})
+        files     {first-id {:name "First"} second-id {:name "Second"} lost-id {:name "Expired"}}
+        toasts    (await (get-restore-toasts restore files #{first-id second-id}))]
+    (t/is (= [{:level :success
+               :content (pr-str ["dashboard.restore-files-success-notification" 2])}]
+             toasts))))
+
+(t/deftest ^:async restoring-a-project-with-no-restored-files-shows-the-existing-error
+  (let [project-id (uuid/next)
+        project    {:id project-id :team-id (uuid/next) :name "Project"}
+        files      {(uuid/next) {:project-id project-id :name "Expired"}}
+        toasts     (await (get-restore-toasts (dd/restore-project-immediately project) files #{}))]
+    (t/is (= [{:level :error
+               :content (pr-str ["dashboard.errors.error-on-restoring-project" "Project"])}]
+             toasts))))
+
+(t/deftest ^:async restoring-a-project-with-at-least-one-restored-file-shows-success
+  (let [project-id (uuid/next)
+        kept-id    (uuid/next)
+        project    {:id project-id :team-id (uuid/next) :name "Project"}
+        files      {kept-id {:project-id project-id :name "Restored"}
+                    (uuid/next) {:project-id project-id :name "Expired"}}
+        toasts     (await (get-restore-toasts (dd/restore-project-immediately project) files #{kept-id}))]
+    (t/is (= [{:level :success
+               :content (pr-str ["dashboard.restore-success-notification" "Project"])}]
+             toasts))))

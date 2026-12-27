@@ -118,6 +118,10 @@
     color: var(--color-foreground-primary);
   }
 
+  .typography-name-font {
+    display: contents;
+  }
+
   &.mid-item {
     .typography-data {
       display: none;

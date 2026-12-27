@@ -13,6 +13,7 @@ You are working on the GitHub project `penpot/penpot`, a monorepo.
 # Development workflow
 
 - Never create a branch whose name contains `/`, regardless of its purpose. Use dash-separated names instead; do not rename existing branches automatically.
+- Plan execution default for this project (`implement-plan` skill): explicit invocation modes win first; otherwise `standalone` on a base branch (`main`, `develop`, `staging`) and `continue` on a feature branch. Present the checklist and wait for confirmation; standalone creates the issue first (*Creating Issues from Draft Body* in `mem:workflow/creating-issues`) and branches `issue-NNNN` from HEAD (or from an explicit `from <base>`), continue creates neither. Overrides: `from <base>` alone → standalone from that base; `no issue` / `without issue` → branch `plan-<slug>` without an issue; `direct` → stay on the current branch as-is. Commit through `mem:workflow/creating-commits`.
 - Before a repo-wide pnpm version update → `mem:workflow/updating-pnpm` (workspace layout, `scripts/sync-pnpm-version` flow, the stamp-missing-field and ignored-builds gotchas, verification steps)
 - Before a Node version update → `mem:workflow/updating-node` (the six pin sites in `.nvmrc`, the devenv and image Dockerfiles and the plugins-deploy workflows, the DHI tag and digest rules, what to verify)
 - Before bumping a non-JS dependency pinned in `docker/images/` (JDK, ImageMagick) → `mem:workflow/docker-images`

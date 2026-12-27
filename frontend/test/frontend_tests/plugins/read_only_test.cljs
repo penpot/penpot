@@ -11,9 +11,11 @@
    [app.common.uuid :as uuid]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.media :as dwm]
+   [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
    [app.plugins.api :as api]
+   [app.plugins.file :as file]
    [app.plugins.register :as r]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
@@ -135,6 +137,60 @@
          :read-only? true
          :persistence-lock {:read-only? false}))
 
+(defn- set-restore-phase
+  [store phase]
+  (swap! store
+         (fn [state]
+           (assoc-in state [:workspace-versions :restore]
+                     {:opening (select-keys state [:current-file-id :workspace-load-id])
+                      :phase phase :token (uuid/next)}))))
+
+(defn- check-restore-phase
+  [phase]
+  (with-context
+    (fn [store ^js context]
+      (let [^js board (.createBoard context)]
+        (set-restore-phase store phase)
+        (t/is (thrown-with-msg? js/Error #"while a version is being restored"
+                                (set! (.-blocked board) true)))
+        (t/is (false? (.-blocked board)))
+        (swap! store update :workspace-versions dissoc :restore)
+        (set! (.-blocked board) true)
+        (t/is (true? (.-blocked board)))))))
+
+(t/deftest writes-throw-while-a-restore-is-draining
+  (check-restore-phase :draining))
+
+(t/deftest writes-throw-while-a-restore-is-in-flight
+  (check-restore-phase :restoring))
+
+(t/deftest writes-throw-while-a-restored-file-is-loading
+  (check-restore-phase :loading))
+
+(t/deftest a-restore-blocks-only-the-file-a-proxy-writes-to
+  (with-context
+    (fn [store ^js context]
+      (let [other-id (uuid/next)
+            ^js other (file/file-proxy plugin-id other-id)]
+        (swap! store assoc-in [:files other-id] {:id other-id :data {:id other-id}})
+        (set-restore-phase store :confirm-restore)
+        (.setPluginData (.-currentFile context) "key" "before")
+        (set-restore-phase store :loading)
+        (t/is (thrown-with-msg? js/Error #"while a version is being restored"
+                                (.setPluginData (.-currentFile context) "key" "blocked")))
+        (.setPluginData other "key" "Other")
+        (t/is (= "before" (.getPluginData (.-currentFile context) "key")))
+        (t/is (= "Other" (.getPluginData other "key")))))))
+
+(t/deftest the-plugin-restore-keeps-its-original-permission-checks
+  (with-context
+    (fn [store _]
+      (set-restore-phase store :loading)
+      (t/is (true? (r/check-version-restore-permission plugin-id)))
+      (set-can-edit store false)
+      (t/is (thrown-with-msg? js/Error #"cannot edit this file"
+                              (r/check-version-restore-permission plugin-id))))))
+
 (defn- held-rpc
   "An `rp/cmd!` that records each command in `calls` and answers with the
   next value pushed to `answer`."
@@ -165,6 +221,49 @@
 (defn- read-only-error?
   [cause]
   (boolean (some->> cause ex-message (re-find #"cannot be saved"))))
+
+(t/deftest ^:async saving-a-plugin-snapshot-rechecks-the-gate-after-the-save-wait
+  (let [store (ths/setup-store (cthf/sample-file :file1 :page-label :page1))
+        saved (atom {:status :saving})
+        calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state store
+        refs/persistence saved
+        rp/cmd! (mock/stub (fn [cmd _]
+                             (swap! calls conj cmd)
+                             (rx/of [])))}
+       (let [^js context (api/create-context plugin-id)
+             result      (settled (.saveVersion (.-currentFile context) "Saved"))]
+         (set-restore-phase store :draining)
+         (reset! saved {:status :saved})
+         (let [{:keys [rejected]} (await result)]
+           (t/is (= ::r/read-only (:type (ex-data rejected))))
+           (t/is (= [:get-team-users] @calls) "the snapshot write never starts")))))))
+
+(t/deftest ^:async an-svg-whose-upload-finishes-during-restore-is-refused
+  (thw/setup-wasm-mocks!)
+  (try
+    (let [store  (ths/setup-store (cthf/sample-file :file1 :page-label :page1))
+          calls  (atom [])
+          answer (rx/subject)]
+      (await
+       (mock/with-mocks*
+         {st/state store
+          rp/cmd! (held-rpc calls answer)
+          dwm/valid-svg-string? (constantly true)
+          dwm/svg->clj (mock/stub parsed-svg-with-image)}
+         (let [^js context (api/create-context plugin-id)
+               before      (shape-count store)
+               result      (settled (.createShapeFromSvgWithImages context svg-with-image))]
+           (await (async/wait-for #(= [:upload-file-media-object] @calls) "the image upload starts"))
+           (set-restore-phase store :draining)
+           (rx/push! answer media-object)
+           (let [{:keys [rejected]} (await result)]
+             (t/is (= ::r/read-only (:type (ex-data rejected))))
+             (t/is (= before (shape-count store)) "the upload does not insert a shape"))))))
+    (finally
+      (thw/teardown-wasm-mocks!))))
 
 ;; Scenario: an SVG with an image is created; while its image uploads a
 ;; save fails and locks the workspace. Proves: the shape is not added and

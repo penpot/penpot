@@ -66,8 +66,8 @@ test("User draws a rect", async ({ page }) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace();
@@ -134,8 +134,8 @@ test("Selection size badge shows unrotated dimensions for rotated single selecti
     "workspace/get-file-not-empty.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -164,7 +164,7 @@ test("Selection size badge measures paths and straight lines", async ({
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockRPC(
-    "update-file?id=*",
+    "update-file-v2?id=*",
     "workspace/update-file-empty.json",
   );
 
@@ -223,8 +223,8 @@ test("User makes a group", async ({ page }) => {
     "workspace/get-file-not-empty.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -259,8 +259,8 @@ test("Bug 7525 - User moves a scrollbar and no selection rectangle appears", asy
     "workspace/get-file-not-empty.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -362,8 +362,8 @@ test("Bug 9066 - Problem with grid layout", async ({ page }) => {
   await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-9066.json");
 
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -389,8 +389,20 @@ test("User have toolbar", async ({ page }) => {
   await workspacePage.setupEmptyFile(page);
   await workspacePage.goToWorkspace();
 
-  await expect(page.getByTitle("toggle toolbar")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Toggle toolbar" }),
+  ).toBeVisible();
   await expect(page.getByTitle("design")).toBeVisible();
+});
+
+test("The zoom widget shows its name in a DS tooltip", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile(page);
+  await workspacePage.goToWorkspace();
+
+  await page.getByLabel("Zoom", { exact: true }).hover();
+
+  await expect(page.getByRole("tooltip", { name: "Zoom" })).toBeVisible();
 });
 
 test("User have edition menu entries", async ({ page }) => {
@@ -504,7 +516,7 @@ test.skip("[Taiga #9930] Zoom fit all doesn't fit all shapes", async ({
     pageId: "fb9798e7-a547-80ae-8005-9ffda4a13e2c",
   });
 
-  const zoom = page.getByTitle("Zoom");
+  const zoom = page.getByLabel("Zoom", { exact: true });
   await zoom.click();
 
   const zoomIn = page.getByRole("button", { name: "Zoom in" });
@@ -595,8 +607,8 @@ test("BUG 13415 - Grid layout overlay is not removed when deleting a board", asy
   await workspacePage.setupEmptyFile(page);
   await workspacePage.mockGetFile("workspace/get-file-13415.json");
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-13415.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace();
@@ -628,7 +640,7 @@ test("BUG 14239 - Fix default path thickness", async ({ page }) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
   await workspacePage.mockRPC(
-    "update-file?id=*",
+    "update-file-v2?id=*",
     "workspace/update-file-empty.json",
   );
   await workspacePage.goToWorkspace();

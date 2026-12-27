@@ -17,20 +17,18 @@
    [app.main.data.workspace.grid-layout.editor :as dwge]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.data.workspace.tokens.application :as dwta]
-   [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.hooks :as h]
-   [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.workspace.sidebar.options.common :as soc]
    [app.main.ui.workspace.sidebar.options.menus.input-wrapper-tokens :refer [numeric-input-wrapper*]]
    [app.util.dom :as dom]
@@ -168,27 +166,36 @@
   {::mf/props :obj
    ::mf/private true}
   [{:keys [value on-change]}]
-  [:& radio-buttons {:class (stl/css :direction-row-flex)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-direction"}
-   [:& radio-button {:value "row"
-                     :id "flex-direction-row"
-                     :title "Row"
-                     :icon (dir-icons-refactor :row)}]
-   [:& radio-button {:value "row-reverse"
-                     :id "flex-direction-row-reverse"
-                     :title "Row reverse"
-                     :icon (dir-icons-refactor :row-reverse)}]
-   [:& radio-button {:value "column"
-                     :id "flex-direction-column"
-                     :title "Column"
-                     :icon (dir-icons-refactor :column)}]
-   [:& radio-button {:value "column-reverse"
-                     :id "flex-direction-column-reverse"
-                     :title "Column reverse"
-                     :icon (dir-icons-refactor :column-reverse)}]])
+  (let [options
+        (mf/with-memo []
+          [{:value "row"
+            :icon  (dir-icons-refactor :row)
+            :label "Row"
+            :id    "flex-direction-row"}
+           {:value "row-reverse"
+            :icon  (dir-icons-refactor :row-reverse)
+            :label "Row reverse"
+            :id    "flex-direction-row-reverse"}
+           {:value "column"
+            :icon  (dir-icons-refactor :column)
+            :label "Column"
+            :id    "flex-direction-column"}
+           {:value "column-reverse"
+            :icon  (dir-icons-refactor :column-reverse)
+            :label "Column reverse"
+            :id    "flex-direction-column-reverse"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :direction-row-flex)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-direction"
+                        :options   options}]))
 
 (mf/defc wrap-row
   {::mf/props :obj}
@@ -203,92 +210,116 @@
 (mf/defc align-row
   {::mf/props :obj}
   [{:keys [is-column value on-change]}]
-  [:& radio-buttons {:class (stl/css :align-row)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-align-items"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :align-items :start is-column)
-                     :title "Align items start"
-                     :id     "align-items-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :align-items :center is-column)
-                     :title "Align items center"
-                     :id    "align-items-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :align-items :end is-column)
-                     :title "Align items end"
-                     :id    "align-items-end"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :align-items :start is-column)
+            :label "Align items start"
+            :id    "align-items-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :align-items :center is-column)
+            :label "Align items center"
+            :id    "align-items-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :align-items :end is-column)
+            :label "Align items end"
+            :id    "align-items-end"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-align-items"
+                        :options   options}]))
 
 (mf/defc align-content-row
   {::mf/props :obj}
   [{:keys [is-column value on-change]}]
-  [:& radio-buttons {:class (stl/css :align-content-row)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "flex-align-content"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :align-content :start is-column)
-                     :title "Align content start"
-                     :id    "align-content-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :align-content :center is-column)
-                     :title "Align content center"
-                     :id    "align-content-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :align-content :end is-column)
-                     :title "Align content end"
-                     :id    "align-content-end"}]
-   [:& radio-button {:value "space-between"
-                     :icon  (get-layout-flex-icon :align-content :space-between is-column)
-                     :title "Align content space-between"
-                     :id    "align-content-space-between"}]
-   [:& radio-button {:value "space-around"
-                     :icon  (get-layout-flex-icon :align-content :space-around is-column)
-                     :title "Align content space-around"
-                     :id    "align-content-space-around"}]
-   [:& radio-button {:value "space-evenly"
-                     :icon  (get-layout-flex-icon :align-content :space-evenly is-column)
-                     :title "Align content space-evenly"
-                     :id    "align-content-space-evenly"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :align-content :start is-column)
+            :label "Align content start"
+            :id    "align-content-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :align-content :center is-column)
+            :label "Align content center"
+            :id    "align-content-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :align-content :end is-column)
+            :label "Align content end"
+            :id    "align-content-end"}
+           {:value "space-between"
+            :icon  (get-layout-flex-icon :align-content :space-between is-column)
+            :label "Align content space-between"
+            :id    "align-content-space-between"}
+           {:value "space-around"
+            :icon  (get-layout-flex-icon :align-content :space-around is-column)
+            :label "Align content space-around"
+            :id    "align-content-space-around"}
+           {:value "space-evenly"
+            :icon  (get-layout-flex-icon :align-content :space-evenly is-column)
+            :label "Align content space-evenly"
+            :id    "align-content-space-evenly"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-content-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "flex-align-content"
+                        :options   options}]))
 
 (mf/defc justify-content-row
   {::mf/props :obj}
   [{:keys [is-column justify-content on-change]}]
-  [:& radio-buttons {:class (stl/css :justify-content-row)
-                     :selected (d/name justify-content)
-                     :on-change on-change
-                     :name "flex-justify"}
-   [:& radio-button {:value "start"
-                     :icon  (get-layout-flex-icon :justify-content :start is-column)
-                     :title "Justify content start"
-                     :id    "justify-content-start"}]
-   [:& radio-button {:value "center"
-                     :icon  (get-layout-flex-icon :justify-content :center is-column)
-                     :title "Justify content center"
-                     :id    "justify-content-center"}]
-   [:& radio-button {:value "end"
-                     :icon  (get-layout-flex-icon :justify-content :end is-column)
-                     :title "Justify content end"
-                     :id    "justify-content-end"}]
-   [:& radio-button {:value "space-between"
-                     :icon  (get-layout-flex-icon :justify-content :space-between is-column)
-                     :title "Justify content space-between"
-                     :id    "justify-content-space-between"}]
-   [:& radio-button {:value "space-around"
-                     :icon  (get-layout-flex-icon :justify-content :space-around is-column)
-                     :title "Justify content space-around"
-                     :id    "justify-content-space-around"}]
-   [:& radio-button {:value "space-evenly"
-                     :icon  (get-layout-flex-icon :justify-content :space-evenly is-column)
-                     :title "Justify content space-evenly"
-                     :id    "justify-content-space-evenly"}]])
+  (let [options
+        (mf/with-memo [is-column]
+          [{:value "start"
+            :icon  (get-layout-flex-icon :justify-content :start is-column)
+            :label "Justify content start"
+            :id    "justify-content-start"}
+           {:value "center"
+            :icon  (get-layout-flex-icon :justify-content :center is-column)
+            :label "Justify content center"
+            :id    "justify-content-center"}
+           {:value "end"
+            :icon  (get-layout-flex-icon :justify-content :end is-column)
+            :label "Justify content end"
+            :id    "justify-content-end"}
+           {:value "space-between"
+            :icon  (get-layout-flex-icon :justify-content :space-between is-column)
+            :label "Justify content space-between"
+            :id    "justify-content-space-between"}
+           {:value "space-around"
+            :icon  (get-layout-flex-icon :justify-content :space-around is-column)
+            :label "Justify content space-around"
+            :id    "justify-content-space-around"}
+           {:value "space-evenly"
+            :icon  (get-layout-flex-icon :justify-content :space-evenly is-column)
+            :label "Justify content space-evenly"
+            :id    "justify-content-space-evenly"}])
 
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; PADDING
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :justify-content-row)
+                        :selected  (some-> justify-content d/name)
+                        :on-change on-change
+                        :name      "flex-justify"
+                        :options   options}]))
 
 (defn- select-padding
   ([p]
@@ -302,10 +333,7 @@
 
 (mf/defc simple-padding-selection*
   [{:keys [value on-change applied-tokens ids]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        p1 (:p1 value)
+  (let [p1 (:p1 value)
         p2 (:p2 value)
         p3 (:p3 value)
         p4 (:p4 value)
@@ -370,83 +398,48 @@
         (mf/use-fn (mf/deps on-change') #(on-change' % #{:p2 :p4}))]
 
     [:div {:class (stl/css :paddings-simple)}
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p1-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p1
-         :icon i/padding-top-bottom
-         :min 0
-         :attr :p1
-         :input-type :vertical-padding
-         :property (tr "workspace.layout-grid.editor.padding.vertical")
-         :nillable true
-         :placeholder (if (or (= :multiple applied-to-p1)
-                              (= :multiple p1)
-                              (nil? p1))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token applied-to-p1
-         :value p1}]
+     [:> numeric-input-wrapper*
+      {:on-change on-p1-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p1
+       :icon i/padding-top-bottom
+       :min 0
+       :attr :p1
+       :input-type :vertical-padding
+       :property (tr "workspace.layout-grid.editor.padding.vertical")
+       :nillable true
+       :placeholder (if (or (= :multiple applied-to-p1)
+                            (= :multiple p1)
+                            (nil? p1))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token applied-to-p1
+       :value p1}]
 
-       [:div {:class (stl/css :padding-simple)
-              :title (tr "workspace.layout-grid.editor.padding.vertical")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-top-bottom]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder (tr "settings.multiple")
-          :aria-label (tr "workspace.layout-grid.editor.padding.vertical")
-          :on-change on-p1-change
-          :on-focus on-focus-p1
-          :on-blur on-padding-blur
-          :is-nillable true
-          :min 0
-          :value p1}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p2-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p2
-         :icon i/padding-left-right
-         :min 0
-         :attr :p2
-         :input-type :horizontal-padding
-         :align :right
-         :property (tr "workspace.layout-grid.editor.padding.horizontal")
-         :nillable true
-         :applied-token applied-to-p2
-         :placeholder (if (or (= :multiple applied-to-p2)
-                              (= :multiple p2)
-                              (nil? p2))
-                        (tr "settings.multiple")
-                        "--")
-         :value p2}]
-
-       [:div {:class (stl/css :padding-simple)
-              :title (tr "workspace.layout-grid.editor.padding.horizontal")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-left-right]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder (tr "settings.multiple")
-          :aria-label (tr "workspace.layout-grid.editor.padding.horizontal")
-          :on-change on-p2-change
-          :on-focus on-focus-p2
-          :on-blur on-padding-blur
-          :min 0
-          :is-nillable true
-          :value p2}]])]))
+     [:> numeric-input-wrapper*
+      {:on-change on-p2-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p2
+       :icon i/padding-left-right
+       :min 0
+       :attr :p2
+       :input-type :horizontal-padding
+       :align :right
+       :property (tr "workspace.layout-grid.editor.padding.horizontal")
+       :nillable true
+       :applied-token applied-to-p2
+       :placeholder (if (or (= :multiple applied-to-p2)
+                            (= :multiple p2)
+                            (nil? p2))
+                      (tr "settings.multiple")
+                      "--")
+       :value p2}]]))
 
 (mf/defc multiple-padding-selection*
   [{:keys [value on-change applied-tokens ids]}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        p1 (:p1 value)
+  (let [p1 (:p1 value)
         p2 (:p2 value)
         p3 (:p3 value)
         p4 (:p4 value)
@@ -503,139 +496,75 @@
         (mf/use-fn (mf/deps on-focus) #(on-focus :p4))]
 
     [:div {:class (stl/css :paddings-multiple)}
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p1-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p1
-         :icon i/padding-top
-         :min 0
-         :attr :p1
-         :input-type :vertical-padding
-         :property (tr "workspace.layout-grid.editor.padding.top")
-         :placeholder (if (or (= :multiple applied-to-p1)
-                              (= :multiple p1))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token applied-to-p1
-         :value p1}]
+     [:> numeric-input-wrapper*
+      {:on-change on-p1-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p1
+       :icon i/padding-top
+       :min 0
+       :attr :p1
+       :input-type :vertical-padding
+       :property (tr "workspace.layout-grid.editor.padding.top")
+       :placeholder (if (or (= :multiple applied-to-p1)
+                            (= :multiple p1))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token applied-to-p1
+       :value p1}]
 
-       [:div {:class (stl/css :padding-multiple)
-              :title (tr "workspace.layout-grid.editor.padding.top")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-top]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder "--"
-          :aria-label (tr "workspace.layout-grid.editor.padding.top")
-          :data-attr "p1"
-          :on-change on-p1-change
-          :on-focus on-focus-p1
-          :on-blur on-padding-blur
-          :min 0
-          :value p1}]])
+     [:> numeric-input-wrapper*
+      {:on-change on-p2-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p2
+       :icon i/padding-right
+       :min 0
+       :attr :p2
+       :input-type :horizontal-padding
+       :align :right
+       :property (tr "workspace.layout-grid.editor.padding.right")
+       :placeholder (if (or (= :multiple applied-to-p2)
+                            (= :multiple p2))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token applied-to-p2
+       :value p2}]
 
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p2-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p2
-         :icon i/padding-right
-         :min 0
-         :attr :p2
-         :input-type :horizontal-padding
-         :align :right
-         :property (tr "workspace.layout-grid.editor.padding.right")
-         :placeholder (if (or (= :multiple applied-to-p2)
-                              (= :multiple p2))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token applied-to-p2
-         :value p2}]
+     [:> numeric-input-wrapper*
+      {:on-change on-p3-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p3
+       :icon i/padding-bottom
+       :min 0
+       :attr :p3
+       :input-type :vertical-padding
+       :property (tr "workspace.layout-grid.editor.padding.bottom")
+       :placeholder (if (or (= :multiple applied-to-p3)
+                            (= :multiple p3))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token applied-to-p3
+       :value p3}]
 
-       [:div {:class (stl/css :padding-multiple)
-              :title (tr "workspace.layout-grid.editor.padding.right")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-right]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder "--"
-          :aria-label (tr "workspace.layout-grid.editor.padding.right")
-          :data-attr "p2"
-          :on-change on-p2-change
-          :on-focus on-focus-p2
-          :on-blur on-padding-blur
-          :min 0
-          :value p2}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p3-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p3
-         :icon i/padding-bottom
-         :min 0
-         :attr :p3
-         :input-type :vertical-padding
-         :property (tr "workspace.layout-grid.editor.padding.bottom")
-         :placeholder (if (or (= :multiple applied-to-p3)
-                              (= :multiple p3))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token applied-to-p3
-         :value p3}]
-
-       [:div {:class (stl/css :padding-multiple)
-              :title (tr "workspace.layout-grid.editor.padding.bottom")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-bottom]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder "--"
-          :aria-label (tr "workspace.layout-grid.editor.padding.bottom")
-          :data-attr "p3"
-          :on-change on-p3-change
-          :on-focus on-focus-p3
-          :on-blur on-padding-blur
-          :min 0
-          :value p3}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-p4-change
-         :on-detach on-detach-token
-         :on-blur on-padding-blur
-         :on-focus on-focus-p4
-         :icon i/padding-left
-         :min 0
-         :align :right
-         :attr :p4
-         :input-type :horizontal-padding
-         :property (tr "workspace.layout-grid.editor.padding.left")
-         :placeholder (if (or (= :multiple applied-to-p4)
-                              (= :multiple p4))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token applied-to-p4
-         :value p4}]
-
-       [:div {:class (stl/css :padding-multiple)
-              :title (tr "workspace.layout-grid.editor.padding.left")}
-        [:span {:class (stl/css :icon)}
-         deprecated-icon/padding-left]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input)
-          :placeholder "--"
-          :aria-label (tr "workspace.layout-grid.editor.padding.left")
-          :data-attr "p4"
-          :on-change on-p4-change
-          :on-focus on-focus-p4
-          :on-blur on-padding-blur
-          :min 0
-          :value p4}]])]))
+     [:> numeric-input-wrapper*
+      {:on-change on-p4-change
+       :on-detach on-detach-token
+       :on-blur on-padding-blur
+       :on-focus on-focus-p4
+       :icon i/padding-left
+       :min 0
+       :align :right
+       :attr :p4
+       :input-type :horizontal-padding
+       :property (tr "workspace.layout-grid.editor.padding.left")
+       :placeholder (if (or (= :multiple applied-to-p4)
+                            (= :multiple p4))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token applied-to-p4
+       :value p4}]]))
 
 (mf/defc padding-section*
   [{:keys [type on-type-change] :as props}]
@@ -689,10 +618,7 @@
 (mf/defc gap-section*
   [{:keys [is-column wrap-type on-change value applied-tokens ids]
     :as props}]
-  (let [token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
-
-        nowrap? (= :nowrap wrap-type)
+  (let [nowrap? (= :nowrap wrap-type)
 
         row-gap-disabled?
         (and ^boolean nowrap?
@@ -736,102 +662,71 @@
 
     [:div {:class (stl/css :gap-group)}
 
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-row-gap-change
-         :on-detach on-detach-token
-         :on-focus on-focus-row-gap
-         :on-blur on-gap-blur
-         :icon i/gap-vertical
-         :nillable true
-         :min 0
-         :attr :row-gap
-         :property "Row gap"
-         :values {:row-gap (:row-gap value)}
-         :disabled row-gap-disabled?
-         :placeholder (if (or (= :multiple (:row-gap applied-tokens))
-                              (= :multiple (:row-gap value)))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token (:row-gap applied-tokens)
-         :value (:row-gap value)}]
+     [:> numeric-input-wrapper*
+      {:on-change on-row-gap-change
+       :on-detach on-detach-token
+       :on-focus on-focus-row-gap
+       :on-blur on-gap-blur
+       :icon i/gap-vertical
+       :nillable true
+       :min 0
+       :attr :row-gap
+       :property "Row gap"
+       :values {:row-gap (:row-gap value)}
+       :disabled row-gap-disabled?
+       :placeholder (if (or (= :multiple (:row-gap applied-tokens))
+                            (= :multiple (:row-gap value)))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token (:row-gap applied-tokens)
+       :value (:row-gap value)}]
 
-       [:div {:class (stl/css-case
-                      :row-gap true
-                      :disabled row-gap-disabled?)
-              :title "Row gap"}
-        [:span {:class (stl/css :icon)} deprecated-icon/gap-vertical]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input true)
-          :no-validate true
-          :placeholder "--"
-          :data-type "row-gap"
-          :data-wrap-type (d/name wrap-type)
-          :on-focus on-focus-row-gap
-          :on-change on-row-gap-change
-          :on-blur on-gap-blur
-          :is-nillable true
-          :min 0
-          :value (:row-gap value)
-          :is-disabled row-gap-disabled?}]])
-
-     (if token-numeric-inputs
-       [:> numeric-input-wrapper*
-        {:on-change on-column-gap-change
-         :on-detach on-detach-token
-         :on-focus on-focus-column-gap
-         :on-blur on-gap-blur
-         :icon i/gap-horizontal
-         :nillable true
-         :min 0
-         :attr :column-gap
-         :align :right
-         :property "Column gap"
-         :placeholder (if (or (= :multiple (:column-gap applied-tokens))
-                              (= :multiple (:column-gap value)))
-                        (tr "settings.multiple")
-                        "--")
-         :applied-token (:column-gap applied-tokens)
-         :value (:column-gap value)
-         :disabled col-gap-disabled?}]
-
-       [:div {:class (stl/css-case
-                      :column-gap true
-                      :disabled col-gap-disabled?)
-              :title "Column gap"}
-        [:span {:class (stl/css :icon)} deprecated-icon/gap-horizontal]
-        [:> deprecated-input/numeric-input*
-         {:class (stl/css :numeric-input true)
-          :no-validate true
-          :placeholder "--"
-          :data-type "column-gap"
-          :data-wrap-type (d/name wrap-type)
-          :on-focus on-focus-column-gap
-          :on-change on-column-gap-change
-          :on-blur on-gap-blur
-          :is-nillable true
-          :min 0
-          :value (:column-gap value)
-          :disabled col-gap-disabled?}]])]))
+     [:> numeric-input-wrapper*
+      {:on-change on-column-gap-change
+       :on-detach on-detach-token
+       :on-focus on-focus-column-gap
+       :on-blur on-gap-blur
+       :icon i/gap-horizontal
+       :nillable true
+       :min 0
+       :attr :column-gap
+       :align :right
+       :property "Column gap"
+       :placeholder (if (or (= :multiple (:column-gap applied-tokens))
+                            (= :multiple (:column-gap value)))
+                      (tr "settings.multiple")
+                      "--")
+       :applied-token (:column-gap applied-tokens)
+       :value (:column-gap value)
+       :disabled col-gap-disabled?}]]))
 
 ;; GRID COMPONENTS
 
 (mf/defc direction-row-grid
   {::mf/props :obj}
-  [{:keys [value on-change] :as props}]
-  [:& radio-buttons {:class (stl/css :direction-row-grid)
-                     :selected (d/name value)
-                     :decode-fn keyword
-                     :on-change on-change
-                     :name "grid-direction"}
-   [:& radio-button {:value "row"
-                     :id "grid-direction-row"
-                     :title "Row"
-                     :icon (dir-icons-refactor :row)}]
-   [:& radio-button {:value "column"
-                     :id "grid-direction-column"
-                     :title "Column"
-                     :icon (dir-icons-refactor :column)}]])
+  [{:keys [value on-change]}]
+  (let [options
+        (mf/with-memo []
+          [{:value "row"
+            :icon  (dir-icons-refactor :row)
+            :label "Row"
+            :id    "grid-direction-row"}
+           {:value "column"
+            :icon  (dir-icons-refactor :column)
+            :label "Column"
+            :id    "grid-direction-column"}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :direction-row-grid)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      "grid-direction"
+                        :options   options}]))
 
 (mf/defc grid-edit-mode
   {::mf/props :obj}
@@ -855,71 +750,79 @@
   {::mf/props :obj
    ::mf/private true}
   [{:keys [is-column value on-change]}]
-  (let [type (if ^boolean is-column "column" "row")]
-    [:& radio-buttons {:class (stl/css :align-grid-row)
-                       :selected (d/name value)
-                       :decode-fn keyword
-                       :on-change on-change
-                       :name (dm/str "flex-align-items-" type)}
-     [:& radio-button {:value "start"
-                       :icon  (get-layout-grid-icon :align-items :start is-column)
-                       :title "Align items start"
-                       :id     (dm/str "align-items-start-" type)}]
-     [:& radio-button {:value "center"
-                       :icon  (get-layout-grid-icon :align-items :center is-column)
-                       :title "Align items center"
-                       :id    (dm/str "align-items-center-" type)}]
-     [:& radio-button {:value "end"
-                       :icon  (get-layout-grid-icon :align-items :end is-column)
-                       :title "Align items end"
-                       :id    (dm/str "align-items-end-" type)}]]))
+  (let [type (if ^boolean is-column "column" "row")
+
+        options
+        (mf/with-memo [is-column type]
+          [{:value "start"
+            :icon  (get-layout-grid-icon :align-items :start is-column)
+            :label "Align items start"
+            :id    (dm/str "align-items-start-" type)}
+           {:value "center"
+            :icon  (get-layout-grid-icon :align-items :center is-column)
+            :label "Align items center"
+            :id    (dm/str "align-items-center-" type)}
+           {:value "end"
+            :icon  (get-layout-grid-icon :align-items :end is-column)
+            :label "Align items end"
+            :id    (dm/str "align-items-end-" type)}])
+
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
+
+    [:> radio-buttons* {:class     (stl/css :align-grid-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      (dm/str "flex-align-items-" type)
+                        :options   options}]))
 
 (mf/defc justify-grid-row
   {::mf/props :obj
-   ::mf/private :obj}
+   ::mf/private true}
   [{:keys [is-column value on-change]}]
-  (let [type (if ^boolean is-column "column" "row")]
-    [:& radio-buttons {:class (stl/css :justify-grid-row)
-                       :selected (d/name value)
-                       :on-change on-change
-                       :decode-fn keyword
-                       :name (dm/str "grid-justify-items-" type)}
+  (let [type (if ^boolean is-column "column" "row")
 
-     [:& radio-button {:key "justify-item-start"
-                       :value "start"
-                       :icon (get-layout-grid-icon :justify-items :start is-column)
-                       :title "Justify items start"
-                       :id (dm/str "justify-items-start-" type)}]
+        options
+        (mf/with-memo [is-column type]
+          [{:value "start"
+            :icon  (get-layout-grid-icon :justify-items :start is-column)
+            :label "Justify items start"
+            :id    (dm/str "justify-items-start-" type)}
+           {:value "center"
+            :icon  (get-layout-grid-icon :justify-items :center is-column)
+            :label "Justify items center"
+            :id    (dm/str "justify-items-center-" type)}
+           {:value "end"
+            :icon  (get-layout-grid-icon :justify-items :end is-column)
+            :label "Justify items end"
+            :id    (dm/str "justify-items-end-" type)}
+           {:value "space-around"
+            :icon  (get-layout-grid-icon :justify-items :space-around is-column)
+            :label "Justify items space-around"
+            :id    (dm/str "justify-items-space-around-" type)}
+           {:value "space-between"
+            :icon  (get-layout-grid-icon :justify-items :space-between is-column)
+            :label "Justify items space-between"
+            :id    (dm/str "justify-items-space-between-" type)}
+           {:value "stretch"
+            :icon  (get-layout-grid-icon :justify-items :stretch is-column)
+            :label "Justify items stretch"
+            :id    (dm/str "justify-items-stretch-" type)}])
 
-     [:& radio-button {:key "justify-item-center"
-                       :value "center"
-                       :icon (get-layout-grid-icon :justify-items :center is-column)
-                       :title "Justify items center"
-                       :id (dm/str "justify-items-center-" type)}]
+        on-change
+        (mf/use-fn
+         (mf/deps on-change)
+         (fn [value]
+           (on-change (keyword value))))]
 
-     [:& radio-button {:key "justify-item-end"
-                       :value "end"
-                       :icon (get-layout-grid-icon :justify-items :end is-column)
-                       :title "Justify items end"
-                       :id (dm/str "justify-items-end-" type)}]
-
-     [:& radio-button {:key "justify-item-space-around"
-                       :value "space-around"
-                       :icon (get-layout-grid-icon :justify-items :space-around is-column)
-                       :title "Justify items space-around"
-                       :id (dm/str "justify-items-space-around-" type)}]
-
-     [:& radio-button {:key "justify-item-space-between"
-                       :value "space-between"
-                       :icon (get-layout-grid-icon :justify-items :space-between is-column)
-                       :title "Justify items space-between"
-                       :id (dm/str "justify-items-space-between-" type)}]
-
-     [:& radio-button {:key "justify-item-stretch"
-                       :value "stretch"
-                       :icon (get-layout-grid-icon :justify-items :stretch is-column)
-                       :title "Justify items stretch"
-                       :id (dm/str "justify-items-stretch-" type)}]]))
+    [:> radio-buttons* {:class     (stl/css :justify-grid-row)
+                        :selected  (some-> value d/name)
+                        :on-change on-change
+                        :name      (dm/str "grid-justify-items-" type)
+                        :options   options}]))
 
 (defn- manage-values
   [{:keys [type value]}]
@@ -929,6 +832,12 @@
     :flex    (fmt/format-frs value)
     :fixed   (fmt/format-pixels value)
     value))
+
+(def ^:private track-unit-options
+  [{:id "flex" :label "FR"}
+   {:id "auto" :label "AUTO"}
+   {:id "fixed" :label "PX"}
+   {:id "percent" :label "%"}])
 
 (mf/defc grid-track-info
   {::mf/props :obj}
@@ -960,6 +869,18 @@
          (mf/deps type hover-track index)
          (fn []
            (hover-track type index false)))
+
+        handle-change-value
+        (mf/use-fn
+         (mf/deps set-column-value type index)
+         (fn [value]
+           (set-column-value type index value)))
+
+        handle-change-unit
+        (mf/use-fn
+         (mf/deps set-column-type type index)
+         (fn [id]
+           (set-column-type type index (keyword id))))
 
         handle-select-track
         (mf/use-fn
@@ -997,22 +918,19 @@
        [:> icon* {:icon-id (if is-column i/flex-vertical i/flex-horizontal)
                   :class (stl/css :track-info-dir)}]]
 
-      [:div {:class (stl/css :track-info-value)}
-       [:> deprecated-input/numeric-input* {:no-validate true
-                                            :value (:value column)
-                                            :on-change #(set-column-value type index %)
-                                            :placeholder "--"
-                                            :min 0
-                                            :is-disabled (= :auto (:type column))}]]
+      [:> numeric-input* {:class (stl/css :track-info-value)
+                          :property (tr "workspace.layout-grid.editor.track-value")
+                          :value (:value column)
+                          :on-change handle-change-value
+                          :placeholder "--"
+                          :min 0
+                          :disabled (= :auto (:type column))}]
 
       [:div {:class (stl/css :track-info-unit)}
-       [:& select {:class (stl/css :track-info-unit-selector)
-                   :default-value (:type column)
-                   :options [{:value :flex :label "FR"}
-                             {:value :auto :label "AUTO"}
-                             {:value :fixed :label "PX"}
-                             {:value :percent :label "%"}]
-                   :on-change #(set-column-type type index %)}]]]
+       [:> select* {:class (stl/css :track-info-unit-selector)
+                    :default-selected (name (:type column))
+                    :options track-unit-options
+                    :on-change handle-change-unit}]]]
 
      [:> icon-button* {:variant "ghost"
                        :aria-label (tr "workspace.shape.menu.delete")

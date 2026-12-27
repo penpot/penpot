@@ -11,6 +11,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.comp-processors :as cfcp]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as fmg]
    [app.common.files.tokens :as cfo]
@@ -106,6 +107,17 @@
                (= (aget buffer 3) 4))
         :binfile-v3
         :binfile-v1))))
+
+(defn check-import-version
+  "Raise when `version` is 1 and the `:binfile-v1` flag is off. Expects a
+  resolved version (1 or 3); callers detect it from params or the package
+  header before calling."
+  [version]
+  (when (and (= 1 version)
+             (not (contains? cf/flags :binfile-v1)))
+    (ex/raise :type :validation
+              :code :binfile-v1-disabled
+              :hint "binfile v1 imports are disabled")))
 
 (def xf-map-id
   (map :id))
@@ -593,6 +605,25 @@
                                  (set/difference cfeat/backend-only-features))
                              #{}))))
 
+(defn check-components-v2
+  "Check that an imported file can be stored as a components v2 file.
+  A file without the `components/v2` feature is in the deprecated
+  components v1 format: it is rejected when it has components, shapes
+  linked to them or graphics, and otherwise takes the feature as it is.
+  Returns the file."
+  [{:keys [features data] :as file}]
+  (cond
+    (contains? features "components/v2")
+    file
+
+    (ctf/has-component-data? data)
+    (ex/raise :type :restriction
+              :code :file-in-components-v1
+              :hint "components v1 is deprecated")
+
+    :else
+    (update file :features (fnil conj #{}) "components/v2")))
+
 (defn check-file-exists
   [cfg id & {:keys [include-deleted?]
              :or {include-deleted? false}
@@ -923,6 +954,42 @@
         (cfo/detach-tokens-source data))
       data)))
 
+(defn get-tokens-source-lib
+  "The tokens lib of the tokens source of the file of `data`: its own, or the
+  one of the library it takes the tokens from. Nil when that library no
+  longer exists or is not linked to the file: only a linked library is
+  readable by those who read the file."
+  [cfg data]
+  (let [source-id (cfo/get-tokens-source data)]
+    (cond
+      (or (nil? source-id) (= source-id (:id data)))
+      (cfo/get-tokens-lib data)
+
+      (contains? (get-libraries cfg [(:id data)]) source-id)
+      (some-> (get-file cfg source-id :read-only? true :throw-if-not-exists? false)
+              :data
+              cfo/get-tokens-lib))))
+
+(defn token-values?
+  "True when the shapes of `file` keep the values of their tokens (the
+  `token-values/v1` feature): its pages may be out of date, so readers set
+  them to the current values of their tokens."
+  [file]
+  (contains? (:features file) "token-values/v1"))
+
+(defn assoc-page-tokens
+  "`page` of `file` with what a reader needs to set its out of date shapes:
+  the tokens they apply (`:tokens`) and the rem base they resolve with
+  (`:base-font-size`). Only for files with `token-values?`."
+  [cfg file page]
+  (let [data   (:data file)
+        tokens (when (token-values? file)
+                 (cfo/get-pages-tokens data (get-tokens-source-lib cfg data) [page]))]
+    (cond-> page
+      (some? tokens)
+      (assoc :tokens tokens
+             :base-font-size (ctf/get-base-font-size data)))))
+
 (defn embed-assets
   [cfg data file-id]
   (let [library-ids (get-libraries cfg [file-id])
@@ -991,6 +1058,26 @@
           ;; all of them, not only the applied
           (vary-meta dissoc ::fmg/migrated)))))
 
+(defn process-imported-file
+  "Process a file read from a binfile. The shapes in older forms that need a
+  library not linked yet are left for `convert-deferred-files`."
+  [cfg {:keys [id] :as file}]
+  (let [file (binding [cfcp/*defer-unreachable* true]
+               (process-file cfg file))]
+    (when (cfcp/deferred? (:data file))
+      (vswap! *state* update :deferred (fnil conj #{}) id))
+    file))
+
+(defn convert-deferred-files
+  "Convert the shapes the import left in older forms in its files, once the
+  libraries of the files are linked."
+  [cfg]
+  (fdata/with-pointers cfg
+    (doseq [file-id (:deferred @*state*)]
+      (let [file (get-file cfg file-id :realize? true :migrate? false)
+            libs (get-resolved-file-libraries cfg file)]
+        (update-file! cfg (update file :data cfcp/convert-component-overrides libs))))))
+
 (defn- encode-file
   [cfg {:keys [id features] :as file}]
   ;; One tracked set for both steps. Wrapping objects can produce a pointer
@@ -1033,9 +1120,10 @@
   the old pointer is stripped too: a row the migration does not backfill keeps
   it, and the metadata schema is open, so it would travel in the response."
   [file]
-  (-> file
-      (dissoc :storage-object-id)
-      (d/update-when :metadata #(dissoc % :storage-ref-id))))
+  (let [metadata (dissoc (:metadata file) :storage-ref-id)]
+    (cond-> (dissoc file :storage-object-id)
+      (some? (:metadata file)) (assoc :metadata metadata)
+      (and (contains? file :metadata) (empty? metadata)) (dissoc :metadata))))
 
 (defn- file->file-data-params
   [{:keys [id] :as file}]
@@ -1062,7 +1150,7 @@
   (when (:migrations file)
     (fmigr/upsert-migrations! conn file))
 
-  (let [file (encode-file cfg file)]
+  (let [file (encode-file cfg (assoc file :revn 0 :vern 0))]
     (try
       (db/insert! conn :file
                   (file->params file)
@@ -1364,13 +1452,27 @@
     (true? embed-assets)      :merge-libraries
     :else                     :detach-libraries))
 
+(def schema:variant
+  "Layout of an exported package. `:compact` packs every shape of a page
+  in chunked entries written as json and is the default;
+  `:compact-<codec>` (today `:compact-zstd`) writes the same chunks as
+  frames of that codec; `:verbose` writes one JSON entry per shape. The
+  compact layouts also pack the components, colors, typographies, media
+  descriptors, thumbnails and storage objects into one entry per family.
+  The importer reads every layout and detects the codec of each entry by
+  its `.json.<codec>` suffix, so the choice only affects what is
+  written."
+  [::sm/one-of #{:verbose :compact :compact-zstd}])
+
 (defn export-cfg
   "The domain cfg of an export: the frozen set of files, how their
-  libraries are handled, and where the package is written."
-  [cfg {:keys [file-ids export-type output]}]
+  libraries are handled, the layout of the package and where it is
+  written. `:variant` defaults to `:compact`."
+  [cfg {:keys [file-ids export-type output variant]}]
   (-> cfg
       (assoc ::file-ids file-ids)
       (assoc ::export-type export-type)
+      (assoc ::variant (or variant :compact))
       (assoc ::output output)))
 
 (defn import-cfg

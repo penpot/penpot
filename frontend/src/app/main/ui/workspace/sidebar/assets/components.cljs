@@ -24,10 +24,11 @@
    [app.main.store :as st]
    [app.main.ui.components.editable-label :refer [editable-label*]]
    [app.main.ui.components.file-uploader :refer [file-uploader]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.assets.groups :as grp]
@@ -172,22 +173,37 @@
           :is-hidden (not visible?)}]
 
         (when (ctc/is-variant? component)
-          [:span {:class (stl/css-case :component-item-variant-mark true
-                                       :component-item-grid-variant-mark is-listing-thumbs)
-                  :title (tr "workspace.assets.components.num-variants" num-variants)}
-           [:> icon* {:icon-id i/variant :size "s"}]])])]))
+          ;; The tooltip takes the place of the mark in the item; the mark
+          ;; keeps its look.
+          [:> tooltip* {:content (tr "workspace.assets.components.num-variants" num-variants)
+                        :class (stl/css-case :component-item-variant-mark-tooltip true
+                                             :component-item-grid-variant-mark-tooltip is-listing-thumbs)}
+           [:span {:class (stl/css-case :component-item-variant-mark true
+                                        :component-item-grid-variant-mark is-listing-thumbs)}
+            [:> icon* {:icon-id i/variant :size "s"}]]])])]))
 
-(defn- count-leaves
-  "Counts the total number of leaf elements in a nested map structure.
-     A leaf element is considered any element inside a vector."
+(defn- leaves
+  "The leaf elements of a nested map structure: the elements of each vector
+  in it."
   [m]
   (reduce-kv (fn [acc _ v]
                (cond
-                 (map? v) (+ acc (count-leaves v))
-                 (vector? v) (+ acc (count v))
-                 :else acc))
-             0
+                 (map? v)    (into acc (leaves v))
+                 (vector? v) (into acc v)
+                 :else       acc))
+             []
              m))
+
+(defn can-combine-group?
+  "Whether the components of a group of the assets panel, `groups` (its
+  subgroups by name, its own components under \"\"), nested ones included,
+  can be combined as variants: two or more, none a variant, all with their
+  main on one page."
+  [groups]
+  (let [components (leaves groups)]
+    (and (> (count components) 1)
+         (not-any? ctc/is-variant? components)
+         (apply = (map :main-instance-page components)))))
 
 (mf/defc components-group*
   [{:keys [file-id prefix groups open-groups is-force-open renaming is-listing-thumbs selected on-asset-click
@@ -207,11 +223,8 @@
                                selected-full))
 
         components     (not-empty (get groups "" []))
-        can-combine?   (mf/with-memo [is-local groups components]
-                         (and is-local
-                              (> (count-leaves groups) 1)
-                              (not-any? ctc/is-variant? components)
-                              (apply = (map :main-instance-page components))))
+        can-combine?   (mf/with-memo [is-local groups]
+                         (and is-local (can-combine-group? groups)))
         on-drag-enter
         (mf/use-fn
          (mf/deps dragging* prefix selected-paths is-local drag-data*)
@@ -339,8 +352,7 @@
 
         selected-full            (into #{} (filter #(contains? selected (:id %))) components)
         multi-components?        (> (count selected) 1)
-        multi-assets?            (or (seq (:graphics selected))
-                                     (seq (:colors selected))
+        multi-assets?            (or (seq (:colors selected))
                                      (seq (:typographies selected)))
 
         selected-and-current     (mf/with-memo [selected components current-component-id]
@@ -582,7 +594,18 @@
                  ids (into #{} (map :main-instance-id selected-full))]
 
              (st/emit!
-              (dwv/combine-as-variants ids {:page-id page-id :trigger "workspace:context-menu-assets"})))))]
+              (dwv/combine-as-variants ids {:page-id page-id :trigger "workspace:context-menu-assets"})))))
+
+        list-style-options
+        (mf/with-memo []
+          [{:id "opt-list"
+            :icon i/view-as-list
+            :label (tr "workspace.assets.list-view")
+            :value "list"}
+           {:id "opt-grid"
+            :icon i/flex-grid
+            :label (tr "workspace.assets.grid-view")
+            :value "grid"}])]
 
     [:> cmm/asset-section* {:file-id file-id
                             :title (tr "workspace.assets.components")
@@ -592,17 +615,10 @@
      [:> cmm/asset-section-block* {:role :title-button}
       (when ^boolean is-open
         [:div
-         [:& radio-buttons {:selected (if is-listing-thumbs "grid" "list")
-                            :on-change toggle-list-style
-                            :name "listing-style"}
-          [:& radio-button {:icon i/view-as-list
-                            :value "list"
-                            :title (tr "workspace.assets.list-view")
-                            :id "opt-list"}]
-          [:& radio-button {:icon i/flex-grid
-                            :value "grid"
-                            :title (tr "workspace.assets.grid-view")
-                            :id "opt-grid"}]]])
+         [:> radio-buttons* {:selected (if is-listing-thumbs "grid" "list")
+                             :on-change toggle-list-style
+                             :name "listing-style"
+                             :options list-style-options}]])
 
       (when (and (not read-only?) is-local)
         [:> icon-button* {:variant "ghost"

@@ -8,6 +8,7 @@
   "Incremental Ladybug graph updates from Penpot file-change events."
   (:require
    [app.common.logging :as l]
+   [app.common.types.components-list :as ctkl]
    [app.common.uuid :as uuid]
    [app.graph.ladybug :as ladybug]
    [app.graph.projection.document :as projection.document]
@@ -759,20 +760,27 @@
 (defn- apply-mod-component
   "Update projected Component attrs from a `:mod-component` change.
 
-  Nil optional values clear the property (Penpot dissocs them). `:objects`
-  is never projected — shape trees live on pages."
-  [index {:keys [id] :as change}]
-  (let [syncable (component-syncable-attrs)
+  `ctkl/get-removed-attrs` decides which of `ctkl/removable-attrs` to clear.
+  Nil values clear the other properties (Penpot dissocs them). `:objects` is
+  never projected — shape trees live on pages. With `:only-modified-at`, the
+  other fields that the change carries are ignored."
+  [index {:keys [id only-modified-at] :as change}]
+  (let [removed  (ctkl/get-removed-attrs change)
+        change   (cond-> change
+                   only-modified-at (select-keys [:type :id :modified-at]))
+        syncable (component-syncable-attrs)
         sets     (into {}
                        (keep (fn [[k v]]
                                (when (and (contains? syncable k) (some? v))
                                  [k v])))
                        (dissoc change :type :id :objects))
+        nils     (keep (fn [[k v]]
+                         (when (nil? v)
+                           k))
+                       (apply dissoc change :type :id :objects ctkl/removable-attrs))
         removes  (into []
-                       (keep (fn [[k v]]
-                               (when (and (contains? syncable k) (nil? v))
-                                 k)))
-                       (dissoc change :type :id :objects))
+                       (filter #(contains? syncable %))
+                       (concat nils removed))
         stmts    (into (mapv (fn [[k v]]
                                (set-node-attr-statement "Component" id k v))
                              sets)

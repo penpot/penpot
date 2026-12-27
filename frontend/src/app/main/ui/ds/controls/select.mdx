@@ -37,6 +37,12 @@ These are available in the `app.main.ds.foundations.assets.icon` namespace.
 ### Dimmed
 Each option can have an optional parameter `dimmed` with value `true` to show the option dimmed
 
+### Title
+
+An option can have a `title`: hovering its label shows it in a DS tooltip
+(for example, why a disabled option cannot be chosen). The label stays the
+option's accessible name.
+
 
 ```clj
 (ns app.main.ui.foo
@@ -78,6 +84,46 @@ not an option of the list.
 - Open: Arrow Down and Arrow Up move the focus and skip disabled options;
   Home and End go to the first and last enabled options; Enter and Space
   pick the focused option; Escape and Tab close the list.
+
+### Option hover
+
+`on-option-hover` is called with the `id` of the option under the pointer,
+and with `nil` when the pointer leaves the list, moves onto a disabled option
+or a separator, or the list closes without a choice. Use it to preview an
+option before applying it, as the blend mode select does. After a choice,
+`on-change` is called and `on-option-hover` is not: the new value replaces
+the preview.
+
+```clj
+[:> select* {:options options
+             :default-selected "normal"
+             :on-change on-change
+             :on-option-hover on-preview}]
+```
+
+<Canvas of={SelectStories.OptionHover} />
+
+### Open state
+
+`on-open-change` is called with `true` when the list opens and with `false`
+when it closes, however it closes (a choice, Escape, a click outside) or when
+the select unmounts while open. Use it when a parent needs to know that the
+list is open, as the History panel does to leave Escape to the list.
+
+```clj
+[:> select* {:options options
+             :default-selected "all"
+             :on-change on-change
+             :on-open-change on-open-change}]
+```
+
+### Portal
+
+With `:has-portal true` the list renders outside the select, opens upwards
+when there is no room below, and is as wide as the select. To make it wider,
+set `--dropdown-width` on a parent of the select or through `:wrapper-class`:
+the list reads it from the select wrapper. `:class` styles the inner button,
+so the list does not see it there.
 
 ## Usage guidelines (design)
 

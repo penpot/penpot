@@ -1,4 +1,3 @@
 {
-  "~:revn": 2,
-  "~:lagged": []
+  "~:recovery": { "~:mode": "~:none" }
 }

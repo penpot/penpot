@@ -113,8 +113,7 @@
                                     (tr "webgl.toast.webgl-render-disabled"))))))]
     [:section {:class (stl/css :webgl-container)}
      [:header {:class (stl/css :webgl-header)}
-      [:> heading* {:class (stl/css :title) :level 2 :typography t/title-large} (tr "dashboard.webgl-switch.title")]
-      [:> text* {:as "span" :class (stl/css :beta) :typography t/body-small} (tr "dashboard.webgl-switch.beta")]]
+      [:> heading* {:class (stl/css :title) :level 2 :typography t/title-large} (tr "dashboard.webgl-switch.title")]]
      [:> text* {:class (stl/css :description) :typography t/body-medium} (tr "dashboard.webgl-switch.description")]
      [:form {:class (stl/css :webgl-form)}
       [:> heading* {:level 3 :typography t/headline-small} (tr "dashboard.webgl-switch.status")]

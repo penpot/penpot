@@ -11,7 +11,6 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
    [app.common.geom.shapes.intersect :as gsin]
-   [app.common.geom.shapes.transforms :as gsht]
    [app.common.math :as mth :refer [close?]]
    [app.common.types.modifiers :as ctm]
    [app.common.types.path :as path]
@@ -38,6 +37,25 @@
              :width 20
              :height 20}
             params)))))
+
+(t/deftest regrouping-preserves-the-representation-of-unflipped-axes
+  (doseq [horizontal [{} {:flip-x nil} {:flip-x false}]
+          vertical   [{} {:flip-y nil} {:flip-y false}]]
+    (let [group (merge (dissoc (create-test-shape :group) :flip-x :flip-y) horizontal vertical)
+          child (create-test-shape :rect)
+          after (gsh/update-group-selrect group [child])]
+      (t/is (= (select-keys group [:flip-x :flip-y]) (select-keys after [:flip-x :flip-y])))
+      (t/is (gsh/close-attrs? :points (:points child) (:points after) 1e-10))
+      (t/is (= (select-keys after [:flip-x :flip-y])
+               (select-keys (gsh/update-group-selrect after [child]) [:flip-x :flip-y]))))))
+
+(t/deftest regrouping-still-recalculates-stale-flip-flags
+  (let [group (create-test-shape :group {:flip-x true :flip-y true})
+        child (create-test-shape :rect)
+        after (gsh/update-group-selrect group [child])]
+    (t/is (false? (:flip-x after)))
+    (t/is (false? (:flip-y after)))
+    (t/is (gsh/close-attrs? :points (:points child) (:points after) 1e-10))))
 
 (t/deftest transform-shapes
   (t/testing "Shape without modifiers should stay the same"
@@ -174,53 +192,6 @@
     (t/is (= (:y expect) (:y result)))
     (t/is (= (:width expect) (:width result)))
     (t/is (= (:height expect) (:height result)))))
-
-(def g45 (mth/radians 45))
-
-(t/deftest points-transform-matrix
-  (t/testing "Transform matrix"
-    (t/are [selrect points expected]
-           (let [result (gsht/transform-points-matrix selrect points)]
-             (t/is (gmt/close? expected result)))
-
-      ;; No transformation
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 10 10)
-          (grc/rect->points))
-      (gmt/matrix)
-
-      ;; Displacement
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 20 20 10 10)
-          (grc/rect->points))
-      (gmt/matrix 1 0 0 1 20 20)
-
-      ;; Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 20 40)
-          (grc/rect->points))
-      (gmt/matrix 2 0 0 4 0 0)
-
-      ;; Displacement+Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 10 10 20 40)
-          (grc/rect->points))
-      (gmt/matrix 2 0 0 4 10 10)
-
-      ;; Rotation
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 10 10)
-          (grc/rect->points)
-          (gsh/transform-points (gmt/rotate-matrix 45)))
-      (gmt/matrix (mth/cos g45) (mth/sin g45) (- (mth/sin g45)) (mth/cos g45) 0 0)
-
-      ;; Rotation + Resize
-      (grc/make-rect 0 0 10 10)
-      (-> (grc/make-rect 0 0 20 40)
-          (grc/rect->points)
-          (gsh/transform-points (gmt/rotate-matrix 45)))
-      (gmt/matrix (* (mth/cos g45) 2) (* (mth/sin g45) 2) (* (- (mth/sin g45)) 4) (* (mth/cos g45) 4) 0 0))))
-
 
 (t/deftest shape-has-point-pred
   (let [{:keys [points] :as shape} (create-test-shape :rect {})
@@ -398,3 +369,105 @@
                   (gmt/translate-matrix (gpt/point 0 3e9))]]
     (let [shape (create-test-shape type {:x 10 :y 10 :width 100 :height 50})]
       (t/is (= shape (gsh/apply-transform shape matrix))))))
+
+(defn- rebuilt-points
+  "The corners of the shape rebuilt from its selrect and its transform."
+  [{:keys [selrect transform]}]
+  (gsh/transform-points (grc/rect->points selrect) (grc/rect->center selrect) transform))
+
+(defn- squash-far-from-origin
+  "A rect millions of pixels from the origin, squashed vertically almost
+  flat, then rotated by `rotation` degrees."
+  [rotation]
+  (let [shape  (create-test-shape :rect {:x -3460000 :y -2000000 :width 200 :height 100})
+        center (gsh/shape->center shape)
+        shape  (gsh/apply-transform shape (gmt/scale-matrix (gpt/point 1 0.0000001) center))]
+    (gsh/apply-transform shape (gmt/rotate-matrix rotation center))))
+
+(t/deftest squashed-rotated-shape-far-from-origin-transform-matches-its-points
+  ;; https://github.com/penpot/penpot/issues/13326
+  (let [shape (squash-far-from-origin 10)]
+    (t/is (every? true? (map gpt/close?
+                             (rebuilt-points shape)
+                             (:points shape))))))
+
+(t/deftest squashed-shape-far-from-origin-transform-is-a-scale
+  ;; https://github.com/penpot/penpot/issues/13326
+  ;; Only the height of the selrect is clamped, so the transform has no
+  ;; horizontal translation
+  (let [{:keys [transform] :as shape} (squash-far-from-origin 0)]
+    (t/is (close? 0 (:b transform)))
+    (t/is (close? 0 (:c transform)))
+    (t/is (close? 0 (:e transform)))
+    (t/is (every? true? (map gpt/close?
+                             (rebuilt-points shape)
+                             (:points shape))))))
+
+(t/deftest a-right-angle-turn-does-not-invent-a-flip-from-roundoff
+  (doseq [size [0.01 100 1000000]]
+    (let [shape (create-test-shape :rect {:width size :height size :rotation 90})
+          shape (assoc shape :points [(gpt/point size 0) (gpt/point size size)
+                                      (gpt/point 0 size) (gpt/point 0 (* size 1e-14))])
+          turn (gmt/transform-in (gpt/point (/ size 2) (/ size 2)) (gmt/rotate-matrix 90))
+          after (gsh/apply-transform (assoc-in shape [:modifiers :rotation] 90) turn)]
+      (t/is (not (:flip-x after)))
+      (t/is (not (:flip-y after)))
+      (t/is (mth/close? 180 (:rotation after))))))
+
+(t/deftest a-reflection-keeps-flags-and-rotation-consistent-with-the-transform
+  ;; At odd multiples of 45 degrees a reflection turns both edges by a
+  ;; right angle, so neither edge reverses.
+  (doseq [angle [30 45 135 225 315]
+          axis [(gpt/point -1 1) (gpt/point 1 -1)]]
+    (let [shape   (create-test-shape :rect {:width 120 :height 140})
+          rotated (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) angle))
+          after   (gsh/transform-shape rotated (ctm/resize-modifiers axis (gsh/shape->center rotated)))
+          scale   (gpt/point (if (:flip-x after) -1 1) (if (:flip-y after) -1 1))
+          implied (gmt/multiply (gmt/rotate-matrix (:rotation after)) (gmt/scale-matrix scale))]
+      (t/is (not= (boolean (:flip-x after)) (boolean (:flip-y after))) (str angle " " axis))
+      (t/is (every? #(mth/close? (get implied %) (get (:transform after) %) 1e-9) [:a :b :c :d])
+            (str angle " " axis)))))
+
+(t/deftest a-rotation-turns-a-shape-without-flipping-it
+  (let [shape    (create-test-shape :rect {:width 120 :height 60})
+        rotate   (fn [shape angle]
+                   (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) angle)))
+        mirror   (fn [shape axis]
+                   (gsh/transform-shape shape (ctm/resize-modifiers axis (gsh/shape->center shape))))
+        composes? (fn [shape]
+                    (let [scale   (gpt/point (if (:flip-x shape) -1 1) (if (:flip-y shape) -1 1))
+                          implied (gmt/multiply (gmt/rotate-matrix (:rotation shape)) (gmt/scale-matrix scale))]
+                      (every? #(mth/close? (get implied %) (get (:transform shape) %) 1e-9) [:a :b :c :d])))]
+    (doseq [angle [135 180 270]]
+      (let [after (rotate shape angle)]
+        (t/is (not (:flip-x after)) (str angle))
+        (t/is (not (:flip-y after)) (str angle))
+        (t/is (mth/close? angle (:rotation after)) (str angle))
+        (t/is (composes? after) (str angle))))
+    (let [turned (-> shape (mirror (gpt/point 1 -1)) (rotate 180))
+          back   (mirror turned (gpt/point -1 1))]
+      (t/is (composes? turned))
+      (t/is (composes? back)))
+    (let [halved (mirror (rotate shape 30) (gpt/point -1 -1))]
+      (t/is (and (:flip-x halved) (:flip-y halved)))
+      (t/is (composes? halved)))))
+
+(t/deftest a-rotation-turns-a-mirror-that-stores-the-turn-after-its-flip
+  ;; a mirrored shape may store the turn it takes after its flip, the
+  ;; opposite of the one before it; a turn keeps its rotation and flips
+  ;; composing its transform, before the flips
+  (doseq [angle [30 45 90]]
+    (let [base     (create-test-shape :rect {:width 120 :height 60})
+          ;; turned 45 degrees after a horizontal flip, storing 45
+          mirrored (gmt/multiply (gmt/scale-matrix (gpt/point -1 1)) (gmt/rotate-matrix 45))
+          center   (gsh/shape->center base)
+          shape    (-> base
+                       (assoc :flip-x true :rotation 45
+                              :transform mirrored :transform-inverse (gmt/inverse mirrored))
+                       (assoc :points (mapv #(gpt/transform % (gmt/transform-in center mirrored))
+                                            (grc/rect->points (:selrect base)))))
+          after    (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) angle))
+          scale    (gpt/point (if (:flip-x after) -1 1) (if (:flip-y after) -1 1))
+          implied  (gmt/multiply (gmt/rotate-matrix (:rotation after)) (gmt/scale-matrix scale))]
+      (t/is (every? #(mth/close? (get implied %) (get (:transform after) %) 1e-9) [:a :b :c :d])
+            (pr-str angle (:rotation after) (:transform after))))))

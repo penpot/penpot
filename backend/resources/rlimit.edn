@@ -253,7 +253,6 @@
  ;; Export / Import
  ;; ═══════════════════════════════════════════════
  #{:main/export-binfile
-   :main/import-binfile
    :main/clone-template}
  [[:export-import :bucket "80/40/1m"]]
 

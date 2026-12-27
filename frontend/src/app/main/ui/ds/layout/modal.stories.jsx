@@ -6,9 +6,17 @@
 
 import * as React from "react";
 import Components from "@target/components";
+import { userEvent, within, expect } from "storybook/test";
 
-const { Modal, ModalHeader, ModalContent, ModalFooter, Button, IconButton } =
-  Components;
+const {
+  Modal,
+  ModalHeader,
+  ModalContent,
+  ModalFooter,
+  Button,
+  IconButton,
+  Select,
+} = Components;
 
 const ModalWrapper = ({ children, ...props }) => {
   const [open, setOpen] = React.useState(props.isOpen ?? false);
@@ -142,5 +150,44 @@ export const NonDismissable = {
         </ModalFooter>
       </>
     ),
+  },
+};
+
+// The options of a select with a portal render outside the modal. They
+// must stay usable and picking one must not close the modal.
+const formatOptions = [
+  { id: "png", label: "PNG" },
+  { id: "svg", label: "SVG" },
+];
+
+const SelectInModal = () => {
+  const [format, setFormat] = React.useState("png");
+  return (
+    <Modal isOpen={true}>
+      <ModalHeader title="Export" />
+      <ModalContent>
+        <Select
+          hasPortal
+          defaultSelected={format}
+          options={formatOptions}
+          onChange={setFormat}
+        />
+        <p>Format: {format}</p>
+      </ModalContent>
+    </Modal>
+  );
+};
+
+export const TestSelectWithPortalInside = {
+  render: () => <SelectInModal />,
+  play: async () => {
+    const body = within(document.body);
+    const dialog = await body.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("combobox"));
+    await userEvent.click(await body.findByRole("option", { name: "SVG" }));
+    await expect(
+      within(dialog).findByText("Format: svg"),
+    ).resolves.toBeTruthy();
+    await expect(body.getByRole("dialog")).toBeTruthy();
   },
 };

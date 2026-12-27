@@ -8,9 +8,11 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.exceptions :as ex]
    [app.common.files.builder :as fb]
    [app.common.json :as json]
    [app.common.schema :as sm]
+   [app.common.types.page :as ctp]
    [app.common.types.tokens-lib :refer [read-multi-set-dtcg]]
    [app.common.uuid :as uuid]
    [app.util.object :as obj]))
@@ -44,20 +46,87 @@
                 (when-let [explain (::sm/explain data)]
                   (json/->js (sm/simplify explain)))))}))))
 
-(defn- handle-exception
+(defn ->builder-error
   [cause]
   (let [data (ex-data cause)]
-    (throw (new BuilderError
-                (d/name (get data :type :unknown))
-                (d/name (get data :code :unknown))
-                (or (get data :hint) (ex-message cause))
-                cause))))
+    (new BuilderError
+         (d/name (get data :type :unknown))
+         (d/name (get data :code :unknown))
+         (or (get data :hint) (ex-message cause))
+         cause)))
+
+(defn- handle-exception
+  [cause]
+  (throw (->builder-error cause)))
 
 (defn- decode-params
   [params]
   (if (obj/plain-object? params)
     (json/->clj params)
     params))
+
+(defn- check-matrix-array
+  [field value]
+  (when (and (array? value)
+             (not (and (= (alength value) 6)
+                       (every? #(obj/contains? value %) (range 6)))))
+    (ex/raise :type :assertion
+              :code :data-validation
+              :hint "matrix arrays must have six own coefficient positions"
+              :field field)))
+
+(defn- decode-shape-params
+  [params shape-type]
+  (let [params (if (obj/plain-object? params)
+                 ;; Recursive conversion skips holes and reads inherited indices.
+                 (let [params (json/->clj params :recursive false)]
+                   (check-matrix-array :transform (:transform params))
+                   (check-matrix-array :transform-inverse (:transform-inverse params))
+                   (update-vals params json/->clj))
+                 params)]
+    (fb/decode-shape (assoc params :type shape-type))))
+
+(defn- decode-flows
+  [flows]
+  (cond
+    (obj/plain-object? flows)
+    (->> (js-keys flows)
+         (map (fn [id]
+                (let [flow (obj/get flows id)]
+                  (when-not (obj/plain-object? flow)
+                    (ex/raise :type :assertion
+                              :code :data-validation
+                              :hint "page flow entries must be plain objects"
+                              :field :flows
+                              :reason :invalid-flow))
+                  (ctp/check-flow-keys (js-keys flow))
+                  [id (json/->clj flow)])))
+         (ctp/decode-flow-map))
+
+    (map? flows)
+    (ctp/decode-flow-map flows)
+
+    :else
+    (ex/raise :type :assertion
+              :code :data-validation
+              :hint "page flows must be a map"
+              :field :flows
+              :reason :invalid-flow-map)))
+
+(defn- decode-page-params
+  [params]
+  ;; Preserve the original flow keys until their collisions can be checked.
+  (let [js-params? (obj/plain-object? params)
+        _          (when js-params?
+                     (ctp/check-flow-keys (filter #(= :flows (json/read-kebab-key %))
+                                                  (js-keys params))))
+        params     (if js-params? (json/->clj params :recursive false) params)
+        flows?     (and (map? params) (contains? params :flows))
+        page       (cond-> params
+                     flows? (dissoc :flows)
+                     (and js-params? (map? params)) (update-vals json/->clj))]
+    (cond-> (fb/decode-page page)
+      flows? (assoc :flows (decode-flows (:flows params))))))
 
 (defn- get-current-page-id
   [state]
@@ -100,9 +169,7 @@
     :addPage
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (fb/decode-page))]
-
+        (let [params (decode-page-params params)]
           (-> (swap! state fb/add-page params)
               (get-current-page-id)))
 
@@ -117,9 +184,7 @@
     :addBoard
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :frame)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :frame)]
           (-> (swap! state fb/add-board params)
               (get-last-id)))
         (catch :default cause
@@ -133,9 +198,7 @@
     :addGroup
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :group)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :group)]
           (-> (swap! state fb/add-group params)
               (get-last-id)))
         (catch :default cause
@@ -143,8 +206,11 @@
 
     :closeGroup
     (fn []
-      (swap! state fb/close-group)
-      nil)
+      (try
+        (swap! state fb/close-group)
+        nil
+        (catch :default cause
+          (handle-exception cause))))
 
     :addBool
     (fn [params]
@@ -159,9 +225,7 @@
     :addRect
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :rect)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :rect)]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -170,9 +234,7 @@
     :addCircle
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :circle)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :circle)]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -181,9 +243,7 @@
     :addPath
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :path)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :path)]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause
@@ -192,9 +252,7 @@
     :addText
     (fn [params]
       (try
-        (let [params (-> (decode-params params)
-                         (assoc :type :text)
-                         (fb/decode-shape))]
+        (let [params (decode-shape-params params :text)]
           (-> (swap! state fb/add-shape params)
               (get-last-id)))
         (catch :default cause

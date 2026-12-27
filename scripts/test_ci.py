@@ -109,6 +109,7 @@ class BuildTaskTests(unittest.TestCase):
 
         self.assertEqual(code, 0, out)
         self.assertNotIn("build: would run", out)
+        self.assertNotIn(":build", out)
         for task in ("lint", "test", "fmt"):
             self.assertIn(f"{task}: would run", out)
 
@@ -381,7 +382,10 @@ class ModuleCommandTests(unittest.TestCase):
         code, out = run_ci("--test", "--dry-run", "library")
 
         self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run build:bundle && pnpm run test", out)
+        self.assertIn(
+            "test: would run 'pnpm run build:lib && pnpm run test' in library/",
+            out,
+        )
 
 
 class SeparatorTests(unittest.TestCase):

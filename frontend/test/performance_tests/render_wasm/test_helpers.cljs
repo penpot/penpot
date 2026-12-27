@@ -1,10 +1,8 @@
 (ns performance-tests.render-wasm.test-helpers
-  "Shared helpers for renderer benchmark scene tests.
-
-  These helpers assert nothing about shapes or the renderer. They only
-  capture errors, read root children in order, and run raw scopes so each
-  test namespace tells a complete story without copying bodies."
+  "Provides fixtures and helpers for renderer benchmark tests."
   (:require
+   ["fs" :as fs]
+   ["path" :as path]
    [app.common.uuid :as uuid]
    [benches.render-wasm.builder :as builder]))
 
@@ -47,3 +45,19 @@
   [shape]
   [(:x (:selrect shape)) (:y (:selrect shape))
    (:width (:selrect shape)) (:height (:selrect shape))])
+
+(defn create-feature-project
+  "Creates a frontend directory and a sibling Cargo package with features a
+  and b under root. Returns the frontend directory."
+  [root]
+  (let [frontend (path/join root "frontend")
+        renderer (path/join root "render-wasm")]
+    (fs/mkdirSync frontend)
+    (fs/mkdirSync renderer)
+    (fs/writeFileSync (path/join renderer "Cargo.toml")
+                      (str "[package]\nname = 'feature-plan-fixture'\nversion = '0.1.0'\nedition = '2021'\n"
+                           "[lib]\npath = 'lib.rs'\n[features]\ndefault = []\na = []\nb = ['a']\n"))
+    (fs/writeFileSync (path/join renderer "lib.rs") "")
+    (fs/writeFileSync (path/join renderer "Cargo.lock")
+                      "version = 4\n[[package]]\nname = 'feature-plan-fixture'\nversion = '0.1.0'\n")
+    frontend))

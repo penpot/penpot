@@ -63,6 +63,7 @@ export PENPOT_FLAGS="\
        enable-file-schema-validation \
        enable-debug-save-faults \
        enable-redis-cache \
+       enable-gc-pause-metrics \
        enable-link-preview \
        enable-subscriptions";
 

@@ -628,13 +628,32 @@
     (.removeProperty (.-style ^js node) property))
   node)
 
+(defn set-pointer-capture
+  "Capture the pointer `pointer-id` on `node`. A scripted pointer event can
+  carry an id the browser has no active pointer for, and capturing it then
+  throws NotFoundError: the capture is skipped and the event goes on. Any
+  other error is thrown again."
+  [^js node pointer-id]
+  (try
+    (.setPointerCapture node pointer-id)
+    (catch :default cause
+      (when-not (= "NotFoundError" (.-name ^js cause))
+        (throw cause)))))
+
 (defn capture-pointer [^js event]
   (when (some? event)
-    (-> event get-target (.setPointerCapture (.-pointerId event)))))
+    (set-pointer-capture (get-target event) (.-pointerId event))))
 
-(defn release-pointer [^js event]
+(defn release-pointer
+  "Release the pointer capture of the event target, if it holds one.
+  Scripted pointer events can arrive with no capture, and releasing then
+  throws NotFoundError."
+  [^js event]
   (when (and (some? event) (.-pointerId event))
-    (-> event get-target (.releasePointerCapture (.-pointerId event)))))
+    (let [^js target (get-target event)
+          pointer-id (.-pointerId event)]
+      (when (.hasPointerCapture target pointer-id)
+        (.releasePointerCapture target pointer-id)))))
 
 (defn get-body []
   (.-body globals/document))

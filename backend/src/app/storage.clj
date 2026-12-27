@@ -187,6 +187,19 @@
     WHERE id = ?
       AND status = 'valid'")
 
+(def ^:private sql:get-storage-objects
+  "SELECT *
+     FROM storage_object
+    WHERE id = ANY(?)
+      AND (deleted_at IS NULL)
+      AND status = 'valid'")
+
+(def ^:private sql:get-storage-objects-any
+  "SELECT *
+     FROM storage_object
+    WHERE id = ANY(?)
+      AND status = 'valid'")
+
 (defn- get-database-object
   ([conn id]
    (get-database-object conn id nil))
@@ -261,6 +274,30 @@
         row     (get-database-object-by-hash ds backend bucket hash)]
     (when row
       (row->storage-object row))))
+
+(defn get-objects
+  "Return the storage objects that exist for `ids`, keyed by id, with one
+  query. An id without a valid row is omitted; the caller decides what a
+  missing object means. With `:include-deleted?` in options, logically
+  deleted objects are included too, as in `get-object`."
+  ([storage ids]
+   (get-objects storage ids nil))
+  ([storage ids options]
+   (assert (valid-storage? storage))
+   (let [ids  (seq ids)
+         ds   (db/get-connectable storage)
+         sql  (if (:include-deleted? options)
+                sql:get-storage-objects-any
+                sql:get-storage-objects)
+         run  (fn [conn]
+                (let [ids  (db/create-array conn "uuid" (vec ids))
+                      rows (db/exec! conn [sql ids])]
+                  (into {} (map (juxt :id row->storage-object)) rows)))]
+     (cond
+       (nil? ids)          {}
+       (db/connection? ds) (run ds)
+       :else               (with-open [conn (db/open ds)]
+                             (run conn))))))
 
 (defn put-object!
   "Creates a new object with the provided content."

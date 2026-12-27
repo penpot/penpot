@@ -24,7 +24,6 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as fdata]
-   [app.features.file-snapshots :as fsnap]
    [app.health :as health]
    [app.http.session :as session]
    [app.jobs :as jobs]
@@ -43,7 +42,6 @@
    [app.util.pointer-map :as pmap]
    [clojure.datafy :refer [datafy]]
    [clojure.java.io :as io]
-   [clojure.pprint :refer [print-table]]
    [clojure.stacktrace :as strace]
    [clojure.tools.namespace.repl :as repl]
    [cuerdas.core :as str]
@@ -480,61 +478,6 @@
          (filter some?)
          (into #{})
          (run! send))))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; SNAPSHOTS
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(defn take-file-snapshot!
-  "An internal helper that persist the file snapshot using non-gc
-  collectable file-changes entry."
-  [& {:keys [file-id label]}]
-  (let [file-id (h/parse-uuid file-id)]
-    (db/tx-run! sys/system
-                (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id :realize? true)]
-                    (fsnap/create! cfg file {:label label :created-by "admin"}))))))
-
-(defn restore-file-snapshot!
-  [file-id & {:keys [label id]}]
-  (let [file-id     (h/parse-uuid file-id)
-        snapshot-id (some-> id h/parse-uuid)]
-    (db/tx-run! sys/system
-                (fn [{:keys [::db/conn] :as system}]
-                  (cond
-                    (uuid? snapshot-id)
-                    (fsnap/restore! system file-id snapshot-id)
-
-                    (string? label)
-                    (->> (h/search-file-snapshots conn #{file-id} label)
-                         (map :id)
-                         (first)
-                         (fsnap/restore! system file-id))
-
-                    :else
-                    (throw (ex-info "snapshot id or label should be provided" {})))))))
-
-(defn list-file-snapshots!
-  [file-id & {:as _}]
-  (let [file-id (h/parse-uuid file-id)]
-    (db/tx-run! sys/system
-                (fn [cfg]
-                  (->> (fsnap/get-visible-snapshots cfg file-id)
-                       (print-table [:label :id :revn :created-at :created-by]))))))
-
-(defn take-team-snapshot!
-  [team-id & {:keys [label rollback?] :or {rollback? true}}]
-  (let [team-id (h/parse-uuid team-id)]
-    (-> (assoc sys/system ::db/rollback rollback?)
-        (db/tx-run! h/take-team-snapshot! team-id label))))
-
-(defn restore-team-snapshot!
-  "Restore a snapshot on all files of the team. The snapshot should
-  exists for all files; if is not the case, an exception is raised."
-  [team-id label & {:keys [rollback?] :or {rollback? true}}]
-  (let [team-id (h/parse-uuid team-id)]
-    (-> (assoc sys/system ::db/rollback rollback?)
-        (db/tx-run! h/restore-team-snapshot! team-id label))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; FILE VALIDATION & REPAIR

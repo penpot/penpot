@@ -1084,16 +1084,11 @@ msgstr "Вилучити бібліотеку з публікації"
 msgid "dashboard.update-settings"
 msgstr "Оновити налаштування"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "Бета"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"Відмальовування WebGL може покращити швидкодію, проте функція в беті, тому "
-"є менш стабільною. Можуть зʼявлятись візуальні відмінності між полотном, "
-"експортами (SVG/PDF) та режимом перегляду."
+"Відмальовування WebGL може покращити швидкодію. Можуть зʼявлятись візуальні "
+"відмінності між полотном, експортами (SVG/PDF) та режимом перегляду."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1428,10 +1423,6 @@ msgid "errors.member-is-muted"
 msgstr ""
 "Електронна пошта профілю, який Ви намагаєтесь запросити, має приглушення "
 "листів (скарги на спам або постійне пересилання)."
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "Міграція триває"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"

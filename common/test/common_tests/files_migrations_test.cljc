@@ -617,6 +617,22 @@
 
     (t/is (= [child-id] (get-in data' [:components component-id :objects main-id :shapes])))))
 
+(t/deftest migration-legacy-5-completes-local-component-link-before-file-schema-check
+  (let [migration-id "legacy-5"
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (ths/update-shape :root1 :component-file nil)
+                         (assoc :migrations (disj cfm/available-migrations migration-id)))]
+    (t/is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                            #"invalid file data"
+                            (ctf/check-file-data (:data file))))
+
+    (let [file' (cfm/migrate-file file {})
+          shape (ths/get-shape file' :root1)]
+      (t/is (contains? (:migrations file') migration-id))
+      (t/is (= (thi/id :component1) (:component-id shape)))
+      (t/is (= (:id file) (:component-file shape))))))
+
 (defn- make-path-shape
   [shape-id]
   (cts/setup-shape {:id shape-id
@@ -716,7 +732,7 @@
           "path points repaired before schema validation")))
 
 (t/deftest migration-0033-normalize-main-instance-diff-from-component
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-simple-component :component1 :root1 :child1
                                                    :component-params {:path "Group / Subgroup"
@@ -747,7 +763,7 @@
     (t/is (= "Other Group/Other Subgroup  /  Other Name" (:name shape1')))))
 
 (t/deftest migration-0033-normalize-variant-instance-diff-from-container
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
                          (ths/update-shape :variant1 :name "Group / Subgroup / Component")
@@ -779,7 +795,7 @@
     (t/is (= "Group  /  Subgroup/Component" (:name copy2')))))
 
 (t/deftest migration-0033-normalize-variant-name-not-normalized
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (thv/add-variant :variant1 :component1 :root1 :component2 :root2)
                          (ths/update-shape :variant1 :name "Group/Subgroup  /  Component")
@@ -813,7 +829,7 @@
 (t/deftest migration-0033-fixes-children-ids
   ;; Old files may list in :shapes child ids stored as strings, nil or
   ;; ids that point to no shape; strings become uuids, the rest goes.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1)
                          (tho/add-simple-component :component1 :root1 :child2))
@@ -835,7 +851,7 @@
 (t/deftest migration-0033-fixes-children-ids-outside-the-root-walk
   ;; A shape that the page root does not reach is not visited by the
   ;; walk of 0033, so its children must be repaired before it.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1)
                          (tho/add-frame :frame2))
@@ -852,7 +868,7 @@
 (t/deftest migration-0033-fixes-children-ids-in-legacy-components
   ;; Legacy components keep their own :objects, which the data schema
   ;; does not validate shape by shape.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         component-id (uuid/next)
         root-id      (uuid/next)
         child-id     (uuid/next)
@@ -867,7 +883,7 @@
     (t/is (= [child-id] (get-in data' [:components component-id :objects root-id :shapes])))))
 
 (t/deftest migration-0033-turns-shapes-lists-into-vectors
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         child1-id    (thi/id :child1)
@@ -881,7 +897,7 @@
 (t/deftest migration-0033-leaves-valid-objects-untouched
   ;; Nothing to repair: the objects map must be the same instance, so an
   ;; ObjectsMap is not marked as modified and its page is not rewritten.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         page-id      (thf/current-page-id file)
@@ -893,7 +909,7 @@
 
   ;; Same property through the objects-map wrapper the backend uses on the
   ;; unrealized save path, whose `assoc` marks the page as modified.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         page-id      (thf/current-page-id file)
@@ -904,10 +920,11 @@
     (t/is (omap/objects-map? objects) "wrapped in an ObjectsMap")
     (t/is (identical? objects (get-in data' [:pages-index page-id :objects])))))
 
-(t/deftest migration-0033-v2-runs-on-files-that-applied-the-original-id
-  ;; Files that applied the original migration before it repaired children
-  ;; never run it again, so the id moved to -v2. A file still carrying the
-  ;; old id must run the v2, and keeping the old id does no harm.
+(t/deftest migration-0033-v3-runs-on-files-that-applied-a-previous-id
+  ;; Files that applied a previous version of the migration never run it
+  ;; again, so the id moved to -v2 (children repair) and then to -v3 (stub
+  ;; root). A file still carrying the old ids must run the v3, and keeping
+  ;; the old ids does no harm.
   (let [file      (-> (thf/sample-file :file1)
                       (tho/add-frame-with-child :frame1 :child1))
         child1-id (thi/id :child1)
@@ -915,19 +932,22 @@
                       (ths/update-shape :frame1 :shapes [(str child1-id) nil])
                       (assoc :migrations
                              (conj (disj cfm/available-migrations
-                                         "0033-normalize-main-instance-names-v2")
-                                   "0033-normalize-main-instance-names")))
+                                         "0033-normalize-main-instance-names-v3")
+                                   "0033-normalize-main-instance-names"
+                                   "0033-normalize-main-instance-names-v2")))
         file'     (cfm/migrate-file file {})]
 
-    (t/is (not (cfm/need-migration? file')) "the v2 migration is recorded")
+    (t/is (not (cfm/need-migration? file')) "the v3 migration is recorded")
     (t/is (contains? (:migrations file') "0033-normalize-main-instance-names")
-          "the old id is kept")
+          "the original id is kept")
+    (t/is (contains? (:migrations file') "0033-normalize-main-instance-names-v2")
+          "the v2 id is kept")
     (t/is (= [child1-id] (:shapes (ths/get-shape file' :frame1))))))
 
 (t/deftest migrations-leave-shapes-without-the-shapes-key-untouched
   ;; Only containers have a :shapes key; other shapes come out of the
   ;; repair unchanged, without a :shapes key being added.
-  (let [migration-id "0033-normalize-main-instance-names-v2"
+  (let [migration-id "0033-normalize-main-instance-names-v3"
         file         (-> (thf/sample-file :file1)
                          (tho/add-frame-with-child :frame1 :child1))
         child        (ths/get-shape file :child1)
@@ -940,7 +960,7 @@
 
 (t/deftest migration-0033-fixes-children-ids-through-file-migration
   ;; 0032 adds the uuid of a child listed as a string, so the child is
-  ;; listed twice before 0033; the file must still pass validation. The v2
+  ;; listed twice before 0033; the file must still pass validation. The v3
   ;; keeps the position of the original migration, so it parses the string
   ;; before 0035-fix-dangling-children drops the ids it cannot find.
   (let [file      (-> (thf/sample-file :file1)
@@ -951,8 +971,167 @@
                       (assoc :migrations
                              (disj cfm/available-migrations
                                    "0032-fix-children-not-in-parent"
-                                   "0033-normalize-main-instance-names-v2")))
+                                   "0033-normalize-main-instance-names-v3")))
         file'     (cfm/migrate-file file {})]
 
     (t/is (not (cfm/need-migration? file')) "new migrations recorded")
     (t/is (= [child1-id] (:shapes (ths/get-shape file' :frame1))))))
+
+(defn- legacy-image-shape
+  [metadata]
+  (let [shape-id (uuid/next)]
+    (-> (cts/setup-shape {:id shape-id :type :image :name "Legacy image" :metadata metadata})
+        (assoc :metadata metadata))))
+
+(t/deftest migration-0042-converts-legacy-image-shape
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data         {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        data'        (cfm/migrate-data data migration-id)
+        shape'       (get-in data' [:pages-index page-id :objects shape-id])]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))
+    (t/is (= {:fill-image (assoc metadata :keep-aspect-ratio false)
+              :fill-opacity 1}
+             (first (:fills shape'))))))
+
+(t/deftest migration-0042-leaves-image-shape-without-mtype
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype nil :id (uuid/next)}
+        shape        (legacy-image-shape metadata)
+        data         {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'        (cfm/migrate-data data migration-id)]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0042-leaves-image-shape-with-blank-mtype
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "   " :id (uuid/next)}
+        shape        (legacy-image-shape metadata)
+        data         {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'        (cfm/migrate-data data migration-id)]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0042-filters-extra-metadata-keys
+  (let [migration-id "0042-deprecate-image-type"
+        page-id      (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)
+                      :legacy-extra true}
+        data         {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        data'        (cfm/migrate-data data migration-id)
+        fill-image   (get-in data' [:pages-index page-id :objects shape-id :fills 0 :fill-image])]
+
+    (t/is (= :rect (get-in data' [:pages-index page-id :objects shape-id :type])))
+    (t/is (nil? (:legacy-extra fill-image)))))
+
+(t/deftest migration-0042-runs-for-files-that-applied-0005
+  (let [migration-id "0042-deprecate-image-type"
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/jpeg" :id (uuid/next)}
+        file         (ctf/make-file {:name "Legacy image"})
+        page-id      (first (get-in file [:data :pages]))
+        file         (-> file
+                         (assoc :migrations (-> cfm/available-migrations
+                                                (disj migration-id)
+                                                (conj "0005-deprecate-image-type")))
+                         (assoc-in [:data :pages-index page-id :objects shape-id]
+                                   (legacy-image-shape metadata)))
+        file'        (cfm/migrate-file file nil)]
+
+    (t/is (= :rect (get-in file' [:data :pages-index page-id :objects shape-id :type])))
+    (t/is (contains? (:migrations file') migration-id))
+    (t/is (contains? (:migrations file') "0005-deprecate-image-type"))))
+
+(t/deftest migration-0005-is-kept-and-0042-delegates-to-it
+  (let [page-id   (uuid/next)
+        shape-id  (uuid/next)
+        metadata  {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data      {:pages-index {page-id {:objects {shape-id (legacy-image-shape metadata)}}}}
+        via-0005  (cfm/migrate-data data "0005-deprecate-image-type")
+        via-0042  (cfm/migrate-data data "0042-deprecate-image-type")
+        ms        (vec cfm/available-migrations)
+        before-6  (take-while #(not= "0006-fix-old-texts-fills" %) ms)]
+
+    (t/is (= via-0005 via-0042) "0042 runs the same conversion as 0005")
+    (t/is (contains? (set before-6) "0005-deprecate-image-type")
+          "0005 keeps its original position")
+    (t/is (contains? (set (take-while #(not= "0042-deprecate-image-type" %) ms))
+                     "0040-repair-collapsed-layout-children")
+          "0042 follows 0040")
+    (t/is (contains? (set (take-while #(not= "0043-normalize-page-flows" %) ms))
+                     "0042-deprecate-image-type")
+          "0043 follows 0042")
+    (t/is (contains? (set ms) "0043-normalize-page-flows"))))
+
+(t/deftest migration-0042-upgrades-file-from-before-0005
+  (let [shape-id  (uuid/next)
+        media-id  (uuid/next)
+        metadata  {:width 128 :height 64 :mtype "image/jpeg" :id media-id}
+        solid     {:fill-color "#FFFFFF" :fill-opacity 1}
+        shape     (-> (legacy-image-shape metadata)
+                      (assoc :fills [solid]))
+        file      (ctf/make-file {:name "Old legacy image"})
+        page-id   (first (get-in file [:data :pages]))
+        old-ids   (-> cfm/available-migrations
+                      (disj "0005-deprecate-image-type"
+                            "0013-clear-invalid-strokes-and-fills"
+                            "0042-deprecate-image-type"))
+        file      (-> file
+                      (assoc :migrations old-ids)
+                      (assoc-in [:data :pages-index page-id :objects shape-id] shape))
+        file'     (cfm/migrate-file file nil)
+        shape'    (get-in file' [:data :pages-index page-id :objects shape-id])
+        file''    (cfm/migrate file' nil)]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))
+    (t/is (= {:fill-image (assoc metadata :keep-aspect-ratio false)
+              :fill-opacity 1}
+             (first (:fills shape'))))
+    (t/is (= solid (second (:fills shape'))) "existing fills are preserved")
+    (t/is (= media-id (get-in shape' [:fills 0 :fill-image :id])))
+    (t/is (= (:data file') (:data file'')) "second pass does not migrate again")))
+
+(t/deftest migration-0005-converts-image-shape-in-components
+  (let [component-id (uuid/next)
+        shape-id     (uuid/next)
+        metadata     {:width 128 :height 64 :mtype "image/png" :id (uuid/next)}
+        data         {:components {component-id {:objects (omap/wrap
+                                                           {shape-id (legacy-image-shape metadata)})}}}
+        data'        (cfm/migrate-data data "0005-deprecate-image-type")
+        shape'       (get-in data' [:components component-id :objects shape-id])]
+
+    (t/is (= :rect (:type shape')))
+    (t/is (nil? (:metadata shape')))))
+
+(t/deftest migration-0005-leaves-image-shape-without-mtype-key
+  (let [page-id  (uuid/next)
+        shape-id (uuid/next)
+        metadata {:width 128 :height 64 :id (uuid/next)}
+        shape    (legacy-image-shape metadata)
+        data     {:pages-index {page-id {:objects {shape-id shape}}}}
+        data'    (cfm/migrate-data data "0005-deprecate-image-type")]
+
+    (t/is (= shape (get-in data' [:pages-index page-id :objects shape-id])))))
+
+(t/deftest migration-0005-keeps-image-shape-with-invalid-name
+  (let [shape-id (uuid/next)
+        metadata {:width 128 :height 64 :mtype "image/png" :id (uuid/next) :name ""}
+        file     (ctf/make-file {:name "Invalid image name"})
+        page-id  (first (get-in file [:data :pages]))
+        file     (assoc-in file [:data :pages-index page-id :objects shape-id]
+                           (legacy-image-shape metadata))
+        file'    (cfm/migrate-file file nil)
+        shape'   (get-in file' [:data :pages-index page-id :objects shape-id])]
+
+    (t/is (= :image (:type shape')))
+    (t/is (= metadata (:metadata shape')))))

@@ -31,8 +31,8 @@
 (defn plan
   "Plans sorted, MSB-first reflected Gray configurations and all off-to-on
   edges. Each selection disables Cargo defaults. Execution needs confirmation
-  above eight configurations or with an empty filter; dry-run needs none."
-  [features {:keys [max-features confirm dry-run filter]
+  above eight configurations or without a case selection; dry-run needs none."
+  [features {:keys [max-features confirm dry-run filter case-ids]
              :or {max-features default-max-features confirm false dry-run false}}]
   (let [features (:features (selection/feature-selection {:features features}))
         n        (count features)]
@@ -47,8 +47,9 @@
       (throw (ex-info "requested features exceed max-features"
                       {:type ::too-many-features :count n :max-features max-features})))
     (when (and (not dry-run) (not confirm)
-               (or (> (bit-shift-left 1 n) 8) (str/blank? filter)))
-      (throw (ex-info "ab requires --confirm above eight configurations or with an empty filter"
+               (or (> (bit-shift-left 1 n) 8)
+                   (and (str/blank? filter) (empty? case-ids))))
+      (throw (ex-info "ab requires --confirm above eight configurations or without a case selection"
                       {:type ::confirmation-required})))
     (let [slug           (fn [bits]
                            (str/join (map #(if (bit-test bits %) "1" "0")

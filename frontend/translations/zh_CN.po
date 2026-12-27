@@ -1032,13 +1032,9 @@ msgstr "取消发布库"
 msgid "dashboard.update-settings"
 msgstr "更新设置"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "测试版"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
-msgstr "WebGL 渲染可以提升性能，但目前仍处于测试阶段，稳定性可能较低。画布、导出内容（SVG/PDF）和查看模式之间可能存在一些视觉差异。"
+msgstr "WebGL 渲染可以提升性能。画布、导出内容（SVG/PDF）和查看模式之间可能存在一些视觉差异。"
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1351,10 +1347,6 @@ msgstr "该图片好像不可用。"
 #: src/app/main/ui/dashboard/team.cljs:730
 msgid "errors.member-is-muted"
 msgstr "受邀用户已停用邮件通知（曾举报垃圾邮件或多次发生退信）。"
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "迁移正在进行中"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"
@@ -5046,6 +5038,10 @@ msgstr "请参阅我们的 "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL 故障排除指南"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "画布渲染器无法启动。请刷新页面后重试。"
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "WebGL 渲染已禁用"
@@ -5402,7 +5398,7 @@ msgstr "禁用“吸附到标尺参考线”"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "禁用 WebGL 渲染（测试版）"
+msgstr "禁用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -5426,7 +5422,7 @@ msgstr "启用“吸附到标尺参考线”"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "启用 WebGL 渲染（测试版）"
+msgstr "启用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

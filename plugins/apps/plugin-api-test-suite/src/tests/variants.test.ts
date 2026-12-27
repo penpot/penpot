@@ -566,4 +566,39 @@ describe('Variants', () => {
       otherPage.remove();
     }
   });
+
+  test('variant properties can be edited from another page', async (ctx) => {
+    const original = ctx.penpot.currentPage;
+    expect(original).not.toBeNull();
+    if (!original) return;
+
+    const vc = await variantComponent(ctx);
+    const v = vc.variants!;
+    const otherPage = ctx.penpot.createPage();
+    try {
+      await ctx.penpot.openPage(otherPage);
+
+      const before = v.properties.length;
+      v.addProperty();
+      await waitFor(() => v.properties.length === before + 1);
+      expect(v.properties).toHaveLength(before + 1);
+
+      v.renameProperty(0, 'Size');
+      await waitFor(() => v.properties[0] === 'Size');
+      expect(v.properties[0]).toBe('Size');
+
+      vc.setVariantProperty(0, 'large');
+      await waitFor(() => vc.variantProps['Size'] === 'large');
+      expect(vc.variantProps['Size']).toBe('large');
+
+      v.removeProperty(before);
+      await waitFor(() => v.properties.length === before);
+      expect(v.properties).toHaveLength(before);
+
+      expect(() => vc.addVariant()).toThrow();
+    } finally {
+      await ctx.penpot.openPage(original);
+      otherPage.remove();
+    }
+  });
 });

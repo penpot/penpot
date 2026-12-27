@@ -28,7 +28,6 @@
    [app.main.data.websocket :as dws]
    [app.main.repo :as rp]
    [app.main.router :as rt]
-   [app.main.store :as st]
    [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.sse :as sse]
@@ -112,6 +111,7 @@
 
 (def ^:private schema:search-params
   [:map {:closed true}
+   [:team-id ::sm/uuid]
    [:search-term [:maybe :string]]])
 
 (def ^:private check-search-params
@@ -126,12 +126,10 @@
         (dissoc state :search-result))
 
       ptk/WatchEvent
-      (watch [_ state _]
-        (let [team-id (:current-team-id state)
-              params  (assoc params :team-id team-id)]
-          (->> (rp/cmd! :search-files params)
-               (rx/map (fn [result]
-                         #(assoc % :search-result result)))))))))
+      (watch [_ _ _]
+        (->> (rp/cmd! :search-files params)
+             (rx/map (fn [result]
+                       #(assoc % :search-result result))))))))
 
 ;; --- EVENT: recent-files
 
@@ -222,7 +220,12 @@
         (if (or (nil? selected-project-id)
                 (= selected-project-id project-id))
           (-> state
-              (update :selected-files #(if (contains? % id) (disj % id) (conj % id)))
+              (update :selected-files
+                      (fn [selected]
+                        (let [selected (set selected)]
+                          (if (contains? selected id)
+                            (disj selected id)
+                            (conj selected id)))))
               (assoc :selected-project project-id))
           state)))))
 
@@ -619,7 +622,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id] :as params}]
+  [{:keys [ids project-id origin-project] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -631,7 +634,8 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (let [origin-project (get-in state [:files (first ids) :project-id])
+      (let [origin-project (or origin-project
+                               (get-in state [:files (first ids) :project-id]))
             update-project (fn [project delta op]
                              (-> project
                                  (update :count #(op % (count ids)))
@@ -648,6 +652,31 @@
         (->> (rp/cmd! :move-files {:ids ids :project-id project-id})
              (rx/tap on-success)
              (rx/catch on-error))))))
+
+(defn move-selected-files
+  "Move the files currently selected in the dashboard to `project-id`.
+
+  The destination project id travels in `params`; the callbacks
+  (`:on-success` and `:on-error`) travel in its metadata. The selection and
+  the origin project are read from the store snapshot that Potok passes to
+  the watch, so a drag that ends before the next React render still uses
+  the current state. Do nothing when there is no selection, the origin is
+  unknown or the destination is the origin: `move-files` updates projects
+  optimistically even with an empty id set."
+  [{:keys [project-id] :as params}]
+  (ptk/reify ::move-selected-files
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [ids            (set (get state :selected-files))
+            origin-project (:selected-project state)]
+        (if (and (seq ids)
+                 (some? origin-project)
+                 (not= origin-project project-id))
+          (rx/of (move-files (with-meta {:ids ids
+                                         :project-id project-id
+                                         :origin-project origin-project}
+                               (meta params))))
+          (rx/empty))))))
 
 ;; --- EVENT: clone-template
 
@@ -712,9 +741,9 @@
   (ptk/reify ::open-selected-file
     ptk/WatchEvent
     (watch [_ state _]
-      (let [[file-id :as files] (get state :selected-files)]
+      (let [files (get state :selected-files)]
         (if (= 1 (count files))
-          (rx/of (dcm/go-to-workspace :file-id file-id))
+          (rx/of (dcm/go-to-workspace :file-id (first files)))
           (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -991,18 +1020,19 @@
             (->> stream
                  (rx/filter sse/end-of-stream?)
                  (rx/map sse/get-payload)
-                 (rx/mapcat (fn [_]
+                 (rx/mapcat (fn [restored-ids]
                               (rx/concat
                                (rx/of (dcm/clear-progress)
-                                      ;; (ntf/success (tr "dashboard.restore-success-notification"))
                                       (fetch-projects team-id)
                                       (fetch-deleted-files team-id)
                                       (fetch-projects team-id))
-                               (on-success))))
-                 (rx/catch (fn [error]
+                               (if (seq restored-ids)
+                                 (on-success restored-ids)
+                                 (on-error)))))
+                 (rx/catch (fn [_]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
-                              (on-error error))))))))))))
+                              (on-error))))))))))))
 
 
 
@@ -1018,14 +1048,15 @@
             (get state :deleted-files)
 
             on-success
-            (fn []
-              (if (= 1 (count ids))
-                (let [fname (get-in deleted-files [(first ids) :name])]
-                  (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
-                (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" (count ids))))))
+            (fn [restored-ids]
+              (let [restored-count (count restored-ids)]
+                (if (= 1 restored-count)
+                  (let [fname (get-in deleted-files [(first restored-ids) :name])]
+                    (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
+                  (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" restored-count))))))
 
             on-error
-            (fn [_cause]
+            (fn []
               (if (= 1 (count ids))
                 (let [fname (get-in deleted-files [(first ids) :name])]
                   (rx/of (ntf/error (tr "dashboard.errors.error-on-restore-file" fname))))
@@ -1058,10 +1089,11 @@
                        (get state :deleted-files))
 
             on-success
-            #(st/emit! (ntf/success (tr "dashboard.restore-success-notification" name)))
+            (fn [_]
+              (rx/of (ntf/success (tr "dashboard.restore-success-notification" name))))
 
             on-error
-            #(st/emit! (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
+            #(rx/of (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
 
         (rx/of (ev/event
                 {::ev/name "restore-files"

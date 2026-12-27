@@ -633,6 +633,7 @@
 
     (let [path   (-> params :file :path)
           format (bfc/parse-file-format path)
+          _      (bfc/check-import-version (if (= format :binfile-v3) 3 1))
           cfg    (assoc cfg
                         ::bfc/profile-id profile-id
                         ::bfc/project-id project-id
@@ -805,10 +806,8 @@
                                 :hint "empty response")))))))
 
 (defn- repair-file
-  [cfg {:keys [params] :as request}]
-  (let [file-id        (some-> params :file-id parse-uuid)
-        skip-snapshot? (contains? params :skip-snapshot)
-        profile-id     (:app.http.session/profile-id request)]
+  [cfg {:keys [params]}]
+  (let [file-id (some-> params :file-id parse-uuid)]
 
     (when-not file-id
       (ex/raise :type :validation
@@ -847,9 +846,7 @@
                     file-id
                     repair-file
                     {::h/with-libraries? true
-                     ::h/validate? false
-                     ::h/profile-id profile-id
-                     ::h/snapshot-label (when-not skip-snapshot? "repair")})
+                     ::h/validate? false})
 
         (.append output "\nREPAIR FINISHED")
 

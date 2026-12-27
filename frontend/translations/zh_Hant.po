@@ -1227,13 +1227,9 @@ msgstr "更新設定"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "你已不再是 %s 組織的成員"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "測試版"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
-msgstr "WebGL 算繪可提升效能，但目前仍在測試階段，可能較不穩定。畫布、匯出檔案（SVG/PDF）與檢視模式的顯示效果可能略有差異。"
+msgstr "WebGL 算繪可提升效能。畫布、匯出檔案（SVG/PDF）與檢視模式的顯示效果可能略有差異。"
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1550,10 +1546,6 @@ msgstr "這似乎不是有效的圖片。"
 #: src/app/main/ui/dashboard/team.cljs:730
 msgid "errors.member-is-muted"
 msgstr "您邀請的使用者已因垃圾郵件檢舉或退信率過高而暫停接收電子郵件。"
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "正在進行資料遷移"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"
@@ -5673,6 +5665,10 @@ msgstr "請參閱我們的 "
 msgid "webgl.modals.webgl-unavailable.troubleshooting.link"
 msgstr "WebGL 疑難排解指南"
 
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr "畫布的渲染引擎無法啟動。請重新載入頁面後再試。"
+
 #: src/app/main/ui/settings/options.cljs:111
 msgid "webgl.toast.webgl-render-disabled"
 msgstr "已停用 WebGL 渲染"
@@ -6032,7 +6028,7 @@ msgstr "停用貼齊尺規參考線"
 
 #: src/app/main/ui/workspace/main_menu.cljs:342
 msgid "workspace.header.menu.disable-webgl"
-msgstr "停用 WebGL 渲染（測試版）"
+msgstr "停用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:295
 msgid "workspace.header.menu.enable-dynamic-alignment"
@@ -6056,7 +6052,7 @@ msgstr "貼齊尺規參考線"
 
 #: src/app/main/ui/workspace/main_menu.cljs:343
 msgid "workspace.header.menu.enable-webgl"
-msgstr "啟用 WebGL 渲染（測試版）"
+msgstr "啟用 WebGL 渲染"
 
 #: src/app/main/ui/workspace/main_menu.cljs:536
 msgid "workspace.header.menu.find"

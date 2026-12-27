@@ -1157,16 +1157,11 @@ msgstr "עדכון הגדרות"
 msgid "dashboard.user-no-longer-belong-organization"
 msgstr "נושלת מחברות בארגון %s"
 
-#: src/app/main/ui/settings/options.cljs:115
-msgid "dashboard.webgl-switch.beta"
-msgstr "בטא"
-
 #: src/app/main/ui/settings/options.cljs:116
 msgid "dashboard.webgl-switch.description"
 msgstr ""
-"תיצוג WebGL יכול לשפר את הביצועים אבל הוא בשלב בטא (התנסות) ועלול להיות "
-"פחות יציב. חלק מההבדלים החזותיים עלולים להופיע בין משטח הציור, החומרים "
-"המיוצאים (SVG/PDF) ומצב התצוגה."
+"תיצוג WebGL יכול לשפר את הביצועים. חלק מההבדלים החזותיים עלולים להופיע בין "
+"משטח הציור, החומרים המיוצאים (SVG/PDF) ומצב התצוגה."
 
 #: src/app/main/ui/settings/options.cljs:119
 msgid "dashboard.webgl-switch.disabled"
@@ -1499,10 +1494,6 @@ msgstr "נראה כי זאת תמונה שגויה."
 #: src/app/main/ui/dashboard/team.cljs:730
 msgid "errors.member-is-muted"
 msgstr "הודעות הדוא״ל לפרופיל שהזמנת מושתקות (דיווחים על דואר זבל או הרבה החזרות)."
-
-#: src/app/main/errors.cljs:976
-msgid "errors.migration-in-progress"
-msgstr "מתבצעת הסבה"
 
 #: src/app/main/errors.cljs:869
 msgid "errors.only-creator-can-lock"
