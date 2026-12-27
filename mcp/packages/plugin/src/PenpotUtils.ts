@@ -79,10 +79,31 @@ export class PenpotUtils {
     }
 
     /**
-     * Finds all shapes that matches the given predicate in the given shape tree.
+     * Yields the current page first, then the remaining pages in file order.
+     * Reading file.pages creates a proxy for every page, so defer it until needed.
+     *
+     * @throws Error if no page is open
+     */
+    private static *getPagesInSearchOrder(): IterableIterator<Page> {
+        const currentPage = penpot.currentPage;
+        if (!currentPage) {
+            throw new Error("No file is open/no current page");
+        }
+        yield currentPage;
+        const currentPageId = currentPage.id;
+        for (const page of penpot.currentFile!.pages) {
+            if (page.id !== currentPageId) {
+                yield page;
+            }
+        }
+    }
+
+    /**
+     * Finds all shapes that match the given predicate in the given shape tree.
      *
      * @param predicate - A function that takes a shape and returns true if it matches the criteria
      * @param root - The root shape to start the search from (if null, searches all pages)
+     * @throws Error if searching all pages and no page is open
      */
     public static findShapes(predicate: (shape: Shape) => boolean, root: Shape | null = null): Shape[] {
         let result = new Array<Shape>();
@@ -106,11 +127,8 @@ export class PenpotUtils {
         };
 
         if (root === null) {
-            const pages = penpot.currentFile?.pages;
-            if (pages) {
-                for (let page of pages) {
-                    walk(page.root);
-                }
+            for (const page of PenpotUtils.getPagesInSearchOrder()) {
+                walk(page.root);
             }
         } else {
             walk(root);
@@ -123,6 +141,7 @@ export class PenpotUtils {
      *
      * @param predicate - A function that takes a shape and returns true if it matches the criteria
      * @param root - The root shape to start the search from (if null, searches all pages)
+     * @throws Error if searching all pages and no page is open
      */
     public static findShape(predicate: (shape: Shape) => boolean, root: Shape | null = null): Shape | null {
         let find = function (shape: Shape | null): Shape | null {
@@ -144,13 +163,10 @@ export class PenpotUtils {
         };
 
         if (root === null) {
-            const pages = penpot.currentFile?.pages;
-            if (pages) {
-                for (let page of pages) {
-                    let result = find(page.root);
-                    if (result) {
-                        return result;
-                    }
+            for (const page of PenpotUtils.getPagesInSearchOrder()) {
+                const result = find(page.root);
+                if (result) {
+                    return result;
                 }
             }
             return null;
@@ -166,7 +182,17 @@ export class PenpotUtils {
      * @returns The shape with the matching ID, or null if not found
      */
     public static findShapeById(id: string): Shape | null {
-        return this.findShape((shape) => shape.id === id);
+        for (const page of PenpotUtils.getPagesInSearchOrder()) {
+            try {
+                const shape = page.getShapeById(id);
+                if (shape) {
+                    return shape;
+                }
+            } catch {
+                // ignore errors (e.g. invalid ID format) and continue searching other pages
+            }
+        }
+        return null;
     }
 
     public static findPage(predicate: (page: Page) => boolean): Page | null {
