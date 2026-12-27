@@ -47,10 +47,13 @@
 
 (t/deftest nothing-happens-without-a-single-selected-copy
   (let [file (-> (cthf/sample-file :file)
-                 (ctho/add-simple-component-with-copy :component :main-root :main-child :copy-root))]
+                 (ctho/add-simple-component-with-copy :component :main-root :main-child :copy-root)
+                 (cthc/instantiate-component :component :copy-root-2))]
     (t/testing "the main itself"
       (t/is (= [] (emitted-types file [] [:main-root]))))
-    (t/testing "two copies"
+    (t/testing "a copy and its main"
       (t/is (= [] (emitted-types file [] [:copy-root :main-root]))))
+    (t/testing "two copies"
+      (t/is (= [] (emitted-types file [] [:copy-root :copy-root-2]))))
     (t/testing "nothing selected"
       (t/is (= [] (emitted-types file [] []))))))
