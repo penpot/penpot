@@ -14,6 +14,7 @@
    [app.http :as http]
    [app.jobs :as jobs]
    [app.storage :as sto]
+   [app.util.json :as json]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [mockery.core :refer [with-mocks]]))
@@ -71,6 +72,60 @@
         (t/is (= (:id whk) (:id config)))
         (t/is (= (:uri whk) (:uri config)))
         (t/is (= (:mtype whk) (:mtype config)))))))
+
+(t/deftest process-event-falls-back-to-file-without-changing-json-payload
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        other   (th/create-profile* 2 {:is-active true})
+        project (th/create-project* 1 {:profile-id (:id prof)
+                                       :team-id (:default-team-id prof)})
+        file    (th/create-file* 1 {:profile-id (:id prof) :project-id (:id project)})
+        whk     (th/create-webhook* {:team-id (:default-team-id other)})
+        _       (th/create-webhook* {:team-id (:default-team-id prof)})
+        event   {:type "command" :name "rename-file" :profile-id (:id prof)
+                 :props {:file-id (:id file)}}]
+    (th/db-exec! ["update project set team_id = ? where id = ?"
+                  (:default-team-id other) (:id project)])
+    (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}
+                 http-mock   {:target 'app.http.client/req :return {:status 200}}]
+      (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+      (let [delivery (-> @submit-mock :call-args second ::jobs/params)]
+        (t/is (= 1 (:call-count @submit-mock)))
+        (t/is (= (:id whk) (get-in delivery [:config :id])))
+        (t/is (= event (transit/decode-str (:event delivery))))
+        (th/run-task! :run-webhook delivery)
+        (let [payload (-> @http-mock :call-args second :body json/decode)]
+          (t/is (= 1 (:call-count @http-mock)))
+          (t/is (= (str (:id file)) (get-in payload [:props :fileId])))
+          (t/is (not (contains? (:props payload) :teamId))))))))
+
+(t/deftest process-event-falls-back-to-project-without-adding-team
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        project (th/create-project* 1 {:profile-id (:id prof)
+                                       :team-id (:default-team-id prof)})
+        whk     (th/create-webhook* {:team-id (:default-team-id prof)})
+        event   {:type "command" :name "rename-file" :profile-id (:id prof)
+                 :props {:project-id (:id project)}}]
+    (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+      (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+      (let [delivery (-> @submit-mock :call-args second ::jobs/params)]
+        (t/is (= 1 (:call-count @submit-mock)))
+        (t/is (= (:id whk) (get-in delivery [:config :id])))
+        (t/is (= event (transit/decode-str (:event delivery))))))))
+
+(t/deftest process-event-file-fallback-cannot-route-after-hard-delete
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        project (th/create-project* 1 {:profile-id (:id prof)
+                                       :team-id (:default-team-id prof)})
+        file    (th/create-file* 1 {:profile-id (:id prof) :project-id (:id project)})
+        event   {:type "command" :name "rename-file" :profile-id (:id prof)
+                 :props {:file-id (:id file)}}]
+    (th/create-webhook* {:team-id (:default-team-id prof)})
+    (th/delete-initial-file-base (:id file))
+    (th/db-force-delete :file-data {:file-id (:id file)})
+    (th/db-force-delete :file {:id (:id file)})
+    (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+      (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+      (t/is (zero? (:call-count @submit-mock))))))
 
 (t/deftest run-webhook-handler-1
   (with-mocks [http-mock {:target 'app.http.client/req :return {:status 200}}]

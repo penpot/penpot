@@ -31,6 +31,31 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(t/deftest team-lifecycle-audit-uses-operation-team
+  (let [profile (th/create-profile* 901 {:is-active true})
+        create-params {::th/type :create-team
+                       ::rpc/profile-id (:id profile)
+                       :name "Audit team"}
+        created (th/command-raw! create-params)
+        team-id (:id created)
+        update-params {::th/type :update-team
+                       ::rpc/profile-id (:id profile)
+                       :id team-id
+                       :team-id (:default-team-id profile)
+                       :name "Renamed"}
+        updated (th/command-raw! update-params)
+        cfg     (assoc th/*system* ::rpc/module "main")
+        request {:app.http/request (th/make-dummy-request)}
+        create-event (audit/prepare-rpc-event cfg (first (get-in th/*system* [:app.rpc/methods :create-team]))
+                                              (with-meta create-params request) created)
+        update-event (audit/prepare-rpc-event cfg (first (get-in th/*system* [:app.rpc/methods :update-team]))
+                                              (with-meta update-params request) updated)]
+    (t/is (= "create-team" (:name create-event)))
+    (t/is (= team-id (get-in create-event [:props :team-id])))
+    (t/is (false? (get-in create-event [:props :is-default])))
+    (t/is (= "update-team" (:name update-event)))
+    (t/is (= team-id (get-in update-event [:props :team-id])))))
+
 ;; Minimal request stub, so the audit event can be built the way the backend
 ;; builds it: with the client ip in the event context.
 (def ^:private http-request
@@ -809,6 +834,7 @@
           team             (th/create-team* 201 {:profile-id (:id inviter)})
           organization-id  (uuid/random)
           default-team-id  (uuid/random)
+          initialization   (atom [])
           direct-token     (tokens/generate
                             th/*system*
                             {:iss :team-invitation
@@ -857,10 +883,14 @@
                         :get-organization-members [(:id inviter) (uuid/random) (uuid/random)]
                         nil))
                     teams/initialize-user-in-organization
-                    (fn [& _] default-team-id)]
+                    (fn [_ & args]
+                      (swap! initialization conj (vec args))
+                      default-team-id)]
         (let [out (verify! direct-token)]
           (t/is (th/success? out))
-          (t/is (not (contains? (:result out) :organization-invitation-audit)))))
+          (t/is (not (contains? (:result out) :organization-invitation-audit)))
+          (t/is (= [[(:id invitee) organization-id (:email invitee) :editor (:id invitee)]]
+                   @initialization))))
 
       (let [event      (organization-event)
             from-event (first (emitted-events "accept-organization-invitation-from"))]
@@ -2166,6 +2196,52 @@
     (t/is (th/ex-of-type? (:error out) :validation))
     (t/is (th/ex-of-code? (:error out) :params-validation))))
 
+(t/deftest create-team-rejects-client-audit-actor
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            out     (th/command! {::th/type :create-team
+                                  ::rpc/profile-id (:id profile)
+                                  :name "team"
+                                  :audit-actor-id (uuid/next)})]
+        (t/is (th/ex-of-code? (:error out) :params-validation))
+        (t/is (empty? (filter #(contains? #{"create-team" "create-project"} (:name %))
+                              (map second (:call-args-list @audit-mock)))))))))
+
+(t/deftest create-team-rejects-client-audit-emission-option
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            out     (th/command! {::th/type :create-team
+                                  ::rpc/profile-id (:id profile)
+                                  :name "team"
+                                  :emit-team-event true})]
+        (t/is (th/ex-of-code? (:error out) :params-validation))
+        (t/is (empty? (filter #(contains? #{"create-team" "create-project"} (:name %))
+                              (map second (:call-args-list @audit-mock)))))))))
+
+(t/deftest create-team-ignores-audit-options-in-entity-params
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            _        (th/reset-mock! audit-mock)
+            team     (db/tx-run! th/*system* teams/create-team
+                                 {:profile-id (:id profile)
+                                  :name "team"
+                                  :features #{}
+                                  :actor-id (uuid/next)
+                                  :audit-actor-id (uuid/next)
+                                  :emit-team-event true})
+            events   (map second (:call-args-list @audit-mock))
+            teams    (filter #(= "create-team" (:name %)) events)
+            projects (filter #(= "create-project" (:name %)) events)]
+        (t/is (empty? teams))
+        (t/is (= 1 (count projects)))
+        (t/is (= (:id profile) (:profile-id (first projects))))
+        (t/is (= (:id team) (get-in (first projects) [:props :team-id])))))))
+
 (t/deftest create-team-with-invitations-rejects-client-id
   (let [profile (th/create-profile* 1 {:is-active true})
         sent-id (uuid/next)
@@ -2178,6 +2254,22 @@
     (t/is (th/ex-info? (:error out)))
     (t/is (th/ex-of-type? (:error out) :validation))
     (t/is (th/ex-of-code? (:error out) :params-validation))))
+
+(t/deftest create-team-with-invitations-rejects-client-audit-options
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            out     (th/command! {::th/type :create-team-with-invitations
+                                  ::rpc/profile-id (:id profile)
+                                  :name "team"
+                                  :emails ["invitee@example.com"]
+                                  :role :editor
+                                  :audit-actor-id (uuid/next)
+                                  :emit-team-event true})]
+        (t/is (th/ex-of-code? (:error out) :params-validation))
+        (t/is (empty? (filter #(contains? #{"create-team" "create-project"} (:name %))
+                              (map second (:call-args-list @audit-mock)))))))))
 
 (t/deftest update-team-photo-rejects-forged-file
   ;; Same transit-forgery vector as profile photos: without a multipart
@@ -2516,8 +2608,105 @@
                         (filter #(= "add-team-member" (:name %)))
                         (filter #(= (:id team) (get-in % [:props :team-id]))))]
         (t/is (= 1 (count events)))
+        (t/is (= (:id owner) (:profile-id (first events))))
         (t/is (= (:id owner) (get-in (first events) [:props :member-id])))
-        (t/is (true? (get-in (first events) [:props :is-owner])))))))
+        (t/is (true? (get-in (first events) [:props :is-owner])))
+        (t/is (not (contains? (:props (first events)) :team-is-default)))))))
+
+(t/deftest leave-team-reassign-emits-membership-change-event
+  ;; Handing ownership to an existing member used to update their flags
+  ;; with no event; the projection kept the leaver as owner.
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [owner  (th/create-profile* 1 {:is-active true})
+            editor (th/create-profile* 2 {:is-active true})
+            team   (th/create-team* 24 {:profile-id (:id owner)})]
+        (th/create-team-role* {:team-id (:id team)
+                               :profile-id (:id editor)
+                               :role :editor})
+        (th/reset-mock! audit-mock)
+        (let [out (th/command! {::th/type :leave-team
+                                ::rpc/profile-id (:id owner)
+                                :id (:id team)
+                                :reassign-to (:id editor)})]
+          (t/is (th/success? out))
+          (let [events (->> (:call-args-list @audit-mock)
+                            (map second)
+                            (filter #(= "update-team-member-role" (:name %))))]
+            (t/is (= 1 (count events)))
+            (let [event (first events)
+                  props (:props event)]
+              (t/is (= (:id owner) (:profile-id event)))
+              (t/is (= (:id editor) (:member-id props)))
+              (t/is (= (:id owner) (:prev-owner-id props)))
+              (t/is (= :owner (:role props)))
+              (t/is (= {:is-owner true :is-admin true :can-edit true}
+                       (select-keys props [:is-owner :is-admin :can-edit])))
+              (t/is (not (contains? props :team-is-default))))))))))
+
+(t/deftest internal-leave-team-does-not-emit-a-departure-event
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [owner  (th/create-profile* 1 {:is-active true})
+            member (th/create-profile* 2 {:is-active true})
+            team   (th/create-team* 24 {:profile-id (:id owner)})]
+        (th/create-team-role* {:team-id (:id team)
+                               :profile-id (:id member)
+                               :role :editor})
+        (th/reset-mock! audit-mock)
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (teams/leave-team cfg {:profile-id (:id member)
+                                             :id (:id team)})))
+        (t/is (= 0 (:call-count @audit-mock)))))))
+
+(t/deftest restore-read-only-owners-emits-one-event-per-updated-member
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [owner  (th/create-profile* 1 {:is-active true})
+            team-a (th/create-team* 25 {:profile-id (:id owner)})
+            team-b (th/create-team* 26 {:profile-id (:id owner)})
+            team-c (th/create-team* 27 {:profile-id (:id owner)})]
+        (doseq [team [team-a team-b]]
+          (th/db-update! :team-profile-rel
+                         {:is-owner true :is-admin false :can-edit false}
+                         {:team-id (:id team) :profile-id (:id owner)}))
+        (th/reset-mock! audit-mock)
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (teams/restore-read-only-owners cfg [(:id team-a) (:id team-b) (:id team-c)])))
+        (let [events (map second (:call-args-list @audit-mock))]
+          (t/is (= 2 (count events)))
+          (t/is (= #{(:id team-a) (:id team-b)}
+                   (set (map #(get-in % [:props :team-id]) events)))))))))
+
+(t/deftest restore-read-only-owners-emits-membership-change-event
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [owner (th/create-profile* 1 {:is-active true})
+            team  (th/create-team* 25 {:profile-id (:id owner)})]
+        (th/db-update! :team-profile-rel
+                       {:is-owner true :is-admin false :can-edit false}
+                       {:team-id (:id team) :profile-id (:id owner)})
+        (th/reset-mock! audit-mock)
+        (db/tx-run! th/*system*
+                    (fn [cfg]
+                      (teams/restore-read-only-owners cfg [(:id team)])))
+        (let [events (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "update-team-member-role" (:name %))))]
+          (t/is (= 1 (count events)))
+          (let [props (get-in (first events) [:props])]
+            (t/is (= (:id owner) (:member-id props)))
+            (t/is (= :owner (:role props)))
+            (t/is (= {:is-owner true :is-admin true :can-edit true}
+                     (select-keys props [:is-owner :is-admin :can-edit]))))
+          ;; Nothing left to restore: a second pass emits nothing.
+          (th/reset-mock! audit-mock)
+          (db/tx-run! th/*system*
+                      (fn [cfg]
+                        (teams/restore-read-only-owners cfg [(:id team)])))
+          (t/is (empty? (:call-args-list @audit-mock))))))))
 
 (t/deftest add-team-member-event-skipped-when-membership-exists
   ;; Adding an existing member with on-conflict-do-nothing inserts nothing and
@@ -2630,10 +2819,194 @@
                                   :name "team"})
         props   (:app.loggers.audit/props (meta out))]
     (t/is (= (:id out) (:id props)))
+    (t/is (false? (:is-default props)))
     (t/is (= (:created-at out) (:created-at props)))
     (t/is (ct/inst? (:created-at props)))
     (t/is (= (:modified-at out) (:modified-at props)))
     (t/is (ct/inst? (:modified-at props)))))
+
+(t/deftest create-team-emits-default-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            team    (th/command-raw! {::th/type :create-team
+                                      ::rpc/profile-id (:id profile)
+                                      :name "team"})
+            events  (->> (:call-args-list @audit-mock)
+                         (map second)
+                         (filter #(= "create-project" (:name %))))
+            event   (first events)]
+        (t/is (= 1 (count events)))
+        (t/is (= (:id profile) (:profile-id event)))
+        (t/is (= (:id team) (get-in event [:props :team-id])))
+        (t/is (= (:default-project-id team) (get-in event [:props :id])))
+        (t/is (= "Drafts" (get-in event [:props :name])))
+        (t/is (true? (get-in event [:props :is-default])))))))
+
+(t/deftest create-default-team-audit-uses-created-flag
+  (let [profile (th/create-profile* 1 {:is-active true})
+        params  {::th/type :create-team
+                 ::rpc/profile-id (:id profile)
+                 :name "Default team"
+                 :is-default true}
+        out     (th/command-raw! params)
+        props   (:app.loggers.audit/props (meta out))]
+    (t/is (true? (:is-default out)))
+    (t/is (true? (:is-default props)))))
+
+(t/deftest create-default-organization-team-emits-create-event
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (-> cf/flags (disj :admin-console) (conj :nexus))
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            org-id   (uuid/next)
+            _        (th/reset-mock! audit-mock)
+            team     (db/tx-run! th/*system* teams/create-default-organization-team
+                                 (:id profile) org-id (:id profile))
+            events   (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-team" (:name %))))
+            event    (first events)
+            projects (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-project" (:name %))))]
+        (t/is (= 1 (count events)))
+        (t/is (= (:id profile) (:profile-id event)))
+        (t/is (= (:id team) (get-in event [:props :id]) (get-in event [:props :team-id])))
+        (t/is (= org-id (get-in event [:props :organization-id])))
+        (t/is (true? (get-in event [:props :is-default])))
+        (t/is (= 1 (count projects)))
+        (t/is (= (:id profile) (:profile-id (first projects))))
+        (t/is (= (:id team) (get-in (first projects) [:props :team-id])))
+        (t/is (true? (get-in (first projects) [:props :is-default])))))))
+
+(t/deftest organization-default-project-audit-failure-precedes-remote-association
+  (let [profile (th/create-profile* 1 {:is-active true})
+        org-id  (uuid/next)
+        calls   (atom [])]
+    (th/with-audit-config (conj cf/flags :admin-console :nexus)
+      (with-redefs [audit/submit (fn [_ event]
+                                   (when (= "create-project" (:name event))
+                                     (throw (ex-info "audit failed" {}))))
+                    nitrate/set-team-organization (fn [& args] (swap! calls conj args))]
+        (t/is (thrown? clojure.lang.ExceptionInfo
+                       (db/tx-run! th/*system* teams/create-default-organization-team
+                                   (:id profile) org-id (:id profile))))
+        (t/is (empty? @calls))
+        (t/is (empty? (th/db-query :team {:name "Personal Projects"})))))))
+
+(t/deftest organization-initialization-attributes-team-creation-to-actor
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [actor  (th/create-profile* 1 {:is-active true})
+          member (th/create-profile* 2 {:is-active true})
+          org-id (uuid/next)]
+      (th/with-audit-config (conj cf/flags :admin-console :nexus)
+        (with-redefs [nitrate/call (fn [_ method _]
+                                     (case method
+                                       :get-organization-membership {:organization-id org-id :is-member false}
+                                       :get-organization-membership-by-team nil
+                                       :get-organization-summary {}
+                                       :set-team-organization {}
+                                       :add-profile-to-organization {:is-member true}))]
+          (th/reset-mock! audit-mock)
+          (let [team-id (db/tx-run! th/*system* teams/initialize-user-in-organization
+                                    (:id member) org-id (:email member) :editor (:id actor))
+                events  (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "create-team" (:name %))))]
+            (t/is (= 1 (count events)))
+            (t/is (= (:id actor) (:profile-id (first events))))
+            (t/is (= team-id (get-in (first events) [:props :team-id])))
+            (let [projects (->> (:call-args-list @audit-mock)
+                                (map second)
+                                (filter #(= "create-project" (:name %))))]
+              (t/is (= 1 (count projects)))
+              (t/is (= (:id actor) (:profile-id (first projects))))
+              (t/is (= team-id (get-in (first projects) [:props :team-id]))))
+            (let [memberships (->> (:call-args-list @audit-mock)
+                                   (map second)
+                                   (filter #(= "add-team-member" (:name %)))
+                                   (filter #(= team-id (get-in % [:props :team-id]))))]
+              (t/is (= 1 (count memberships)))
+              (t/is (= (:id actor) (:profile-id (first memberships))))
+              (t/is (= (:id member) (get-in (first memberships) [:props :member-id]))))))))))
+
+(t/deftest organization-initialization-with-unknown-actor
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [member (th/create-profile* 1 {:is-active true})
+          org-id (uuid/next)]
+      (th/with-audit-config (conj cf/flags :admin-console :nexus)
+        (with-redefs [nitrate/call (fn [_ method _]
+                                     (case method
+                                       :get-organization-membership {:organization-id org-id :is-member false}
+                                       :get-organization-membership-by-team nil
+                                       :get-organization-summary {}
+                                       :set-team-organization {}
+                                       :add-profile-to-organization {:is-member true}))]
+          (th/reset-mock! audit-mock)
+          (let [team-id (db/tx-run! th/*system* teams/initialize-user-in-organization
+                                    (:id member) org-id (:email member) :editor)
+                events  (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "create-team" (:name %))))]
+            (t/is (= 1 (count events)))
+            (t/is (= uuid/zero (:profile-id (first events))))
+            (t/is (= team-id (get-in (first events) [:props :team-id])))
+            (let [projects (->> (:call-args-list @audit-mock)
+                                (map second)
+                                (filter #(= "create-project" (:name %))))]
+              (t/is (= 1 (count projects)))
+              (t/is (= uuid/zero (:profile-id (first projects))))
+              (t/is (= team-id (get-in (first projects) [:props :team-id]))))
+            (let [memberships (->> (:call-args-list @audit-mock)
+                                   (map second)
+                                   (filter #(= "add-team-member" (:name %)))
+                                   (filter #(= team-id (get-in % [:props :team-id]))))]
+              (t/is (= 1 (count memberships)))
+              (t/is (= uuid/zero (:profile-id (first memberships))))
+              (t/is (= (:id member) (get-in (first memberships) [:props :member-id]))))))))))
+
+(t/deftest adding-team-member-attributes-organization-team-creation-to-actor
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [actor  (th/create-profile* 1 {:is-active true})
+          member (th/create-profile* 2 {:is-active true})
+          team   (th/create-team* 1 {:profile-id (:id actor)})
+          org-id (uuid/next)]
+      (th/with-audit-config (conj cf/flags :admin-console :nexus)
+        (with-redefs [nitrate/call (fn [_ method params]
+                                     (case method
+                                       :get-organization-membership-by-team (when (= (:id team) (:team-id params))
+                                                                              {:organization-id org-id :is-member false})
+                                       :get-organization-membership {:organization-id org-id :is-member false}
+                                       :get-organization-summary {}
+                                       :set-team-organization {}
+                                       :add-profile-to-organization {:is-member true}))]
+          (th/reset-mock! audit-mock)
+          (db/tx-run! th/*system*
+                      (fn [cfg]
+                        (teams/add-profile-to-team!
+                         cfg
+                         (merge {:team-id (:id team) :profile-id (:id member)}
+                                (get types.team/permissions-for-role :editor))
+                         nil
+                         {:actor-id (:id actor)})))
+          (let [events (->> (:call-args-list @audit-mock)
+                            (map second)
+                            (filter #(= "create-team" (:name %))))]
+            (t/is (= 1 (count events)))
+            (t/is (= (:id actor) (:profile-id (first events))))
+            (t/is (= org-id (get-in (first events) [:props :organization-id])))))))))
+
+(t/deftest create-default-organization-team-rolls-back-on-audit-failure
+  (th/with-audit-config (-> cf/flags (disj :admin-console) (conj :nexus))
+    (let [profile (th/create-profile* 1 {:is-active true})]
+      (with-redefs [audit/submit (fn [_ event]
+                                   (when (= "create-team" (:name event))
+                                     (throw (ex-info "Audit failed" {}))))]
+        (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"Audit failed"
+                                (db/tx-run! th/*system* teams/create-default-organization-team
+                                            (:id profile) (uuid/next)))))
+      (t/is (empty? (th/db-query :team {:name "Personal Projects"}))))))
 
 (t/deftest delete-team-audit-event-carries-entity-data
   ;; The projection marks the team deleted from this single event, so it needs
@@ -2658,19 +3031,53 @@
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}
                email-mock {:target 'app.email/send-template :return nil}]
     (th/with-audit-config (conj cf/flags :nexus)
-      (let [profile (th/create-profile* 1 {:is-active true})
-            out     (th/command-raw! {::th/type :create-team-with-invitations
-                                      ::rpc/profile-id (:id profile)
-                                      :name "team"
-                                      :emails #{"invitee@example.com"}
-                                      :role :editor})
-            props   (:app.loggers.audit/props (meta out))
-            events  (->> (:call-args-list @audit-mock)
-                         (map second)
-                         (filter #(= "create-team" (:name %))))]
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            _        (th/reset-mock! audit-mock)
+            params   {::th/type :create-team-with-invitations
+                      ::rpc/profile-id (:id profile)
+                      :name "team"
+                      :emails #{"invitee@example.com"}
+                      :role :editor}
+            out      (th/command-raw! params)
+            props    (:app.loggers.audit/props (meta out))
+            mdata    (first (get-in th/*system* [:app.rpc/methods :create-team-with-invitations]))
+            event    (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                              mdata (with-meta params {:app.http/request (th/make-dummy-request)}) out)
+            events   (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-team" (:name %))))
+            projects (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-project" (:name %))))]
+        (t/is (= "team" (:name out)))
+        (t/is (= out (rph/unwrap out)))
         (t/is (= (:id out) (:id props)))
         (t/is (= 1 (count events)))
-        (t/is (= (:id out) (get-in (first events) [:props :id])))))))
+        (t/is (= (:id profile) (:profile-id (first events))))
+        (t/is (= (:id out) (get-in (first events) [:props :id])))
+        (t/is (= (:id out) (get-in (first events) [:props :team-id])))
+        (t/is (false? (get-in (first events) [:props :is-default])))
+        (t/is (= 1 (count projects)))
+        (t/is (= (:id profile) (:profile-id (first projects))))
+        (t/is (= (:id out) (get-in (first projects) [:props :team-id])))
+        (t/is (= "create-team-with-invitations" (:name event)))
+        (t/is (= (:id profile) (:profile-id event)))
+        (t/is (= (:id out) (get-in event [:props :team-id])))))))
+
+(t/deftest leave-team-audit-uses-team-and-actor
+  (let [owner   (th/create-profile* 906 {:is-active true})
+        member  (th/create-profile* 907 {:is-active true})
+        team    (th/create-team* 906 {:profile-id (:id owner)})
+        _       (th/create-team-role* {:team-id (:id team) :profile-id (:id member) :role :editor})
+        params  {::th/type :leave-team ::rpc/profile-id (:id member)
+                 :id (:id team) :team-id (:default-team-id member)}
+        result  (th/command-raw! params)
+        mdata   (first (get-in th/*system* [:app.rpc/methods :leave-team]))
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                         mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)]
+    (t/is (= (:id team) (get-in event [:props :team-id])))
+    (t/is (= (:id member) (:profile-id event) (get-in event [:props :member-id])))
+    (t/is (nil? (rph/unwrap result)))))
 
 (t/deftest update-team-member-role-to-owner-names-demoted-member
   ;; Promoting a member to owner demotes the actor; the event names them so a
@@ -2687,14 +3094,19 @@
                                   :member-id (:id editor)
                                   :role :editor})
           props (:app.loggers.audit/props (meta out))]
-      (t/is (nil? (:prev-owner-id props))))
+      (t/is (nil? (:prev-owner-id props)))
+      (t/is (= {:is-owner false :is-admin false :can-edit true}
+               (select-keys props [:is-owner :is-admin :can-edit])))
+      (t/is (not (contains? props :team-is-default))))
     (let [out   (th/command-raw! {::th/type :update-team-member-role
                                   ::rpc/profile-id (:id owner)
                                   :team-id (:id team)
                                   :member-id (:id editor)
                                   :role :owner})
           props (:app.loggers.audit/props (meta out))]
-      (t/is (= (:id owner) (:prev-owner-id props))))))
+      (t/is (= (:id owner) (:prev-owner-id props)))
+      (t/is (= {:is-owner true :is-admin true :can-edit true}
+               (select-keys props [:is-owner :is-admin :can-edit]))))))
 (t/deftest create-team-invitations-link-base-follows-trusted-origins
   (let [owner (th/create-profile* 1 {:is-active true})
         team  (th/create-team* 1 {:profile-id (:id owner)})

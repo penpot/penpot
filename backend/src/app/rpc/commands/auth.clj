@@ -500,21 +500,26 @@
           (throw cause))))))
 
 (defn create-profile-rels
-  [{:keys [::db/conn] :as cfg} {:keys [id] :as profile}]
-  (assert (db/connection-map? cfg)
-          "expected cfg with valid connection")
-  (let [features (cfeat/get-enabled-features cf/flags)
-        team     (teams/create-team cfg
-                                    {:profile-id id
-                                     :name "Default"
-                                     :features features
-                                     :is-default true})]
-    (-> (db/update! conn :profile
-                    {:default-team-id (:id team)
-                     :default-project-id  (:default-project-id team)}
-                    {:id id}
-                    {::db/return-keys true})
-        (profile/decode-row))))
+  ([cfg profile]
+   (create-profile-rels cfg profile {}))
+  ([{:keys [::db/conn] :as cfg} {:keys [id] :as profile}
+    {:keys [actor-id]}]
+   (assert (db/connection-map? cfg)
+           "expected cfg with valid connection")
+   (let [features (cfeat/get-enabled-features cf/flags)
+         team     (teams/create-team cfg
+                                     {:profile-id id
+                                      :name "Default"
+                                      :features features
+                                      :is-default true}
+                                     {:actor-id (or actor-id id)
+                                      :emit-team-event true})]
+     (-> (db/update! conn :profile
+                     {:default-team-id (:id team)
+                      :default-project-id  (:default-project-id team)}
+                     {:id id}
+                     {::db/return-keys true})
+         (profile/decode-row)))))
 
 (defn send-email-verification!
   ([cfg profile] (send-email-verification! cfg profile nil))

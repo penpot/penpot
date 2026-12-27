@@ -21,8 +21,10 @@
    [app.common.time :as ct]
    [app.common.types.text :as txt]
    [app.db :as db]
+   [app.loggers.audit :as-alias audit]
    [app.rpc :as-alias rpc]
    [app.rpc.doc :as doc]
+   [app.rpc.helpers :as rph]
    [app.util.services :as sv]
    [cuerdas.core :as str]))
 
@@ -233,11 +235,13 @@
   (let [file       (bfc/get-file cfg file-id :realize? true)
         shared     (:shared (db/exec-one! cfg [sql:has-share-link file-id]))
         team-id    (:team-id (db/exec-one! cfg [sql:get-team-id (:project-id file)]))]
-    {:id (:id file)
-     :revn (:revn file)
-     :modified-at (:modified-at file)
-     :project-id (:project-id file)
-     :team-id team-id
-     :has-share-link (boolean shared)
-     :projection-version projection-version
-     :projection (file->projection (:data file))}))
+    (rph/with-meta
+      {:id (:id file)
+       :revn (:revn file)
+       :modified-at (:modified-at file)
+       :project-id (:project-id file)
+       :team-id team-id
+       :has-share-link (boolean shared)
+       :projection-version projection-version
+       :projection (file->projection (:data file))}
+      {::audit/props {:team-id team-id}})))

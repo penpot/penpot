@@ -185,7 +185,9 @@
         on-move-accept
         (fn [params team-id project-id]
           (st/emit! (dd/move-files
-                     (with-meta params
+                     (with-meta (assoc params
+                                       :team-id team-id
+                                       :source-team-id current-team-id)
                        {:on-success #(on-move-success team-id project-id)}))))
 
         on-move

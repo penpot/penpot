@@ -61,8 +61,8 @@
                              :is-active is-active
                              :password password
                              :props {}}]
-               (->> (cmd.auth/create-profile system params)
-                    (cmd.auth/create-profile-rels system)))))))
+               (cmd.auth/create-profile-rels system (cmd.auth/create-profile system params)
+                                             {:actor-id uuid/zero}))))))
 
 (defmethod exec-command "update-profile"
   [{:keys [fullname email password is-active]}]

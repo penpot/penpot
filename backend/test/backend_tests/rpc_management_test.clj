@@ -9,6 +9,7 @@
    [app.binfile.common :as bfc]
    [app.common.pprint :as pp]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
@@ -17,10 +18,12 @@
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
    [app.http :as http]
+   [app.loggers.audit :as audit]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.management :as management]
    [app.setup.templates :as tmpl]
    [app.storage :as sto]
+   [app.util.json :as json]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :refer [configure-storage-backend]]
    [buddy.core.bytes :as b]
@@ -365,6 +368,44 @@
     (t/is (not= (:id file) (first copied-files)))
     (assert-initial-base (first copied-files))))
 
+(t/deftest duplicate-default-team-emits-create-event
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            team    (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                                management/duplicate-team
+                                :team-id (:default-team-id profile)
+                                :profile-id (:id profile))
+            events  (->> (:call-args-list @audit-mock)
+                         (map second)
+                         (filter #(= "create-team" (:name %))))
+            event   (first events)]
+        (t/is (= 1 (count events)))
+        (t/is (= (:id profile) (:profile-id event)))
+        (t/is (= (:id team) (get-in event [:props :id]) (get-in event [:props :team-id])))
+        (t/is (true? (get-in event [:props :is-default])))))))
+
+(t/deftest duplicate-team-emits-each-cloned-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            source   (th/create-team* 1 {:profile-id (:id profile)})
+            _        (th/create-project* 1 {:profile-id (:id profile) :team-id (:id source)})
+            _        (th/reset-mock! audit-mock)
+            copy     (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                                 management/duplicate-team
+                                 :team-id (:id source) :profile-id (:id profile))
+            projects (th/db-query :project {:team-id (:id copy)})
+            events   (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-project" (:name %))))]
+        (t/is (= 2 (count projects) (count events)))
+        (t/is (= (set (map :id projects)) (set (map #(get-in % [:props :id]) events))))
+        (t/is (every? #(= (:id profile) (:profile-id %)) events))
+        (t/is (every? #(= (:id copy) (get-in % [:props :team-id])) events))
+        (t/is (= #{true false} (set (map #(get-in % [:props :is-default]) events))))))))
+
 (t/deftest duplicate-project-with-deleted-files
   (let [storage (-> (:app.storage/storage th/*system*)
                     (configure-storage-backend))
@@ -623,6 +664,66 @@
         props    (get-in (meta raw) [:app.loggers.audit/props])]
     (t/is (= (:default-team-id profile) (:source-team-id props)))
     (t/is (= (:id team) (:dest-team-id props)))))
+
+(t/deftest move-files-audit-uses-destination-team
+  (let [profile (th/create-profile* 901 {:is-active true})
+        team    (th/create-team* 901 {:profile-id (:id profile)})
+        source  (th/create-project* 901 {:profile-id (:id profile)
+                                         :team-id (:default-team-id profile)})
+        dest    (th/create-project* 902 {:profile-id (:id profile) :team-id (:id team)})
+        source-webhook (th/create-webhook* {:team-id (:default-team-id profile)})
+        dest-webhook (th/create-webhook* {:team-id (:id team)})
+        file    (th/create-file* 901 {:profile-id (:id profile) :project-id (:id source)})
+        params  {::th/type :move-files
+                 ::rpc/profile-id (:id profile)
+                 :project-id (:id dest)
+                 :team-id (:default-team-id profile)
+                 :ids #{(:id file)}}
+        result  (th/command-raw! params)
+        mdata   (first (get-in th/*system* [:app.rpc/methods :move-files]))
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                         mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)
+        props   (:props event)]
+    (t/is (= "move-files" (:name event)))
+    (t/is (= (:id team) (:team-id props) (:dest-team-id props)))
+    (t/is (= (:default-team-id profile) (:source-team-id props)))
+    (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+    (let [jobs (th/db-query :job {:name "run-webhook"})
+          params (map #(db/decode-json-pgobject (:params %)) jobs)]
+      (t/is (= 1 (count jobs)))
+      (t/is (= (str (:id dest-webhook)) (get-in (first params) [:config :id])))
+      (t/is (not= (str (:id source-webhook)) (get-in (first params) [:config :id])))
+      (t/is (= (:id team) (get-in (transit/decode-str (:event (first params))) [:props :team-id])))
+      (with-mocks [http-mock {:target 'app.http.client/req :return {:status 200}}]
+        (th/run-task! :run-webhook {:event (:event (first params))
+                                    :config (select-keys dest-webhook [:id :uri :mtype])})
+        (let [payload (-> @http-mock :call-args second :body json/decode)]
+          (t/is (= 1 (:call-count @http-mock)))
+          (t/is (= (str (:id team)) (get-in payload [:props :teamId])))
+          (t/is (= (str (:id team)) (get-in payload [:props :destTeamId])))
+          (t/is (= (str (:default-team-id profile)) (get-in payload [:props :sourceTeamId]))))))))
+
+(t/deftest duplicate-project-audit-uses-result-team
+  (let [profile (th/create-profile* 902 {:is-active true})
+        team    (th/create-team* 903 {:profile-id (:id profile)})
+        project (th/create-project* 903 {:profile-id (:id profile) :team-id (:id team)})
+        webhook (th/create-webhook* {:team-id (:id team)})
+        params  {::th/type :duplicate-project
+                 ::rpc/profile-id (:id profile)
+                 :project-id (:id project)
+                 :team-id (:default-team-id profile)}
+        result  (th/command-raw! params)
+        mdata   (first (get-in th/*system* [:app.rpc/methods :duplicate-project]))
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                         mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)]
+    (t/is (= "duplicate-project" (:name event)))
+    (t/is (= (:id team) (get-in event [:props :team-id])))
+    (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+    (let [jobs (th/db-query :job {:name "run-webhook"})
+          job-params (db/decode-json-pgobject (:params (first jobs)))]
+      (t/is (= 1 (count jobs)))
+      (t/is (= (str (:id webhook)) (get-in job-params [:config :id])))
+      (t/is (= (:id team) (get-in (transit/decode-str (:event job-params)) [:props :team-id]))))))
 
 
 (t/deftest move-project-carries-both-teams-in-the-event
@@ -906,6 +1007,29 @@
           (t/is (seq events))
           (t/is (every? #(= (:id team) (get-in % [:props :team-id])) events)))))))
 
+(t/deftest clone-template-rpc-audit-uses-checked-project-team
+  (th/with-audit-config (conj cf/flags :nexus :binfile-v1)
+    (let [profile (th/create-profile* 904 {:is-active true})
+          team    (th/create-team* 904 {:profile-id (:id profile)})
+          project (th/create-project* 904 {:profile-id (:id profile) :team-id (:id team)})
+          webhook (th/create-webhook* {:team-id (:id team)})
+          params  {::th/type :clone-template ::rpc/profile-id (:id profile)
+                   :project-id (:id project) :team-id (:default-team-id profile)
+                   :template-id "test"}
+          result  (th/command-raw! params)
+          mdata   (first (get-in th/*system* [:app.rpc/methods :clone-template]))
+          event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                           mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)]
+      (t/is (= "clone-template" (:name event)))
+      (t/is (= (:id team) (get-in event [:props :team-id])))
+      (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+      (let [jobs (th/db-query :job {:name "run-webhook"})
+            job-params (db/decode-json-pgobject (:params (first jobs)))]
+        (t/is (= 1 (count jobs)))
+        (t/is (= (str (:id webhook)) (get-in job-params [:config :id])))
+        (t/is (= (:id team) (get-in (transit/decode-str (:event job-params)) [:props :team-id]))))
+      (th/consume-sse result))))
+
 (t/deftest duplicate-project-audit-events-carry-entity-ids
   ;; The duplicated project and files are created by internal calls, so the
   ;; command emits one create event per entity for a local projection.
@@ -917,6 +1041,7 @@
                                             :team-id (:id team)})
             _file   (th/create-file* 52 {:profile-id (:id profile)
                                          :project-id (:id project)})
+            _       (th/reset-mock! audit-mock)
             out     (th/command! {::th/type :duplicate-project
                                   ::rpc/profile-id (:id profile)
                                   :project-id (:id project)

@@ -14,10 +14,13 @@
    [app.common.uri :as u]
    [app.config :as cf]
    [app.http.sse :as sse]
+   [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.helpers :as rph]
+   [app.rpc.permissions :as perms]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc]
@@ -73,4 +76,6 @@
    ::sm/params schema:export-binfile}
   [cfg {:keys [::rpc/profile-id file-id] :as params}]
   (files/check-read-permissions! cfg profile-id file-id)
-  (sse/response (partial export-binfile cfg params)))
+  (let [team-id (perms/get-team-id-for-file cfg file-id)]
+    (rph/with-meta (sse/response (partial export-binfile cfg params))
+      {::audit/props {:team-id team-id}})))

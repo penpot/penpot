@@ -9,6 +9,7 @@
   (:require
    [app.common.data.macros :as dm]
    [app.common.uri :as u]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as ev]
    [app.util.browser-history :as bhistory]
@@ -100,12 +101,14 @@
     ptk/WatchEvent
     (watch [_ _ _]
       (when send-event-info?
-        (let [route  (dm/get-in match [:data :name])
-              params (get match :query-params)]
+        (let [route   (dm/get-in match [:data :name])
+              params  (get match :query-params)
+              viewer? (= :viewer route)
+              team-id (when-not viewer? (some-> (:team-id params) uuid/parse*))
+              params  (dissoc params :share-id :team-id)]
           (rx/of (ev/event
-                  (assoc params
-                         ::ev/name "navigate"
-                         :route (name route)))))))
+                  (cond-> (assoc params ::ev/name "navigate" :route (name route))
+                    team-id (assoc :team-id team-id)))))))
 
     ptk/UpdateEvent
     (update [_ state]
