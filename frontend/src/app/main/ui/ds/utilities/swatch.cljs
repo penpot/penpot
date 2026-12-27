@@ -99,10 +99,8 @@
         show-tooltip   (if (some? show-tooltip) show-tooltip true)
         size           (or size "small")
         active         (or active false)
-        gradient-type  (-> background :gradient :type)
-        gradient-stops (-> background :gradient :stops)
-        gradient-data  {:type gradient-type
-                        :stops gradient-stops}
+        gradient       (:gradient background)
+        gradient-type  (:type gradient)
         image          (:image background)
         format         (if id? "rounded" "square")
         element-id     (mf/use-id)
@@ -138,7 +136,7 @@
                    (cond
                      (some? gradient-type)
                      [:div {:class (stl/css :swatch-gradient)
-                            :style {:background-image (str (uc/gradient->css gradient-data) ", repeating-conic-gradient(lightgray 0% 25%, white 0% 50%)")}}]
+                            :style {:background-image (str (uc/gradient->css gradient) ", repeating-conic-gradient(lightgray 0% 25%, white 0% 50%)")}}]
 
                      (some? image)
                      (let [uri (cfg/resolve-file-media image)]
