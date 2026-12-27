@@ -40,6 +40,7 @@ The token will be displayed inside the input field and can be detached if needed
 
 - The input accepts simple math expressions (e.g. `2+2`, `100/4`) and resolves them on blur.  
 - Values are automatically clamped to the provided `min` and `max` range.  
+- For cyclic values such as angles, `wrap` wraps the value around instead of clamping it: with `wrap` set to `360`, `400` becomes `40` and `-45` becomes `315`.  
 - If the input is left empty and `nillable` is enabled, the value can be `nil`.  
 
 ### Icons

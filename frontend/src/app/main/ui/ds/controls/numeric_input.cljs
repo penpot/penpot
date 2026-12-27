@@ -47,8 +47,10 @@
 
 (defn parse-value
   "Parses and clamps `raw-value` as a number within bounds;
-   returns nil if invalid or empty."
-  [raw-value last-value min-value max-value nillable]
+   returns nil if invalid or empty. When `wrap` is a number, the value
+   is wrapped into [0, `wrap`) before it is clamped (360 -> 0 for a
+   `wrap` of 360)."
+  [raw-value last-value min-value max-value nillable & {:keys [wrap]}]
   (let [new-value (-> raw-value
                       (str)
                       (str/strip-suffix ".")
@@ -61,6 +63,8 @@
       (-> new-value
           (mth/max (/ sm/min-safe-int 2))
           (mth/min (/ sm/max-safe-int 2))
+          (cond-> (d/num? wrap)
+            (mod wrap))
           (cond-> (d/num? min-value)
             (mth/max min-value))
           (cond-> (d/num? max-value)
@@ -153,6 +157,7 @@
    [:disabled {:optional true} [:maybe :boolean]]
    [:min {:optional true} [:maybe [:or :int :float]]]
    [:max {:optional true} [:maybe [:or :int :float]]]
+   [:wrap {:optional true} [:maybe [:or :int :float]]]
    [:max-length {:optional true} :int]
    [:step {:optional true} [:maybe [:or :int :float]]]
    [:is-selected-on-focus {:optional true} :boolean]
@@ -213,7 +218,7 @@
   {::mf/schema schema:numeric-input}
   [{:keys [id class value default placeholder
            icon disabled inner-class
-           min max max-length step
+           min max wrap max-length step
            is-selected-on-focus nillable
            tokens applied-token-name empty-to-end
            token-disabled token-tooltip
@@ -358,10 +363,10 @@
 
         apply-value
         (mf/use-fn
-         (mf/deps on-change update-input value nillable min max default)
+         (mf/deps on-change update-input value nillable min max wrap default)
          (fn [raw-value]
            (let [raw-value (str/trim (str raw-value))]
-             (if-let [parsed (parse-value raw-value (mf/ref-val last-value*) min max nillable)]
+             (if-let [parsed (parse-value raw-value (mf/ref-val last-value*) min max nillable :wrap wrap)]
                (do
                  (when-not (= parsed (mf/ref-val last-value*))
                    (mf/set-ref-val! last-value* parsed)
@@ -396,9 +401,9 @@
 
         apply-token
         (mf/use-fn
-         (mf/deps min max nillable on-change tokens)
+         (mf/deps min max nillable wrap on-change tokens)
          (fn [value name]
-           (let [parsed (parse-value value (mf/ref-val last-value*) min max nillable)]
+           (let [parsed (parse-value value (mf/ref-val last-value*) min max nillable :wrap wrap)]
              (when-not (= name (mf/ref-val last-token-applied*))
                (mf/set-ref-val! last-token-applied* name)
                (mf/set-ref-val! last-value* parsed)
@@ -553,7 +558,7 @@
                    (dom/prevent-default event)
                    (handle-focus-change options focused-id* new-index (mf/ref-val nodes-ref)))
 
-                 (let [parsed  (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable)
+                 (let [parsed  (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable :wrap wrap)
                        current-value (or parsed default)
                        eff-step      (cond
                                        (kbd/shift? event) (* step 10)
@@ -570,7 +575,7 @@
                    (dom/prevent-default event)
                    (handle-focus-change options focused-id* new-index (mf/ref-val nodes-ref)))
 
-                 (let [parsed  (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable)
+                 (let [parsed  (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable :wrap wrap)
                        current-value (or parsed default)
                        eff-step      (cond
                                        (kbd/shift? event) (* step 10)
@@ -596,14 +601,14 @@
 
         on-mouse-wheel
         (mf/use-fn
-         (mf/deps apply-value parse-value min max nillable ref default step min max)
+         (mf/deps apply-value parse-value min max nillable wrap ref default step min max)
          (fn [event]
            (when-let [node (mf/ref-val ref)]
              (when (dom/active? node)
                (let [inc? (->> (dom/get-delta-position event)
                                :y
                                (neg?))
-                     parsed (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable)
+                     parsed (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable :wrap wrap)
                      current-value (or parsed default)
                      new-val (if inc?
                                (increment current-value step min max)
@@ -614,11 +619,11 @@
 
         on-scrub-pointer-down
         (mf/use-fn
-         (mf/deps is-open ref min max nillable default scrubbable?)
+         (mf/deps is-open ref min max nillable wrap default scrubbable?)
          (fn [event]
            (when (and (not is-open) scrubbable?)
              (let [client-x  (.-clientX event)
-                   parsed    (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable)
+                   parsed    (parse-value (str/trim (mf/ref-val raw-value*)) (mf/ref-val last-value*) min max nillable :wrap wrap)
                    start-val (or parsed default 0)]
                (mf/set-ref-val! drag-state* :maybe-dragging)
                (mf/set-ref-val! drag-start-x* client-x)
