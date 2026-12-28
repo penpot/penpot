@@ -67,6 +67,48 @@
    [:rect {:class (stl/css :art-token) :x 218 :y 62 :width 36 :height 36 :rx 6}]
    [:rect {:class (stl/css :art-token) :x 218 :y 113 :width 62 :height 26 :rx 13}]])
 
+(mf/defc shared-library-illustration*
+  "The button of a kit, and its copy with a text of its own in a screen"
+  {::mf/private true}
+  []
+  [:svg {:class (stl/css :illustration)
+         :view-box "0 0 320 160"
+         :aria-hidden true}
+   [:g {:class (stl/css :art-link)}
+    [:path {:d "M136 80C172 80 172 107 208 107"}]]
+   [:rect {:class (stl/css :art-surface) :x 36 :y 44 :width 112 :height 72 :rx 8}]
+   [:rect {:class (stl/css :art-side) :x 52 :y 66 :width 80 :height 28 :rx 8}]
+   [:rect {:class (stl/css :art-surface) :x 76 :y 76.5 :width 32 :height 7 :rx 3.5}]
+   [:rect {:class (stl/css :art-surface) :x 196 :y 20 :width 80 :height 120 :rx 10}]
+   [:rect {:class (stl/css :art-detail) :x 208 :y 34 :width 36 :height 7 :rx 3.5}]
+   [:rect {:class (stl/css :art-detail-soft) :x 208 :y 50 :width 56 :height 7 :rx 3.5}]
+   [:rect {:class (stl/css :art-detail-soft) :x 208 :y 64 :width 44 :height 7 :rx 3.5}]
+   [:rect {:class (stl/css :art-side) :x 208 :y 96 :width 56 :height 22 :rx 7}]
+   [:rect {:class (stl/css :art-surface) :x 218 :y 103.5 :width 36 :height 7 :rx 3.5}]])
+
+(mf/defc component-swap-illustration*
+  "Three copies of one card, each with another content"
+  {::mf/private true}
+  []
+  [:svg {:class (stl/css :illustration)
+         :view-box "0 0 320 160"
+         :aria-hidden true}
+   (for [x [32 120 208]]
+     [:g {:key x}
+      [:rect {:class (stl/css :art-surface) :x x :y 32 :width 80 :height 96 :rx 8}]
+      [:circle {:class (stl/css :art-side) :cx (+ x 15) :cy 47 :r 5}]
+      [:rect {:class (stl/css :art-detail) :x (+ x 26) :y 43.5 :width 38 :height 7 :rx 3.5}]
+      [:rect {:class (stl/css :art-pill) :x (+ x 10) :y 62 :width 60 :height 54 :rx 6}]])
+   [:path {:class (stl/css :art-token) :d "M48 110L62 84L72 98L79 90L96 110Z"}]
+   [:circle {:class (stl/css :art-token) :cx 86 :cy 76 :r 6}]
+   [:g {:class (stl/css :art-link)}
+    [:path {:d "M131 98C146 90 152 112 188 102"}]]
+   [:path {:class (stl/css :art-token)
+           :d "M160 98C152 88 150 84 150 80A10 10 0 0 1 170 80C170 84 168 88 160 98Z"}]
+   [:g {:class (stl/css :art-link)}
+    [:circle {:cx 248 :cy 89 :r 17}]
+    [:path {:d "M248 79V89L255 94"}]]])
+
 (mf/defc tour-card*
   {::mf/private true}
   [{:keys [tour is-available is-completed]}]
@@ -92,6 +134,8 @@
       (case id
         :stroke-per-side [:> stroke-per-side-illustration*]
         :design-tokens   [:> design-tokens-illustration*]
+        :shared-library  [:> shared-library-illustration*]
+        :component-swap  [:> component-swap-illustration*]
         nil)]
 
      [:div {:class (stl/css :card-body)}
@@ -163,7 +207,7 @@
                  :class (stl/css :intro)}
        (tr "tours.catalogue.intro")]
       [:ul {:class (stl/css :cards)}
-       (for [{:keys [id] :as tour} dt/catalog]
+       (for [{:keys [id] :as tour} (dt/get-listed-tours)]
          [:> tour-card* {:key (name id)
                          :tour tour
                          :is-available (contains? available id)

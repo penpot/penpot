@@ -42,6 +42,7 @@
    [frontend-tests.data.svg-upload-test]
    [frontend-tests.data.team-test]
    [frontend-tests.data.tour-camera-test]
+   [frontend-tests.data.tour-component-swap-test]
    [frontend-tests.data.tour-design-tokens-test]
    [frontend-tests.data.tour-shared-library-test]
    [frontend-tests.data.tour-stroke-per-side-test]
@@ -414,6 +415,7 @@
    'frontend-tests.data.svg-upload-test
    'frontend-tests.data.team-test
    'frontend-tests.data.tour-camera-test
+   'frontend-tests.data.tour-component-swap-test
    'frontend-tests.data.tour-design-tokens-test
    'frontend-tests.data.tour-shared-library-test
    'frontend-tests.data.tour-stroke-per-side-test

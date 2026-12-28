@@ -898,7 +898,8 @@
           (action)
           (on-menu-close))]
 
-    [:div {:class (stl/css :pill)}
+    [:div {:class (stl/css :pill)
+           :data-tour "component-pill"}
      [:button {:class (stl/css-case :pill-btn true
                                     :with-menu menu-entries?
                                     :broken is-broken)

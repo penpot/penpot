@@ -60,7 +60,14 @@
     :gloss    (fn [] (tr "tours.shared-library.gloss"))
     :minutes  5
     :version  "2.0"
-    :requires #{}}])
+    :requires #{}}
+   {:id        :component-swap
+    :title     (fn [] (tr "tours.component-swap.title"))
+    :gloss     (fn [] (tr "tours.component-swap.gloss"))
+    :minutes   4
+    :version   "2.21"
+    :requires  #{}
+    :starts-at :dashboard}])
 
 (defn get-tour-info
   [id]
