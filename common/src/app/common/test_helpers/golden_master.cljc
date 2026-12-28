@@ -123,14 +123,15 @@
    the order `file-ids` gives, and a name for each grid cell."
   [files]
   (let [labels (test-labels)
-        names  (reduce (fn [names id]
-                         (cond
-                           (contains? names id) names
-                           (contains? labels id) (assoc names id (get labels id))
-                           :else (assoc names id (keyword "unlabelled"
-                                                          (str (count (remove labels (keys names))))))))
-                       {}
-                       (mapcat #(file-ids % labels) files))]
+        names  (first
+                (reduce (fn [[names unlabelled] id]
+                          (cond
+                            (contains? names id)  [names unlabelled]
+                            (contains? labels id) [(assoc names id (get labels id)) unlabelled]
+                            :else                 [(assoc names id (keyword "unlabelled" (str unlabelled)))
+                                                   (inc unlabelled)]))
+                        [{} 0]
+                        (mapcat #(file-ids % labels) files)))]
     (merge (cell-names files labels names) names)))
 
 (defn- rename-ids
