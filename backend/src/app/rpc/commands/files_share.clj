@@ -60,6 +60,45 @@
 
     (update slink :pages db/decode-pgarray #{})))
 
+(defn- check-share-link-owner
+  [conn profile-id slink]
+  (let [perms (bfc/get-file-permissions conn profile-id (:file-id slink))]
+    (when-not (or (= (:owner-id slink) profile-id)
+                  (:is-admin perms))
+      (ex/raise :type :authorization
+                :code :not-share-link-owner
+                :hint "You can only manage share-links you created"))))
+
+;; --- MUTATION: Update Share Link
+
+(def ^:private schema:update-share-link
+  [:map {:title "update-share-link"}
+   [:id ::sm/uuid]
+   [:who-comment [:string {:max 250}]]
+   [:who-inspect [:string {:max 250}]]
+   [:pages [:set ::sm/uuid]]])
+
+(sv/defmethod ::update-share-link
+  "Updates the permissions and pages granted by a share-link."
+  {::doc/added "2.20"
+   ::doc/module ::files
+   ::sm/params schema:update-share-link
+   ::db/transaction true}
+  [{:keys [::db/conn]} {:keys [::rpc/profile-id id pages who-comment who-inspect]}]
+  (let [slink (db/get-by-id conn :share-link id)]
+    (files/check-edition-permissions! conn profile-id (:file-id slink))
+    (check-share-link-owner conn profile-id slink)
+    (db/update! conn :share-link
+                {:pages (db/create-array conn "uuid" pages)
+                 :who-comment who-comment
+                 :who-inspect who-inspect}
+                {:id id :file-id (:file-id slink)})
+    (let [slink (-> (db/get-by-id conn :share-link id)
+                    (update :pages db/decode-pgarray #{}))]
+      (rph/with-meta slink
+        {::audit/props {:file-id (:file-id slink)
+                        :share-id id}}))))
+
 ;; --- MUTATION: Delete Share Link
 
 (def ^:private schema:delete-share-link
@@ -71,19 +110,10 @@
    ::doc/module ::files
    ::sm/params schema:delete-share-link
    ::db/transaction true}
-  [{:keys [::db/conn]} {:keys [::rpc/profile-id id] :as params}]
+  [{:keys [::db/conn]} {:keys [::rpc/profile-id id]}]
   (let [slink (db/get-by-id conn :share-link id)]
     (files/check-edition-permissions! conn profile-id (:file-id slink))
-
-    ;; Verify caller owns this specific share-link, OR has admin access.
-    ;; Note: :is-admin already includes :is-owner (see bfc/get-file-permissions),
-    ;; so we only need to check :is-admin here.
-    (let [perms (bfc/get-file-permissions conn profile-id (:file-id slink))]
-      (when-not (or (= (:owner-id slink) profile-id)
-                    (:is-admin perms))
-        (ex/raise :type :authorization
-                  :code :not-share-link-owner
-                  :hint "You can only delete share-links you created")))
+    (check-share-link-owner conn profile-id slink)
 
     (db/delete! conn :share-link {:id id})
     ;; The delete params carry only the link id, so resolve the file
