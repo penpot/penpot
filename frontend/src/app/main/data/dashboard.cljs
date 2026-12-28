@@ -38,6 +38,17 @@
 
 (log/set-level! :warn)
 
+(defn get-template-name
+  "The file name of the `template` of a link, given as a name or as a URL of
+  the templates site, without the spaces around it. Nil when it is not a
+  `.penpot` file."
+  [template]
+  (let [template (str/trim template)]
+    (when (str/ends-with? template ".penpot")
+      (if (str/starts-with? template "http")
+        (subs template (count cf/templates-uri))
+        template))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Initialization
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
