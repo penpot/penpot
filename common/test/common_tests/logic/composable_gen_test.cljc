@@ -4609,3 +4609,49 @@
                                     :layout-children true :library-text true :layout-copies true :text true}]
                        :ops [[:library-variant-property 0 0 0 0] [:library-sync] [:switch 23] [:edit 12 0 0 0]
                              [:delete 18 0 0 0] [:paste 12 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-detach-keeps-a-mirrored-child-in-its-place
+  ;; a nested copy whose child its near main mirrored keeps, detached, the
+  ;; flip as its own: the mirror stays in its place, so it authors no geometry
+  (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true :layout-children false}]
+                       :ops [[:add-child 0] [:structure 2 0 0] [:transform 3 4 0 7] [:detach 1 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-switch-of-a-copy-mirrored-by-its-near-main-authors-no-flip
+  ;; a switch in a copy whose near main authors the flip shows it from there
+  (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout nil :variant-diff false :layout-item-margins false :grid-square false :pages false :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:transform 0 4 0 3] [:switch 6 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-switch-of-a-turned-board-that-fills-its-layout-keeps-the-turn-it-shows
+  ;; a layout that a turned board fills skews it: a copy that switches it
+  ;; keeps the turn of its axes, not the rotation the main stores
+  (t/is (map? (cg/run {:world [3 3 {:variants true :text-styles true :scale true :layout :grid :variant-diff false :grid-square false :copies 3 :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:rotate 1 0 0 0] [:swap 0 0 0 0] [:make-variant 1] [:switch 1] [:update-main 0 0 0 0] [:style 1 29 1] [:variant-property 0 0 0 0] [:switch 0]]}))))
+
+(t/deftest ^:generative generated-a-copy-pasted-out-of-its-main-keeps-an-unset-default-constraint
+  ;; a copy whose near main names a constraint that is the default shows it
+  ;; unset, and pasted out of the copy it stays unset
+  (t/is (map? (cg/run {:world [2 1 {:text true :text-styles true :layout :flex :layout-children true :layout-item-margins false :grid-square false :grid-empty false :pages false}]
+                       :ops [[:duplicate 1 0 0 0] [:nest 1 0 0 0] [:style 6 8 0 0] [:paste 8 0 0 0]]}))))
+
+(t/deftest ^:generative generated-an-update-main-that-replaces-a-grid-child-leaves-no-gap
+  ;; an update of the main gives a copy grid a new child as another goes: it
+  ;; fills the same cell, so the cells after it stay automatic
+  (t/is (map? (cg/run {:world [2 1 {:variants true :text-styles true :layout :grid :layout-item-margins false :grid-square false :library true :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:delete 2 0 0 0] [:delete 5] [:restore 5] [:delete 2 0 0 0] [:delete 0 0 0 0] [:nest 2 0 0 0] [:grid-direction 0 0 0 1] [:grid-cell 0 0 0 1] [:switch 4 0 0 0] [:duplicate 3 0 0 0] [:update-main 3 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-copy-moved-out-of-its-layout-drops-its-layout-item-values
+  ;; a copy moved out of a layout loses the margin it had there
+  (t/is (map? (cg/run {:world [2 1 {:text true :text-styles true :layout :flex :layout-children false :layout-item-margins false :grid-square false :grid-empty false :pages false}]
+                       :ops [[:nest 0 0 0 0] [:style 1 27 1] [:move 10 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-rect-that-its-copy-moved-follows-the-mirror-of-a-main-path
+  ;; a main rect that became a path and is mirrored by an update of the main
+  ;; mirrors in its place the rect that a copy moved
+  (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true :layout-children false}]
+                       :ops [[:delete 0] [:restore 0] [:add-child 8] [:structure 0 8 0] [:transform 8 0 0 12] [:add-child 11] [:structure 5 8 0] [:transform 6 16 0 2] [:edit 11 0 0 0] [:text 5 0 0 0] [:duplicate 7 0 0 0] [:edit 9 0 1 1] [:update-main 9]]}))))
+
+(t/deftest ^:generative generated-a-flip-that-a-nested-copy-authors-stays-relative-to-its-parent
+  ;; a nested copy authors its flip alone, and an update of the main mirrors
+  ;; the copy around it: the nested copy mirrors with it and keeps its override
+  (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false :layout-item-margins false :grid-square false :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:transform 20 4 0 4] [:transform 21 16 0 18] [:switch 3 0 0 0] [:edit 26 0 1 1] [:update-main 26]]}))))

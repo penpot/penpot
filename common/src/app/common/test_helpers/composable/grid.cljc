@@ -254,7 +254,8 @@
   ([cells shape objects] (settle-cells cells shape objects nil nil))
   ([cells shape objects reference] (settle-cells cells shape objects reference nil))
   ([cells shape objects reference source]
-   (let [prior         (::context (meta cells))
+   (let [cells-before  cells
+         prior         (::context (meta cells))
          participating (filterv #(let [child (get objects %)]
                                    (not (or (:hidden child) (:layout-item-absolute child)))) (:shapes shape))
          members       (set participating)
@@ -284,7 +285,14 @@
                          context (extend-cells trimmed prior context)
                          :else   trimmed)
          order         (flow-order (or (:direction context) (:layout-grid-dir shape)))
-         cells         (->> cells (sort-by order) fix-after-gap)
+         ;; a copy that a swap in the main puts in place of another fills its
+         ;; cell, which leaves no gap; a group or bool made there does leave it
+         vacated       (count (filter (fn [[cell kept]] (and (seq (:shapes cell)) (empty? (:shapes kept))))
+                                      (map vector cells-before trimmed)))
+         replaced?     (and (<= 1 vacated (count missing))
+                            (every? #(:component-id (get objects %)) missing)
+                            (= vacated (count (filter #(empty? (:shapes %)) cells))))
+         cells         (cond->> (sort-by order cells) (not replaced?) fix-after-gap)
          assigned      (set (mapcat :shapes cells))
          rank          (into {} (map-indexed (fn [i id] [id i])) (:shapes source))
          missing       (sort-by #(get rank (:shape-ref (get objects %)) ##Inf)

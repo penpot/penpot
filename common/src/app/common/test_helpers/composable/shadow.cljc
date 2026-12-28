@@ -208,7 +208,9 @@
                laid-out (and objects (ctl/any-layout-immediate-child? objects shape)
                              (not (ctl/position-absolute? shape)))
                placed (when (and objects (not laid-out) (not (:sized? (::position (meta expected)))))
-                        (authored-placement expected parent shape))
+                        ;; a flip it takes from its main mirrors it in its place;
+                        ;; the oracle checks that flip against the main
+                        (some-> (authored-placement expected parent shape) (geom/mirrored-like shape)))
                ;; an authored size follows its parent's later resizes through its
                ;; constraints too, though its place is not authored
                sized-placed (when (and objects (:sized? (::position (meta expected))))
@@ -279,6 +281,16 @@
                               (and (#{:width :height} key) (number? value) (number? actual)) (mth/close? value actual 0.01)
                               (and (number? value) (number? actual)) (mth/close? value actual 1e-10)
                               :else (= value actual)))) expected)))
+
+         ;; an unset constraint is the default where the shape sits, and no
+         ;; fixed scroll is a false one
+         (= group :constraints-group)
+         (let [shown (fn [values]
+                       (-> values
+                           (update :constraints-h #(or % (gsh/default-constraints-h shape)))
+                           (update :constraints-v #(or % (gsh/default-constraints-v shape)))
+                           (update :fixed-scroll boolean)))]
+           (= (shown expected) (shown (values shape group))))
 
          :else
          (= expected (values shape group)))))))
@@ -468,9 +480,12 @@
                          (not (ctl/position-absolute? shape))))
                 (kept-orientation groups shape)
 
+                ;; a flip it authors mirrors it in its place, on its own axes
                 (or (nil? main-parent)
                     (gsh/close-attrs? :points (:points shape)
-                                      (:points (geom/child-placement main main-parent parent objects)) 0.01))
+                                      (:points (cond-> (geom/child-placement main main-parent parent objects)
+                                                 (contains? groups :flip-group) (geom/mirrored-like shape)))
+                                      0.01))
                 groups
 
                 ;; the kept place sits in the copy parent, whose later resizes
@@ -748,8 +763,15 @@
                        parent)))
            parent (when old (board before old))
            new-parent (when shape (board after shape))]
-       (if (and (:geometry-group groups) old shape
-                (= (:parent-id old) (:parent-id shape)) parent new-parent)
+       (cond
+         (not (and old shape parent new-parent (= (:parent-id old) (:parent-id shape))))
+         result
+
+         ;; its own flips stay relative to the parent
+         (and (:flip-group groups) (not (:geometry-group groups)))
+         (update-in result [id :flip-group] in-flips parent new-parent)
+
+         (:geometry-group groups)
          (if-let [expected (authored-placement (:geometry-group groups) new-parent)]
            (assoc-in result [id :geometry-group]
                      (with-meta (values expected :geometry-group) (meta (:geometry-group groups))))
@@ -757,10 +779,10 @@
                  ;; the way the authored rotation, not the one `old` stores, decomposes its transform
                  sign (geom/turn-sign (merge old (:flip-group groups) (select-keys geometry [:rotation])))]
              (cond-> (update-in result [id :geometry-group] in-orientation parent new-parent sign)
-               ;; its own flips stay relative to the parent
                (:flip-group groups)
                (update-in [id :flip-group] in-flips parent new-parent))))
-         result)))
+
+         :else result)))
    model model))
 
 (defn sync-scaled-heads
@@ -1153,7 +1175,7 @@
       retained-turn?
       (assoc-in [root-id :geometry-group]
                 (merge (or (get-in result [root-id :geometry-group]) (values main :geometry-group))
-                       (select-keys old-root [:rotation])))
+                       {:rotation (geom/shown-rotation old-root)}))
 
       retained-flips?
       (assoc-in [root-id :flip-group] (values old-root :flip-group))
