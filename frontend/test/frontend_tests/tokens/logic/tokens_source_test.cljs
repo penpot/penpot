@@ -9,6 +9,7 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
    [app.common.logic.tokens-propagation :as cltp]
+   [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
@@ -19,10 +20,14 @@
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [app.main.data.helpers :as dsh]
+   [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.notifications :as dwntf]
+   [app.main.data.workspace.pages :as-alias dwpg]
+   [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.undo :as dwu]
    [app.main.repo :as rp]
    [beicon.v2.core :as rx]
@@ -271,4 +276,215 @@
                            {:max-ticks 300}))
     (t/is (= "#0000ff" (page2-fill store :rect2)))
 
+    (rx/dispose! store)))
+
+;; ----- Changes of the tokens source while the file was closed
+
+(defn- setup-closed-file
+  "The library changed at `modified-at`, and a file that uses it as tokens
+  source, last synced with it at 2000, whose rectangle on the current page
+  and board on another page hold an older value of `red`."
+  [modified-at]
+  (let [library (-> (setup-library)
+                    (assoc :synced-at (js/Date. 2000)
+                           :modified-at (js/Date. modified-at)))
+        file    (setup-file)
+        page-id (cthf/current-page-id file)
+        file    (-> file
+                    (assoc-in [:data :tokens-source] (:id library))
+                    (update-in [:data :tokens-status] ctos/set-tokens-status #{} #{(cthi/id :library-set)})
+                    (cthf/add-sample-page :page2)
+                    (ctho/add-rect :rect2)
+                    (ctht/apply-token-to-shape :rect2 "red" [:fill] [:fill] "#7b2222")
+                    (vary-meta assoc :current-page-id page-id))]
+    {:library library :file file}))
+
+(defn- other-page-fill-color
+  [store file]
+  (-> (get-in @store [:files (:id file) :data :pages-index (cthi/id :page2) :objects (cthi/id :rect2)])
+      :fills first :fill-color))
+
+(defn- open-file
+  "Start the watcher of the token values and tell it the libraries of
+  `file` are loaded."
+  [store file]
+  (ptk/emit! store
+             (dwtc/initialize (:id file))
+             (ptk/data-event ::dw/all-libraries-resolved {:file-id (:id file)})))
+
+(def ^:private sync-status-calls
+  "Params of the requests that record a sync of the file with a library."
+  (atom []))
+
+(def ^:private rpc-stub
+  ;; Records a request when its stream is subscribed, as the real one sends
+  ;; it only then
+  (mock/stub
+   (fn [cmd params & _]
+     (rx/defer (fn []
+                 (when (= :update-file-library-sync-status cmd)
+                   (swap! sync-status-calls conj params))
+                 (rx/of nil))))))
+
+(defn- count-propagations
+  "Atom with the number of propagations started in `store`."
+  [store]
+  (let [total (atom 0)]
+    (rx/subs! (fn [_] (swap! total inc))
+              (rx/filter (ptk/type? ::dwtp/propagate-workspace-tokens) (ptk/input-stream store)))
+    total))
+
+(defn- ^:async wait-propagated
+  "Wait for a propagation started in `store` to finish, and for what
+  follows it."
+  [store total]
+  (await (async/wait-for-store store #(and (pos? @total) (empty? (dwtp/running-propagations @store)))
+                               "the propagation has finished"))
+  (await (async/settle))
+  (await (async/settle)))
+
+(t/deftest ^:async opening-a-file-applies-the-tokens-source-changed-while-it-was-closed
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!  rpc-stub
+      rx/timer mock/timer-mock}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           store   (ths/setup-store file {:libraries [library]})
+           commits (tohs/watch-commits store)
+           total   (count-propagations store)]
+       (open-file store file)
+       (await (async/wait-for-store store #(= "#00ff00" (other-page-fill-color store file))
+                                    "the other page uses the library value of `red`"))
+       (t/is (= "#00ff00" (fill-color store)))
+       (t/is (every? #(= :local (:source %)) @commits) "the values are saved")
+       (t/is (every? #(false? (:save-undo? %)) @commits) "the values are not an undo step")
+       (await (wait-propagated store total))
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
+(t/deftest ^:async opening-a-file-again-does-not-propagate-the-same-tokens
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!  rpc-stub
+      rx/timer mock/timer-mock}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           store (ths/setup-store file {:libraries [library]})
+           total (count-propagations store)]
+       (open-file store file)
+       (await (wait-propagated store total))
+       (t/is (= [{:file-id (:id file) :library-id (:id library)}] @sync-status-calls)
+             "the server knows the file is in sync")
+
+       (open-file store file)
+       (await (async/settle))
+       (t/is (= 1 @total))
+
+       (swap! store assoc-in [:files (:id library) :modified-at] (js/Date. 4000))
+       (open-file store file)
+       (t/is (= 2 @total) "a later change of the library is propagated")
+       (await (wait-propagated store total))
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
+(t/deftest ^:async the-sync-with-the-tokens-source-keeps-its-pending-updates
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!  rpc-stub
+      rx/timer mock/timer-mock}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           page-id (cthf/current-page-id file)
+           ;; The file uses a component changed after the last sync
+           library (-> library
+                       (ctho/add-simple-component :lib-c :lib-main :lib-main-child)
+                       (assoc-in [:data :components (cthi/id :lib-c) :modified-at] (js/Date. 3000)))
+           file    (-> file
+                       (cthc/instantiate-component :lib-c :lib-copy :library library)
+                       (vary-meta assoc :current-page-id page-id))
+           store   (ths/setup-store file {:libraries [library]})
+           total   (count-propagations store)]
+       (open-file store file)
+       (await (wait-propagated store total))
+       (t/is (= "#00ff00" (fill-color store)))
+       (t/is (empty? @sync-status-calls))
+       (t/is (= [(cthi/id :lib-c)]
+                (mapv :asset-id (dwl/assets-need-sync (dsh/lookup-file @store (:id library))
+                                                      (dsh/lookup-file-data @store))))
+             "the update of the component is still offered")
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
+(t/deftest ^:async a-failed-propagation-of-the-tokens-source-is-not-recorded
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!           rpc-stub
+      rx/timer          mock/timer-mock
+      dwta/resolve-sets (mock/stub (fn [& _] (rx/throw (ex-info "resolution failed" {}))))}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           store (ths/setup-store file {:libraries [library] :on-error (constantly nil)})
+           total (count-propagations store)]
+       (open-file store file)
+       (await (wait-propagated store total))
+       (t/is (empty? @sync-status-calls) "the next opening tries again")
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
+(t/deftest ^:async the-tokens-source-waits-for-the-page-opened-meanwhile
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!  rpc-stub
+      rx/timer mock/timer-mock}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           page1 (cthf/current-page-id file)
+           page2 (cthi/id :page2)
+           store (ths/setup-store file {:libraries [library]})
+           _     (swap! store assoc :features #{"render-wasm/v1"})
+           total (count-propagations store)]
+       (ptk/emit! store
+                  (dwtc/initialize (:id file))
+                  (ptk/data-event ::dwpg/initialized page1)
+                  (ptk/data-event ::dw/all-libraries-resolved {:file-id (:id file)}))
+       (t/is (= 0 @total) "the shapes of the page are loading")
+
+       ;; The user leaves the page, and its shapes arrive before the next
+       ;; page opens
+       (swap! store dissoc :current-page-id)
+       (ptk/emit! store (dw/page-shapes-loaded page1))
+       (t/is (= 0 @total) "no page is open")
+
+       (swap! store assoc :current-page-id page2)
+       (ptk/emit! store (ptk/data-event ::dwpg/initialized page2))
+       (t/is (= 0 @total) "the shapes of the new page are loading")
+
+       (ptk/emit! store (dw/page-shapes-loaded page2))
+       (t/is (= 1 @total))
+       (await (wait-propagated store total))
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
+(t/deftest ^:async opening-a-file-in-sync-with-its-tokens-source-changes-nothing
+  (let [{:keys [library file]} (setup-closed-file 1000)
+        store   (ths/setup-store file {:libraries [library]})
+        commits (tohs/watch-commits store)]
+    (open-file store file)
+    (await (async/settle))
+    (t/is (empty? @commits))
+    (t/is (empty? (dwtp/running-propagations @store)))
+    (ptk/emit! store (dwtc/finalize))
+    (rx/dispose! store)))
+
+(t/deftest ^:async opening-a-file-without-edit-permission-changes-nothing
+  (let [{:keys [library file]} (setup-closed-file 3000)
+        store   (ths/setup-store file {:libraries [library]})
+        _       (swap! store assoc :permissions {:can-edit false})
+        commits (tohs/watch-commits store)]
+    (open-file store file)
+    (await (async/settle))
+    (t/is (empty? @commits))
+    (t/is (empty? (dwtp/running-propagations @store)))
+    (ptk/emit! store (dwtc/finalize))
     (rx/dispose! store)))
