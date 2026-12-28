@@ -78,7 +78,7 @@
     "@vitest/coverage-v8": "5.1.2",
     "@vitest/istanbul-lib-coverage": "2.2.0",
     "@vitest/istanbul-lib-report": "2.2.0",
-    "@zip.js/zip.js": "2.8.34",
+    "@zip.js/zip.js": "2.31.0",
     "acorn": "8.19.0",
     "ast-v8-to-istanbul": "1.0.8",
     "autoprefixer": "^10.7.1",

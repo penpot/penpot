@@ -1,0 +1,17 @@
+diff --git a/lib/zip-core-base.js b/lib/zip-core-base.js
+index ab0b8f3e90b9d58ad76994a88bbb9fe5b033c324..19c3ba7aed65a1c88fa7fe34db01f3db0ceaa47f 100644
+--- a/lib/zip-core-base.js
++++ b/lib/zip-core-base.js
+@@ -28,12 +28,6 @@
+ 
+ import { setDefaultConfiguration } from "./core/configuration.js";
+ 
+-try {
+-	setDefaultConfiguration({ baseURI: import.meta.url });
+-} catch {
+-	// ignored
+-}
+-
+ export * from "./zip-core-reader.js";
+ export * from "./zip-core-writer.js";
+ export {
