@@ -9450,13 +9450,6 @@ msgstr "این فایل دوباره بازیابی شد"
 msgid "workspace.file-restored.unsaved-changes"
 msgstr "آخرین تغییرات شما ذخیره نشد زیرا نسخه‌ای از فایل بازیابی شده است."
 
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"ما برخی از مشکلات این فایل را برطرف کردیم. می‌توانید یک کپی از نسخه اصلی را در "
-"تاریخچه نسخه‌ها پیدا کنید. برخی از تغییرات قابل ذخیره نبودند، بنابراین آخرین "
-"تغییرات شما لغو شدند."
-
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:46
 #, markdown
 msgid "workspace.save-failure.retrying"
@@ -9921,12 +9914,6 @@ msgstr "دارایی‌های این فایل"
 #: src/app/main/ui/workspace/libraries.cljs:1159
 msgid "workspace.libraries.this-file"
 msgstr "این فایل"
-
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"ما برخی مشکلات این فایل را برطرف کردیم. می‌توانید نسخه‌ای از نسخهٔ اصلی را در "
-"تاریخچهٔ نسخه‌ها پیدا کنید."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
 msgid "workspace.options.grid.params.guide-defaults"

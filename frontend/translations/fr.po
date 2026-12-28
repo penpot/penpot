@@ -10140,12 +10140,6 @@ msgstr "Options de piste"
 msgid "workspace.libraries.assets-in-this-file"
 msgstr "RESSOURCES DANS CE FICHIER"
 
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
-"d'origine se trouve dans l'historique des versions."
-
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
 msgid "workspace.options.grid.params.guide-defaults"
 msgstr "Guides par défaut"
@@ -10222,14 +10216,6 @@ msgstr ""
 "fichier. Les composants et les couleurs déjà utilisés dans le fichier ne "
 "sont pas concernés, mais seront des éléments orphelins tant que la "
 "bibliothèque n'a pas été corrigée et reconnectée."
-
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"Nous avons corrigé certains problèmes dans ce fichier. Vous trouverez une "
-"copie de la version originale dans l'historique des versions. Certaines "
-"modifications n'ont pas pu être enregistrées. Vos dernières modifications on "
-"été annulées."
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
 msgid "workspace.options.text-options.list-bullets"

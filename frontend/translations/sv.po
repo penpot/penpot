@@ -9854,19 +9854,6 @@ msgstr "OBJEKT I DENNA FIL"
 msgid "workspace.libraries.this-file"
 msgstr "Denna fil"
 
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"Vi åtgärdade vissa problem i den här filen. Du hittar en kopia av den "
-"ursprungliga versionen i versionshistoriken."
-
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"Vi åtgärdade vissa problem i den här filen. Du hittar en kopia av den "
-"ursprungliga versionen i versionshistoriken. Vissa ändringar kunde inte "
-"sparas, så dina senaste ändringar har ogjorts."
-
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
 msgid "workspace.options.grid.params.guide-defaults"
 msgstr "Standardstöd"

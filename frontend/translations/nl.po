@@ -10090,14 +10090,6 @@ msgstr ""
 "Jouw laatste wijzigingen konden niet worden opgeslagen, omdat een versie van "
 "het bestand werd hersteld."
 
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"We hebben een aantal problemen in dit bestand opgelost. In de "
-"versiegeschiedenis kun je een kopie van de originele versie vinden. Sommige "
-"wijzigingen konden niet worden opgeslagen, waardoor jouw laatste wijzigingen "
-"ongedaan zijn gemaakt."
-
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:46
 #, markdown
 msgid "workspace.save-failure.retrying"

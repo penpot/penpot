@@ -9924,19 +9924,6 @@ msgstr[1] "%s tokens"
 msgid "workspace.libraries.tokens-source"
 msgstr "Source de tokens"
 
-#: src/app/main/data/persistence.cljs:669
-msgid "workspace.notifications.file-repaired"
-msgstr ""
-"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
-"d'origine se trouve dans l'historique des versions."
-
-#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
-msgid "workspace.notifications.file-repaired-changes-undone"
-msgstr ""
-"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
-"d'origine se trouve dans l'historique des versions. Certains changements "
-"n'ont pu être sauvegardés, alors les derniers changements ont été défaits."
-
 #: src/app/main/ui/exports/assets.cljs:327
 msgid "workspace.options.cancel-export"
 msgstr "Annuler"
