@@ -15,7 +15,6 @@
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
-   [app.common.geom.shapes :as gsh]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
@@ -97,16 +96,11 @@
           (:transform-inverse shape (gmt/matrix)))}}))))
 
 (defn- text-path-bounds
-  "Bounds of the bent glyphs of text `shape` in shape coordinates, from
-  its wasm layout."
-  [{:keys [id selrect transform] :as shape}]
+  "Bounds of the bent glyphs of text `shape` in its unrotated selrect
+  space, from its wasm layout."
+  [{:keys [id selrect]}]
   (when-let [{:keys [x y width height]} (wasm.api/get-text-warp-bounds id)]
-    (let [rect (grc/make-rect (+ (:x selrect) x) (+ (:y selrect) y) width height)]
-      (if (or (nil? transform) (gmt/unit? transform))
-        rect
-        (-> (grc/rect->points rect)
-            (gsh/transform-points (gsh/shape->center shape) transform)
-            (grc/points->rect))))))
+    (grc/make-rect (+ (:x selrect) x) (+ (:y selrect) y) width height)))
 
 (defn fit-text-path-box
   "Grow the box of text `id` on a curve to hold its bent glyphs.
@@ -121,8 +115,7 @@
          (when (and (ctxp/has-text-path? shape) (wasm.api/initialized?))
            (let [bounds (text-path-bounds shape)
                  fitted (ctxp/fit-box shape bounds)]
-             (when-not (and (= 0 (:rotation shape))
-                            (grc/close-rect? (:selrect shape) (:selrect fitted)))
+             (when-not (grc/close-rect? (:selrect shape) (:selrect fitted))
                (rx/of (dwsh/update-shapes [id]
                                           #(ctxp/fit-box % bounds)
                                           (merge {:ignore-touched true} opts)))))))))))

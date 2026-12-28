@@ -157,3 +157,22 @@
                   :transform [1 0.25 0.5 2 7 -9]
                   :rotation [35]}
                  @geometry))))))
+
+(t/deftest moving-the-box-of-a-text-on-a-curve-sends-its-curve-again
+  (with-renderer
+    {}
+    (fn [{:keys [^js module]}]
+      (let [sent    (volatile! [])
+            object  {:id id-a
+                     :type :text
+                     :selrect (grc/make-rect 10 20 30 40)
+                     :transform (gmt/matrix 1 0.25 0.5 2 7 -9)
+                     :text-path {:content []}}
+            objects {id-a object}]
+        (set! (.-_use_shape module) (fn [_ _ _ _] js/undefined))
+        (set! (.-_set_shape_selrect module) (fn [& _] js/undefined))
+        (set! (.-_set_shape_transform module) (fn [& _] js/undefined))
+        (with-redefs [refs/workspace-page-objects (atom objects)
+                      api/set-shape-text-path     #(vswap! sent conj (:id %))]
+          (shape/process-shape-changes! objects {id-a [:selrect :transform]}))
+        (t/is (= [id-a id-a] @sent))))))

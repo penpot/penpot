@@ -489,7 +489,9 @@ fn style_paints(paragraph: &Paragraph) -> Vec<(usize, Paint)> {
         .get_line_metrics()
         .iter()
         .flat_map(|line| {
-            line.get_style_metrics(line.start_index..line.end_index)
+            // Style keys are UTF-8 offsets, the line's indices UTF-16 ones:
+            // the line only holds its own styles, so take them all.
+            line.get_style_metrics(0..usize::MAX)
                 .into_iter()
                 .map(|(start, metrics)| {
                     let style = metrics.text_style;
@@ -611,6 +613,9 @@ fn draw_glyph_through_affine(
 
 /// Draws a run flat through a perspective `matrix` (from flat coordinates
 /// around `anchor`), so fills, images and gradients follow it.
+///
+/// SVG and PDF keep only the affine part of a canvas matrix, so there the
+/// glyph outlines are bent through `matrix` instead.
 fn draw_run_in_perspective(
     canvas: &Canvas,
     font: &skia::Font,
@@ -620,6 +625,22 @@ fn draw_run_in_perspective(
     anchor: Point,
     paint: &Paint,
 ) {
+    let mut to_canvas = *matrix;
+    to_canvas.pre_translate((-anchor.x, -anchor.y));
+
+    if canvas.image_info().color_type() == skia::ColorType::Unknown {
+        let mut outlines = skia::PathBuilder::new();
+        for (glyph, position) in glyphs.iter().zip(positions) {
+            if let Some(outline) = font.get_path(*glyph) {
+                outlines.add_path(&outline.with_offset(*position), None);
+            }
+        }
+        let mut paint = paint.clone();
+        paint.set_anti_alias(true);
+        canvas.draw_path(&outlines.detach().with_transform(&to_canvas), &paint);
+        return;
+    }
+
     let mut builder = TextBlobBuilder::new();
     let (run_glyphs, run_positions) = builder.alloc_run_pos(font, glyphs.len(), None);
     run_glyphs.copy_from_slice(glyphs);
@@ -627,8 +648,6 @@ fn draw_run_in_perspective(
     let Some(blob) = builder.make() else {
         return;
     };
-    let mut to_canvas = *matrix;
-    to_canvas.pre_translate((-anchor.x, -anchor.y));
     canvas.save();
     canvas.concat(&to_canvas);
     canvas.draw_text_blob(&blob, (0.0, 0.0), paint);
@@ -678,7 +697,11 @@ mod tests {
     }
 
     fn text_with_fill(text: &str, fill: Fill) -> TextParagraph {
-        let span = TextSpan::new(
+        paragraph(TextAlign::Left, vec![span(text, fill)])
+    }
+
+    fn span(text: &str, fill: Fill) -> TextSpan {
+        TextSpan::new(
             text.to_string(),
             FontFamily::new(Uuid::nil(), 400, FontStyle::Normal),
             20.0,
@@ -690,16 +713,11 @@ mod tests {
             400,
             Uuid::nil(),
             vec![fill],
-        );
-        TextParagraph::new(
-            TextAlign::Left,
-            TextDirection::LTR,
-            None,
-            None,
-            1.2,
-            0.0,
-            vec![span],
         )
+    }
+
+    fn paragraph(align: TextAlign, spans: Vec<TextSpan>) -> TextParagraph {
+        TextParagraph::new(align, TextDirection::LTR, None, None, 1.2, 0.0, spans)
     }
 
     /// Layout of a 200x40 text at (20, 20) with `paragraph`, warped.
@@ -977,6 +995,32 @@ mod tests {
     }
 
     #[test]
+    fn centered_text_on_a_curve_is_edited_where_it_is_painted() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        // A line twice as long as the box.
+        let mut shape = text_shape_on(Path::new(vec![
+            Segment::MoveTo((20.0, 100.0)),
+            Segment::LineTo((420.0, 100.0)),
+        ]));
+        if let Type::Text(content) = &mut shape.shape_type {
+            content.paragraphs.clear();
+            content.add_paragraph(paragraph(
+                TextAlign::Center,
+                vec![span("hello", Fill::Solid(SolidColor(skia::Color::BLACK)))],
+            ));
+        }
+        let shape = laid_out(shape);
+        let content = shape.get_text_content();
+        let mut builders = content.paragraph_builder_group_from_text(None);
+        let painted = calculate_text_layout_data(&shape, content, &mut builders, true);
+
+        let edited = content.layout.paragraphs[0][0].get_line_metrics()[0].left;
+        let painted = painted.paragraphs[0].paragraph.get_line_metrics()[0].left;
+        assert!((edited - painted).abs() < 0.5, "{edited} vs {painted}");
+    }
+
+    #[test]
     fn selection_rect_bends_along_the_curve() {
         let mut resources = RenderResources::try_new_headless().expect("headless resources");
         let _guard = TestRenderResourcesGuard::install(&mut resources);
@@ -1020,6 +1064,25 @@ mod tests {
         // One unit along the flat baseline goes one unit down the curve.
         let step = matrix.map_point(Point::new(61.0, 30.0));
         assert!((step.x - 150.0).abs() < 1e-4 && (step.y - 41.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_non_latin_text_keeps_each_of_its_colors() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let first = "привет ";
+        let text = paragraph(
+            TextAlign::Left,
+            vec![
+                span(first, Fill::Solid(SolidColor(skia::Color::BLACK))),
+                span("мир", Fill::Solid(SolidColor(skia::Color::RED))),
+            ],
+        );
+        let layout = warped_layout(text, &TextWarp::new_path(vertical_line(), 0.0, false));
+
+        let paints = style_paints(&layout.paragraphs[0].paragraph);
+        let paint = paint_at(&paints, first.len()).expect("a paint");
+        assert_eq!(paint.color(), skia::Color::RED);
     }
 
     #[test]

@@ -84,15 +84,6 @@
         (merge (box-attrs (curve-rect content)))
         (assoc-in [:text-path :content] content))))
 
-(defn fit-box
-  "Make the box of `text-shape` hold its curve and `text-rect`, the
-  bounds of its bent glyphs in shape coordinates (nil when unknown)."
-  [text-shape text-rect]
-  (let [curve (curve-rect (dm/get-in text-shape [:text-path :content]))]
-    (merge text-shape
-           (box-attrs (if (some? text-rect)
-                        (grc/join-rects [curve text-rect])
-                        curve)))))
 
 (defn curve-shape
   "A path shape with the curve of `text-shape` and its id, for the path
@@ -129,3 +120,29 @@
       content
       (path/transform-content content (gmt/transform-in (gsh/shape->center shape)
                                                         transform-inverse)))))
+
+(defn fit-box
+  "Make the box of `text-shape` hold its curve and `text-rect`, the
+  bounds of its bent glyphs in its unrotated selrect space (nil when
+  unknown). The box keeps its rotation."
+  [text-shape text-rect]
+  (let [curve     (curve-rect (get-local-content text-shape))
+        rect      (if (some? text-rect)
+                    (grc/join-rects [curve text-rect])
+                    curve)
+        transform (:transform text-shape)]
+    (if (or (nil? transform) (gmt/unit? transform))
+      (merge text-shape (box-attrs rect))
+      (let [points (gsh/transform-points (grc/rect->points rect)
+                                         (gsh/shape->center text-shape)
+                                         transform)
+            [selrect transform transform-inverse] (gsh/calculate-geometry points)]
+        (assoc text-shape
+               :x (:x selrect)
+               :y (:y selrect)
+               :width (:width selrect)
+               :height (:height selrect)
+               :selrect selrect
+               :points points
+               :transform transform
+               :transform-inverse transform-inverse)))))

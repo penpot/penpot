@@ -144,6 +144,23 @@
     (t/is (= (get-in (text-on-arc) [:text-path :content])
              (get-in shape [:text-path :content])))))
 
+(defn- rotated-text-on-arc
+  []
+  (let [shape (text-on-arc)]
+    (gsh/transform-shape shape (ctm/rotation-modifiers shape (gsh/shape->center shape) 30))))
+
+(t/deftest fit-box-of-a-rotated-text-keeps-its-box
+  (let [rotated (rotated-text-on-arc)
+        fitted  (ctxp/fit-box rotated nil)]
+    (t/is (= 30 (:rotation fitted)))
+    (t/is (close-rects? (:selrect rotated) (:selrect fitted)))))
+
+(t/deftest fit-box-grows-a-rotated-text-without-turning-it
+  (let [fitted (ctxp/fit-box (rotated-text-on-arc) (grc/make-rect 0 30 250 20))]
+    (t/is (= 30 (:rotation fitted)))
+    (t/is (mth/close? 250 (get-in fitted [:selrect :width]) 0.01))
+    (t/is (mth/close? 70 (get-in fitted [:selrect :height]) 0.01))))
+
 (t/deftest fit-box-without-text-bounds-is-the-curve-box
   (t/is (close-rects? (path/calc-selrect arc-content)
                       (:selrect (ctxp/fit-box (text-on-arc) nil)))))

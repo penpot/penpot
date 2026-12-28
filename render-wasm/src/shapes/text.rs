@@ -1525,7 +1525,7 @@ impl TextContent {
     /// Private function that performs
     /// Performs an Auto Height text layout.
     fn text_layout_auto_height(&self) -> TextContentLayoutResult {
-        let width = self.width();
+        let width = self.get_width(self.width());
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
 
         let normalized_line_height =
@@ -1553,7 +1553,7 @@ impl TextContent {
 
     /// Performs a Fixed text layout.
     fn text_layout_fixed(&self) -> TextContentLayoutResult {
-        let width = self.width();
+        let width = self.get_width(self.width());
         let mut paragraph_builders = self.paragraph_builder_group_from_text(None);
 
         let normalized_line_height =

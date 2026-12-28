@@ -2827,6 +2827,29 @@ fn exports_text_in_an_envelope_as_bent_outlines() {
     );
 }
 
+#[test]
+fn exports_text_in_a_trapezoid_as_outlines_in_perspective() {
+    let mut pool = ShapesPool::new();
+    let id = uid(1);
+    let edges = Path::new(vec![
+        Segment::MoveTo((60.0, 0.0)),
+        Segment::LineTo((140.0, 0.0)),
+        Segment::MoveTo((0.0, 240.0)),
+        Segment::LineTo((200.0, 240.0)),
+    ]);
+    add_warped_text(&mut pool, id, TextWarp::new_envelope(edges).unwrap());
+
+    let svg = render(&pool, id);
+    assert!(
+        !svg.contains("<text"),
+        "SVG has no perspective, so the glyphs must not export as text: {svg}"
+    );
+    assert!(
+        svg.contains("<path"),
+        "glyphs in perspective must export as outlines: {svg}"
+    );
+}
+
 /// Center text stroke: stroked `<text>` (SkSVGDevice keeps stroke style).
 #[test]
 fn exports_text_with_solid_center_stroke() {

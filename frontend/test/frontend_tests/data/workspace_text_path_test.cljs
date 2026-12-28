@@ -22,11 +22,15 @@
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.text-path :as dwtp]
    [app.main.data.workspace.texts :as dwt]
+   [app.main.data.workspace.undo :as dwu]
    [app.render-wasm.api :as wasm.api]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.logic.path-test-helpers :as pth]
+   [frontend-tests.tokens.helpers.state :as tohs]
    [potok.v2.core :as ptk]))
 
 (def ^:private arc
@@ -287,6 +291,32 @@
                (fn [file']
                  (t/is (nil? (cths/get-shape file' :shape1)))
                  (t/is (nil? (cths/get-shape file' :group1)))))))
+
+(defn- get-shape-in-store
+  [store label]
+  (cths/get-shape (ths/get-file-from-state @store) label))
+
+(t/deftest ^:async undo-attach-to-a-bool-brings-back-its-children
+  (let [file  (-> (cthf/sample-file :file1)
+                  (cths/add-sample-shape :text1 :type :text :x 10 :y 20 :width 80 :height 30)
+                  (cths/add-sample-shape :bool1 :type :bool :bool-type :union
+                                         :content (path/content closed-arc))
+                  (cths/add-sample-shape :rect1 :type :rect :parent-label :bool1)
+                  (cths/add-sample-shape :rect2 :type :rect :parent-label :bool1))
+        store (ths/setup-store file)]
+    (ptk/emit! store (tohs/watch-undo-stack))
+    (ptk/emit! store (dws/select-shapes (d/ordered-set (cthi/id :text1) (cthi/id :bool1))))
+    (ptk/emit! store (dwtp/attach-text-to-path))
+    (await (async/wait-for-store store #(nil? (get-shape-in-store store :bool1)) "attached"))
+    (await (async/wait-for-store store #(empty? (get-in @store [:workspace-undo :transaction]))
+                                 "attach undo step closed"))
+    (ptk/emit! store dwu/undo)
+    (await (async/wait-for-store store #(some? (get-shape-in-store store :bool1)) "undone"))
+    (t/is (= [(cthi/id :rect1) (cthi/id :rect2)]
+             (:shapes (get-shape-in-store store :bool1))))
+    (t/is (some? (get-shape-in-store store :rect1)))
+    (t/is (some? (get-shape-in-store store :rect2)))
+    (rx/dispose! store)))
 
 (t/deftest distort-stretches-the-text-between-its-box-edges
   (t/async
