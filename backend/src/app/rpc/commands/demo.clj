@@ -103,6 +103,7 @@
 
     (jobs/submit cfg
                  {::jobs/name :demo-purge
+                  ::jobs/queue :cron
                   ::jobs/delay deletion-delay
                   ::jobs/params {:profile-id (:id profile)}})
 

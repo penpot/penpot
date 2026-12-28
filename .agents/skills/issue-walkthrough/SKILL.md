@@ -17,7 +17,7 @@ Turn a list of findings or open questions into a decision table. Ask the user on
 ## Hard rules
 
 - **Read-only for the whole walkthrough.** No edits, no commits, no builds, no test runs that change state. Read-only commands, reads and `SELECT`s are fine. Any later edits belong to a separate flow, not to this walkthrough.
-- **One issue per turn.** Explain it, ask, and wait. Do not queue the next explanation in the same message.
+- **One issue per turn.** Explain it and ask only if a decision remains. Do not start the next issue in the same turn.
 - **Never implement.** Not even the "obvious one-line" fix derived from an item.
 - **Never invent a finding.** Before presenting an item, check it in the code. If it does not hold, say so and drop it.
 - **Do not merge items** to finish faster. Only group two items when they share the same decision and the same context.
@@ -27,7 +27,7 @@ Turn a list of findings or open questions into a decision table. Ask the user on
 1. Fix the list of items and keep any IDs already assigned. Use `Q1`, `Q2`, … for questions that have no ID, without renaming the findings they come from. Use these IDs to refer to decisions later, in the plan and in the commits.
 2. Verify each item against the relevant code, plan, or other available evidence. Say when the evidence is insufficient; do not run tests to fill that gap.
 3. Read relevant earlier plans, project guidance and decisions, if they exist. If an item reopens something already decided, say it before asking: the decision, its date, and what changed since.
-4. Separate **Decisions to ask** from **Clear resolutions**. For each clear resolution, show its ID, proposed remedy, and a short reason it follows from the evidence or an agreed decision. Do not ask about it or describe it as applied. Ask when the remedy would change scope or intended behavior, reopen a decision, or require choosing between meaningful tradeoffs.
+4. Separate **Decisions to ask** from **Clear resolutions**. A fix that restores agreed behavior is a clear resolution, even if a reviewer framed it as a decision. State its ID, the proposed fix and the rule it follows. Do not ask permission to agree with the rule or describe the fix as applied. Ask only when the remedy would change scope or intended behavior, reopen a decision, or require choosing between alternatives with different practical consequences.
 5. Show the order of the questions by ID and title, then ask the first one. Count only decisions that require a question. If none remain, skip the question round and go to closing.
 
 ## Per issue: the fixed shape
@@ -36,11 +36,11 @@ Start each decision turn with its progress, ID and title, for example: `Decision
 
 In this order, in plain words:
 
-**Starting situation.** State the goal of this part of the system. Name the objects involved, their roles and initial state, and what action or condition brings this case about. Say what normally happens and what is different here. Separate facts and earlier decisions from assumptions and example values. If an unconfirmed assumption changes the scope or the options, ask about that assumption first and wait before asking about its consequences.
+**Problem.** Start with what goes wrong or what choice matters, who is affected, and what triggers it. Say whether it happens with the default setup when that matters. If nothing breaks and the choice is only about cost or consistency, say so. Do not open with file names, a symptom label, or the proposed fix.
 
-**What happens.** The situation, with `file:line` and the failing case. When it exists, the evidence goes here: the test error, the measured query, the `EXPLAIN`. Explain why the case can occur and what the evidence shows. If the case is hypothetical, say so. Explain every technical term the first time.
+**Flow.** Follow one concrete example from its starting state to its outcome, with consistent names and values. Name who acts, what data they send or change, who receives it, and what happens next. For concurrent work, say who waits, for what, and who can keep working. Explain necessary technical terms when they first matter. Point out where the failing path differs from the normal one, and keep the current flow separate from the proposed one.
 
-**Why it matters.** What breaks, for whom, and when. If it never breaks and is only cost or consistency, say exactly that. Never inflate an item.
+**Evidence.** Cite the relevant `file:line`, test failure, measurement, or `EXPLAIN`. Separate a reproduced case from one inferred from the code. Say when production occurrence is unknown. If an unconfirmed assumption changes the scope or options, settle it before asking about its consequences.
 
 **Options.** Two to four real options. For each: what changes, cost, and risk. Include "do nothing" when it is a real choice. When an option contradicts an earlier decision of mine, say so with the decision and its date.
 
@@ -66,7 +66,7 @@ My free-form answer wins. Do not re-ask, do not argue, do not treat my previous 
 
 ## When I ask for more context
 
-Address the premise the user is questioning before giving another example or repeating the decision. Restate the objects, their starting state, and why the case can happen. Explain when it does not matter. Then ask only about what is still undecided. Do not move to the next item until the current one has an answer.
+Answer the exact question first. If I ask “when?”, give the trigger and the conditions that must coincide; if I ask “why?”, give the reason before the mechanism. Identify the missing premise and use the same example or a short timeline to explain it. Do not repeat the explanation in different words or show the options again in the clarification turn. Resume the decision only when the clarification is settled and a real choice remains. If the existing contract already resolves it, record a clear resolution without asking again.
 
 ## Closing and handover
 
@@ -83,10 +83,11 @@ When every item has a decision:
 Read your own message as someone who does not know this code:
 
 - Can I decide with what is on screen, without opening the editor?
-- Do I know what objects are involved, their starting state, and what brings this case about before I read the problem or the question?
-- Is the failing case concrete, and is the reason it is real shown?
+- Does the first sentence say what goes wrong or what choice matters? Can I follow one example from the starting state to the outcome?
+- Do I know which conditions trigger the case, what was verified, and which details are only examples?
 - Is there a recommendation, and does it say why this option and not another?
 - On a decision turn, is there exactly one question, with the recommended option first?
+- On a clarification turn, did I answer the question without repeating the menu?
 - Did you touch a file? It must be no.
 
 ## User context

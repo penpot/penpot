@@ -47,7 +47,7 @@
                       :project-id (:default-project-id profile)
                       :is-shared false}))
 
-;; TODO(P13): Re-enable this whole suite once offload skips metadata-only
+;; TODO(P13): Re-enable the offload tests once offload skips metadata-only
 ;; revision rows and leaves them in the database.
 #_(t/deftest offloads-file-data-to-storage
     (let [profile (th/create-profile* 1)
@@ -599,53 +599,54 @@
                    (get-in imported [:pages-index page-id :name])))
           (t/is (some? (get-in imported [:pages-index page-id :objects shape-id])))))))
 
-#_(th/deftest-before-payload-fk deleted-offloaded-file-is-fully-purged
-    (let [storage (sto/resolve th/*system*)
-          profile (th/create-profile* 1 {:is-active true})
-          file    (create-file 1 profile)
-          page-id (uuid/next)]
+(t/deftest purge-releases-a-file-with-storage-backed-payloads
+  (let [storage (sto/resolve th/*system*)
+        profile (th/create-profile* 1 {:is-active true})
+        file    (create-file 1 profile)
+        file-id (:id file)
+        where   {:file-id file-id}
+        opts    {::db/remove-deleted false}]
+    (add-page-with-rect profile file (uuid/next) (uuid/next))
+    (let [cold-rows (filterv (comp bytes? :data) (db-rows file-id))]
+      ;; R0 has no bytes. It stays in the database with its base reference.
+      (t/is (= #{"main" "fragment" "snapshot" "revision"} (into #{} (map :type) cold-rows)))
+      (doseq [{:keys [id]} cold-rows]
+        (th/store-file-data-in-storage file-id id))
+      (let [by-id      (into {} (map (juxt :id identity)) (db-rows file-id))
+            ref-ids    (mapv #(get-in by-id [(:id %) :storage-object-id]) cold-rows)
+            get-object #(th/db-get :storage-object {:id %} opts)]
+        (t/is (every? uuid? ref-ids))
+        (th/run-task! :storage-gc-touched {:skip-delay true})
+        (t/is (every? #(nil? (:touched-at (get-object %))) ref-ids))
+        (t/is (th/success? (th/command! {::th/type :delete-file
+                                         ::rpc/profile-id (:id profile)
+                                         :id file-id})))
 
-      (add-page-with-rect profile file page-id (uuid/next))
+        (t/testing "the scheduler does not admit a file still within its restore deadline"
+          (t/is (= {:admitted 0} (th/run-task! :purge-file-scheduler)))
+          (t/is (every? #(some? (sto/get-object storage %)) ref-ids)))
 
-      (let [result (th/run-task! :offload-file-data {:file-id (:id file)})]
-        (t/is (= 1 (get-in result [:by-type "revision" :rows]))))
+        ;; Discovery and authorization use PostgreSQL's clock.
+        (th/db-exec! ["UPDATE file SET deleted_at = clock_timestamp() - interval '1 hour' WHERE id = ?"
+                      file-id])
+        (t/is (= {:admitted 1} (th/run-task! :purge-file-scheduler)))
+        (let [row (th/db-get :job {:name "purge-file" :label (str "file:" file-id) :status "new"})]
+          (t/is (= {:deleted true} (:result (th/execute-job th/*system* row)))))
 
-      (let [rows     (db-rows (:id file))
-            revision (first (filter #(= "revision" (:type %)) rows))
-            ref-ids  (into #{} (keep :storage-object-id) rows)]
-        (t/is (uuid? (:storage-object-id revision)))
-        (t/is (nil? (:retained (fdata/decode-metadata (:metadata revision)))))
-        (t/is (pos? (count ref-ids)))
-        (t/is (every? some? (map #(sto/get-object storage %) ref-ids)))
+        (t/testing "purge deletes the file and its descendants and touches each released object"
+          (t/is (nil? (th/db-get :file {:id file-id} opts)))
+          (t/is (empty? (th/db-query :file-branch where opts)))
+          (t/is (empty? (th/db-query :file-change where opts)))
+          (t/is (empty? (th/db-query :file-data where opts)))
+          (doseq [id ref-ids]
+            (let [object (get-object id)]
+              (t/is (some? (:touched-at object)))
+              (t/is (nil? (:deleted-at object))))))
 
-        (let [out (th/command! {::th/type :delete-file
-                                ::rpc/profile-id (:id profile)
-                                :id (:id file)})]
-          (t/is (nil? (:error out))))
-        (th/run-pending-jobs)
-
-        (t/testing "the retention deadline still protects the file and its blobs in trash"
-          (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
-          (t/is (every? some? (map #(sto/get-object storage %) ref-ids))))
-
-        (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-                    (th/run-legacy-objects-gc {}))]
-          (t/is (pos? (:processed res))))
-
-        (t/testing "every file data row is gone"
-          (t/is (empty? (db-rows (:id file))))
-          (t/is (empty? (th/db-query :file-change {:file-id (:id file)})))
-          (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false}))))
-
-        ;; The touches above landed 8 days in the future, so the touched
-        ;; collector needs a clock past them plus its deletion delay.
-        (let [res (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 9}))]
-                    (th/run-task! :storage-gc-touched {}))]
-          (t/is (pos? (:delete res))))
-
-        (t/testing "every referenced storage object is reclaimed"
-          (let [objects (mapv #(sto/get-object storage %) ref-ids)]
-            (t/is (every? nil? objects)))))))
+        (th/run-task! :storage-gc-touched {:skip-delay true})
+        (t/testing "storage GC marks every released object for deletion"
+          (t/is (every? #(some? (:deleted-at (get-object %))) ref-ids))
+          (t/is (every? #(nil? (sto/get-object storage %)) ref-ids)))))))
 
 #_(t/deftest file-gc-with-stale-revn-enqueues-nothing
     (let [profile (th/create-profile* 1)

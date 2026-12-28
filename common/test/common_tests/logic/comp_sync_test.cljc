@@ -37,9 +37,36 @@
    [app.common.types.path :as path]
    [app.common.types.shape-tree :as ctst]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text :as txt]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
+
+(t/deftest unlink-keeps-colors-and-only-detaches-typography-from-the-selected-library
+  (let [library-id (thi/new-id! :library)
+        other-id   (thi/new-id! :other-library)
+        color-id   (thi/new-id! :color)
+        font-id    (thi/new-id! :typography)
+        old-fill   {:fill-color "#123456" :fill-opacity 1
+                    :fill-color-ref-id color-id :fill-color-ref-file library-id}
+        file       (-> (thf/sample-file :file)
+                       (tho/add-rect :rect :fills [old-fill])
+                       (tho/add-text :label "A"))
+        shape      (ths/get-shape file :label)
+        text-path  [:content :children 0 :children 0 :children]
+        node       (first (get-in shape text-path))
+        first-run  (assoc node :typography-ref-id font-id :typography-ref-file library-id :font-size "17")
+        second-run (assoc node :typography-ref-id font-id :typography-ref-file other-id :font-size "23" :text "B")
+        file       (ths/update-shape file :label :content
+                                     (:content (assoc-in shape text-path [first-run second-run])))
+        changes    (cll/generate-unlink-library-changes (pcb/empty-changes) (:data file) library-id)
+        unlinked   (thf/apply-changes file changes)
+        restored   (thf/apply-undo-changes unlinked changes)
+        runs       (fn [f] (filter :text (txt/node-seq (:content (ths/get-shape f :label)))))]
+    (t/is (= [{:fill-color "#123456" :fill-opacity 1}] (:fills (ths/get-shape unlinked :rect))))
+    (t/is (= [(dissoc first-run :typography-ref-id :typography-ref-file) second-run] (runs unlinked)))
+    (t/is (= [old-fill] (:fills (ths/get-shape restored :rect))))
+    (t/is (= [first-run second-run] (runs restored)))))
 
 (t/deftest removed-main-grid-tracks-keep-overridden-copy-cells-in-bounds
   (doseq [axis [:row :column]

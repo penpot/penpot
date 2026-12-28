@@ -40,10 +40,10 @@
    [app.rpc.helpers :as rph]
    [app.storage.tmp :as tmp]
    [app.tasks.file-gc :as fgc]
-   [app.tasks.objects-gc :as ogc]
    [app.util.blob :as blob]
    [app.util.services :as sv]
-   [app.worker.runner]
+   [app.worker :as-alias wrk]
+   [app.worker.runner :as runner]
    [clojure.java.io :as io]
    [clojure.spec.alpha :as s]
    [clojure.test :as t]
@@ -191,22 +191,6 @@
        (fs/create-dir dir)
        (next)))))
 
-(defn- remove-job-runners
-  "Drops every `[<profile> :app.worker/runner]` from the system.
-
-  The tests drive the runner loop by hand (`wdisp/run-batch` plus
-  `run-worker-loop` over a system they build themselves), so a live runner
-  of any queue races them: it takes the job the test just dispatched and
-  completes it behind the test's back. Matching the key by shape, instead
-  of listing the known queues by hand, keeps a new queue from silently
-  bringing that race back (which is what happened to the `binfile` runner
-  this key list was missing)."
-  [system]
-  (apply dissoc system
-         (filter #(and (vector? %)
-                       (= :app.worker/runner (second %)))
-                 (keys system))))
-
 (defn init-system
   [next]
   (let [templates [{:id "test"
@@ -239,11 +223,11 @@
                            :app.loggers.database/reporter
                            :app.loggers.metrics/reporter
                            :app.worker/cron
-                           :app.worker/dispatcher
+                           :app.worker/reconciler
+                           ::wrk/runners
                            :app.loggers.audit.consumers.nexus/consumer
                            :app.loggers.audit.consumers.admin-console/consumer
-                           :app.loggers.audit.consumers.telemetry/consumer)
-                   (remove-job-runners))
+                           :app.loggers.audit.consumers.telemetry/consumer))
         _      (ig/load-namespaces system)
         system (-> (ig/expand system) (ig/init))]
     (try
@@ -379,7 +363,11 @@
     (db/insert! *pool* :job {:id           id
                              :name         (name job-name)
                              :tenant       (cf/get :tenant)
-                             :queue        "binfile"
+                             :queue        "postgres/binfile"
+                             :delivery-mode "postgres"
+                             :attempt-no   1
+                             :attempt-token (uuid/random)
+                             :lease-until  (ct/plus (ct/now) (cf/get-jobs-lease))
                              :params       (db/json {})
                              :priority     100
                              :max-retries  0
@@ -391,6 +379,73 @@
                              :created-at   (ct/now)
                              :modified-at  (ct/now)})
     id))
+
+(defn get-attempt-cfg
+  "Add the execution token of a claimed test job to cfg."
+  [cfg job-id]
+  (assoc cfg ::jobs/attempt-token (:attempt-token (db/get* cfg :job {:id job-id}))))
+
+(defn with-job-checkpoints
+  "Run a handler fixture with a local checkpoint sink and no lease renewal."
+  [job-id attempt-token sink f]
+  (binding [jobs/*job-id* job-id
+            jobs/*attempt-token* attempt-token
+            jobs/*heartbeat-thread* (Thread/currentThread)
+            jobs/*heartbeat-sink* sink]
+    (f)))
+
+(defn run-claimed-handler
+  "Invoke the registered handler for an already-claimed fixture without settling it."
+  ([cfg job-id params]
+   (run-claimed-handler cfg job-id params (constantly true)))
+  ([cfg job-id params checkpoint]
+   (let [row        (db/get* cfg :job {:id job-id})
+         definition (jobs/get-job-def (jobs/get-defs cfg) (:name row))]
+     (with-job-checkpoints job-id (:attempt-token row) checkpoint
+       #((::jobs/handler definition) (jobs/make-context row)
+                                     (jobs/decode-params definition params))))))
+
+(defn run-binfile-jobs
+  "Start the binfile runner and wait for the requested jobs' terminal commits."
+  [ids]
+  (let [settled   (into {} (map (fn [id] [id (promise)])) ids)
+        wrap-hook (fn [hook]
+                    (fn [tx-cfg {:keys [id] :as job}]
+                      (when hook (hook tx-cfg job))
+                      (when-let [signal (get settled id)]
+                        (db/after-commit #(deliver signal true)))))
+        cfg       (-> (select-keys *system* [::db/pool ::metrics/metrics ::mbus/msgbus ::jobs/defs ::wrk/executor])
+                      (assoc ::wrk/tenant (cf/get :tenant))
+                      (update-in [::jobs/defs :export-binfile ::jobs/on-terminal] wrap-hook)
+                      (update-in [::jobs/defs :import-binfile ::jobs/on-terminal] wrap-hook))
+        system    (ig/init {::wrk/runners (assoc cfg ::wrk/queues {:binfile 1})})]
+    (try
+      (doseq [[id signal] settled]
+        (when-not (deref signal 15000 false)
+          (throw (ex-info "timed out waiting for the binfile job" {:job-id id}))))
+      (finally
+        (ig/halt! system)))))
+
+(defn with-observed-job-progress
+  "Hold a handler at its first progress checkpoint until the observer commits it."
+  [job-id f]
+  (let [published (promise)
+        heartbeat jobs/heartbeat
+        supervise jobs/check-and-update-attempt]
+    (with-redefs [jobs/heartbeat
+                  (fn [cfg & {:keys [progress] :as options}]
+                    (let [result (heartbeat cfg options)]
+                      (when (and progress (= job-id jobs/*job-id*))
+                        (when-not (deref published 15000 false)
+                          (throw (ex-info "timed out waiting for job progress" {:job-id job-id}))))
+                      result))
+                  jobs/check-and-update-attempt
+                  (fn [cfg job options]
+                    (let [result (supervise cfg job options)]
+                      (when (and (= job-id (:id job)) (= :progress result))
+                        (deliver published true))
+                      result))]
+      (f))))
 
 (defn mark-file-deleted*
   ([params]
@@ -765,10 +820,59 @@
   [params]
   (fgc/execute-file-gc *system* params))
 
-(defn run-legacy-objects-gc
-  "Exercise the physical purge implementation without invoking the paused job."
-  [params]
-  (ogc/execute-objects-gc (assoc *system* ::ogc/chunk-size 100) params))
+(defn claim-job
+  "Claim the specified ready job without executing its neighbors."
+  [cfg job-id]
+  (let [{:keys [tenant queue name delivery-mode]} (db/get* cfg :job {:id job-id})]
+    (when (= "postgres" delivery-mode)
+      (db/tx-run! (db/own-transaction cfg)
+                  (fn [tx-cfg]
+                    ;; Simulate other workers holding the neighboring rows.
+                    ;; The real claim still decides whether the target is ready.
+                    (db/exec! tx-cfg ["SELECT id FROM job
+                                       WHERE tenant = ? AND queue = ? AND name = ? AND id <> ?
+                                         AND delivery_mode = 'postgres' AND status IN ('new', 'retry')
+                                       FOR UPDATE SKIP LOCKED" tenant queue name job-id])
+                    (let [job (jobs/claim cfg {:tenant tenant
+                                               :queue (subs queue (count "postgres/"))
+                                               :names [name]})]
+                      (assert (or (nil? job) (= job-id (:id job))) "expected to claim the selected job")
+                      job))))))
+
+(defn execute-job
+  "Claim and settle a test job, returning its decoded ledger state."
+  [cfg {:keys [id]}]
+  (let [job     (or (claim-job cfg id)
+                    (throw (ex-info "Expected a ready test job" {:job-id id})))
+        cfg     (assoc cfg ::jobs/attempt-token (:attempt-token job))
+        outcome (#'runner/execute-job cfg job {:heartbeat-sink (constantly true)})]
+    (#'runner/save-outcome cfg job outcome)
+    (cond-> (update (jobs/get-job cfg id) :error jobs/decode-job-error)
+      (= :interrupted (:status outcome)) (assoc :status "interrupted"))))
+
+(defn run-legacy-purge
+  "Run one job through the durable path formerly owned by the legacy collector."
+  [object id]
+  (let [[job key] (case object
+                    :file [:purge-file :file-id]
+                    :project [:purge-project :project-id]
+                    :team [:purge-team :team-id]
+                    :profile [:purge-profile :profile-id])
+        job-id    (jobs/submit *system* {::jobs/name job
+                                         ::jobs/queue :cron
+                                         ::jobs/replay-safe true
+                                         ::jobs/params {key id :legacy true}})
+        row       (jobs/get-job *system* job-id)]
+    (:result (execute-job *system* row))))
+
+(defn run-pending-restore
+  "Run the pending restore through the PostgreSQL worker."
+  []
+  (let [rows (db/exec! *system* ["select * from job where name = ? and status = 'new'"
+                                 "restore-deleted-team-files"])]
+    (when-not (= 1 (count rows))
+      (throw (ex-info "Expected one pending restore job" {:count (count rows)})))
+    (execute-job *system* (first rows))))
 
 (def sql:pending-jobs
   "select * from job
@@ -776,10 +880,9 @@
     order by priority desc, scheduled_at")
 
 (defn run-pending-jobs
-  "Execute the pending (status='new') `job` rows in-process (simulating
-  the dispatcher + runner for the tests). Each row gets its context and its
-  job-id, so heartbeats and progress reach it exactly like in the runner.
-  Does not touch the row status; only the handler side effects matter."
+  "Exercise handler side effects for pending fixtures, including delayed
+   jobs, without claiming or changing their ledger state. Test the actual
+   runner separately when the lifecycle or schedule is part of the contract."
   []
   (db/tx-run! *system*
               (fn [{:keys [::db/conn]}]
@@ -790,8 +893,7 @@
                                      ;; takes the canonical keyword
                                      (assoc ::jobs/name (keyword (:name row)))
                                      (assoc ::jobs/params (:params row))
-                                     (assoc ::jobs/context (jobs/make-context row))
-                                     (assoc ::jobs/job-id (:id row)))))))))
+                                     (assoc ::jobs/context (jobs/make-context row)))))))))
 
 (defn wait-for
   "Poll `pred` until it holds, up to `timeout` ms (5 s by default). Answers

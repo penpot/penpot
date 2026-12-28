@@ -23,7 +23,9 @@ Are the problem, intended outcome, affected areas and relevant constraints clear
 
 ### 2. Task quality
 
-Are tasks scoped, ordered and specific enough to execute? Check likely files, dependencies, rationale, acceptance criteria and verification where relevant. Acceptance criteria should describe observable behavior, including important failure cases. Split work when it is too large to understand or verify safely, not merely because it crosses an arbitrary task count.
+For each implementation task, use only the plan, repository and project guidance to trace the starting state, required change and observable result. Can a new agent locate the paths and symbols, identify the pattern to reuse, tell what is out of scope and know when to stop? Compare with the supplied context: flag a binding decision available only in the conversation. Judge the content, not the template. For a roadmap, check the boundaries between items and which ones need execution plans instead.
+
+Look for two reasonable implementations that fit the text but produce different required behavior. Name the concrete input and differing outcomes. Check for hidden design decisions, independent responsibilities bundled together and dependencies that do not say what the earlier task supplies. Do not block on equivalent local choices or the number of files.
 
 ### 3. Architecture and sequencing
 
@@ -35,7 +37,7 @@ Consider relevant edge cases, security, performance, compatibility, data integri
 
 ### 5. Actionability and verification
 
-Can the implementer identify the affected code, follow project conventions and run the stated project-specific checks? Are commands and prerequisites correct? Do tests and other checks demonstrate the intended behavior and important failure cases? Surface unknowns honestly rather than presenting an unverified command or assumption as fact.
+Check the working directory, prerequisites, commands and expected evidence. Could a plausible incorrect change pass all the proposed checks? If so, give the missing case and the observable assertion that distinguishes it. Cover relevant failure paths and invariants. Surface unknowns honestly rather than presenting an unverified command or assumption as fact.
 
 ### 6. Proposed solution quality
 
@@ -53,7 +55,7 @@ For each finding, state the evidence, impact, concrete remedy and verification n
 
 Report applied improvements and any outstanding items with their IDs. Give a provisional verdict before any walkthrough and a final verdict after applying the decisions:
 
-- **Ready:** no blocking issue or essential decision remains.
+- **Ready:** no blocking issue or essential decision remains. An execution plan must not require the implementer to infer scope, contracts or intended behavior from the planning conversation. Readiness of a roadmap is not readiness to execute its outline.
 - **Awaiting decisions:** user decisions are needed before the plan is ready.
 - **Blocked:** required work or evidence is missing and cannot be resolved by applying clear improvements or obtaining the current decisions alone.
 

@@ -9,7 +9,7 @@
 
   Labels are bounded by construction, not by allowlist: every value
   recorded here comes from a fixed call site (a job name from the
-  registry, a queue from the dispatcher batch, an outcome from submit or
+  registry, a reason from reconciliation, an outcome from submit or
   the lifecycle writers), never from params, IDs or exception text. A new
   value showing up in Prometheus means new code, which is exactly what
   you want to see: folding it into some other bucket would only hide it.
@@ -45,9 +45,6 @@
 (defn- retry-reason-label [reason]
   (str/lower (or (some-> reason d/name) "backoff")))
 
-(defn- stage-label [stage]
-  (str/lower (or (some-> stage d/name) "execution")))
-
 (defn- record-value [metrics id labels value]
   (mtx/run! metrics :id id :labels labels :val value))
 
@@ -78,11 +75,11 @@
   [cfg name]
   (record-submit cfg :refreshed name))
 
-(defn record-dispatched
-  [cfg name amount]
-  (record-count (mtx/instance cfg) :jobs-dispatched
-                [(name-label name)]
-                amount))
+(defn record-reconciled
+  [cfg name reason]
+  (record-count (mtx/instance cfg) :jobs-reconciled
+                [(name-label name) (retry-reason-label reason)]
+                1))
 
 (defn record-retry
   [cfg name reason]
@@ -98,9 +95,7 @@
   (record-count (mtx/instance cfg) :jobs-events-total [] 1))
 
 (defn record-claim-wait
-  "How late a claim happened: `now - scheduled_at` at the moment the
-  runner takes the job, including the gap the dispatcher added. It is not
-  time spent inside a queue, hence the name."
+  "Milliseconds from eligibility to claim, excluding any scheduled delay."
   [cfg name millis]
   (record-value (mtx/instance cfg) :jobs-claim-wait-timing
                 [(name-label name)]
@@ -128,18 +123,6 @@
   (record-value (mtx/instance cfg) :jobs-total-timing
                 [(name-label name) (outcome-label outcome)]
                 (max 0 (long millis))))
-
-(defn record-dispatcher-batch
-  [cfg stage outcome millis]
-  (record-value (mtx/instance cfg) :jobs-dispatcher-batch-timing
-                [(stage-label stage) (outcome-label outcome)]
-                (max 0 (long millis))))
-
-(defn record-dispatcher-size
-  [cfg queue size]
-  (record-value (mtx/instance cfg) :jobs-dispatcher-batch-size
-                [(queue-label queue)]
-                size))
 
 (defn record-gc-rows
   [cfg kind action amount]
@@ -170,6 +153,45 @@
     ;; per outcome.
     (record-value metrics :jobs-request-timing [outcome]
                   (max 0 (long millis)))))
+
+(defn record-controller-capacity
+  "Set the occupied slots and their stopping subset for a controller queue."
+  [cfg queue occupied stopping]
+  (let [metrics (mtx/instance cfg)
+        queue   (queue-label queue)]
+    (record-value metrics :jobs-controller-slots [queue "occupied"] occupied)
+    (record-value metrics :jobs-controller-slots [queue "stopping"] stopping)))
+
+(defn adjust-controller-slots
+  [cfg queue state delta]
+  (mtx/run! (mtx/instance cfg)
+            :id :jobs-controller-slots
+            :labels [(queue-label queue) state]
+            (if (pos? delta) :inc :dec) (abs delta)))
+
+(defn record-controller-renewal
+  [cfg queue outcome millis]
+  (record-value (mtx/instance cfg) :jobs-controller-renewal-timing
+                [(queue-label queue) (outcome-label outcome)]
+                (max 0 (long millis))))
+
+(defn record-controller-signal-age
+  [cfg queue millis]
+  (record-value (mtx/instance cfg) :jobs-controller-signal-age
+                [(queue-label queue)]
+                (max 0 (long millis))))
+
+(defn record-controller-stop
+  [cfg queue millis]
+  (record-value (mtx/instance cfg) :jobs-controller-stop-timing
+                [(queue-label queue)]
+                (max 0 (long millis))))
+
+(defn record-controller-db
+  [cfg phase millis]
+  (record-value (mtx/instance cfg) :jobs-controller-db-timing
+                [(d/name phase)]
+                (max 0 (long millis))))
 
 (defn- offload-result-label
   "Coerce an offload outcome to its label: lowercase, with `failed`

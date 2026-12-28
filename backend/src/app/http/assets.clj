@@ -7,15 +7,19 @@
 (ns app.http.assets
   "Assets related handlers."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uri :as u]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.http.access-token :as actoken]
    [app.http.session :as session]
    [app.metrics :as mtx]
+   [app.rpc.commands.viewer :as viewer]
    [app.rpc.permissions :as perms]
    [app.storage :as sto]
    [integrant.core :as ig]
@@ -60,6 +64,34 @@
 (defn- get-file-media-object
   [pool id]
   (db/get* pool :file-media-object {:id id} {::db/remove-deleted false}))
+
+(defn- share-media-readable?
+  [cfg source-id permissions dependencies id]
+  (let [source (bfc/get-file cfg source-id :read-only? true)
+        libs (mapv (fn [{:keys [id] :as dependency}]
+                     (assoc (bfc/get-file cfg id :include-deleted? true :read-only? true)
+                            :deleted-at (:deleted-at dependency)))
+                   dependencies)
+        scope (viewer/get-share-link-scope cfg source libs (:pages permissions))]
+    (fdata/with-pointers cfg
+      (boolean (some #(contains? (cfh/collect-used-media (:data %)) id)
+                     (cons (:file scope) (:libraries scope)))))))
+
+(defn- linked-media-readable?
+  [cfg profile-id share-id source-id {:keys [id file-id]}]
+  (when (and source-id (not= source-id file-id))
+    (let [permissions (perms/get-file-read-permissions cfg profile-id source-id share-id)]
+      (when (and (:can-read permissions)
+                 (perms/resolve-team-id cfg {:file-id source-id}))
+        (let [dependencies (bfc/get-file-library-dependencies cfg source-id)
+              dependency (some #(when (= file-id (:id %)) %) dependencies)]
+          (when dependency
+            (if (= :share-link (:type permissions))
+              (share-media-readable? cfg source-id permissions dependencies id)
+              (when (:deleted-at dependency)
+                (let [file (bfc/get-file cfg file-id :include-deleted? true :read-only? true)]
+                  (fdata/with-pointers cfg
+                    (contains? (cfh/collect-used-media (:data file)) id)))))))))))
 
 (defn- result-label
   "Map a response status to the outcome label. A nil or non-number
@@ -215,30 +247,45 @@
 (defn- generic-handler
   "A generic handler helper/common code for file-media based handlers."
   [{:keys [::sto/storage] :as cfg} request route kf]
-  (let [pool       (::db/pool storage)
-        id         (get-id request)
-        mobj       (get-file-media-object pool id)]
-    (if (nil? mobj)
-      (do
-        (emit-asset! cfg route nil 404)
-        {::yres/status 404})
-      (let [file-id    (:file-id mobj)
-            profile-id (or (::session/profile-id request)
-                           (::actoken/profile-id request))
-            share-id   (get-share-id request)
-            perms      (perms/get-file-read-permissions pool profile-id file-id share-id)]
-        (if-not (:can-read perms)
-          ;; The response stays 404 to avoid leaking existence, but the
-          ;; metric records the internal 403 outcome.
-          (do
-            (emit-asset! cfg route nil 403)
-            {::yres/status 404})
-          (let [sobj (sto/get-object storage (kf mobj))]
-            (if sobj
-              (serve-object-measured cfg route sobj)
-              (do
-                (emit-asset! cfg route nil 404)
-                {::yres/status 404}))))))))
+  (let [pool (::db/pool storage)
+        id   (get-id request)]
+    (bfc/run-linked-library-read
+     (assoc cfg ::db/pool pool)
+     (fn [cfg]
+       (let [mobj (get-file-media-object cfg id)]
+         (if (nil? mobj)
+           (do
+             (emit-asset! cfg route nil 404)
+             {::yres/status 404})
+           (let [file-id    (:file-id mobj)
+                 profile-id (or (::session/profile-id request)
+                                (::actoken/profile-id request))
+                 share-id   (get-share-id request)
+                 source-id  (some-> request :query-params :file-id d/parse-uuid)
+                 perms      (perms/get-file-read-permissions cfg profile-id file-id share-id)
+                 direct?    (and (:can-read perms)
+                                 (if (= :share-link (:type perms))
+                                   (and (perms/resolve-team-id cfg {:file-id file-id})
+                                        (share-media-readable? cfg file-id perms
+                                                               (bfc/get-file-library-dependencies cfg file-id)
+                                                               id))
+                                   true))
+                 linked?    (and (not direct?)
+                                 (linked-media-readable? cfg profile-id share-id source-id mobj))]
+             (if-not (or direct? linked?)
+               ;; The response stays 404 to avoid leaking existence, but the
+               ;; metric records the internal 403 outcome.
+               (do
+                 (emit-asset! cfg route nil 403)
+                 {::yres/status 404})
+               (let [storage (sto/resolve cfg ::db/reuse-conn true)
+                     sobj    (sto/get-object storage (kf mobj))]
+                 (if sobj
+                   (assoc-in (serve-object-measured cfg route sobj)
+                             [::yres/headers "cache-control"] "no-store")
+                   (do
+                     (emit-asset! cfg route nil 404)
+                     {::yres/status 404})))))))))))
 
 (defn file-objects-handler
   "Handler that serves storage objects by file media id."

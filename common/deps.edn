@@ -36,7 +36,7 @@
   integrant/integrant {:mvn/version "1.0.1"}
 
   funcool/cuerdas {:mvn/version "2026.415"}
-  funcool/promesa {:mvn/version "12.0.1"}
+  funcool/promesa {:mvn/version "12.4.1-864"}
 
   funcool/datoteka
   {:git/tag "4.0.0"

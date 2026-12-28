@@ -55,9 +55,7 @@
     (->> (rd/with-scope exports
            (fn [render]
              (jobs/check-cancelled! job)
-             (->> exports
-                  (map (fn [export] (render export on-object)))
-                  (p/all))))
+             (p/all (map #(render % on-object) exports) :fail-in-order true)))
          (p/fmap (fn [_] @rendered))
          (p/mcat (partial join-pdf job file-id))
          (p/mcat (partial move-file resource))

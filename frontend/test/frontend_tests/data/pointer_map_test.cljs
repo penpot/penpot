@@ -52,6 +52,20 @@
     (t/is (= fragment-content (get-in @seen [:data :components])))
     (t/is (= fragment-content (get-in @seen [:data :pages-index page-id])))))
 
+(t/deftest ^:async resolve-linked-library-keeps-the-source-for-every-fragment
+  (let [source  (uuid/custom 40 40)
+        seen    (atom nil)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (cmd-stub (fn [command params]
+                            (t/is (= :get-linked-library-fragment command))
+                            (t/is (= {:file-id source :library-id file-id :fragment-id frag-id} params))
+                            (rx/of {:data fragment-content})))}
+       (await (a/observe (fpmap/resolve-linked-library source (file-with-pointers))
+                         :on-next #(reset! seen %)))))
+    (t/is (= fragment-content (get-in @seen [:data :components])))
+    (t/is (= fragment-content (get-in @seen [:data :pages-index page-id])))))
+
 (t/deftest ^:async resolve-viewer-fragment-rejects-with-original-cause
   (let [failure (ex-info "fragment exploded" {})
         seen    (atom ::none)

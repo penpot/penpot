@@ -256,21 +256,24 @@
 (defmethod impl/del-objects-in-bulk :s3
   [backend ids]
   (assert (valid-backend? backend) "expected a valid backend instance")
+  (impl/check-interrupted)
   (let [key->id (into {} (map (fn [id]
                                 [(str (::prefix backend) (impl/id->path id)) id]))
                       ids)
         result  (try
                   (p/await! (del-object-in-bulk backend ids))
-                  (catch Throwable cause
+                  (catch Exception cause
+                    (impl/check-interrupted cause)
                     (l/err :hint "error on s3 bulk deletion"
                            :ids ids
                            :cause cause)
                     ::network-error))]
+    (impl/check-interrupted)
     (cond
       (= ::network-error result) (set ids)
-      (map? result)              (into #{} (map (fn [{:keys [key]}]
-                                                  (get key->id key)))
-                                       (:errors result))
+      (map? result)              (let [failed (into #{} (map #(get key->id (:key %))) (:errors result))]
+                                   ;; An error for an unknown key does not confirm the requested deletes.
+                                   (if (contains? failed nil) (set ids) failed))
       :else                      #{})))
 
 ;; --- HELPERS

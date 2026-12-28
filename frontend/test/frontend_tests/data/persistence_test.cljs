@@ -2803,9 +2803,10 @@
 
 (defn- with-confirmed-library-read
   [scenario]
-  (let [save (rx/subject)
-        reads (atom [])
-        linked-file (atom nil)]
+  (let [save        (rx/subject)
+        reads       (atom [])
+        linked-file (atom nil)
+        libraries   (atom [])]
     (mock/with-mocks*
       {cf/flags #{}}
       (await
@@ -2838,9 +2839,12 @@
                                 (swap! reads conj read)
                                 read)
                               (rx/of @linked-file))
-                  :unlink-file-from-library (rx/of nil)
-                  :get-file-libraries (rx/of [])
-                  :link-file-to-library (rx/of [])
+                  :unlink-file-from-library (do (reset! libraries [])
+                                                (rx/of nil))
+                  :get-file-libraries (rx/of @libraries)
+                  :link-file-to-library (do (reset! libraries [{:id (:library-id params)
+                                                                :is-indirect false}])
+                                            (rx/of []))
                   :get-file-object-thumbnails (rx/of {})
                   (rx/empty))
                 (rx/take 1)
@@ -2931,12 +2935,9 @@
 
 (defn- ^:async unlink-library
   [store file-id library-id]
-  (let [cleaned (async/observe
-                 (->> (ptk/input-stream store)
-                      (rx/filter (ptk/type? ::dwl/cleanup-unlinked-libraries))
-                      (rx/take 1)))]
-    (ptk/emit! store (dwl/unlink-file-from-library file-id library-id))
-    (await cleaned)))
+  (ptk/emit! store (dwl/unlink-file-from-library file-id library-id))
+  (await (async/wait-for-store store #(not (contains? (:files @store) library-id))
+                               "the unlink inventory removes the library")))
 
 (defn- ^:async link-library
   [{:keys [store file-id library-id linked-file]} file]
@@ -3007,7 +3008,12 @@
      (^:async fn [{:keys [store file-id library-id page-id shape-id entry-id requests requests$
                           read reads restored] :as fixture}]
        (let [path    [:persistence :reconciliations library-id]
-             attempt (get-in @store path)]
+             stale   {:before {:is-indirect false :synced-at nil}
+                      :after {:is-indirect true :synced-at (js/Date.) :deleted-at (js/Date.)}}
+             ;; Model the old GET's context after an inventory recovery for this link.
+             attempt (assoc (get-in @store path) ::dps/library-inventory stale :linked-library-read true
+                            :library-link-confirmation-id nil)]
+         (ptk/emit! store #(assoc-in % path attempt))
          (await (queue-consumer-save store file-id))
          (await (relink-library fixture restored))
          (t/is (= entry-id (peek (get-in @store [:persistence :queue]))))
@@ -3021,11 +3027,15 @@
            (t/is (not= (:token attempt) (:token next-attempt)))
            (t/is (= (select-keys attempt [:entry-id :vern]) (select-keys next-attempt [:entry-id :vern])))
            (t/is (= (:revn restored) (:minimum next-attempt)))
+           (t/is (not-any? #(contains? next-attempt %)
+                           [::dps/library-inventory :linked-library-read :library-link-confirmation-id]))
            (ptk/emit! store (#'dps/reconciliation-result library-id attempt (assoc restored :revn 100)))
            (await (async/settle))
            (t/is (= next-attempt (get-in @store path)) "a retired token cannot settle or restart the new attempt"))
          (t/is (= entry-id (peek (get-in @store [:persistence :queue]))))
          (await (answer-reconciliation store (peek @reads) restored))
+         (t/is (false? (get-in @store [:files library-id :is-indirect])))
+         (t/is (nil? (get-in @store [:files library-id :synced-at])))
          (await (settle-consumer-save fixture))
          (t/is (nil? (get-in @store path)))
          (t/is (= [[:update-file-v2 library-id] [:get-file library-id "no-store"]

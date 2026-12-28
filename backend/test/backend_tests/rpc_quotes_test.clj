@@ -643,7 +643,8 @@
                      (th/db-insert! :job {:id           (uuid/next)
                                           :name         name
                                           :tenant       (or tenant (cf/get :tenant))
-                                          :queue        "binfile"
+                                          :queue        "postgres/binfile"
+                                          :delivery-mode "postgres"
                                           :params       (db/json {})
                                           :priority     100
                                           :max-retries  0
@@ -725,7 +726,8 @@
                  (merge {:id (uuid/next)
                          :name "import-binfile"
                          :tenant (cf/get :tenant)
-                         :queue "binfile"
+                         :queue "postgres/binfile"
+                         :delivery-mode "postgres"
                          :params (db/json {:project-id project-id
                                            :name "Import"
                                            :upload-id upload-id})

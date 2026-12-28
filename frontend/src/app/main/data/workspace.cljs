@@ -181,37 +181,32 @@
   (ptk/reify ::fetch-libries
     ptk/WatchEvent
     (watch [_ state stream]
-      (let [load-id   (:workspace-load-id state)
-            stopper-s (rx/filter #(or (ptk/type? ::finalize-workspace %)
-                                      (ptk/type? ::initialize-workspace %))
-                                 stream)]
+      (let [load-id           (:workspace-load-id state)
+            confirmations     (:workspace-library-link-confirmations state {})
+            inventory-order   (get-in state [::dwl/inventory-order :sequence] 0)
+            refresh-inventory (dwl/get-library-dependency-refresh file-id)
+            stopper-s         (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                              (ptk/type? ::initialize-workspace %))
+                                         stream)]
         (->> (rx/concat
-              (->> (rp/cmd! :get-file-libraries {:file-id file-id})
+              (->> (dwl/get-library-dependencies file-id)
                    (rx/mapcat
                     (fn [libraries]
                       (let [libraries (mapv #(assoc % :library-link-id [load-id (uuid/next)]) libraries)
                             scope     (fn [library]
                                         {:library-consumer file-id :load-id load-id
-                                         :library-link-id (:library-link-id library)})]
+                                         :library-link-id (:library-link-id library)
+                                         ;; Keep the opening's completion barrier, but reject superseded results.
+                                         :library-load-order 0
+                                         :library-link-confirmation-id (get confirmations (:id library))})]
                         (rx/concat
-                         (rx/of (dwl/libraries-fetched file-id load-id libraries))
+                         (rx/of (dwl/libraries-fetched file-id load-id libraries confirmations inventory-order))
                          (rx/merge
                           (->> (rx/from libraries)
                                (rx/merge-map
-                                (fn [{:keys [id] :as library}]
-                                  (->> (rp/cmd! :get-file {:id id :features features})
-                                       (rx/mapcat resolve-file)
-                                       (rx/map (partial dps/linked-library-loaded (scope library)))
-                                       (rx/catch #(rx/of (dwl/library-load-failed file-id library % (scope library))))))))
-                          (->> (rx/from libraries)
-                               (rx/mapcat (fn [{:keys [id] :as library}]
-                                            (->> (rp/cmd! :get-file-object-thumbnails {:file-id id :tag "component"})
-                                                 (rx/map (fn [thumbnails]
-                                                           (fn [state]
-                                                             (if (dps/library-link-current? state id (scope library))
-                                                               (ptk/update (dwl/library-thumbnails-fetched thumbnails) state)
-                                                               state)))))))))
-                         (rx/of (check-libraries-synchronization file-id libraries)))))))
+                                (fn [library]
+                                  (dwl/load-library (scope library) library features refresh-inventory))))
+                          (rx/of (check-libraries-synchronization file-id libraries))))))))
 
               ;; This events marks that all the libraries have been resolved
               (rx/of (ptk/data-event ::all-libraries-resolved {:file-id file-id})))
@@ -910,6 +905,8 @@
             (assoc :recent-fonts (:recent-fonts storage/user))
             (assoc :current-file-id file-id)
             (assoc :workspace-load-id (uuid/next))
+            (dissoc ::dwl/unlink-requests ::dwl/inventory-order
+                    :workspace-library-link-confirmations :workspace-library-load-orders)
             (assoc :workspace-presence {})
             (update :workspace-global dissoc :default-font)
             (update :comments-local dcmt/merge-persisted-filters))))
@@ -1024,6 +1021,7 @@
 
     ptk/EffectEvent
     (effect [_ _ _]
+      (cf/set-current-media-file-id :workspace file-id)
       (let [name (dm/str "workspace-" file-id)]
         (unchecked-set ug/global "name" name)))))
 
@@ -1039,6 +1037,10 @@
            :workspace-ready
            :workspace-editor-state
            :workspace-load-id
+           ::dwl/unlink-requests
+           ::dwl/inventory-order
+           :workspace-library-link-confirmations
+           :workspace-library-load-orders
            :workspace-wasm-editor-styles
            :workspace-media-objects
            :workspace-presence
@@ -1065,7 +1067,10 @@
                (dwcl/stop-picker)
                (dwc/set-workspace-visited)
                (modal/hide)
-               (ntf/hide))))))
+               (ntf/hide))))
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (cf/clear-current-media-file-id :workspace file-id))))
 
 (defn- reload-current-file
   []

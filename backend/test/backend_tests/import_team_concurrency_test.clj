@@ -15,8 +15,6 @@
    [app.rpc.commands.management :as management]
    [app.rpc.commands.projects :as projects]
    [app.storage :as sto]
-   [app.worker :as worker]
-   [app.worker.dispatcher :as dispatcher]
    [backend-tests.helpers :as th]
    [clojure.java.io :as jio]
    [clojure.test :as t]
@@ -64,10 +62,7 @@
 
 (defn- run-import
   [{:keys [id params]}]
-  (jobs/invoke (assoc th/*system*
-                      ::jobs/name :import-binfile
-                      ::jobs/params params
-                      ::jobs/context (jobs/make-context (jobs/get-job th/*system* id)))))
+  (th/run-claimed-handler th/*system* id params))
 
 (defn- get-files
   [project-id]
@@ -79,6 +74,16 @@
   (management/move-project cfg {:profile-id profile-id
                                 :project-id project-id
                                 :team-id team-id}))
+
+(t/deftest legacy-job-rejects-a-project-deleted-while-queued
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        job        (setup-import profile project-id nil)]
+    (th/db-update! :project {:deleted-at (ct/now)} {:id project-id})
+    (let [error (try (run-import job)
+                     (catch Throwable cause cause))]
+      (t/is (= :not-found (:type (ex-data error))))
+      (t/is (empty? (get-files project-id))))))
 
 (t/deftest move-waits-for-import-to-commit
   (let [profile     (th/create-profile* 1)
@@ -245,15 +250,9 @@
             (if (= terminal :cancelled)
               (t/is (= 1 (await-result (future (jobs/cancel th/*system* (:id job))))))
               (do
-                (th/db-update! :job {:modified-at (ct/minus (ct/now)
-                                                            (ct/plus (cf/get-jobs-lease)
-                                                                     (ct/duration {:minutes 1})))}
+                (th/db-update! :job {:lease-until (ct/minus (ct/now) (ct/duration "1m"))}
                                {:id (:id job)})
-                (db/tx-run! th/*system*
-                            (fn [cfg]
-                              (#'dispatcher/mark-orphan-jobs
-                               (assoc cfg ::dispatcher/timestamp (ct/now)
-                                      ::worker/tenant (cf/get :tenant)))))))
+                (jobs/reconcile-expired th/*system* (cf/get :tenant))))
             (t/is (= (name terminal) (:status (jobs/get-job th/*system* (:id job)))))
             (deliver release true)
             (await-result holder)

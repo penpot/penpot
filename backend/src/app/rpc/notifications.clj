@@ -129,3 +129,16 @@
                   :topic internal-revocation-topic
                   :message {:type :team-permissions-changed
                             :team-id team-id})))))
+
+(defn notify-profile-root-teams-changed
+  "Ask every backend to revalidate subscriptions to these teams and files.
+   Publish only after the transaction that marked the profile commits."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (db/after-commit
+     (fn []
+       (let [msgbus (::mbus/msgbus cfg)]
+         (mbus/pub! msgbus
+                    :topic internal-revocation-topic
+                    :message {:type :profile-root-teams-changed
+                              :team-ids (vec team-ids)}))))))

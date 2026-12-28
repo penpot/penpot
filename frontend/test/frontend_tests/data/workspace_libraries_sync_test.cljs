@@ -60,6 +60,54 @@
 
 (t/use-fixtures :each {:before cthi/reset-idmap!})
 
+(t/deftest ^:async unlink-saves-the-current-color-without-synchronizing-the-library
+  (let [library-id (uuid/next)
+        load-id    (uuid/next)
+        page-id    (uuid/next)
+        shape-id   (uuid/next)
+        color-id   (uuid/next)
+        original   {:fill-color "#123456" :fill-opacity 1
+                    :fill-color-ref-file library-id :fill-color-ref-id color-id}
+        detached   [{:fill-color "#123456" :fill-opacity 1}]]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (let [data    (-> (thp/file-data page-id shape-id "Linked color")
+                           (assoc :id file-id)
+                           (assoc-in [:pages-index page-id :objects shape-id :fills] [original]))
+               library {:id library-id :library-of file-id :is-indirect false
+                        :library-link-id [load-id library-id]
+                        :data {:id library-id
+                               :colors {color-id {:id color-id :name "Changed color" :color "#fedcba" :opacity 1}}}}]
+           (ptk/emit! store (thp/open-file file-id page-id data)
+                      #(-> %
+                           (assoc :workspace-load-id load-id)
+                           (assoc-in [:files library-id] library))
+                      (dwl/unlink-file-from-library file-id library-id))
+           (await (async/wait-for-store store #(nil? (get-in @store [:files library-id]))
+                                        "the inventory removes the lost dependency"))
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                  "the unlink cleanup is saved" {:signal requests$}))
+           (let [changes (into [] (comp (filter (comp #{:update-file-v2} first))
+                                        (mapcat (comp :commits second))
+                                        (mapcat :changes))
+                               @requests)
+                 fills   (->> changes
+                              (filter #(= shape-id (:id %)))
+                              (mapcat :operations)
+                              (filter #(= :fills (:attr %)))
+                              (mapv :val))]
+             (t/is (= detached (thp/shape-attr store file-id page-id shape-id :fills)))
+             (t/is (= [detached] fills))
+             (t/is (not-any? (comp #{:update-file-library-sync-status} first) @requests)))))
+       (fn [cmd {:keys [revn vern]}]
+         (rx/observe-on :asap
+                        (rx/of (case cmd
+                                 :unlink-file-from-library nil
+                                 :get-file-libraries []
+                                 :update-file-v2 (thp/save-response revn vern)))))))))
+
 (t/deftest ^:async follow-up-receives-the-published-commit
   (await
    (thp/with-persistence

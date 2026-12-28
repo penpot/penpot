@@ -207,7 +207,9 @@
           other-team-id (:default-team-id other-profile)
           project       (th/create-project* 1 {:team-id team-id :profile-id (:id profile)})
           file          (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
-          library       (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})
+          library       (th/create-file* 2 {:profile-id (:id profile)
+                                            :project-id (:id project)
+                                            :is-shared true})
           webhook       (th/create-webhook* {:team-id team-id})
           _             (th/create-webhook* {:team-id other-team-id})]
       (when initial-shared

@@ -32,6 +32,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.library :as ctl]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
@@ -252,6 +253,35 @@
     :typographies (if (nil? asset-id)
                     #(cty/uses-library-typographies? % library-id)
                     #(cty/uses-library-typography? % library-id asset-id))))
+
+(defn generate-unlink-library-changes
+  "Drop color and typography references to one library without copying values."
+  [changes file-data library-id]
+  (let [same-library? #(= library-id (:typography-ref-file %))
+        detach-shape  (fn [shape]
+                        (let [shape (ctl/sync-colors shape library-id nil)]
+                          (cond-> shape
+                            (cty/uses-library-typographies? shape library-id)
+                            (-> (update :content #(txt/transform-nodes
+                                                   same-library?
+                                                   (fn [node] (dissoc node :typography-ref-file :typography-ref-id))
+                                                   %))
+                                (assoc :position-data nil)))))]
+    (reduce (fn [changes {:keys [objects] :as container}]
+              (let [ids (into [] (keep (fn [shape]
+                                         (when (or (cts/uses-library-colors? shape library-id)
+                                                   (cty/uses-library-typographies? shape library-id))
+                                           (:id shape))))
+                              (vals objects))]
+                (if (seq ids)
+                  (pcb/concat-changes changes
+                                      (-> (pcb/empty-changes)
+                                          (pcb/with-container container)
+                                          (pcb/with-objects objects)
+                                          (pcb/update-shapes ids detach-shape)))
+                  changes)))
+            changes
+            (ctf/containers-seq file-data))))
 
 ;; ---- Component synchronization ----
 

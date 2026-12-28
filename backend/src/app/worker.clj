@@ -5,25 +5,29 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.worker
-  "Conventions shared by the job execution machinery (impl).
+  "Conventions shared by job runners.
 
-  Handlers that fail with a transient error can throw an exception with
-  `{:type ::retry}` in ex-data (optionally `:delay` with a duration or
-  milliseconds, and `:strategy ::noop` to retry without counting the
-  attempt); the runner will schedule the job for retry (respecting
-  max-retries) with exponential backoff. The public submit/invoke API
-  lives in `app.jobs`."
+   A handler failure can be retried with exponential backoff only when the
+   job permits replay and has budget left. Binfile handlers can suspend
+   before publishing anything if the owner lock is busy, without consuming that
+   budget. A handler can mark a permanent failure with `::non-retryable`
+   in ex-data. Submission and invocation live in `app.jobs`."
   (:require
    [app.common.data :as d]))
 
 (defn queue-key
-  "The Redis list the payloads of a queue travel through:
+  "The Redis list used for ephemeral job requests:
   `penpot.worker.queue:<tenant>:<queue>`.
 
-  The tenant prefix is what keeps two instances sharing one Redis from
-  handing each other jobs, and `job.queue` stores the bare queue name, so
-  the prefix has to be composed here. Three callers push or pop on it (the
-  dispatcher, the runner and `app.jobs/request`), so the shape lives in
-  one place."
+  The tenant prefix separates instances sharing one Redis. Durable jobs
+  never use this key."
   [tenant queue]
   (str "penpot.worker.queue:" tenant ":" (d/name queue)))
+
+(defn owner-busy-retry?
+  "True when a binfile handler reports owner contention before publication."
+  [{:keys [name]} {:keys [type strategy code]}]
+  (and (= ::retry type)
+       (= ::noop strategy)
+       (= :job-owner-busy code)
+       (contains? #{"import-binfile" "export-binfile"} name)))

@@ -17,6 +17,7 @@
    [datoteka.io :as io])
   (:import
    java.nio.ByteBuffer
+   java.nio.channels.ClosedByInterruptException
    java.nio.file.Files
    java.nio.file.Path
    java.util.UUID))
@@ -99,6 +100,24 @@
             :context cfg))
 
 ;; --- HELPERS
+
+(defn check-interrupted
+  "Stop storage work on a thread interrupt or an interruption wrapped by I/O."
+  ([]
+   (when (Thread/interrupted)
+     (throw (InterruptedException.))))
+  ([cause]
+   (if-let [signal (some (fn [cause]
+                           (cond
+                             (instance? InterruptedException cause) cause
+                             (instance? ClosedByInterruptException cause) (doto (InterruptedException.)
+                                                                            (.initCause cause))
+                             (= :interrupt (:type (ex-data cause))) cause))
+                         (take-while some? (iterate ex-cause cause)))]
+     (do
+       (Thread/interrupted)
+       (throw signal))
+     (check-interrupted))))
 
 (defn uuid->hex
   [^UUID v]

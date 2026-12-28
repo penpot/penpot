@@ -636,9 +636,7 @@
   (apply join-uri (c/get config :public-uri) segments))
 
 (defn get-jobs-lease
-  "Max time a job can run without touching modified_at (heartbeat or
-  progress) before the dispatcher marks it as `aborted` (system-side
-  terminal, never retried, reported with an error log)."
+  "Time a job attempt is authorized to run without a heartbeat."
   []
   (or (c/get config :jobs-lease)
       (ct/duration {:minutes 30})))

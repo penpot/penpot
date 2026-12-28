@@ -221,6 +221,31 @@
         (some->> (seq doomed) (mark-delete-in-bulk conn))
         [(count frozen) (count doomed)]))))
 
+(def ^:private sql:lock-touched-job-resources
+  "SELECT id, touched_at FROM storage_object
+    WHERE id = ANY(?::uuid[]) AND status = 'valid'
+      AND deleted_at IS NULL AND touched_at IS NOT NULL
+    ORDER BY id FOR UPDATE")
+
+(defn- process-job-resources
+  [conn objects]
+  ;; `complete-job` holds the object lock until its reference is committed.
+  ;; Read job references in a fresh statement after acquiring the same locks,
+  ;; including for objects that were unreferenced when selected.
+  (let [selected      (into {} (map (juxt :id :touched-at)) objects)
+        ids           (db/create-array conn "uuid" (keys selected))
+        locked        (db/exec! conn [sql:lock-touched-job-resources ids])
+        [frozen dead] (reduce (fn [[frozen dead] {:keys [id touched-at] :as object}]
+                                (cond
+                                  (not= touched-at (get selected id)) [frozen dead]
+                                  (has-job-resource-refs? conn object) [(conj frozen id) dead]
+                                  :else [frozen (conj dead id)]))
+                              [[] []]
+                              locked)]
+    (some->> (seq frozen) (mark-freeze-in-bulk conn))
+    (some->> (seq dead) (mark-delete-in-bulk conn))
+    [(count frozen) (count dead)]))
+
 ;; NOTE: upload-session chunks are 1:1 with their mapping and never
 ;; shared, but the scan owns the liveness decision anyway: a referenced
 ;; chunk freezes, so gc-deleted never meets a live NO ACTION reference.
@@ -236,7 +261,7 @@
     (= bucket "file-data")               (process-objects conn has-file-data-refs? bucket objects)
     (= bucket sto/tempfile-bucket)       (process-objects conn (constantly false) sto/tempfile-bucket objects)
     (= bucket sto/upload-session-bucket) (process-objects conn has-upload-session-chunk-refs? sto/upload-session-bucket objects)
-    (= bucket sto/job-resource-bucket)   (process-objects conn has-job-resource-refs? bucket objects)
+    (= bucket sto/job-resource-bucket)   (process-job-resources conn objects)
     (= bucket "organization")            (process-objects conn (constantly false) bucket objects)
     :else
     (ex/raise :type :internal
@@ -264,6 +289,7 @@
     WHERE so.touched_at IS NOT NULL
       AND so.touched_at <= ?
       AND so.status = 'valid'
+      AND so.deleted_at IS NULL
     ORDER BY touched_at ASC
       FOR UPDATE
      SKIP LOCKED
