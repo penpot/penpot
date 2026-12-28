@@ -945,6 +945,20 @@
     (t/is (nil? (:variant-id c01')))
     (t/is (nil? (:variant-id m01')))))
 
+(t/deftest test-restore-adds-the-main-under-a-parent-that-exists
+  ;; The replay of an undo entry refuses to add a shape under a missing
+  ;; parent, so the change must name the page root that the main ends in
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02)
+                    (delete-shapes [:v01]))
+        changes (restore-changes file :c01)
+        added   (d/seek #(= (thi/id :m01) (:id %)) (:redo-changes changes))
+        m01'    (ths/get-shape (thf/apply-changes file changes) :m01)]
+    (t/is (= :add-obj (:type added)))
+    (t/is (= [uuid/zero uuid/zero] ((juxt :parent-id :frame-id) added)))
+    (t/is (= [uuid/zero uuid/zero] ((juxt :parent-id :frame-id) (:obj added))))
+    (t/is (= [uuid/zero uuid/zero] ((juxt :parent-id :frame-id) m01')))))
+
 (defn- validates-shapes?
   "Check that some :validate-shapes change validates exactly `shape-ids`."
   [changes shape-ids]

@@ -289,3 +289,38 @@
     (t/is (= #{:fill-group} (:touched (get objects (thi/id :nested-rect1)))))
     (t/is (= (thi/id :nested-rect1) (:shape-ref rect)))
     (t/is (not (contains? rect :touched)) (pr-str (:touched rect)))))
+
+;; :copy, moved into the main of :card, holds the constraints that its new
+;; parent gives by default, which it overrides none of.
+(defn- setup-moved-copy
+  [root-params]
+  (-> (thf/sample-file :file1)
+      (tho/add-simple-component :star :star-main :star-rect :root-params root-params)
+      (tho/add-simple-component :card :card-main :card-rect)
+      (thc/instantiate-component :star :copy)
+      (tm/make-situation)
+      (r/step (n/nest-copy :copy :card-main))
+      (r/settle)))
+
+(defn- paste-moved-copy
+  [situation]
+  (let [node   (n/paste-to-root :copy)
+        pasted (r/step situation node)]
+    (tm/shape-by-id pasted (:new-head (n/applied-result node (tm/file situation) (tm/file pasted))))))
+
+(t/deftest a-copy-pasted-on-the-page-takes-the-constraints-of-its-main
+  (let [situation (setup-moved-copy {})
+        nested    (tm/resolve-shape situation :copy)
+        pasted    (paste-moved-copy situation)]
+    (t/is (= [:left :top] ((juxt :constraints-h :constraints-v) nested)))
+    (t/is (= uuid/zero (:parent-id pasted)))
+    (t/is (= [nil nil] ((juxt :constraints-h :constraints-v) pasted)))
+    (t/is (empty? (:touched pasted)))))
+
+(t/deftest a-copy-pasted-on-the-page-keeps-the-constraints-it-overrides
+  (let [situation (-> (setup-moved-copy {})
+                      (r/step (n/change-property :copy :constraints-h :right))
+                      (r/settle))
+        pasted    (paste-moved-copy situation)]
+    (t/is (= [:right :top] ((juxt :constraints-h :constraints-v) pasted)))
+    (t/is (= #{:constraints-group} (:touched pasted)))))

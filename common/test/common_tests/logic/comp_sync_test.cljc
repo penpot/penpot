@@ -991,6 +991,27 @@
     ;; ==== Check
     (t/is (contains? (changes-attrs (sync-file-changes updated-file)) :content))))
 
+(t/deftest test-sync-mirrors-a-moved-rect-whose-main-became-a-path
+  ;; The copy that moved its rect keeps it a rect. A path has no :x nor
+  ;; :width, so the mirror of its main turns the rect in its own place
+  (let [before (-> (thf/sample-file :file1)
+                   (tho/add-simple-component :component1 :main-root :main-rect)
+                   (thc/instantiate-component :component1 :copy-root :children-labels [:copy-rect])
+                   (tm/make-situation)
+                   (r/step (n/transform-shape :copy-rect :move [5 -3])) r/settle
+                   (r/step (n/edit-structure :path [:main-rect])) r/settle)
+        after  (-> before
+                   (r/step (n/transform-shape :main-rect :flip-x nil)) r/settle)
+        rect   (tm/resolve-shape before :copy-rect)
+        rect'  (tm/resolve-shape after :copy-rect)
+        size   (juxt :x :y :width :height)]
+    (t/is (= :path (:type (tm/resolve-shape after :main-rect))))
+    (t/is (= :rect (:type rect')))
+    (t/is (true? (:flip-x rect')))
+    (t/is (= #{:geometry-group} (:touched rect')))
+    (t/is (every? true? (map mth/close? (size rect) (size rect'))))
+    (t/is (every? true? (map mth/close? (size (:selrect rect)) (size (:selrect rect')))))))
+
 (defn- file-with-bool-component
   []
   (let [content [{:command :move-to :params {:x 10.3 :y 10.7}}
