@@ -6560,6 +6560,10 @@ msgstr "You've got it!"
 msgid "tours.card.preparing"
 msgstr "Setting up your practice file"
 
+#: src/app/main/ui/workspace/tours.cljs:303
+msgid "tours.card.preparing-step"
+msgstr "Getting this step ready"
+
 #: src/app/main/ui/workspace/tours.cljs:212
 msgid "tours.card.show-solution"
 msgstr "Show me"
@@ -6800,6 +6804,292 @@ msgstr "One color, three places"
 #: src/app/main/ui/releases/common.cljs:35
 msgid "tours.release-notes.try"
 msgstr "Try it in a tour"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:756
+msgid "tours.shared-library.change.body"
+msgstr ""
+"This is the main button again. Select it and give it another **Fill** color."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:757
+msgid "tours.shared-library.change.hint"
+msgstr ""
+"Click the button beside its text. In the right sidebar, under **Fill**, "
+"write a color such as d1495b, or click the swatch to pick one."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:762
+msgid "tours.shared-library.change.task"
+msgstr "Give the main button another color"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:755
+msgid "tours.shared-library.change.title"
+msgstr "Change your mind in the kit"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:667
+msgid "tours.shared-library.component.body"
+msgstr ""
+"Right-click the green button, beside its text, and choose **Create "
+"component**. It becomes the main one, which every copy follows."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:668
+msgid "tours.shared-library.component.hint"
+msgstr ""
+"If the menu acts on the text alone, press Esc and click nearer the edge of "
+"the button. With the button selected, Ctrl+K or Cmd+K does the same."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:673
+msgid "tours.shared-library.component.task"
+msgstr "Turn the button into a component"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:666
+msgid "tours.shared-library.component.title"
+msgstr "Make the button reusable"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:705
+msgid "tours.shared-library.connect.body"
+msgstr ""
+"These are three screens of a bike rental app. Click **Add library** and open "
+"the **LIBRARIES** tab. Then click **+** beside **One button, two files**, "
+"your kit."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:706
+msgid "tours.shared-library.connect.hint"
+msgstr ""
+"If several files have that name, your kit is the one with the highest "
+"number. A file only sees the libraries that you connect to it."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:711
+msgid "tours.shared-library.connect.task"
+msgstr "Connect the kit to this file"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:704
+msgid "tours.shared-library.connect.title"
+msgstr "Connect the kit"
+
+#: src/app/main/data/tours.cljs:52
+msgid "tours.shared-library.gloss"
+msgstr ""
+"Publish a button from a kit, use it in another file, and update it there."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:742
+msgid "tours.shared-library.label.body"
+msgstr ""
+"A copy can differ from the main button. Double-click its text to select it, "
+"and again to edit it. Write **Pay €12** and click outside."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:743
+msgid "tours.shared-library.label.hint"
+msgstr "Any other text will do. Penpot remembers that this copy has its own."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:749
+msgid "tours.shared-library.label.task"
+msgstr "Change the text of the copy"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:741
+msgid "tours.shared-library.label.title"
+msgstr "Give this copy its own text"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:728
+msgid "tours.shared-library.place.body"
+msgstr ""
+"The checkout screen has no button yet. Drag **Button** from the **Assets** "
+"panel to the dashed outline."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:729
+msgid "tours.shared-library.place.hint"
+msgstr ""
+"In the panel, the button is under the name of the kit, in **Components**. "
+"Its center has to fall inside the outline."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:734
+msgid "tours.shared-library.place.task"
+msgstr "Put the button in the empty place"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:727
+msgid "tours.shared-library.place.title"
+msgstr "Use the button"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:680
+msgid "tours.shared-library.publish.body"
+msgstr ""
+"Other files can use the button once this file is a shared library. In "
+"**Assets**, click **Manage library**. In the window, click **Publish**."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:681
+msgid "tours.shared-library.publish.hint"
+msgstr ""
+"**Publish** is in the **This file** tab, beside what the kit holds: one "
+"component. The kit is in your own drafts, so nobody else sees it."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:686
+msgid "tours.shared-library.publish.task-dialog"
+msgstr "Open the library window"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:690
+msgid "tours.shared-library.publish.task-publish"
+msgstr "Publish this file"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:679
+msgid "tours.shared-library.publish.title"
+msgstr "Publish the kit"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:786
+msgid "tours.shared-library.recap.body"
+msgstr ""
+"Use a kit when several files share buttons, fields, or icons. You change a "
+"piece once, and each file takes the change when somebody accepts it. What a "
+"copy has of its own stays."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:106, src/app/main/data/workspace/tours/shared_library.cljs:204, src/app/main/data/workspace/tours/shared_library.cljs:205, src/app/main/data/workspace/tours/shared_library.cljs:256
+msgid "tours.shared-library.scene.bike"
+msgstr "Bike"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:167, src/app/main/data/workspace/tours/shared_library.cljs:198
+msgid "tours.shared-library.scene.button"
+msgstr "Button"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:172
+msgid "tours.shared-library.scene.button-text"
+msgstr "Continue"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:278
+msgid "tours.shared-library.scene.checkout-screen"
+msgstr "Checkout"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:240, src/app/main/data/workspace/tours/shared_library.cljs:254, src/app/main/data/workspace/tours/shared_library.cljs:280, src/app/main/data/workspace/tours/shared_library.cljs:283
+msgid "tours.shared-library.scene.city-bike"
+msgstr "City bike"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:241
+msgid "tours.shared-library.scene.city-bike-price"
+msgstr "€10 a day"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:655
+msgid "tours.shared-library.scene.design-file"
+msgstr "Bike rental app"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:260
+msgid "tours.shared-library.scene.details-text"
+msgstr ""
+"Upright and easy to ride, with lights, a lock, and a basket for your things."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:293
+msgid "tours.shared-library.scene.divider"
+msgstr "Divider"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:263
+msgid "tours.shared-library.scene.gears"
+msgstr "7 gears"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:291
+msgid "tours.shared-library.scene.insurance"
+msgstr "Insurance"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:292
+msgid "tours.shared-library.scene.insurance-price"
+msgstr "€2"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:187, src/app/main/data/workspace/tours/shared_library.cljs:192
+msgid "tours.shared-library.scene.kit"
+msgstr "Bike rental kit"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:195
+msgid "tours.shared-library.scene.kit-intro"
+msgstr "The pieces that every screen shares"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:286
+msgid "tours.shared-library.scene.one-day"
+msgstr "One day"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:521
+msgid "tours.shared-library.scene.own-text"
+msgstr "Pay €12"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:289
+msgid "tours.shared-library.scene.rent"
+msgstr "Rental"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:290
+msgid "tours.shared-library.scene.rent-price"
+msgstr "€10"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:144, src/app/main/data/workspace/tours/shared_library.cljs:200
+msgid "tours.shared-library.scene.search"
+msgstr "Search field"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:236
+msgid "tours.shared-library.scene.search-screen"
+msgstr "Find a bike"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:143
+msgid "tours.shared-library.scene.search-text"
+msgstr "Where are you?"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:298, src/app/main/data/workspace/tours/shared_library.cljs:307
+msgid "tours.shared-library.scene.slot"
+msgstr "The button goes here"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:157, src/app/main/data/workspace/tours/shared_library.cljs:202
+msgid "tours.shared-library.scene.tag"
+msgstr "Tag"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:159
+msgid "tours.shared-library.scene.tag-text"
+msgstr "Available"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:295
+msgid "tours.shared-library.scene.total"
+msgstr "Total"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:296
+msgid "tours.shared-library.scene.total-price"
+msgstr "€12"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:243
+msgid "tours.shared-library.scene.trail-bike"
+msgstr "Trail bike"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:244
+msgid "tours.shared-library.scene.trail-bike-price"
+msgstr "€15 a day"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:264
+msgid "tours.shared-library.scene.weight"
+msgstr "14 kg"
+
+#: src/app/main/data/tours.cljs:51
+msgid "tours.shared-library.title"
+msgstr "One button, two files"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:772
+msgid "tours.shared-library.update.body"
+msgstr ""
+"The kit changed, and Penpot tells you at the top of the window. Click "
+"**Update**. The copy takes the new color and keeps its own text."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:773
+msgid "tours.shared-library.update.hint"
+msgstr ""
+"If the notice is gone, open **Assets**, click **Manage library**, and go to "
+"the **UPDATES** tab. **Update** is there too."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:778
+msgid "tours.shared-library.update.task"
+msgstr "The copy has the new color and its own text"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:771
+msgid "tours.shared-library.update.title"
+msgstr "Accept the update"
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:660
+msgid "tours.shared-library.welcome.body"
+msgstr ""
+"Teams keep the pieces they repeat in one file, and use them in many. This "
+"file is the kit. You will publish its button, use it in a second file, and "
+"then change it here."
+
+#: src/app/main/data/workspace/tours/shared_library.cljs:659
+msgid "tours.shared-library.welcome.title"
+msgstr "A kit and a design"
 
 #: src/app/main/data/workspace/tours/stroke_per_side.cljs:367
 msgid "tours.stroke-per-side.accent.body"

@@ -21,6 +21,7 @@
    [app.main.data.workspace.tours :as tours]
    [app.main.data.workspace.tours.world :as world]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.main.store :as st]
    [app.util.storage :as storage]
    [beicon.v2.core :as rx]
@@ -850,6 +851,385 @@
        (st/emit! tours/leave-tour)
        (close-workspace)))))
 
+;; --- UNDO OF WORK OUTSIDE THE HISTORY
+
+(defn- ^:async wait-step
+  "Waits until `pred` holds for what the card shows."
+  [pred msg]
+  (await (async/wait-for-store st/state #(pred @tours/ref:current-step) msg)))
+
+(defn- make-fast-timer
+  "`rx/timer`, 50 times as fast: the limits of the engine count its polls.
+  Call it before the mocks are in place."
+  []
+  (let [timer rx/timer]
+    (mock/stub (fn
+                 ([ms] (timer (/ ms 50)))
+                 ([ms period] (timer (/ ms 50) (/ period 50)))))))
+
+(defn- set-published
+  "Stands for work on the server, which leaves no undo entry."
+  [published]
+  (fn [state] (assoc state ::published published)))
+
+(defn- set-stuck
+  "While `stuck`, the `:undo` of the step takes nothing back."
+  [stuck]
+  (fn [state] (assoc state ::stuck stuck)))
+
+(def ^:private publish-tour
+  {:id      :tiny
+   :observe (fn [state]
+              {:published (true? (::published state))
+               :stuck     (true? (::stuck state))})
+   :scene   (:scene tiny-tour)
+   :steps   [{:id    :publish
+              :tasks [{:id :faded :done? #(= 0.5 (:opacity (world/get-shape % :card)))}
+                      {:id :published :done? #(get-in % [:observed :published])}]
+              :solve (fn [world]
+                       [(fade (:id (world/get-shape world :card)) 0.5)
+                        (set-published true)])
+              :undo  (fn [world before]
+                       (when-not (or (get-in before [:observed :published])
+                                     (get-in world [:observed :stuck]))
+                         [(set-published false)]))}]})
+
+(defn- ^:async start-published
+  "Starts the tour that publishes, with the file `published` or not, and asks
+  for the solution."
+  [published]
+  (st/emit! (set-published published)
+            (set-stuck false))
+  (await (start-running))
+  (st/emit! tours/show-solution)
+  (await (wait-step :can-undo-solution "the solution can be undone")))
+
+(t/deftest ^:async undoing-the-solution-takes-back-the-work-outside-the-history
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny publish-tour}}
+     (await (start-published false))
+     (t/is (true? (::published @st/state)))
+
+     (st/emit! tours/undo-solution)
+     (await (wait-step #(false? (:shown %)) "the solution is undone"))
+     (await (async/settle))
+     (t/is (false? (::published @st/state)))
+     (t/is (= 1 (:opacity (get-card))) "the history went back too")
+     (t/is (= {:done #{} :complete? false :can-undo-solution false}
+              (select-keys @tours/ref:current-step [:done :complete? :can-undo-solution])))
+     (close-workspace))))
+
+(t/deftest ^:async undoing-the-solution-keeps-the-work-done-before-it
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny publish-tour}}
+     (await (start-published true))
+
+     (st/emit! tours/undo-solution)
+     (await (wait-step #(false? (:shown %)) "the solution is undone"))
+     (await (wait-done #{:published} "the task done by the reader keeps its tick"))
+     (t/is (true? (::published @st/state)))
+     (t/is (= 1 (:opacity (get-card))))
+     (close-workspace))))
+
+(t/deftest ^:async a-refused-undo-stays-on-offer
+  (let [fast-timer (make-fast-timer)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny publish-tour}
+        rx/timer          fast-timer}
+       (await (start-published false))
+
+       (st/emit! (set-stuck true)
+                 tours/undo-solution)
+       (t/is (false? (:can-undo-solution @tours/ref:current-step))
+             "nothing to press while the undo runs")
+       (await (wait-step :can-undo-solution "the undo is offered again"))
+       ;; The watcher looks at the moved history after the burst
+       (await (async/settle))
+       (await (async/settle))
+       (t/is (= {:shown true :can-undo-solution true}
+                (select-keys @tours/ref:current-step [:shown :can-undo-solution])))
+       (t/is (true? (::published @st/state)))
+       (t/is (= 1 (:opacity (get-card))) "the history went back")
+
+       (st/emit! (set-stuck false)
+                 tours/undo-solution)
+       (await (wait-step #(false? (:shown %)) "the second undo gives the step back"))
+       (t/is (false? (::published @st/state)))
+       (t/is (= 1 (:opacity (get-card))))
+       (close-workspace)))))
+
+;; --- NEEDS
+
+;; What the world showed to the functions of the tour with needs.
+(def ^:private needs-seen (atom {}))
+
+(defn- note-made
+  [key]
+  (fn [state] (update state ::made (fnil conj []) key)))
+
+(defn- note-made-later
+  "Meets the need `key` a while after its events ran, as a request does."
+  [key]
+  (ptk/reify ::note-made-later
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (->> (rx/from (js/Promise. (fn [resolve] (js/setTimeout resolve 20))))
+           (rx/map (fn [_] (note-made key)))))))
+
+(defn- see-needs
+  [key world]
+  (swap! needs-seen assoc key {:made (get-in world [:observed :made])
+                               :done (get-in world [:tour :done])}))
+
+(defn- made?
+  [key]
+  (fn [world]
+    (boolean (some #{key} (get-in world [:observed :made])))))
+
+(def ^:private needs-tour
+  {:id      :tiny
+   :observe (fn [state] {:made (::made state [])})
+   :scene   (:scene tiny-tour)
+   :needs   {:base  {:met? (made? :base)
+                     :make (fn [_] [(note-made-later :base)])}
+             :top   {:met? (made? :top)
+                     :make (fn [world]
+                             (see-needs :top world)
+                             [(fade (:id (world/get-shape world :card)) 0.5)
+                              (note-made :top)])}
+             :far   {:place :library
+                     :met?  (made? :far)
+                     :make  (fn [_] [(note-made :far)])}
+             :never {:met? (constantly false)
+                     :make (fn [_] [(note-made :never)])}}
+   :steps   [{:id :intro}
+             {:id    :build
+              :needs [:base :top :far]
+              :tasks [{:id :ready :done? (constantly true)}]
+              :enter (fn [world]
+                       (see-needs :enter world)
+                       nil)}
+             {:id :again :needs [:base :top]}
+             {:id :leaving :place :library :needs [:base :far]}
+             {:id :blocked :needs [:never]}]})
+
+(defn- ^:async start-with-needs
+  []
+  (reset! needs-seen {})
+  (st/emit! (fn [state] (dissoc state ::made)))
+  (await (start-running)))
+
+(defn- ^:async wait-preparing
+  []
+  (await (wait-step :preparing? "the needs are being made")))
+
+(t/deftest ^:async needs-are-made-in-order-before-the-step-is-entered
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny needs-tour}}
+     (await (start-with-needs))
+     (t/is (nil? (::made @st/state)) "a step without needs makes none")
+
+     (st/emit! (tours/go-to-step 1))
+     (await (wait-preparing))
+     (await (wait-entered))
+     (t/is (= {:made [:base] :done #{}} (:top @needs-seen))
+           "a need waits for the one before, and no task ticks meanwhile")
+     (t/is (= [:base :top] (get-in @needs-seen [:enter :made])))
+     (t/is (= [:base :top] (::made @st/state)) "the need of another place is left to it")
+     (t/is (false? (:preparing? @tours/ref:current-step)))
+     (t/is (= 0.5 (:opacity (get-card))))
+     (t/is (empty? (get-history)) "the first undo does not take a need back")
+     (await (wait-done #{:ready} "the tasks tick once the step is entered"))
+     (close-workspace))))
+
+(t/deftest ^:async a-need-already-met-is-not-made-again
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny needs-tour}}
+     (await (start-with-needs))
+     (st/emit! (note-made :top)
+               (note-made :base)
+               (fade (:id (get-card)) 0.7)
+               (tours/go-to-step 2))
+     (await (wait-entered))
+     (t/is (= [:top :base] (::made @st/state)))
+     (t/is (= 0.7 (:opacity (get-card))))
+     (t/is (= 1 (count (get-history))) "the history of the reader stays")
+     (close-workspace))))
+
+(t/deftest ^:async needs-are-made-for-a-step-of-another-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny needs-tour}}
+     (await (start-with-needs))
+     (st/emit! (tours/go-to-step 3))
+     (await (wait-entered))
+     (t/is (= [:base] (::made @st/state)))
+     (close-workspace))))
+
+(t/deftest ^:async a-need-out-of-reach-does-not-block-the-step
+  (let [fast-timer (make-fast-timer)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny needs-tour}
+        rx/timer          fast-timer}
+       (await (start-with-needs))
+       (st/emit! (tours/go-to-step 4))
+       (await (wait-preparing))
+       (await (wait-entered))
+       (t/is (= [:never] (::made @st/state)) "it is tried once")
+       (t/is (= {:index 4 :preparing? false}
+                (select-keys @tours/ref:current-step [:index :preparing?])))
+       (close-workspace)))))
+
+(t/deftest ^:async a-new-visit-stops-the-needs
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny needs-tour}}
+     (await (start-with-needs))
+     (st/emit! (tours/go-to-step 1))
+     (await (wait-preparing))
+     (st/emit! (tours/go-to-step 0))
+     (t/is (false? (:preparing? @tours/ref:current-step)))
+     (await (wait-entered))
+     ;; Longer than the first need and the look that follows it take
+     (await (js/Promise. (fn [resolve] (js/setTimeout resolve 200))))
+     (t/is (= [:base] (::made @st/state)) "only the need already under way")
+     (t/is (nil? (:enter @needs-seen)))
+     (t/is (= 0 (:index @tours/ref:current-step)))
+     (close-workspace))))
+
+;; --- PLACES THAT THE ENGINE MAKES
+
+(def ^:private making-tour
+  {:id     :tiny
+   :scene  (:scene tiny-tour)
+   :places {:design {:name  (fn [] "Design")
+                     :scene (fn []
+                              [(cts/setup-shape {:type :rect
+                                                 :name "Slot"
+                                                 :x 0 :y 0 :width 50 :height 50
+                                                 :tour/role :slot})])}}
+   :steps  [{:id :intro}
+            {:id :design :place :design}]})
+
+(defn- make-nav
+  "`rt/nav` that collects the file ids in `visited`: the real one needs a
+  browser."
+  [visited]
+  (mock/stub (fn [_ params & _]
+               (swap! visited conj (:file-id params))
+               (ptk/data-event ::gone))))
+
+(defn- get-travel
+  []
+  (select-keys @tours/ref:current-step [:away? :can-travel? :traveling?]))
+
+(t/deftest ^:async a-place-is-made-once-with-its-scene
+  (let [created (atom [])
+        visited (atom [])
+        answer  (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny making-tour}
+        rt/nav            (make-nav visited)
+        rp/cmd!           (mock/stub
+                           (fn [cmd params]
+                             (case cmd
+                               :get-project-files (rx/of [{:id (uuid/next) :name "Design"}])
+                               :create-file       (do (swap! created conj params) answer)
+                               (rx/empty))))}
+       (let [home-id    (await (start-running))
+             card-id    (:id (get-card))
+             project-id (uuid/next)
+             design     (cthf/sample-file :design)
+             design-id  (:id design)]
+         (st/emit! (fn [state] (assoc-in state [:files home-id :project-id] project-id))
+                   (tours/go-to-step 1))
+         (await (wait-entered))
+         (t/is (= {:away? true :can-travel? true :traveling? false} (get-travel)))
+         (t/is (empty? @created) "nothing is made unasked")
+
+         (st/emit! tours/go-to-place
+                   tours/go-to-place)
+         (t/is (= {:away? true :can-travel? true :traveling? true} (get-travel)))
+         (rx/push! answer design)
+         (rx/end! answer)
+         (t/is (= 1 (count @created)) "a second press creates nothing")
+         (t/is (= project-id (:project-id (first @created))) "beside the practice file")
+         (t/is (not= "Design" (:name (first @created))) "the name was taken")
+         (t/is (= [design-id] @visited))
+         (t/is (= design-id (get-in (dtr/get-stored-tour home-id)
+                                    [:places :design :file-id])))
+         (t/is (false? (:traveling? (get-travel))))
+
+         (let [home (get-file home-id)]
+           (switch-file design)
+           (await (wait-entered))
+           (let [slot-id (get-in @st/state [:tour :roles :slot])
+                 laid    (get-file design-id)]
+             (t/is (= "Slot" (:name (get (dsh/lookup-page-objects @st/state) slot-id))))
+             (t/is (= 2 (count (dsh/lookup-page-objects @st/state))) "the root and one slot")
+             (t/is (= {:card card-id :slot slot-id} (get-in @st/state [:tour :roles])))
+             (t/is (empty? (get-history)))
+             (t/is (= {:index 1 :files 2}
+                      (select-keys @tours/ref:current-step [:index :files]))
+                   "the step stays, and the file goes with the practice file")
+
+             (switch-file home)
+             (await (wait-entered))
+             (st/emit! tours/go-to-place)
+             (t/is (= 1 (count @created)) "a known place is not made again")
+             (t/is (= [design-id design-id] @visited))
+
+             (switch-file laid)
+             (await (wait-entered))
+             (t/is (= 2 (count (dsh/lookup-page-objects @st/state)))
+                   "the scene is not laid again")
+             (t/is (= slot-id (get-in @st/state [:tour :roles :slot])))))
+
+         (st/emit! tours/leave-tour)
+         (close-workspace))))))
+
+(t/deftest ^:async a-place-that-fails-gives-the-button-back
+  (let [design  (cthf/sample-file :design)
+        cause   (ex-info "no room" {:type :restriction})
+        answers (atom [(rx/throw cause) (rx/of design)])
+        errors  (atom [])
+        visited (atom [])]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny making-tour}
+        st/on-error       (atom #(swap! errors conj %))
+        rt/nav            (make-nav visited)
+        rp/cmd!           (mock/stub
+                           (fn [cmd _]
+                             (case cmd
+                               :get-project-files (rx/of [])
+                               :create-file       (let [answer (first @answers)]
+                                                    (swap! answers rest)
+                                                    answer)
+                               (rx/empty))))}
+       (await (start-running))
+       (st/emit! (tours/go-to-step 1))
+       (await (wait-entered))
+
+       (st/emit! tours/go-to-place)
+       (t/is (= [cause] @errors) "the failure is reported")
+       (t/is (= {:away? true :can-travel? true :traveling? false} (get-travel)))
+       (t/is (empty? @visited))
+       (t/is (nil? (get-in @st/state [:tour :places :design])))
+
+       (st/emit! tours/go-to-place)
+       (t/is (= [(:id design)] @visited) "the second press works")
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
 ;; --- OTHER TABS
 
 ;; `dtr/store-tour` and `dtr/clear-stored-tour` stand for what the other tab
@@ -863,13 +1243,18 @@
         dtr/watch-stored-tour (fn [] changes)}
        (let [home-id (await (start-with-places))
              visit   (get-in @st/state [:tour :visit])
-             ticked  (-> (dtr/get-stored-tour home-id)
+             placed  (-> (dtr/get-stored-tour home-id)
                          (assoc-in [:places :library] {:file-id (uuid/next)
-                                                       :page-id (uuid/next)})
-                         ;; Not what this tab sees: it must not correct it
-                         (assoc :done #{:faded}))
+                                                       :page-id (uuid/next)}))
+             ;; Not what this tab sees: it must not correct it
+             ticked  (assoc placed :done #{:faded})
              moved   (assoc ticked :step 1 :done #{} :complete #{:both})]
          ;; The look at the step just entered is still due
+         (await (async/settle))
+         ;; A new place makes this tab look again
+         (dtr/store-tour placed)
+         (rx/push! changes nil)
+         (await (async/settle))
          (await (async/settle))
          (dtr/store-tour ticked)
          (rx/push! changes nil)

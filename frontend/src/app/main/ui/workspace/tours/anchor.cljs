@@ -349,6 +349,24 @@
         (get-best)
         (dissoc :rank))))
 
+(defn- get-clear-corner
+  "The corner of the canvas that covers the least of the `:obstacles`, the
+  usual one before the others"
+  [{:keys [card canvas window] :as params}]
+  (let [start   (corner-card params)
+        end-x   (- (:x2 canvas) canvas-margin (:width card))
+        start-y (+ (:y1 canvas) canvas-margin)
+        places  [start
+                 (clamp-position end-x (:y start) card window)
+                 (clamp-position end-x start-y card window)
+                 (clamp-position (:x start) start-y card window)]]
+    (-> (map (fn [place]
+               (let [cost (get-cost (get-card-rect place card) params)]
+                 (assoc place :cost cost :rank [cost])))
+             places)
+        (get-best)
+        (dissoc :rank))))
+
 (defn- get-usual-position
   "Under the finished work, beside the anchor, in the corner while the anchor
   of the step is not in sight, or centred when the step has none"
@@ -356,7 +374,7 @@
   (cond
     (some? (:work geometry))   (below-card geometry)
     (some? (:anchor geometry)) (place-card geometry)
-    (:has-anchor geometry)     (corner-card geometry)
+    (:has-anchor geometry)     (get-clear-corner geometry)
     :else                      (center-card geometry)))
 
 (defn get-position
@@ -615,7 +633,7 @@
         scene))))
 
 (defn- measure
-  [^js card-node {:keys [anchor placement align] :as step} finished roles step-key tracker]
+  [^js card-node {:keys [anchor placement align clear] :as step} finished roles step-key tracker]
   (let [state       @st/state
         window      (grc/make-rect 0 0 (.-innerWidth js/window) (.-innerHeight js/window))
         viewport    @uwvv/viewport-ref
@@ -662,6 +680,17 @@
 
         scene       (get-scene objects roles tracker)
 
+        ;; What the step needs in sight goes before the rest of the scene
+        clear-rects (into []
+                          (comp (keep #(get objects (get roles %)))
+                                (keep :selrect)
+                                (keep to-window))
+                          clear)
+        scene       (cond-> scene
+                      (seq clear)
+                      (assoc :shapes []
+                             :boards (into (:shapes scene) (:boards scene))))
+
         ;; The anchor is one of the shapes
         not-anchor? #(not (and (some? rect) (grc/contains-rect? % rect)))]
 
@@ -682,12 +711,14 @@
                    (get-host rect canvas holder))
      :in-modal   in-modal
      :dialog     (:rect dialog)
-     :obstacles  (when (some? rect)
+     :obstacles  (if (some? rect)
                    (-> floating
                        (cond-> (some? toolbar) (conj (get-rect toolbar)))
                        (into (comp (keep to-window)
                                    (filter not-anchor?))
-                             (:shapes scene))))
+                             (:shapes scene))
+                       (into (filter not-anchor?) clear-rects))
+                   (not-empty clear-rects))
      :boards     (when (some? rect)
                    (into [] (keep to-window) (:boards scene)))}))
 

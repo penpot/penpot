@@ -29,6 +29,11 @@
          page-id (or (:page-id place) (:current-page-id state))]
      {:tour          tour
       :place         (:place tour)
+      ;; Id of the file of each known place, so that a tour can name a file
+      ;; other than the open one.
+      :places        (update-vals (:places tour) :file-id)
+      :file          (select-keys (dsh/lookup-file state file-id)
+                                  [:id :name :is-shared])
       :roles         (:roles tour)
       :objects       (dsh/lookup-page-objects state file-id page-id)
       :selected      (:selected local)

@@ -15,18 +15,21 @@ A tour runs in *places*, each one a file. `:home` is the practice file; a defini
 
 - A step happens in its `:place`, and a task is asked in its own `:place`, both `:home` unless said otherwise. A step that sends the reader to another file is a step of the first file with a task asked in the second.
 - The tour follows the reader and never moves them unasked. In the wrong file, the card says so and offers to go to the right one.
+- The engine makes a place that has `:name` and `:scene`: it creates the file when the reader first goes there, lays the scene on arrival, and deletes the file with the practice file. Use `:found?` and `:open` for a file that the reader makes or already has.
 - `:found?` recognises an open file from the state, which may prove it only after more data loads. The `:found?` of a `:disposable` place must tie the file to the tour's own files, because "delete the practice file" deletes it too.
-- `app.main.data.tours/get-place` alone decides which place an open file is. If a file id stops being enough to name what is open, change it, and what builds a place: `tour-created`, `place-found`, and the navigation of `go-to-place`.
-- One tour runs per browser, and its tabs follow each other through localStorage.
-- A step cannot be entered in a file that the reader may not edit. "Show me" offers its undo through the undo history alone, so a solution that acts on the server, such as creating a file, cannot be undone. A known place whose file is gone is still offered.
+- `app.main.data.tours/get-place` alone decides which place an open file is. If a file id stops being enough to name what is open, change it, and what builds a place: `app.main.data.tours/get-file-place`, `place-found`, and the navigation of `go-to-file`.
+- One tour runs per browser, and its tabs follow each other through localStorage. A tab claims a file there before it lays a scene or makes a need in it (`claim-file`), because another tab with the same file open would do it too.
+- A step cannot be entered in a file that the reader may not edit. A known place whose file is gone is still offered.
 
 ## Adding a tour
 
 - Write the definition, then add it to `definitions` in the engine and to `catalog`, with the version that shipped the feature and the features it `:requires`. The keys of a definition are easiest to read in `tours/stroke_per_side.cljs`.
 - Point at an element with a `data-tour` attribute, not with `data-testid`. A step whose anchor is not on screen still works.
+- The card keeps off the shapes of the scene where it can. When the anchor is not the shape that the reader must see, such as the target of a drag, name that shape under `:clear`: the card then covers the rest of the scene before it.
 - `:done?` is a pure, total predicate over the world. It checks the result, not the click, so any way that reaches the result counts. Use `:latch` only for selecting a shape or opening a panel, which later work in the same step undoes.
 - A task about anything but shapes, selection, layout, or tokens needs `:observe` on the definition: a pure, total function of the app state that returns a small map of plain values, found under `:observed` in the world. It runs on every state change, so it only picks values. `world/modal-open?` says which dialog is open.
-- `:solve` ("Show me") emits the events the interface emits. It may finish later, as tokens do; the engine waits for the tasks to hold before it offers the undo.
+- `:solve` ("Show me") emits the events the interface emits. It may finish later, as tokens do; the engine waits for the tasks to hold before it offers the undo. The undo goes through the undo history. A step whose `:solve` acts on the server, such as publishing the file, also needs `:undo`.
+- A step that builds on an earlier exercise lists what it builds on under `:needs`, because the reader may have skipped it. The engine makes what is missing in the open file before `:enter`. A `:met?` that asks for more than the step needs makes the work twice, for a reader who did it another way.
 - `:enter` must work for a reader who arrives with Skip or Back, and must not do the exercise.
 - Lock decorations and texts of the scene (`:blocked`), so that a click reaches the shape of the exercise. A click does not select a filled board at the root; put it inside another board.
 - Order the exercises so that each one helps less than the one before.

@@ -13,6 +13,7 @@
    [app.common.data.macros :as dm]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
+   [app.common.time :as ct]
    [app.common.transit :as t]
    [app.config :as cf]
    [app.main.data.dashboard :as dd]
@@ -158,14 +159,91 @@
     (binding [storage/*sync* true]
       (swap! storage/user dissoc ::tour))))
 
+(defn store-place
+  "Stores `place` as the place `key` of `tour`, unless another tab made that
+  place first. Returns the place that holds, or nil when the tour is over."
+  [tour key place]
+  (let [stored (get-stored-tour)]
+    (when (same-tour? tour stored)
+      (or (dm/get-in stored [:places key])
+          (do
+            (store-tour (assoc-in stored [:places key] place))
+            place)))))
+
+;; --- CLAIMS
+;;
+;; Tabs with the same file open would each prepare it, and the file would
+;; hold everything twice. So a tab claims the file first. A claim ends by
+;; itself, because a tab may crash with one: only later than the longest
+;; stretch of work that nothing renews it in.
+
+(def ^:private claim-ms 25000)
+
+(defn- get-claim-item
+  [file-id]
+  (dm/str "penpot-tour-claim:" file-id))
+
+(defn- get-claim
+  [file-id]
+  (some-> (storage/get-item storage/local-storage (get-claim-item file-id))
+          (t/decode-str)))
+
+(defn claim-file
+  "Claims for the work `id` the right to prepare the file, or renews it.
+  Returns false when another tab holds it. The latest work of a tab takes
+  over from the ones before."
+  [file-id id]
+  (let [claim (get-claim file-id)
+        now   (inst-ms (ct/now))
+        free  (or (nil? claim)
+                  (= cf/session-id (:tab claim))
+                  (< (:until claim) now))]
+    (when free
+      (storage/set-item storage/local-storage
+                        (get-claim-item file-id)
+                        (t/encode-str {:id id
+                                       :tab cf/session-id
+                                       :until (+ now claim-ms)})))
+    free))
+
+(defn release-file
+  "Ends the claim of the work `id`, if it still holds the file."
+  [file-id id]
+  (when (= id (:id (get-claim file-id)))
+    (.removeItem ^js storage/local-storage (get-claim-item file-id))))
+
+;; --- FILES
+
+(defn get-file-place
+  "The place that a file just created becomes."
+  [team-id file]
+  {:team-id team-id
+   :file-id (:id file)
+   :page-id (-> file :data :pages first)})
+
+(defn create-practice-file
+  "Creates an empty file in the project and emits it. It is called `title`,
+  or like it when a file there has that name."
+  [state {:keys [team-id project-id title]}]
+  (let [features (-> (features/get-enabled-features state team-id)
+                     (set/difference cfeat/frontend-only-features))]
+    ;; The files of the project may not be in the store, so ask for the
+    ;; names in use.
+    (->> (rp/cmd! :get-project-files {:project-id project-id})
+         (rx/mapcat
+          (fn [files]
+            (let [unames (cfh/get-used-names files)]
+              (rp/cmd! :create-file
+                       {:project-id project-id
+                        :name       (cfh/generate-unique-name title unames)
+                        :features   features})))))))
+
 ;; --- EVENTS
 
 (defn- tour-created
   [id team-id file]
   (let [tour {:id       id
-              :places   {:home {:team-id team-id
-                                :file-id (:id file)
-                                :page-id (-> file :data :pages first)}}
+              :places   {:home (get-file-place team-id file)}
               :place    :home
               :status   :pending
               :step     0
@@ -211,20 +289,12 @@
                 team-id    (:default-team-id profile)
                 project-id (:default-project-id profile)
                 title      ((:title (get-tour-info id)))
-                features   (-> (features/get-enabled-features state team-id)
-                               (set/difference cfeat/frontend-only-features))
                 ;; The renderer can be chosen in the URL. The rest of the
                 ;; current params belong to the screen that is left.
                 params     (select-keys (rt/get-params state) [:wasm])]
-            ;; The drafts may not be in the store, so ask for the names in use.
-            (->> (rp/cmd! :get-project-files {:project-id project-id})
-                 (rx/mapcat
-                  (fn [files]
-                    (let [unames (cfh/get-used-names files)]
-                      (rp/cmd! :create-file
-                               {:project-id project-id
-                                :name       (cfh/generate-unique-name title unames)
-                                :features   features}))))
+            (->> (create-practice-file state {:team-id team-id
+                                              :project-id project-id
+                                              :title title})
                  (rx/mapcat
                   (fn [file]
                     (rx/of (dd/file-created file)

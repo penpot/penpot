@@ -39,6 +39,17 @@
   [position]
   (grc/contains-rect? window (get-card-rect position)))
 
+(t/deftest card-without-its-anchor-takes-the-corner-that-covers-the-least
+  (let [canvas   (grc/make-rect 300 0 800 900)
+        geometry {:has-anchor true
+                  :window     (grc/make-rect 0 0 1400 900)
+                  :canvas     canvas
+                  :card       (grc/make-rect 0 0 350 300)}
+        place    #(select-keys (anchor/get-position (assoc geometry :obstacles %)) [:x :y])]
+    (t/is (= {:x 332 :y 568} (place nil)))
+    (t/is (= {:x 718 :y 568} (place [(grc/make-rect 400 700 200 50)])))
+    (t/is (= {:x 718 :y 32} (place [(grc/make-rect 400 700 600 50)])))))
+
 (t/deftest card-stands-at-the-preferred-side
   (let [shape (grc/make-rect 760 400 80 60)]
     (t/testing "each side, at the same distance"
@@ -171,7 +182,7 @@
   (let [geometry {:has-anchor true :card card :canvas canvas :window window}
         corner   {:x 332 :y 628}]
     (t/testing "the anchor is not in sight"
-      (t/is (= corner (anchor/get-position geometry))))
+      (t/is (= corner (select-keys (anchor/get-position geometry) [:x :y]))))
     (t/testing "the anchor fills the window"
       (let [position (place :left window :host window)]
         (t/is (nil? (:side position)))

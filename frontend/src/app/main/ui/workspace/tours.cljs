@@ -198,16 +198,39 @@
     [:> button* {:variant "primary" :on-click on-stay}
      (tr "tours.card.stay")]]])
 
+(defn- use-kept-focus
+  "A button that is disabled loses the focus. Gives it back to the button in
+  `node-ref` that had it, unless it went elsewhere meanwhile"
+  [node-ref is-disabled]
+  (let [focused (mf/use-ref nil)]
+    (mf/with-layout-effect [is-disabled]
+      (let [active (dom/get-active)]
+        (if is-disabled
+          (when (dom/is-child? (mf/ref-val node-ref) active)
+            (mf/set-ref-val! focused active))
+          (do
+            (when (= active (.-body js/document))
+              (dom/focus! (mf/ref-val focused)))
+            (mf/set-ref-val! focused nil)))))))
+
 (mf/defc step-footer*
   {::mf/private true
    ::mf/wrap [mf/memo]}
   [{:keys [current]}]
   (let [{:keys [step index total can-undo-solution]
-         complete :complete? away :away? can-travel :can-travel?} current
-        is-last (= index (dec total))]
-    [:div {:class (stl/css :footer)}
+         complete :complete? away :away? can-travel :can-travel?
+         preparing :preparing? traveling :traveling?} current
+        is-last    (= index (dec total))
+        footer-ref (mf/use-ref nil)]
+
+    (use-kept-focus footer-ref preparing)
+
+    [:div {:class (stl/css :footer)
+           :ref footer-ref}
      (when (pos? index)
-       [:> button* {:variant "ghost" :on-click on-back}
+       [:> button* {:variant "ghost"
+                    :disabled preparing
+                    :on-click on-back}
         (tr "tours.card.back")])
      [:div {:class (stl/css :footer-forward)}
       (cond
@@ -220,16 +243,21 @@
          (tr "tours.card.undo-solution")]
 
         (and (some? (:solve step)) (not complete))
-        [:> button* {:variant "secondary" :on-click on-show}
+        [:> button* {:variant "secondary"
+                     :disabled preparing
+                     :on-click on-show}
          (tr "tours.card.show-solution")])
       [:> button* {:variant (if (and complete (not away)) "primary" "ghost")
+                   :disabled preparing
                    :on-click (if is-last on-finish on-next)}
        (cond
          is-last        (tr "tours.card.finish")
          (not complete) (tr "tours.card.skip")
          :else          (tr "tours.card.next"))]
       (when (and away can-travel)
-        [:> button* {:variant "primary" :on-click on-travel}
+        [:> button* {:variant "primary"
+                     :disabled (or preparing traveling)
+                     :on-click on-travel}
          (tr "tours.card.go-to-file")])]]))
 
 (mf/defc step-content*
@@ -237,7 +265,8 @@
    ::mf/wrap [mf/memo]}
   [{:keys [current title-id]}]
   (let [{:keys [step index total done hint]
-         complete :complete? away :away? can-travel :can-travel?} current
+         complete :complete? away :away? can-travel :can-travel?
+         preparing :preparing?} current
         {:keys [title body tasks]} step
         has-tasks (d/not-empty? tasks)
         content   (:hint step)]
@@ -267,6 +296,12 @@
                     :done done}])
 
       (cond
+        preparing
+        [:> text* {:typography t/body-medium
+                   :role "status"
+                   :class (stl/css :text)}
+         (tr "tours.card.preparing-step")]
+
         (and has-tasks complete)
         [:> text* {:typography t/body-large
                    :class (stl/css :praise)}
