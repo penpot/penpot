@@ -556,3 +556,60 @@
                        empty-gradient-fill]}
         file  {:data {:pages-index {:page {:objects {:shape shape}}}}}]
     (t/is (= file (cleaner/clean-file file)))))
+
+(t/deftest clamps-tiny-negative-layout-padding-to-zero
+  (let [shape   {:type :frame
+                 :layout-padding {:p1 -2.27e-13 :p2 -1.0e-10 :p3 0 :p4 5}}
+        cleaned (clean-v3 shape)]
+    (t/is (= {:p1 0 :p2 0 :p3 0 :p4 5} (:layout-padding cleaned)))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest clamps-tiny-negative-layout-gap-to-zero
+  (let [shape   {:type :frame
+                 :layout-gap {:row-gap -3.5e-14 :column-gap -0.0001}}
+        cleaned (clean-v3 shape)]
+    (t/is (= {:row-gap 0 :column-gap 0} (:layout-gap cleaned)))
+    (t/is (= cleaned (clean-v3 cleaned)))))
+
+(t/deftest preserves-positive-layout-padding-and-gap
+  (let [shape {:type :frame
+               :layout-padding {:p1 10 :p2 20 :p3 30 :p4 40}
+               :layout-gap {:row-gap 8 :column-gap 16}}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-absent-layout-padding-and-gap
+  (let [shape {:type :rect}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest clamps-negative-padding-and-gap-together
+  (let [shape   {:type :frame
+                 :layout-padding {:p1 -1 :p2 -2 :p3 -3 :p4 -4}
+                 :layout-gap {:row-gap -5 :column-gap -6}}
+        cleaned (clean-v3 shape)]
+    (t/is (= {:p1 0 :p2 0 :p3 0 :p4 0} (:layout-padding cleaned)))
+    (t/is (= {:row-gap 0 :column-gap 0} (:layout-gap cleaned)))))
+
+(t/deftest file-gc-cleaner-does-not-clamp-negative-layout-values
+  (let [shape {:type :frame
+               :layout-padding {:p1 -2.27e-13 :p2 0 :p3 0 :p4 0}
+               :layout-gap {:row-gap -1.0e-10 :column-gap 0}}
+        file  {:data {:pages-index {:page {:objects {:shape shape}}}}}]
+    (t/is (= file (cleaner/clean-file file)))))
+
+(t/deftest preserves-nil-layout-padding-and-gap
+  (let [shape {:type :frame :layout-padding nil :layout-gap nil}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-malformed-layout-padding-and-gap
+  (let [shape {:type :frame :layout-padding "invalid" :layout-gap 42}]
+    (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest preserves-non-number-padding-values
+  (let [shape {:type :frame
+               :layout-padding {:p1 nil :p2 "abc" :p3 -1 :p4 5}}]
+    (t/is (= {:p1 nil :p2 "abc" :p3 0 :p4 5}
+             (:layout-padding (clean-v3 shape))))))
+
+(t/deftest preserves-partial-layout-padding-map
+  (let [shape {:type :frame :layout-padding {:p1 -1 :p2 10}}]
+    (t/is (= {:p1 0 :p2 10} (:layout-padding (clean-v3 shape))))))

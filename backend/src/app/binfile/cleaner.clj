@@ -338,6 +338,35 @@
       (fix-legacy-flex-dir)
       (fix-svg-transform)))
 
+(defn- clamp-non-negative
+  [value]
+  (if (and (number? value) (neg? value))
+    0
+    value))
+
+(defn- clamp-map-values
+  [m keys]
+  (if (map? m)
+    (reduce (fn [result k]
+              (if (contains? result k)
+                (update result k clamp-non-negative)
+                result))
+            m
+            keys)
+    m))
+
+(defn- fix-negative-layout-values
+  "Clamp negative layout padding and gap values to 0.
+
+  Earlier versions could save tiny negative values from rounding errors
+  (e.g. -2.27e-13). The shape schema rejects them, and the migration
+  `0028-normalize-constrained-values` that repairs them runs after the
+  v3 import validation, so normalize them here before validation."
+  [shape]
+  (-> shape
+      (d/update-when :layout-padding clamp-map-values [:p1 :p2 :p3 :p4])
+      (d/update-when :layout-gap clamp-map-values [:row-gap :column-gap])))
+
 (defn clean-v3-shape-post-decode
   "Apply v3 import compatibility repairs after decoding."
   [shape]
@@ -347,6 +376,7 @@
       (fix-v3-fills)
       (fix-text-position-data)
       (fix-group-points)
+      (fix-negative-layout-values)
       (cond-> (= :stretch (:constraints-h shape))
         (assoc :constraints-h :leftright))
       (d/update-when :strokes
