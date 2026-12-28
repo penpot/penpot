@@ -319,6 +319,37 @@
                        (t/is (= 403 (:status data)))
                        (done))))))
 
+(t/deftest handle-response-keeps-backend-403-behind-cloudflare
+  (t/testing "a backend 403 behind Cloudflare keeps its own type, code and hint"
+    (t/async done
+      (capture-error {:status 403
+                      :body {:type :authorization
+                             :code :not-share-link-owner
+                             :hint "You can only delete share-links you created"}
+                      :headers {"server" "cloudflare"
+                                "content-type" "application/transit+json"}
+                      :uri "https://design.penpot.app/api/main/methods/delete-share-link"}
+                     (fn [data]
+                       (t/is (= :authorization (:type data)))
+                       (t/is (= :not-share-link-owner (:code data)))
+                       (t/is (= "You can only delete share-links you created" (:hint data)))
+                       (t/is (= 403 (:status data)))
+                       (done))))))
+
+(t/deftest handle-response-server-header-only-challenge
+  (t/testing "a Cloudflare challenge with only the server header is still a challenge"
+    (t/async done
+      (capture-error {:status 403
+                      :body html-error-page
+                      :headers {"server" "cloudflare"}
+                      :uri "https://design.penpot.app/api/main/methods/get-teams"}
+                     (fn [data]
+                       (t/is (= :authorization (:type data)))
+                       (t/is (= :challenge-required (:code data)))
+                       (t/is (= "challenge required" (:hint data)))
+                       (t/is (= 403 (:status data)))
+                       (done))))))
+
 (t/deftest handle-response-request-body-too-large
   (t/testing "a 413 carries a hint the reports can group by"
     (t/async done
