@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-16 22:51+0000\n"
-"Last-Translator: Edgars Andersons "
-"<edgarsons@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-28 09:16+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Latvian <https://hosted.weblate.org/projects/penpot/frontend/"
 "lv/>\n"
 "Language: lv\n"
@@ -2511,6 +2510,7 @@ msgstr[1] "Tas nav aktivēts nevienā datnē."
 msgstr[2] "Tie nav aktivēti nevienā datnē."
 
 #: src/app/main/ui/delete_shared.cljs:60
+#, fuzzy
 msgid "modals.delete-shared-confirm.activated.scd-message"
 msgid_plural "modals.delete-shared-confirm.activated.scd-message"
 msgstr[0] "Šīs bibliotēkas ir aktivētas šeit: "
