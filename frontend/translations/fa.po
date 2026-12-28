@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-08 06:51+0000\n"
+"PO-Revision-Date: 2026-12-28 08:56+0000\n"
 "Last-Translator: Danial Shirali "
 "<danialshirali16@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
@@ -10,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.12.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -4860,11 +4860,11 @@ msgstr "بزرگ‌نمایی برای نمایش همه"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:158, src/app/main/data/workspace/shortcuts.cljs:254
 msgid "shortcuts.flip-horizontal"
-msgstr "حرکت افقی"
+msgstr "برگرداندن افقی"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:164, src/app/main/data/workspace/shortcuts.cljs:247
 msgid "shortcuts.flip-vertical"
-msgstr "حرکت عمودی"
+msgstr "برگرداندن عمودی"
 
 #: src/app/main/data/workspace/text/shortcuts.cljs:263
 msgid "shortcuts.font-size-dec"
@@ -7883,7 +7883,7 @@ msgstr "از دکمه پخش در هدر برای اجرای نمای پروتو
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:566, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:588
 msgid "workspace.options.width"
-msgstr "پهنا"
+msgstr "عرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:191, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:628, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:651
 msgid "workspace.options.x"
@@ -8220,11 +8220,11 @@ msgstr "صاف"
 
 #: src/app/main/ui/workspace/context_menu.cljs:348
 msgid "workspace.shape.menu.flip-horizontal"
-msgstr "حرکت افقی"
+msgstr "قرینه کردن افقی"
 
 #: src/app/main/ui/workspace/context_menu.cljs:343
 msgid "workspace.shape.menu.flip-vertical"
-msgstr "چرخش عمودی"
+msgstr "قرینه کردن عمودی"
 
 #: src/app/main/ui/workspace/context_menu.cljs:606
 msgid "workspace.shape.menu.flow-start"
@@ -10189,3 +10189,263 @@ msgstr ""
 #: src/app/main/data/workspace/tokens/import_export.cljs:83
 msgid "workspace.tokens.unsupported-token-data-section"
 msgstr "«%s» پشتیبانی نمی‌شود (%s):"
+
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"شما در %s بیننده هستید. بینندگان می‌توانند مشاهده و نظر بگذارند، اما "
+"نمی‌توانند در آن تیم ایجاد کنند."
+
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "مدیر Penpot شما می‌تواند این محدودیت را افزایش دهد."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr ""
+"یک تصویر در این فایل بزرگ‌تر از محدودیت درون‌ریزی %s است. آن را در فایل اصلی "
+"با نسخهٔ کوچک‌تری جایگزین کنید، سپس فایل را دوباره خروجی بگیرید و درون‌ریزی "
+"کنید."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr ""
+"این فایل لایه‌ها و دارایی‌های بیشتری از محدودیت درون‌ریزی %s دارد. آن را در "
+"Penpot اصلی به چند فایل تقسیم کنید، آن‌ها را خروجی بگیرید و یک‌به‌یک درون‌ریزی "
+"کنید."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr ""
+"این فایل بزرگ‌تر از محدودیت درون‌ریزی %s است. آن را در Penpot اصلی به چند فایل "
+"تقسیم کنید، آن‌ها را خروجی بگیرید و یک‌به‌یک درون‌ریزی کنید."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "این فایل از یک محدودیت درون‌ریزی بزرگ‌تر است."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr ""
+"بخشی از این فایل (یک لایه، یک کامپوننت یا توکن‌های طراحی) بزرگ‌تر از محدودیت "
+"درون‌ریزی %s است. آن را در فایل اصلی ساده‌تر کنید، سپس فایل را دوباره خروجی "
+"بگیرید و درون‌ریزی کنید."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr ""
+"این فایل و کتابخانه‌های خروجی‌گرفته‌شده با آن، داده‌های طراحی بیشتری از محدودیت "
+"درون‌ریزی %s دارند. آن را در Penpot اصلی به چند فایل تقسیم کنید، آن‌ها را "
+"خروجی بگیرید و یک‌به‌یک درون‌ریزی کنید."
+
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"شما در %s بیننده هستید. می‌توانید این فایل‌ها را ببینید و نظر بگذارید، اما "
+"نمی‌توانید آن‌ها را ویرایش کنید."
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"شما در %s بیننده هستید. بینندگان می‌توانند مشاهده و نظر بگذارند، اما "
+"نمی‌توانند تیمی به آن اضافه کنند."
+
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "کپی در کلیپ‌بورد ممکن نشد"
+
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr ""
+"اتصال اینترنت خود و هر افزونهٔ مرورگر، پروکسی یا آنتی‌ویروسی را که ممکن است "
+"جلوی اسکریپت‌ها را بگیرد بررسی کنید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "بخشی از Penpot دانلود نشد"
+
+#: src/app/main/data/auth.cljs
+msgid "errors.oidc-retry"
+msgstr "ورود کامل نشد. لطفاً دوباره امتحان کنید."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr "این تغییر اعمال نشد، زیرا فایل را در وضعیت نامعتبری قرار می‌داد."
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "یک نوع انتخاب کنید"
+
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "ممکن است عملیات شروع شده باشد و در پس‌زمینه ادامه یابد."
+
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "رفتن به صفحهٔ تیم"
+
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "چسباندن بدون قالب‌بندی"
+
+#: src/app/main/data/viewer/shortcuts.cljs:77
+msgid "shortcuts.show-chrome"
+msgstr "نمایش رابط کاربری"
+
+#: src/app/main/data/viewer/shortcuts.cljs:70
+msgid "shortcuts.toggle-chrome-hidden"
+msgstr "تغییر وضعیت رابط کاربری"
+
+#: src/app/main/ui/viewer/header.cljs:144, src/app/main/ui/viewer/header.cljs:167
+msgid "viewer.header.hide-interface"
+msgstr "پنهان کردن رابط کاربری"
+
+#: src/app/main/ui/viewer/header.cljs:166
+msgid "viewer.header.show-interface"
+msgstr "نمایش رابط کاربری"
+
+#: src/app/main/data/viewer.cljs:517
+msgid "viewer.interface-hidden-hint"
+msgstr "رابط کاربری پنهان شد. برای نمایش دوباره، کلید Escape را بزنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:57
+msgid "webgl.modals.renderer-load-failed.download-failed"
+msgstr ""
+"Penpot نتوانست فایل‌های لازم برای رسم بوم را دانلود کند. اتصال، افزونه‌های "
+"مرورگر یا پروکسی خود را بررسی کنید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:42
+msgid "webgl.modals.renderer-load-failed.help.after"
+msgstr " ما این خطا و آنچه می‌توانید برای رفع آن انجام دهید را توضیح می‌دهد."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:40
+msgid "webgl.modals.renderer-load-failed.help.before"
+msgstr "راهنمای "
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:41
+msgid "webgl.modals.renderer-load-failed.help.link"
+msgstr "رفع اشکال"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
+msgid "webgl.modals.renderer-load-failed.out-of-memory"
+msgstr ""
+"حافظهٔ مرورگر شما برای راه‌اندازی بوم کافی نبود. زبانه‌ها یا برنامه‌های دیگر را "
+"ببندید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:55
+msgid "webgl.modals.renderer-load-failed.simd-unsupported"
+msgstr ""
+"مرورگر یا دستگاه شما از WebAssembly SIMD پشتیبانی نمی‌کند، در حالی که Penpot "
+"برای رسم بوم به آن نیاز دارد. مرورگر دیگری یا رایانهٔ دیگری را امتحان کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:52
+msgid "webgl.modals.renderer-load-failed.title"
+msgstr "بوم نتوانست شروع به کار کند"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+msgid "webgl.modals.renderer-load-failed.unknown"
+msgstr ""
+"Penpot نتوانست موتوری را که بوم را رسم می‌کند راه‌اندازی کند. صفحه را دوباره "
+"بارگیری کنید یا مرورگر دیگری را امتحان کنید."
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"رندرکنندهٔ بوم نتوانست شروع به کار کند. برای امتحان دوباره، صفحه را مجدداً "
+"بارگیری کنید."
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "شناسه در کلیپ‌بورد کپی شد"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "مقدار مسیر"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "کامپوننت اصلی پیدا نشد. این کپی به‌روزرسانی‌ها را دریافت نمی‌کند."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "ناحیه"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "دستی"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "پایین"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "چپ"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "راست"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "بالا"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "ورود"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "خروج"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "مطلق"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "ایستا"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
+msgid "workspace.options.orientation.horizontal"
+msgstr "افقی"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
+msgid "workspace.options.orientation.vertical"
+msgstr "عمودی"
+
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "چسباندن بدون قالب‌بندی"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:27
+msgid "workspace.tokens.rename-scope"
+msgstr "نگاشت مجدد در"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:37
+msgid "workspace.tokens.rename-scope-active"
+msgstr "مجموعه‌های فعال"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:34
+msgid "workspace.tokens.rename-scope-all"
+msgstr "همهٔ مجموعه‌ها"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:40
+msgid "workspace.tokens.rename-scope-set"
+msgstr "این مجموعه"
+
+#: src/app/main/ui/workspace/tokens/progress.cljs:36
+msgid "workspace.tokens.updating-values"
+msgstr "در حال به‌روزرسانی مقادیر توکن‌ها"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "بولی"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"
