@@ -3,10 +3,10 @@
 
  :deps
  {penpot/common {:local/root "../common"}
-  org.clojure/clojure {:mvn/version "1.12.7"}
+  org.clojure/clojure {:mvn/version "1.12.8"}
   org.clojure/tools.namespace {:mvn/version "1.5.1"}
 
-  com.github.luben/zstd-jni {:mvn/version "1.5.7-28"}
+  com.github.luben/zstd-jni {:mvn/version "1.6.0-3"}
 
   io.prometheus/simpleclient {:mvn/version "0.16.0"}
   io.prometheus/simpleclient_hotspot {:mvn/version "0.16.0"}
@@ -21,8 +21,8 @@
   ;; Minimal dependencies required by lettuce, we need to include them
   ;; explicitly because clojure dependency management does not support
   ;; yet the BOM format.
-  io.micrometer/micrometer-core {:mvn/version "1.14.2"}
-  io.micrometer/micrometer-observation {:mvn/version "1.14.2"}
+  io.micrometer/micrometer-core {:mvn/version "1.18.1"}
+  io.micrometer/micrometer-observation {:mvn/version "1.18.1"}
 
   java-http-clj/java-http-clj {:mvn/version "0.4.3"}
   com.google.guava/guava {:mvn/version "33.8.0-jre"}
@@ -39,7 +39,7 @@
   metosin/reitit-core {:mvn/version "0.11.0"}
   nrepl/nrepl {:mvn/version "1.8.0"}
 
-  org.postgresql/postgresql {:mvn/version "42.7.14"}
+  org.postgresql/postgresql {:mvn/version "42.7.15"}
 
   com.zaxxer/HikariCP {:mvn/version "7.1.0"}
 
@@ -56,15 +56,18 @@
   com.j256.simplemagic/simplemagic {:mvn/version "1.17"}
 
   at.yawk.lz4/lz4-java
-  {:mvn/version "1.14.1"}
+  {:mvn/version "1.17.1"}
 
   org.clojars.pntblnk/clj-ldap {:mvn/version "0.0.17"}
 
   dawran6/emoji {:mvn/version "0.2.0"}
-  markdown-clj/markdown-clj {:mvn/version "1.12.14"}
+  markdown-clj/markdown-clj {:mvn/version "1.12.19"}
 
   ;; Pretty Print specs
   pretty-spec/pretty-spec {:mvn/version "0.1.4"}
+  ;; Held at 2.59.4: 2.61.7 defaults the async client to HTTP/2 prior
+  ;; knowledge, which breaks plain HTTP/1.1 endpoints (closed
+  ;; connections in the S3 probe tests against the JDK HttpServer).
   software.amazon.awssdk/s3 {:mvn/version "2.59.4"}
   software.amazon.awssdk/sts {:mvn/version "2.59.4"}
 
@@ -80,8 +83,8 @@
               ;; Arrow jars are on the classpath (unnamed module), not module-path.
               "--add-opens=java.base/java.nio=ALL-UNNAMED"]
    :extra-deps
-   {com.bhauman/rebel-readline {:mvn/version "0.1.11"}
-    cider/cider-nrepl {:mvn/version "0.57.0"}
+   {com.bhauman/rebel-readline {:mvn/version "0.1.12"}
+    cider/cider-nrepl {:mvn/version "0.65.1"}
     clojure-humanize/clojure-humanize {:mvn/version "0.2.2"}
     org.clojure/data.csv {:mvn/version "1.1.1"}
     com.clojure-goes-fast/clj-async-profiler {:mvn/version "2.0.0-beta1"}
