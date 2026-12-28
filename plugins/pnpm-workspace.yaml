@@ -33,11 +33,10 @@ overrides:
   brace-expansion@>=4.0.0 <5.0.9: ^5.0.9
   lodash@<=4.17.23: ^4.17.24
   lodash@>=4.0.0 <=4.17.23: ^4.17.24
+  # ses 2.4.1 breaks lockdown under happy-dom (URL prototype check); hold at 2.3.0.
+  ses: 2.3.0
   minimatch@>=10.0.0 <10.2.1: ^10.2.1
   minimatch@>=10.0.0 <10.2.3: ^10.2.3
-
-peerDependencyRules:
-  allowedVersions:
-    "eslint-plugin-import>eslint": "10.6.0"
-    "eslint-plugin-jsx-a11y>eslint": "10.6.0"
-    "eslint-plugin-react>eslint": "10.6.0"
+  "eslint-plugin-import>eslint:peer": "10.6.0"
+  "eslint-plugin-jsx-a11y>eslint:peer": "10.6.0"
+  "eslint-plugin-react>eslint:peer": "10.6.0"
