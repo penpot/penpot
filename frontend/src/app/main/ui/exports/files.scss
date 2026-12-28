@@ -4,70 +4,15 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/typography.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/spacing.scss" as *;
-@use "ds/_sizes.scss" as *;
 @use "ds/_utils.scss" as *;
-@use "ds/z-index.scss" as *;
 
 // EXPORT MODAL
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset-inline-start: 0;
-  inset-block-start: 0;
-  block-size: 100%;
-  inline-size: 100%;
-  z-index: var(--z-index-set);
-  background-color: var(--overlay-color);
-}
-
-.modal-container {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxxl);
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-block-size: $sz-192;
-  inline-size: $sz-512;
-  max-block-size: calc(10 * px2rem(80));
-}
-
-.unsaved-warning {
-  margin-block-end: var(--sp-xxl);
-}
-
 .modal-content {
   display: flex;
   flex-direction: column;
   gap: var(--sp-l);
-  margin-block-end: var(--sp-xxl);
-
-  // like the import wizard: the rows scroll and the header and footer
-  // stay put, instead of the content pushing the footer out of the box
-  flex: 1;
-  min-block-size: 0;
-  overflow: hidden auto;
-}
-
-.modal-content-extended {
-  gap: var(--sp-xxl);
-}
-
-.modal-title {
-  color: var(--color-foreground-primary);
-}
-
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-m);
-  inset-inline-end: var(--sp-m);
 }
 
 .modal-msg {
@@ -83,12 +28,6 @@
 .status-message {
   color: var(--color-foreground-primary);
   font-style: italic;
-}
-
-.action-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-s);
 }
 
 .export-option {

@@ -33,6 +33,18 @@
         ext-idx (str/last-index-of filename ".")]
     (if (> ext-idx 0) (subs filename 0 ext-idx) filename)))
 
+(defn valid-media-url?
+  "Checks an absolute HTTP URL without normalizing the original URI."
+  [url]
+  (and (string? url)
+       (boolean (re-find #"^https?://" (str/lower url)))
+       (not (re-find #"[\s\u0000-\u001f\u007f<>\"{}|\\^`]" url))
+       (not (re-find #"%(?![0-9a-fA-F]{2})" url))
+       (try
+         (let [parsed (js/URL. url)]
+           (contains? #{"http:" "https:"} (.-protocol parsed)))
+         (catch :default _ false))))
+
 (defn upload-images
   "Extract all bitmap images inside the svg data, and upload them, associated to the file.
   Return a map {<href> <image-data>}."
@@ -50,9 +62,7 @@
                          (assoc :url href))))))
        (rx/filter (fn [item]
                     (or (contains? item :content)
-                        (let [url (:url item)]
-                          (or (str/starts-with? url "http://")
-                              (str/starts-with? url "https://"))))))
+                        (valid-media-url? (:url item)))))
        (rx/mapcat (fn [item]
                     ;; The upload commands use closed params schemas, so
                     ;; drop the svg-only attrs (:href :width :height) that
@@ -139,4 +149,3 @@
            (js/console.error cause)
            (rx/throw (ex/error :type :svg-parser
                                :hint (ex-message cause)))))))))
-

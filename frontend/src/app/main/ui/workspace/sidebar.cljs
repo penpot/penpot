@@ -27,6 +27,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.hooks.resize :refer [use-resize-hook]]
    [app.main.ui.workspace.comments :refer [comments-sidebar*]]
@@ -44,6 +45,7 @@
    [app.main.ui.workspace.tokens.sidebar :refer [tokens-sidebar-tab*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
 
 ;; --- Left Sidebar (Component)
@@ -69,13 +71,15 @@
          :data-width "0"
          :class (stl/css :collapsed-sidebar)}
    [:div {:class (stl/css :collapsed-title)}
-    [:button {:class (stl/css :collapsed-button)
-              :title (tr "workspace.sidebar.expand")
-              :on-click toggle-collapse-left-sidebar}
-     [:> icon* {:icon-id i/arrow
-                :class (stl/css :collapsed-button-icon)
-                :size "s"
-                :aria-label (tr "workspace.sidebar.expand")}]]]])
+    [:> tooltip* {:content (tr "workspace.sidebar.expand")
+                  :placement "right"}
+     [:button {:class (stl/css :collapsed-button)
+               :aria-label (tr "workspace.sidebar.expand")
+               :on-click toggle-collapse-left-sidebar}
+      [:> icon* {:icon-id i/arrow
+                 :class (stl/css :collapsed-button-icon)
+                 :size "s"
+                 :aria-label (tr "workspace.sidebar.expand")}]]]]])
 
 (mf/defc layers-content*
   {::mf/private true
@@ -234,6 +238,9 @@
 
 ;; --- Right Sidebar (Component)
 
+(def ^:private ref:version-to-reveal
+  (l/derived #(get-in % [:workspace-versions :reveal]) st/state))
+
 (defn- on-close-document-history
   []
   (st/emit! (dw/remove-layout-flag :document-history)))
@@ -247,6 +254,9 @@
 
         selected
         (deref selected*)
+
+        reveal
+        (mf/deref ref:version-to-reveal)
 
         menu-open
         (mf/deref menu-open-ref)
@@ -280,6 +290,12 @@
         on-key-down
         (hooks/use-escape-to-close on-close-document-history dismiss-nested)
 
+        ;; The DS select keeps its own keys, so the panel takes the focus
+        ;; back when the filter list closes, and gets the next Escape.
+        focus-panel
+        (mf/use-fn
+         #(some-> (mf/ref-val panel-ref) (dom/focus!)))
+
         on-change-tab
         (mf/use-fn
          #(reset! selected* %))
@@ -299,6 +315,10 @@
                              :on-click on-close-document-history
                              :icon i/close}]))]
 
+    (mf/with-effect [reveal]
+      (when reveal
+        (reset! selected* "history")))
+
     [:div {:class (stl/css :history-content)
            :ref on-panel-ref
            :tab-index -1
@@ -313,7 +333,7 @@
       (case selected
         "history"
         [:article {:class (stl/css :history-tab)}
-         [:> versions-toolbox* {}]]
+         [:> versions-toolbox* {:on-focus-lost focus-panel}]]
 
         "actions"
         [:article {:class (stl/css :versions-tab)}

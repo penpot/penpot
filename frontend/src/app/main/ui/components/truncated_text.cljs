@@ -12,16 +12,19 @@
    [rumext.v2 :as mf]))
 
 (defn truncated?
-  "True when the text of `node` is wider than the box that shows it, so
-  CSS cuts it (for example with an ellipsis)."
+  "True when the text of `node` is wider or taller than the box that
+  shows it, so CSS cuts it: with an ellipsis on one line, or after a
+  number of lines (`-webkit-line-clamp`)."
   [node]
-  (> (.-scrollWidth node) (.-clientWidth node)))
+  (or (> (.-scrollWidth node) (.-clientWidth node))
+      (> (.-scrollHeight node) (.-clientHeight node))))
 
 (mf/defc truncated-text*
   "Renders `text` in an `as` element (a `span` by default) styled by
   `class`, which is expected to cut long text. Only while the text is
-  cut, hovering or focusing it shows a tooltip with the full text."
-  [{:keys [text as class tooltip-class]}]
+  cut, hovering or focusing it shows a tooltip with the full text. Other
+  props (such as `data-testid`) go to the text element."
+  [{:keys [text as class tooltip-class] :rest props}]
   (let [as          (or as "span")
         text-ref    (mf/use-ref nil)
         truncated*  (mf/use-state false)
@@ -34,8 +37,8 @@
              (reset! truncated* (truncated? node)))))
 
         text-props
-        (mf/props {:class class
-                   :ref text-ref})]
+        (mf/spread-props props {:class class
+                                :ref text-ref})]
 
     ;; Wrapping the text in the tooltip mounts a new node, so the
     ;; observer is set up again whenever `truncated` changes.

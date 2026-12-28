@@ -10,12 +10,17 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cft]
    [app.common.logging :as log]
-   [app.common.types.container :refer [shapes-seq]]
+   [app.common.logic.tokens :as clo]
+   [app.common.types.container :as ctn :refer [shapes-seq]]
    [app.common.types.file :refer [object-containers-seq]]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
+   [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dh]
+   [app.main.data.workspace.tokens.lookup :as lookup]
+   [app.main.data.workspace.tokens.propagation :as dwtp]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [potok.v2.core :as ptk]))
@@ -60,6 +65,15 @@
          :source-token-id (:id token)
          :referenced-token-name referenced-token-name}))))
 
+(defn- shapes-using
+  "Shapes of `container` that may apply `token-name`. The shapes of a page
+  come from its token lookup, without decoding the others."
+  [container token-name]
+  (let [objects (:objects container)]
+    (if (ctn/page? container)
+      (keep #(get objects %) (get (lookup/token-shape-ids objects) token-name))
+      (shapes-seq container))))
+
 (defn scan-workspace-token-references
   "Scan entire workspace for all token references to a specific token"
   [file-data old-token-name]
@@ -68,7 +82,7 @@
 
         ;; Scan all shapes for applied token references to the specific token
         matching-applied (mapcat (fn [container]
-                                   (let [shapes (shapes-seq container)]
+                                   (let [shapes (shapes-using container old-token-name)]
                                      (mapcat #(scan-shape-applied-tokens % old-token-name container) shapes)))
                                  containers)
 
@@ -120,24 +134,20 @@
                  ;; attributes (e.g. a stroke-width token on a single side).
                  attributes-by-shape (update-vals (group-by :shape-id refs)
                                                   #(into #{} (map :attribute) %))
-                 ;; Find the correct token to apply (new or alias)
-                 token               (or (some #(when (= (:name (:token %)) new-token-name) %) tokens-with-sets)
-                                         (some #(when (= (:name (:token %)) old-token-name) %) tokens-with-sets))]
-             (if token
-               ;; Create a new independent changes so we can call `with-file-data` after `with-container`
-               ;; otherwise it causes probelms looking up for objects
-               (let [container-changes
-                     (-> (pcb/empty-changes)
-                         (pcb/with-container container)
-                         (pcb/with-file-data file-data)
-                         (pcb/update-shapes (keys attributes-by-shape)
-                                            (fn [shape]
-                                              (let [attributes (get attributes-by-shape (:id shape))]
-                                                (update shape :applied-tokens
-                                                        #(merge % (cft/attributes-map attributes (:token token))))))
-                                            {:ignore-touched true}))]
-                 (pcb/concat-changes changes container-changes))
-               changes)))
+                 ;; The shapes take the new name, maybe not committed yet, and keep their values
+                 ;; Create a new independent changes so we can call `with-file-data` after `with-container`
+                 ;; otherwise it causes probelms looking up for objects
+                 container-changes
+                 (-> (pcb/empty-changes)
+                     (pcb/with-container container)
+                     (pcb/with-file-data file-data)
+                     (pcb/update-shapes (keys attributes-by-shape)
+                                        (fn [shape]
+                                          (let [attributes (get attributes-by-shape (:id shape))]
+                                            (update shape :applied-tokens
+                                                    #(merge % (cft/attributes-map attributes {:name new-token-name})))))
+                                        {:ignore-touched true}))]
+             (pcb/concat-changes changes container-changes)))
          (-> (pcb/empty-changes)
              (pcb/with-library-data file-data))
          refs-by-container)
@@ -159,18 +169,45 @@
       (some? undo-group)
       (assoc :undo-group undo-group))))
 
-(defn remap-tokens
-  "Main function to remap all token references when a token name changes"
-  [old-token-name new-token-name & {:keys [undo-group]}]
-  (ptk/reify ::remap-tokens
+(defn- commit-remap
+  [old-token-name new-token-name {:keys [undo-group scope set-id]}]
+  (ptk/reify ::commit-remap
     ptk/WatchEvent
     (watch [_ state _]
       (let [file-data     (dh/lookup-file-data state)
-            token-changes (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group)]
+            token-changes (if (contains? cf/flags :tokenscript)
+                            (cond-> (-> (pcb/empty-changes)
+                                        (pcb/with-library-data file-data)
+                                        (clo/generate-rename-token-references {old-token-name new-token-name}
+                                                                              {:scope scope :set-id set-id}))
+                              (some? undo-group) (assoc :undo-group undo-group))
+                            (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group))]
         (log/info :hint "token-remapping"
                   :old-name old-token-name
                   :new-name new-token-name)
         (rx/of (dch/commit-changes token-changes))))))
+
+(defn- remap-all
+  "Events that remap the references of each token of `renames`, pairs of old
+  and new name, then set the shapes that apply the new names to their
+  values, on every page. One undo step reverts it all. With tokenscript,
+  `:scope` picks the sets it reaches (see `cft/rename-scope`)."
+  [renames {:keys [undo-group] :as opts}]
+  (let [undo-group (or undo-group (uuid/next))
+        opts       (assoc opts :undo-group undo-group)]
+    (rx/concat
+     (rx/from (map (fn [[old-name new-name]] (commit-remap old-name new-name opts)) renames))
+     (rx/of (dwtp/propagate-workspace-tokens {:token-names (into #{} (map second) renames)
+                                              :undo-group undo-group})))))
+
+(defn remap-tokens
+  "Main function to remap all token references when a token name changes"
+  [old-token-name new-token-name & {:keys [undo-group scope set-id]}]
+  (ptk/reify ::remap-tokens
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (remap-all [[old-token-name new-token-name]]
+                 {:undo-group undo-group :scope scope :set-id set-id}))))
 
 (defn bulk-remap-tokens
   "Helper function to remap a batch of tokens, used for node renaming"
@@ -178,11 +215,10 @@
   (ptk/reify ::bulk-remap-tokens
     ptk/WatchEvent
     (watch [_ _ _]
-      (rx/concat
-       (map (fn [old-token new-token]
-              (remap-tokens (:name old-token) (:name new-token) :undo-group undo-group))
-            tokens-in-path
-            new-tokens)))))
+      (remap-all (map (fn [old-token new-token] [(:name old-token) (:name new-token)])
+                      tokens-in-path
+                      new-tokens)
+                 {:undo-group undo-group}))))
 
 (defn validate-token-remapping
   "Validate that a token remapping operation is safe to perform"
@@ -199,8 +235,7 @@
     :else
     {:valid? true}))
 
-(defn count-token-references
-  "Count the number of references to a token in the workspace"
+(defn- count-token-references*
   [file-data token-name]
   (let [scan-results (scan-workspace-token-references file-data token-name)]
     (log/info :hint "token-reference-scan"
@@ -209,3 +244,10 @@
               :alias-refs (count (:token-aliases scan-results))
               :total (:total-references scan-results))
     (:total-references scan-results)))
+
+(defn count-token-references
+  "Count the number of references to the tokens `token-names` in the workspace"
+  [file-data token-names]
+  (if (contains? cf/flags :tokenscript)
+    (clo/count-token-references file-data token-names)
+    (transduce (map #(count-token-references* file-data %)) + token-names)))

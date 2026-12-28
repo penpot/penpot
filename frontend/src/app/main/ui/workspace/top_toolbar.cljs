@@ -26,6 +26,7 @@
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -316,6 +317,8 @@
 
         separator?       (or plugins-enabled? *assert* mcp-show?)
 
+        handler-ref      (mf/use-ref nil)
+
         on-display-plugins-manager
         (mf/use-fn
          (fn []
@@ -433,8 +436,13 @@
                           :is-connection-requested (:connection-requested mcp)
                           :session-id (:session-id mcp)}]])]
 
-       [:button {:title (tr "workspace.toolbar.toggle-toolbar")
-                 :aria-label (tr "workspace.toolbar.toggle-toolbar")
-                 :class (stl/css :toolbar-handler)
-                 :on-click on-toggle-toolbar}
-        [:div {:class (stl/css :toolbar-handler-indicator)}]]])))
+       ;; The handle is placed absolutely in the toolbar, so the tooltip
+       ;; measures the button instead of its own empty wrapper.
+       [:> tooltip* {:content (tr "workspace.toolbar.toggle-toolbar")
+                     :placement "bottom"
+                     :trigger-ref handler-ref}
+        [:button {:aria-label (tr "workspace.toolbar.toggle-toolbar")
+                  :class (stl/css :toolbar-handler)
+                  :ref handler-ref
+                  :on-click on-toggle-toolbar}
+         [:div {:class (stl/css :toolbar-handler-indicator)}]]]])))

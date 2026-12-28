@@ -20,6 +20,7 @@
    [app.main.data.viewer.shortcuts :as sc]
    [app.main.fonts :as fonts]
    [app.main.refs :as refs]
+   [app.main.render-viewer-wasm :as rwv]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -225,6 +226,7 @@
   {::mf/wrap-props false}
   [{:keys [wrapper-size orig-frame orig-viewport-ref orig-size page file users current-viewport-ref
            size frame interactions-mode overlays zoom section index]}]
+  (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-viewport))
 
   [:*
    [:& viewer-pagination-and-sidebar
@@ -330,8 +332,10 @@
         frames    (:frames page)
         frame     (get frames index)
 
-        fullscreen? (mf/deref header/fullscreen-ref)
-        overlays    (mf/deref current-overlays-ref)
+        fullscreen?    (mf/deref header/fullscreen-ref)
+        chrome-hidden? (and (mf/deref header/chrome-hidden-ref)
+                            (not= section :inspect))
+        overlays       (mf/deref current-overlays-ref)
 
         orig-frame
         (mf/with-memo [current-animations]
@@ -358,16 +362,20 @@
 
         click-on-screen
         (mf/use-fn
+         (mf/deps chrome-hidden?)
          (fn [event]
-           (let [origin (dom/get-target event)
-                 over-section? (dom/get-data origin "viewer-section")
-                 layout (dom/get-element "viewer-layout")
-                 has-force? (dom/get-data layout "force-visible")]
+           ;; With the chrome deliberately hidden, clicking the canvas must
+           ;; not bring it back over the design.
+           (when-not chrome-hidden?
+             (let [origin (dom/get-target event)
+                   over-section? (dom/get-data origin "viewer-section")
+                   layout (dom/get-element "viewer-layout")
+                   has-force? (dom/get-data layout "force-visible")]
 
-             (when over-section?
-               (if (= has-force? "true")
-                 (dom/set-data! layout "force-visible" false)
-                 (dom/set-data! layout "force-visible" true))))))
+               (when over-section?
+                 (if (= has-force? "true")
+                   (dom/set-data! layout "force-visible" false)
+                   (dom/set-data! layout "force-visible" true)))))))
 
         on-click
         (mf/use-fn
@@ -476,8 +484,16 @@
                (wapi/request-fullscreen wrapper))
              (wapi/exit-fullscreen))))))
 
+    (mf/use-layout-effect
+     (mf/deps chrome-hidden?)
+     (fn []
+       ;; Hiding the chrome hands the height of the top bar back to the
+       ;; viewport. Re-measure it, so a fit/fill zoom still describes the
+       ;; space that is actually visible.
+       (set-up-new-size)))
+
     (mf/use-effect
-     (mf/deps zoom-type)
+     (mf/deps zoom-type chrome-hidden?)
      (fn []
        (case zoom-type
          :fit (st/emit! dv/zoom-to-fit)
@@ -556,7 +572,8 @@
               :viewer-layout (not= section :inspect)
               :inspect-layout (= section :inspect))
       :data-fullscreen fullscreen?
-      :data-force-visible (:show-thumbnails local)}
+      :data-force-visible (:show-thumbnails local)
+      :data-chrome-hidden chrome-hidden?}
 
 
      [:div {:class (stl/css :viewer-content)}
@@ -633,24 +650,43 @@
 
 ;; --- Component: Viewer
 
+(defn- page-pending?
+  "True when the route asks for the page `page-id`, or the first one, the
+  file of the viewer `data` has it, and the viewer shows another one: it is
+  about to show it (`dv/show-page`)."
+  [{:keys [file] :as data} page-id]
+  (and (contains? (dm/get-in file [:data :pages-index])
+                  (or page-id (first (dm/get-in file [:data :pages]))))
+       (not= page-id (:page-id data))))
+
 (mf/defc viewer*
   [{:keys [file-id share-id page-id] :as props}]
-  (mf/with-effect [file-id page-id share-id]
-    (let [params {:file-id file-id
-                  :page-id page-id
-                  :share-id share-id}]
-      (st/emit! (dv/initialize params))
-      (fn []
-        (st/emit! (dv/finalize params)))))
+  (mf/use-layout-effect (mf/deps) (fn [] rwv/release-viewer-renderer))
 
-  (if-let [data (mf/deref refs/viewer-data)]
-    (let [props (obj/merge props #js {:data data :key (dm/str file-id)})]
-      [:*
-       [:> modal-container*]
-       [:> viewer-content* props]])
+  (let [data     (mf/deref refs/viewer-data)
+        pending? (and (some? data) (page-pending? data page-id))]
 
-    [:> loader*  {:title (tr "labels.loading")
-                  :overlay true}]))
+    ;; The file is fetched once; `dv/show-page` shows each page
+    (mf/with-effect [file-id share-id]
+      (let [params {:file-id file-id
+                    :page-id page-id
+                    :share-id share-id}]
+        (st/emit! (dv/initialize params))
+        (fn []
+          (st/emit! (dv/finalize params)))))
+
+    (mf/with-effect [pending? page-id share-id]
+      (when pending?
+        (st/emit! (dv/show-page {:page-id page-id :share-id share-id}))))
+
+    (if (and (some? data) (not pending?))
+      (let [props (obj/merge props #js {:data data :key (dm/str file-id)})]
+        [:*
+         [:> modal-container*]
+         [:> viewer-content* props]])
+
+      [:> loader*  {:title (tr "labels.loading")
+                    :overlay true}])))
 
 
 (mf/defc viewer-page*

@@ -64,7 +64,17 @@ async function main() {
         },
     };
 
+    const file = penpot.currentFile;
+    if (!file) throw new Error("The mocked workspace file is not open");
+    const initialRevn = file.revn;
     await suite.run(ids, observer);
+
+    // Optimistic component changes can pass before the editor accepts an ACK.
+    // Wait for the real queue and prove that the local file revision advanced.
+    await penpot.waitForSave(15000);
+    if (!(file.revn > initialRevn)) {
+        throw new Error("The mocked workspace file revision did not advance after saving");
+    }
     console.log("__TEST_DONE__ " + JSON.stringify({ total: ids.length, failed }));
 }
 

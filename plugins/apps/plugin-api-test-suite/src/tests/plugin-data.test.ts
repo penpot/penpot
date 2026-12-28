@@ -1,9 +1,102 @@
 import { expect } from '../framework/expect';
 import { describe, test } from '../framework/registry';
+import type { PluginData } from '@penpot/plugin-types';
+import type { TestContext } from '../framework/types';
+import { removeLibraryAsset } from './fixtures';
 
 // Plugin data and local storage.
 
 describe('Plugin data', () => {
+  const targets: [string, (ctx: TestContext) => [PluginData, () => void]][] = [
+    [
+      'file',
+      (ctx) => {
+        const file = ctx.penpot.currentFile;
+        if (!file) throw new Error('Expected an open file');
+        return [file, () => {}];
+      },
+    ],
+    [
+      'page',
+      (ctx) => {
+        const page = ctx.penpot.currentPage;
+        if (!page) throw new Error('Expected an open page');
+        return [page, () => {}];
+      },
+    ],
+    [
+      'shape',
+      (ctx) => {
+        const shape = ctx.penpot.createRectangle();
+        ctx.board.appendChild(shape);
+        return [shape, () => {}];
+      },
+    ],
+    ['library', (ctx) => [ctx.penpot.library.local, () => {}]],
+    [
+      'color',
+      (ctx) => {
+        const color = ctx.penpot.library.local.createColor();
+        return [color, () => removeLibraryAsset(color)];
+      },
+    ],
+    [
+      'typography',
+      (ctx) => {
+        const typography = ctx.penpot.library.local.createTypography();
+        return [typography, () => removeLibraryAsset(typography)];
+      },
+    ],
+    [
+      'component',
+      (ctx) => {
+        const shape = ctx.penpot.createRectangle();
+        ctx.board.appendChild(shape);
+        const component = ctx.penpot.library.local.createComponent([shape]);
+        return [component, () => component.remove()];
+      },
+    ],
+  ];
+
+  for (const [name, create] of targets) {
+    test(`${name} rejects undefined and omitted plugin data values`, (ctx) => {
+      const [target, cleanup] = create(ctx);
+      try {
+        target.setPluginData('f6-key', 'private');
+        target.setSharedPluginData('f6-ns', 'f6-key', 'shared');
+        expect(() =>
+          target.setPluginData('f6-key', undefined as unknown as string),
+        ).toThrow();
+        expect(() =>
+          (target.setPluginData as (key: string) => void)('f6-key'),
+        ).toThrow();
+        expect(() =>
+          target.setSharedPluginData(
+            'f6-ns',
+            'f6-key',
+            undefined as unknown as string,
+          ),
+        ).toThrow();
+        expect(() =>
+          (
+            target.setSharedPluginData as (
+              namespace: string,
+              key: string,
+            ) => void
+          )('f6-ns', 'f6-key'),
+        ).toThrow();
+        expect(target.getPluginData('f6-key')).toBe('private');
+        expect(target.getSharedPluginData('f6-ns', 'f6-key')).toBe('shared');
+        target.setPluginData('f6-key', null);
+        target.setSharedPluginData('f6-ns', 'f6-key', null);
+        expect(target.getPluginData('f6-key')).toBeFalsy();
+        expect(target.getSharedPluginData('f6-ns', 'f6-key')).toBeFalsy();
+      } finally {
+        cleanup();
+      }
+    });
+  }
+
   test('plugin data round-trips on a shape', (ctx) => {
     const rect = ctx.penpot.createRectangle();
     ctx.board.appendChild(rect);
@@ -69,15 +162,37 @@ describe('Plugin data', () => {
   // rejected; "success" tests cover multi-key listing, overwrite, large values,
   // missing keys and local/shared isolation.
   // ---------------------------------------------------------------------------
-  test('setPluginData with an empty key is accepted (currently unvalidated)', (ctx) => {
-    // An empty key is not rejected; this pins the current lenient behaviour
-    // (a candidate for future hardening): the value is stored and retrievable
-    // under the empty key like any other.
+  test('plugin data setters validate names', (ctx) => {
     const rect = ctx.penpot.createRectangle();
     ctx.board.appendChild(rect);
-    expect(() => rect.setPluginData('', 'value')).not.toThrow();
-    expect(rect.getPluginData('')).toBe('value');
-    expect(rect.getPluginDataKeys()).toContain('');
+    rect.setPluginData('Az09._-', 'value');
+    rect.setSharedPluginData('Az09._-', 'Az09._-', 'value');
+    for (const name of ['', 'a/b', 'a b', 'é', 'a!', 'a\n', 'a\r', 'a\nb']) {
+      expect(() => rect.setPluginData(name, 'value')).toThrow();
+      expect(() => rect.setSharedPluginData(name, 'key', 'value')).toThrow();
+      expect(() => rect.setSharedPluginData('ns', name, 'value')).toThrow();
+    }
+  });
+
+  test('file and page setters validate names and delete entries', (ctx) => {
+    const file = ctx.penpot.currentFile;
+    const page = ctx.penpot.currentPage;
+    if (!file || !page) throw new Error('Expected an open file and page');
+    for (const target of [file, page]) {
+      target.setPluginData('valid.key', 'value');
+      target.setSharedPluginData('valid-ns', 'valid_key', 'value');
+      expect(() => target.setPluginData('invalid/key', 'value')).toThrow();
+      expect(() =>
+        target.setSharedPluginData('invalid/ns', 'key', 'value'),
+      ).toThrow();
+      expect(() =>
+        target.setPluginData(123 as unknown as string, null),
+      ).toThrow();
+      target.setPluginData('valid.key', null);
+      target.setSharedPluginData('valid-ns', 'valid_key', null);
+      expect(target.getPluginData('valid.key')).toBeFalsy();
+      expect(target.getSharedPluginData('valid-ns', 'valid_key')).toBeFalsy();
+    }
   });
 
   // Keys are opaque strings: no case normalization is applied. A camelCase key

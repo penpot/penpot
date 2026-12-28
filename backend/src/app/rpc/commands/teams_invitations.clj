@@ -201,7 +201,7 @@
         (if organization
           ;; Insert the invited member to the organization
           (when (contains? cf/flags :admin-console)
-            (teams/initialize-user-in-organization cfg (:id member) (:id organization) email role))
+            (teams/initialize-user-in-organization cfg (:id member) (:id organization) email role (:id profile)))
           ;; Insert the invited member to the team
           (teams/add-profile-to-team! cfg params
                                       {::db/on-conflict-do-nothing? true}
@@ -363,11 +363,10 @@
       (ex/raise :type :restriction
                 :code :profile-blocked))
 
-    (quotes/check!
-     {::db/conn conn
-      ::quotes/id ::quotes/profiles-per-team
-      ::quotes/profile-id (:id member)
-      ::quotes/team-id team-id})
+    (-> cfg
+        (assoc ::quotes/profile-id (:id member))
+        (assoc ::quotes/team-id team-id)
+        (quotes/check! {::quotes/id ::quotes/profiles-per-team}))
 
     ;; Insert the member to the team
     (teams/add-profile-to-team! cfg params
@@ -660,7 +659,8 @@
                 :hint "the maximum of invitation on single request is reached"
                 :threshold max-invitations-by-request-threshold))
 
-    (let [props {:id (:id team) :name name :features features}
+    (let [props {:id (:id team) :team-id (:id team) :name name :features features
+                 :is-default (:is-default team)}
           event (-> (audit/event-from-rpc-params params)
                     (assoc :name "create-team")
                     (assoc :props props))]
@@ -677,6 +677,7 @@
                            (map (partial create-invitation cfg)))]
 
       (vary-meta team assoc ::audit/props {:id (:id team)
+                                           :team-id (:id team)
                                            :invitations (count invitations)}))))
 
 ;; --- Query: get-team-invitation-token

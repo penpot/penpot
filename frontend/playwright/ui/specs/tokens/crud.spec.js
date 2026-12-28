@@ -1761,24 +1761,30 @@ test.describe("Tokens - creation", () => {
 test("User disables the current set but token still have resolved values shown in the sidebar", async ({
   page,
 }) => {
-  const { tokenThemesSetsSidebar, tokensSidebar } =
+  const { tokenThemesSetsSidebar, tokensSidebar, tokensUpdateCreateModal } =
     await setupEmptyTokensFileRender(page);
 
-  // Create color token
-  await createToken(
-    page,
-    "Color",
-    "color.primary",
-    "Value",
-    "textbox",
-    "#ff0000",
-  );
-  await unfoldTokenType(tokensSidebar, "color");
+  await createSet(tokenThemesSetsSidebar, "Brand colors");
+  const colorSet = tokenThemesSetsSidebar.getByRole("button", {
+    name: "Brand colors",
+    exact: true,
+  });
+  await colorSet.click();
+  const colorSetCheckbox = colorSet.getByRole("checkbox");
+  await colorSetCheckbox.click();
+  await expect(colorSetCheckbox).toBeChecked();
 
-  // Deactivate current set
-  await tokenThemesSetsSidebar.getByRole("checkbox").click();
+  await createTokenWithValue(page, tokensUpdateCreateModal, {
+    tokenLabel: "Color",
+    namePlaceholder: "Enter color token name",
+    name: "color.primary",
+    value: "#ff0000",
+    resolvedText: "Resolved value: #ff0000",
+  });
 
-  // Tokens tab panel should have a token with the color #ff0000 and correct resolved value in the tooltip
+  await colorSetCheckbox.click();
+  await expect(colorSetCheckbox).not.toBeChecked();
+
   const colorTokenPill = tokensSidebar.getByRole("button", {
     name: "#ff0000 color.primary",
   });

@@ -21,6 +21,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.workspace.sidebar.assets.common :as cmm]
    [app.main.ui.workspace.sidebar.assets.file-library :refer [file-library*]]
    [app.main.ui.workspace.sidebar.scroll :as sc]
@@ -221,13 +222,14 @@
        [:> search-bar* {:on-change on-search-term-change
                         :value term
                         :placeholder (tr "workspace.assets.search")}
-        [:button
-         {:on-click on-open-menu
-          :title (tr "workspace.assets.filter")
-          :class (stl/css-case :section-button true
-                               :opened menu-open?)}
-         [:> icon* {:icon-id i/filter
-                    :class (stl/css :section-icon)}]]]
+        [:> tooltip* {:content (tr "workspace.assets.filter")}
+         [:button
+          {:on-click on-open-menu
+           :aria-label (tr "workspace.assets.filter")
+           :class (stl/css-case :section-button true
+                                :opened menu-open?)}
+          [:> icon* {:icon-id i/filter
+                     :class (stl/css :section-icon)}]]]]
 
        [:> context-menu*
         {:on-close on-menu-close

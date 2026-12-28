@@ -72,6 +72,18 @@
     padding-inline-start: var(--sp-xxs);
   }
 
+  // Only a cut name gets the tooltip: it takes the place of the label.
+  .page-item-tooltip {
+    flex-grow: 1;
+  }
+
+  // The ellipsis mixin keeps the label at 99% of its parent. In the row
+  // that limit is never reached, but the tooltip is only as wide as the
+  // label, so the name would be cut sooner.
+  .page-item-tooltip .page-item-label {
+    max-inline-size: 100%;
+  }
+
   .page-item-icon {
     display: flex;
     justify-content: center;

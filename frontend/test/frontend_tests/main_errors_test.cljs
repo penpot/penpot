@@ -20,6 +20,8 @@
       ntf/show is emitted synchronously
     - organization SSO recovery   – expired SSO sessions go back to the provider
     - invalid-sso-config handler  – requires :organization-id to promote to :sso-error
+    - referential-integrity handler – reports it as unhandled with a sticky
+      toast and never shows the error page
     - save failure notification   – sticky toast carrying the error report
     - delegated save failures     – causes handled by the handler for their type"
   (:require
@@ -27,6 +29,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as ev]
+   [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.workspace :as-alias dw]
    [app.main.errors :as errors]
@@ -623,17 +626,20 @@
   (errors/reset-report-governor!)
   (vreset! @#'errors/update-loop-warned-at 0)
   (vreset! @#'errors/update-loop-run nil)
-  (let [events (atom [])
-        loop-ev (ptk/reify ::test-update-loop-source)]
+  (let [events    (atom [])
+        scheduled (atom nil)
+        loop-ev   (ptk/reify ::test-update-loop-source)]
     (await
      (mock/with-mocks*
        {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
         ptk/in-flight-events  (fn [_] [loop-ev])
         st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
         rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
-        tm/schedule           (mock/stub (fn [_ f] (f)))}
+        tm/schedule           (mock/stub (fn [_ f] (reset! scheduled f)))}
        (errors/on-update-loop {:rounds 26})
-       ;; A second trip within the window is not reported again
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       ;; A trip after the report, within the window, is not reported again
        (errors/on-update-loop {:rounds 26})
        (t/is (= 1 (count @events)))
        (let [props (deref (first @events))]
@@ -668,6 +674,31 @@
        (let [report (:report (deref (first @events)))]
          (t/is (str/includes? report ":trips 3"))
          (t/is (str/includes? report ":last-trip-stack")))))))
+
+(t/deftest ^:async update-loop-with-a-single-trip-is-not-reported
+  ;; A long chain of updates that ends (a burst of plugin changes, per
+  ;; example) trips the scheduler once; only a loop that goes on trips it
+  ;; again. A single trip does not use up the report window either.
+  (errors/reset-report-governor!)
+  (vreset! @#'errors/update-loop-warned-at 0)
+  (vreset! @#'errors/update-loop-run nil)
+  (let [events    (atom [])
+        scheduled (atom nil)]
+    (await
+     (mock/with-mocks*
+       {st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+        ptk/in-flight-events  (fn [_] [])
+        st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
+        rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
+        tm/schedule           (mock/stub (fn [_ f] (reset! scheduled f)))}
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       (t/is (empty? @events))
+       ;; A real loop right after is still observed and reported
+       (errors/on-update-loop {:rounds 26})
+       (errors/on-update-loop {:rounds 26})
+       (@scheduled)
+       (t/is (= 1 (count @events)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Expired organization SSO session
@@ -915,6 +946,51 @@
       (t/is (= :validation (:type assigned)))
       (t/is (nil? (:organization-id assigned)))
       (t/is (= :invalid-sso-config (:code assigned))))))
+
+;; ---------------------------------------------------------------------------
+;; :validation / :referential-integrity
+;;
+;; A change rejected while applying it locally (the :validate-shapes change
+;; aborts the commit) must not show the internal error page: the user keeps
+;; working, and the edit simply was not applied. It is reported as unhandled
+;; with a sticky toast, so the validation details reach the reports.
+;; ---------------------------------------------------------------------------
+
+(t/deftest referential-integrity-reports-instead-of-the-error-page
+  (t/testing "a rejected local change is reported as unhandled and never assigns the exception"
+    (let [events   (atom [])
+          assigned (atom nil)
+          cause    (ex-info "error on validating shapes: test"
+                            {:type :validation
+                             :code :referential-integrity
+                             :hint "error on validating shapes: test"
+                             :details [{:code :child-not-found}]})
+          error    (errors/exception->error-data cause)]
+      (with-redefs [st/emit!              (mock/stub (fn [& emitted] (swap! events into emitted)))
+                    st/format-last-events (mock/stub (fn [& _] "(stub last events)"))
+                    rt/assign-exception   (mock/stub (fn [err] (reset! assigned err)))
+                    rt/get-current-href   (constantly "https://penpot.example.com/#/workspace")
+                    tm/schedule           (mock/stub (fn [f] (f)))
+                    i18n/tr               (fn ([key] key)
+                                            ([key & _] key))]
+        (ptk/handle-error error))
+
+      ;; The exception is never assigned to the page.
+      (t/is (nil? @assigned))
+
+      ;; The rejected change is reported as an unhandled error, carrying the
+      ;; validation context the internal report needs, with a sticky toast.
+      (let [reports (report-events @events)]
+        (t/is (= 1 (count reports)))
+        (let [props (deref (first reports))]
+          (t/is (= "unhandled-exception" (::ev/name props)))
+          (t/is (str/includes? (:report props) "error on validating shapes: test"))))
+      (let [toast (some #(when (= ::ntf/show (ptk/type %)) %) @events)]
+        (t/is (some? toast))
+        (when (some? toast)
+          (let [state (ptk/update toast {})]
+            (t/is (= "errors.referential-integrity" (get-in state [:notification :content])))
+            (t/is (nil? (get-in state [:notification :timeout])))))))))
 
 (t/deftest persistence-notifications-do-not-expire-but-other-flashes-do
   (doseq [[notify timeout] [[#(errors/flash :hint "Ordinary error") 5000]

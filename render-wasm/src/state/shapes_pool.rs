@@ -1,6 +1,7 @@
-use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::iter;
+
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::performance;
 use crate::shapes;
@@ -44,21 +45,25 @@ pub struct ShapesPoolImpl {
     counter: usize,
 
     /// Maps UUID to index in the shapes Vec. Uses owned Uuid, no lifetime needed.
-    uuid_to_idx: HashMap<Uuid, usize>,
+    ///
+    /// The ids can come from an imported file or an update-file request, and
+    /// Fx does not resist collisions: a crafted file can give many ids the
+    /// same bucket and slow the lookups. We accept that for the speed.
+    uuid_to_idx: FxHashMap<Uuid, usize>,
 
     /// Cache for modified shapes, keyed by index
-    modified_shape_cache: HashMap<usize, OnceCell<Shape>>,
+    modified_shape_cache: FxHashMap<usize, OnceCell<Shape>>,
     /// Transform modifiers, keyed by index
-    modifiers: HashMap<usize, skia::Matrix>,
+    modifiers: FxHashMap<usize, skia::Matrix>,
     /// UUIDs of shapes that have an active transform modifier, kept in sync
     /// with `modifiers`. Stored explicitly so that `modifier_ids()` is O(K)
     /// (K = number of modified shapes) instead of O(N_shapes) — avoids
     /// building a full reverse-index HashMap on every call.
     modifier_uuids: Vec<Uuid>,
     /// Structure entries, keyed by index
-    structure: HashMap<usize, Vec<StructureEntry>>,
+    structure: FxHashMap<usize, Vec<StructureEntry>>,
     /// Scale content values, keyed by index
-    scale_content: HashMap<usize, f32>,
+    scale_content: FxHashMap<usize, f32>,
 }
 
 // Type aliases - no longer need lifetimes!
@@ -71,20 +76,20 @@ impl ShapesPoolImpl {
         ShapesPoolImpl {
             shapes: vec![],
             counter: 0,
-            uuid_to_idx: HashMap::default(),
+            uuid_to_idx: FxHashMap::default(),
 
-            modified_shape_cache: HashMap::default(),
-            modifiers: HashMap::default(),
+            modified_shape_cache: FxHashMap::default(),
+            modifiers: FxHashMap::default(),
             modifier_uuids: Vec::new(),
-            structure: HashMap::default(),
-            scale_content: HashMap::default(),
+            structure: FxHashMap::default(),
+            scale_content: FxHashMap::default(),
         }
     }
 
     pub fn initialize(&mut self, capacity: usize) {
         performance::begin_measure!("shapes_pool_initialize");
         self.counter = 0;
-        self.uuid_to_idx = HashMap::with_capacity(capacity);
+        self.uuid_to_idx = FxHashMap::with_capacity_and_hasher(capacity, FxBuildHasher);
 
         let additional = capacity as i32 - self.shapes.len() as i32;
         if additional <= 0 {
@@ -142,10 +147,32 @@ impl ShapesPoolImpl {
         self.uuid_to_idx.contains_key(id)
     }
 
-    /// Runs `render` with the fills of `id` removed when it hides them on
-    /// export. Only the exported board applies the flag; nested boards keep
+    /// Lays out every text under `id`. A text that was never in view has no
+    /// layout, so its bounds would be empty.
+    pub fn lay_out_texts(&mut self, id: &Uuid) {
+        let Some(root) = self.get(id) else {
+            return;
+        };
+        let ids: Vec<Uuid> = root.all_children_iter(self, true, true).collect();
+        for id in ids {
+            let Some(shape) = self.get_mut(&id) else {
+                continue;
+            };
+            let selrect = shape.selrect;
+            let shapes::Type::Text(content) = &mut shape.shape_type else {
+                continue;
+            };
+            content.update_layout(selrect);
+            shape.invalidate_extrect();
+            self.invalidate_ancestors_extrect(&id);
+        }
+    }
+
+    /// Runs `render` with the texts under `id` laid out, and with the fills
+    /// of `id` removed when it hides them on export. Only the exported board applies the flag; nested boards keep
     /// their fills.
     pub fn with_export_root<T>(&mut self, id: &Uuid, render: impl FnOnce(&Self) -> T) -> T {
+        self.lay_out_texts(id);
         let hide = self.get(id).is_some_and(|shape| shape.hide_fill_on_export);
         let fills = if hide {
             self.get_mut(id)
@@ -315,9 +342,10 @@ impl ShapesPoolImpl {
         }
     }
 
-    pub fn set_modifiers(&mut self, modifiers: HashMap<Uuid, skia::Matrix>) {
+    pub fn set_modifiers(&mut self, modifiers: FxHashMap<Uuid, skia::Matrix>) {
         let mut ids = Vec::<Uuid>::new();
-        let mut modifiers_with_idx = HashMap::with_capacity(modifiers.len());
+        let mut modifiers_with_idx =
+            FxHashMap::with_capacity_and_hasher(modifiers.len(), FxBuildHasher);
 
         for (uuid, matrix) in modifiers {
             if let Some(idx) = self.uuid_to_idx.get(&uuid).copied() {
@@ -388,10 +416,11 @@ impl ShapesPoolImpl {
             .is_some_and(|parent| self.modifiers.get(&idx) == Some(parent))
     }
 
-    pub fn set_structure(&mut self, structure: HashMap<Uuid, Vec<StructureEntry>>) {
-        // Convert HashMap<Uuid, V> to HashMap<usize, V> using indices
+    pub fn set_structure(&mut self, structure: FxHashMap<Uuid, Vec<StructureEntry>>) {
+        // Convert FxHashMap<Uuid, V> to FxHashMap<usize, V> using indices
         // Initialize the cache cells for affected shapes
-        let mut structure_with_idx = HashMap::with_capacity(structure.len());
+        let mut structure_with_idx =
+            FxHashMap::with_capacity_and_hasher(structure.len(), FxBuildHasher);
         let mut ids = Vec::<Uuid>::new();
 
         for (uuid, entries) in structure {
@@ -410,10 +439,11 @@ impl ShapesPoolImpl {
         }
     }
 
-    pub fn set_scale_content(&mut self, scale_content: HashMap<Uuid, f32>) {
-        // Convert HashMap<Uuid, V> to HashMap<usize, V> using indices
+    pub fn set_scale_content(&mut self, scale_content: FxHashMap<Uuid, f32>) {
+        // Convert FxHashMap<Uuid, V> to FxHashMap<usize, V> using indices
         // Initialize the cache cells for affected shapes
-        let mut scale_content_with_idx = HashMap::with_capacity(scale_content.len());
+        let mut scale_content_with_idx =
+            FxHashMap::with_capacity_and_hasher(scale_content.len(), FxBuildHasher);
         let mut ids = Vec::<Uuid>::new();
 
         for (uuid, value) in scale_content {
@@ -449,7 +479,7 @@ impl ShapesPoolImpl {
         }
 
         self.clean_shape_cache();
-        self.modifiers = HashMap::default();
+        self.modifiers = FxHashMap::default();
         self.modifier_uuids.clear();
     }
 
@@ -460,9 +490,9 @@ impl ShapesPoolImpl {
         // so we can take it directly — no need to rebuild a reverse index.
         let modified_uuids = std::mem::take(&mut self.modifier_uuids);
 
-        self.modifiers = HashMap::default();
-        self.structure = HashMap::default();
-        self.scale_content = HashMap::default();
+        self.modifiers = FxHashMap::default();
+        self.structure = FxHashMap::default();
+        self.scale_content = FxHashMap::default();
 
         modified_uuids
     }
@@ -486,7 +516,7 @@ impl ShapesPoolImpl {
 
         let mut shapes = vec![];
         let mut new_idx = 0;
-        let mut uuid_to_idx = HashMap::default();
+        let mut uuid_to_idx = FxHashMap::default();
 
         for child_id in shape.all_children_iter(self, true, true) {
             let Some(child_shape) = self.get(&child_id) else {
@@ -501,11 +531,11 @@ impl ShapesPoolImpl {
             shapes,
             counter: new_idx,
             uuid_to_idx,
-            modified_shape_cache: HashMap::default(),
-            modifiers: HashMap::default(),
+            modified_shape_cache: FxHashMap::default(),
+            modifiers: FxHashMap::default(),
             modifier_uuids: Vec::new(),
-            structure: HashMap::default(),
-            scale_content: HashMap::default(),
+            structure: FxHashMap::default(),
+            scale_content: FxHashMap::default(),
         }
     }
 
@@ -514,7 +544,7 @@ impl ShapesPoolImpl {
     fn collect_inheriting_descendants(
         &self,
         idx: usize,
-        modifiers: &HashMap<usize, skia::Matrix>,
+        modifiers: &FxHashMap<usize, skia::Matrix>,
     ) -> Vec<usize> {
         let mut result = Vec::new();
         let mut queue: VecDeque<&Uuid> = VecDeque::new();
@@ -592,7 +622,7 @@ impl Clone for ShapesPoolImpl {
             uuid_to_idx: self.uuid_to_idx.clone(),
             // The modified_shape_cache is a derived/computed cache; reset it on clone
             // so it gets lazily rebuilt on demand rather than cloning OnceCell state.
-            modified_shape_cache: HashMap::default(),
+            modified_shape_cache: FxHashMap::default(),
             modifiers: self.modifiers.clone(),
             modifier_uuids: self.modifier_uuids.clone(),
             structure: self.structure.clone(),
@@ -612,7 +642,10 @@ mod tests {
         let id = Uuid::new_v4();
         pool.add_shape(id).set_opacity(1.0);
 
-        pool.set_modifiers(HashMap::from([(id, skia::Matrix::translate((10.0, 0.0)))]));
+        pool.set_modifiers(FxHashMap::from_iter([(
+            id,
+            skia::Matrix::translate((10.0, 0.0)),
+        )]));
         assert_eq!(pool.get(&id).expect("shape").opacity, 1.0);
 
         pool.get_mut(&id).expect("shape").set_opacity(0.5);
@@ -652,7 +685,7 @@ mod tests {
         let (mut pool, parent, child) = pool_with_parent_and_child();
         let translate = skia::Matrix::translate((10.0, 0.0));
 
-        pool.set_modifiers(HashMap::from([(parent, translate)]));
+        pool.set_modifiers(FxHashMap::from_iter([(parent, translate)]));
 
         assert_eq!(pool.get_modifier(&child), Some(&translate));
     }
@@ -665,7 +698,7 @@ mod tests {
             .set_shape_type(shapes::Type::Bool(shapes::Bool::default()));
         let translate = skia::Matrix::translate((10.0, 0.0));
 
-        pool.set_modifiers(HashMap::from([(parent, translate)]));
+        pool.set_modifiers(FxHashMap::from_iter([(parent, translate)]));
 
         assert_eq!(pool.get_modifier(&child), Some(&translate));
     }
@@ -683,7 +716,7 @@ mod tests {
         pool.add_shape(content).set_parent(group);
         let translate = skia::Matrix::translate((10.0, 0.0));
 
-        pool.set_modifiers(HashMap::from([(group, translate)]));
+        pool.set_modifiers(FxHashMap::from_iter([(group, translate)]));
 
         assert_eq!(pool.get_modifier(&mask), Some(&translate));
         assert_eq!(pool.get_modifier(&content), Some(&translate));
@@ -693,7 +726,10 @@ mod tests {
     fn set_modifiers_keeps_a_resize_on_the_parent() {
         let (mut pool, parent, child) = pool_with_parent_and_child();
 
-        pool.set_modifiers(HashMap::from([(parent, skia::Matrix::scale((1.0, 2.4)))]));
+        pool.set_modifiers(FxHashMap::from_iter([(
+            parent,
+            skia::Matrix::scale((1.0, 2.4)),
+        )]));
 
         assert_eq!(pool.get_modifier(&child), None);
     }

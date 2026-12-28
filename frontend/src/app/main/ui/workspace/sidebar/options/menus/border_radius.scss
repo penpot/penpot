@@ -4,36 +4,12 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
-@use "ds/typography" as t;
 @use "ds/_utils.scss" as *;
-
-.radius {
-  display: grid;
-  grid-template-columns: subgrid;
-  gap: var(--sp-xs);
-}
-
-.radius-1,
-.small-input {
-  @extend %input-element;
-  @include t.use-typography("body-small");
-}
-
-.radius-4 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--sp-xs);
-}
 
 .selected {
   border-color: var(--button-icon-border-color-selected);
   background-color: var(--button-icon-background-color-selected);
   color: var(--color-accent-primary);
-}
-
-.icon {
-  margin-inline: var(--sp-xs);
 }
 
 .no-icon-input {

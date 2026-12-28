@@ -114,6 +114,29 @@
     (t/is (= before (count-storage-objects)))
     (t/is (empty? (temp-files)))))
 
+(defn- assert-export-short-read-cleans-up
+  [buffer-limit]
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        {:keys [row]} (add-media file-id "file-media-object")
+        job-id (th/create-job* :export-binfile {:profile-id (:id profile)})
+        before (count-storage-objects)]
+    (with-redefs-fn {#'bfc/get-file-media (fn [& _] [row])
+                     #'v3/max-buffered-binary-size buffer-limit
+                     #'sto/get-object-data (fn [& _] (java.io.ByteArrayInputStream. (byte-array 1)))}
+      #(t/is (thrown? java.io.EOFException
+                      (run-export job-id {:file-ids #{file-id}
+                                          :export-type :detach-libraries}))))
+    (t/is (= before (count-storage-objects)))
+    (t/is (nil? (:resource-id (jobs/get-job th/*system* job-id))))
+    (t/is (empty? (temp-files)))))
+
+(t/deftest export-handler-cleans-up-after-stored-binary-short-read
+  (assert-export-short-read-cleans-up (* 30 1024 1024)))
+
+(t/deftest export-handler-cleans-up-after-deflated-binary-short-read
+  (assert-export-short-read-cleans-up 0))
+
 (t/deftest export-core-propagates-output-write-io-errors
   (let [profile (th/create-profile* 1)
         file-id (first (:file-ids (import-fixture! profile)))

@@ -16,7 +16,8 @@
   host must fetch or upload for text to render belongs here, not in host code."
   (:require-macros [app.common.fonts :refer [preload-gfonts]])
   (:require
-   [app.common.data :as d]
+   [app.common.media :as cm]
+   [app.common.types.typography :as cty]
    [app.common.uuid :as uuid]
    [cuerdas.core :as str]))
 
@@ -79,41 +80,7 @@
 
 ;; --- variant resolution
 
-(defn closest-variant
-  [variants target-weight target-style]
-  (when-let [target-weight (d/parse-integer target-weight)]
-    (let [result
-          (reduce
-           (fn [closest-match variant]
-             (let [weight (d/parse-integer (:weight variant))
-                   distance (abs (- target-weight weight))
-                   matches-style? (= target-style (:style variant))
-                   current {:variant variant
-                            :weight weight
-                            :distance distance}]
-               (cond
-                 ;; Exact match found
-                 (and (zero? distance)
-                      (if target-style matches-style? true))
-                 (reduced current)
-
-                 (nil? closest-match) current
-
-                 ;; Update best match if this variant is closer or equal distance but higher weight
-                 (or (< distance (:distance closest-match))
-                     (and (= distance (:distance closest-match))
-                          (> weight (:weight closest-match))))
-                 current
-
-                 ;; Same weight as the `closest-match` but the style matches `target-style`
-                 (and (= weight (:weight closest-match)) matches-style?)
-                 current
-
-                 :else
-                 closest-match)))
-           nil
-           variants)]
-      (:variant result))))
+(def closest-variant cty/closest-variant)
 
 (defn resolve-ttf-url
   [font-uuid weight style]
@@ -122,6 +89,40 @@
           variants (:variants font)]
       (:ttf-url (or (closest-variant variants weight style)
                     (first variants))))))
+
+;; --- CUSTOM (TEAM) FONTS
+
+(defn- custom-font-variant
+  [item]
+  {:id (str (:font-style item) "-" (:font-weight item))
+   :name (cm/font-display-variant (:variant-name item)
+                                  (:font-weight item)
+                                  (:font-style item))
+   :style (:font-style item)
+   :weight (str (:font-weight item))})
+
+(defn- custom-variant-order
+  [variant]
+  [(:weight variant)
+   (if (= "normal" (:style variant)) 1 2)])
+
+(defn custom-fonts
+  "Fonts of the fonts database from the team font `variants`, as the
+  `get-font-variants` command returns them: one per font, with the id
+  `custom-<font-id>`. `variant-fn`, of the variant and the item it comes
+  from, adds what the host needs to each variant."
+  ([variants] (custom-fonts variants (fn [variant _] variant)))
+  ([variants variant-fn]
+   (->> variants
+        (group-by :font-id)
+        (mapv (fn [[font-id [item :as items]]]
+                {:id (str custom-prefix font-id)
+                 :name (:font-family item)
+                 :family (:font-family item)
+                 :variants (->> items
+                                (map #(variant-fn (custom-font-variant %) %))
+                                (sort-by custom-variant-order)
+                                (vec))})))))
 
 ;; --- BUILTIN FONTS
 ;;

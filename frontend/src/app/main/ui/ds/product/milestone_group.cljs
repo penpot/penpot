@@ -16,9 +16,11 @@
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.menu :refer [menu*]]
    [app.main.ui.ds.utilities.date :refer [date*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
+   [app.util.keyboard :as kbd]
    [rumext.v2 :as mf]))
 
 (def ^:private schema:milestone-group
@@ -26,11 +28,61 @@
    [:class {:optional true} :string]
    [:active {:optional true} :boolean]
    [:label :string]
-   [:snapshots [:vector ::cm/inst]]])
+   [:snapshots [:vector ::cm/inst]]
+   [:menu-index {:optional true} [:maybe :int]]
+   [:on-menu-open-change {:optional true} [:maybe fn?]]
+   [:on-menu-action {:optional true} [:maybe fn?]]])
+
+(mf/defc ^:private snapshot-entry*
+  [{:keys [date index is-menu-open on-menu-open-change on-menu-action children]}]
+  (let [on-open-change
+        (mf/use-fn
+         (mf/deps index on-menu-open-change)
+         (fn [open]
+           (when (fn? on-menu-open-change)
+             (on-menu-open-change index open))))
+
+        on-button-click
+        (mf/use-fn
+         (mf/deps is-menu-open on-open-change)
+         #(on-open-change (not is-menu-open)))
+
+        ;; The workspace takes Enter and Space as shortcuts before the
+        ;; button turns them into a click, so open the menu here.
+        on-menu-button-key-down
+        (mf/use-fn
+         (mf/deps on-button-click)
+         (fn [event]
+           (when (or (kbd/enter? event) (kbd/space? event))
+             (dom/prevent-default event)
+             (dom/stop-propagation event)
+             (on-button-click))))]
+
+    [:div {:class (stl/css-case :version-entry true
+                                :is-menu-open is-menu-open)}
+     [:> date* {:date date :class (stl/css :date) :typography t/body-small}]
+     [:> menu* {:is-open is-menu-open
+                :on-open-change on-open-change
+                :on-action on-menu-action
+                :placement "bottom end"
+                :trigger
+                (mf/html
+                 [:> icon-button* {:class (stl/css :entry-button)
+                                   :variant "ghost"
+                                   :icon i/menu
+                                   :aria-label (tr "workspace.versions.version-menu")
+                                   :on-click on-button-click
+                                   :on-key-down on-menu-button-key-down}])}
+      children]]))
 
 (mf/defc milestone-group*
+  "A group of autosaved snapshots of the History panel. Each snapshot's
+  options button opens a DS menu with the `children` (menu items):
+  `menu-index` is the snapshot whose menu is open, `on-menu-open-change`
+  gets the snapshot index and the open state, `on-menu-action` the id
+  of the chosen item."
   {::mf/schema (sm/schema schema:milestone-group)}
-  [{:keys [class active label snapshots on-menu-click] :rest props}]
+  [{:keys [class active label snapshots menu-index on-menu-open-change on-menu-action children] :rest props}]
   (let [class'
         (stl/css-case :milestone true
                       :is-selected active)
@@ -47,16 +99,6 @@
 
         on-toggle-visibility
         (mf/use-fn (fn [] (swap! open* not)))
-
-        on-menu-click
-        (mf/use-fn
-         (mf/deps on-menu-click)
-         (fn [event]
-           (let [index (-> (dom/get-current-target event)
-                           (dom/get-data "index")
-                           (d/parse-integer))]
-             (when (fn? on-menu-click)
-               (on-menu-click index event)))))
 
         snapshots
         (mf/with-memo [snapshots]
@@ -82,13 +124,11 @@
 
       (when ^boolean open?
         (for [[date index] snapshots]
-          [:div {:key (dm/str "entry-" index)
-                 :class (stl/css :version-entry)}
-           [:> date* {:date date :class (stl/css :date) :typography t/body-small}]
-           [:> icon-button* {:class (stl/css :entry-button)
-                             :variant "ghost"
-                             :icon i/menu
-                             :aria-label (tr "workspace.versions.version-menu")
-                             :data-index index
-                             :on-click on-menu-click}]]))]]))
+          [:> snapshot-entry* {:key (dm/str "entry-" index)
+                               :date date
+                               :index index
+                               :is-menu-open (= index menu-index)
+                               :on-menu-open-change on-menu-open-change
+                               :on-menu-action on-menu-action}
+           children]))]]))
 

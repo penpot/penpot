@@ -9,9 +9,11 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.changes-builder :as pcb]
+   [app.common.files.comp-processors :as cfcp]
    [app.common.files.helpers :as cfh]
+   [app.common.files.swap-slots :as cfss]
    [app.common.geom.point :as gpt]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.swap :as clsw]
    [app.common.path-names :as cpn]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
@@ -146,24 +148,58 @@
 
     file'))
 
+(defn swap-slot-of
+  "The swap slot a swap of `shape` stored, in files older than the
+  `:swap-group` override: the deepest main child of its position, when the
+  shape is inside a component."
+  [file libraries shape]
+  (let [page    (thf/current-page file)
+        objects (:objects page)]
+    (when (ctn/in-any-component? objects (get objects (:parent-id shape)))
+      (cfcp/find-swap-slot shape page file (assoc libraries (:id file) file)))))
+
+(defn store-swap-as-slot
+  "Store the swap of the head `head-id` the way files older than the
+  `:swap-group` override do: its :shape-ref on the root of its own component,
+  and the swap slot `slot` in :touched."
+  [file libraries head-id slot]
+  (let [page      (thf/current-page file)
+        libraries (assoc libraries (:id file) file)
+        head      (ctst/get-shape page head-id)
+        component (ctf/get-component libraries (:component-file head) (:component-id head)
+                                     :include-deleted? true)
+        head'     (cond-> head
+                    (ctk/swapped? head)
+                    (-> (assoc :shape-ref (:main-instance-id component))
+                        (ctk/remove-swap-group))
+
+                    (some? slot)
+                    (cfss/set-swap-slot slot))]
+    (update file :data ctpl/update-page (:id page) #(ctst/set-shape % head'))))
+
 (defn component-swap
-  [file shape-label new-component-label new-shape-label & {:keys [library children-labels] :as params}]
+  "Swap the shape for a copy of the component. With `as-slot?`, store the swap
+  the way files older than the `:swap-group` override do."
+  [file shape-label new-component-label new-shape-label & {:keys [library children-labels as-slot?] :as params}]
   (let [shape            (ths/get-shape file shape-label)
         library          (or library file)
         libraries        {(:id library) library}
+        slot             (when as-slot? (swap-slot-of file libraries shape))
         page             (thf/current-page file)
         objects          (:objects page)
         id-new-component (-> (get-component library new-component-label)
                              :id)
 
         ;; Store the properties that need to be maintained when the component is swapped
-        keep-props-values (select-keys shape ctk/swap-keep-attrs)
+        keep-props-values (clsw/get-kept-values shape false)
 
         [new_shape _ changes]
         (-> (pcb/empty-changes nil (:id page))
-            (cll/generate-component-swap objects shape (:data file) page libraries id-new-component 0 nil keep-props-values false))
+            (clsw/generate-component-swap objects shape (:data file) page libraries id-new-component 0 nil keep-props-values false))
 
-        file' (thf/apply-changes file changes)]
+        file' (cond-> (thf/apply-changes file changes)
+                as-slot?
+                (store-swap-as-slot libraries (:id new_shape) slot))]
 
     (thi/set-id! new-shape-label (:id new_shape))
 

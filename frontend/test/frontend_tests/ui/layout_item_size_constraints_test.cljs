@@ -8,7 +8,8 @@
   "The minimum and maximum size fields of the layout element menu: shown
   on the axes that fill their parent or fit their content, for a board
   at the top level as for a layout child, and editing one updates that
-  constraint of the selected shape."
+  constraint of the selected shape. Choosing a sizing, a position or an
+  align self option updates the selected shape too."
   (:require
    ["jsdom" :refer [JSDOM]]
    ["react" :as react]
@@ -16,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.workspace.shape-layout :as dwsl]
    [app.main.store :as st]
+   [app.main.ui.context :as ctx]
    [app.main.ui.workspace.sidebar.options.menus.layout-item :as layout-item]
    [app.util.globals :as globals]
    [cljs.test :as t :include-macros true]
@@ -25,11 +27,18 @@
 (def ^:private constraint-attrs
   ["layout-item-min-w" "layout-item-max-w" "layout-item-min-h" "layout-item-max-h"])
 
+(defn- constraint-input
+  "The input of the constraint field `attr` in `container`, found by its
+  accessible name (the translation key, as tests have no translations)."
+  [container attr]
+  (.querySelector container
+                  (str "[aria-label='workspace.options.layout-item." attr "'] input")))
+
 (defn- shown-constraints
   "The constraint fields shown in `container`."
   [container]
   (into #{}
-        (filter #(.querySelector container (str "input[data-attr='" % "']")))
+        (filter #(constraint-input container %))
         constraint-attrs))
 
 (defn- ^:async with-mounted-menu
@@ -44,6 +53,7 @@
         old-window   (.-window js/globalThis)
         old-document (.-document js/globalThis)
         old-act      (.-IS_REACT_ACT_ENVIRONMENT js/globalThis)
+        old-observer (.-ResizeObserver js/globalThis)
         old-state    @st/state
         file-id      (uuid/next)
         page-id      (uuid/next)
@@ -55,6 +65,12 @@
     (set! (.-window js/globalThis) window)
     (set! (.-document js/globalThis) document)
     (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) true)
+    ;; jsdom has no ResizeObserver, which the DS numeric input uses
+    (set! (.-ResizeObserver js/globalThis)
+          (fn [_]
+            #js {:observe (fn [_] nil)
+                 :unobserve (fn [_] nil)
+                 :disconnect (fn [] nil)}))
     (reset! st/state {:current-file-id file-id :current-page-id page-id
                       :files {file-id {:id file-id
                                        :data {:pages-index {page-id {:objects objects}}}}}})
@@ -69,15 +85,19 @@
                                                      ([ids attrs _options] {:ids ids :attrs attrs}))}
          (let [root (rdc/createRoot container)]
            (try
+             ;; The right sidebar provides the active tokens to its menus
              (await (react/act
-                     #(.render root (mf/element layout-item/layout-item-menu*
-                                                #js {:ids [(:id shape)]
-                                                     :type :frame
-                                                     :values shape
-                                                     :isLayoutChild (boolean parent?)
-                                                     :isFlexParent (boolean parent?)
-                                                     :isFlexLayout true
-                                                     :isLayoutContainer true}))))
+                     #(.render root (react/createElement
+                                     (mf/provider ctx/active-tokens-by-type)
+                                     #js {:value (delay {})}
+                                     (mf/element layout-item/layout-item-menu*
+                                                 #js {:ids [(:id shape)]
+                                                      :type :frame
+                                                      :values shape
+                                                      :isLayoutChild (boolean parent?)
+                                                      :isFlexParent (boolean parent?)
+                                                      :isFlexLayout true
+                                                      :isLayoutContainer true})))))
              (await (test-fn container emitted))
              (finally
                (await (react/act #(.unmount root))))))))
@@ -86,7 +106,8 @@
         (.close window)
         (set! (.-window js/globalThis) old-window)
         (set! (.-document js/globalThis) old-document)
-        (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) old-act)))))
+        (set! (.-IS_REACT_ACT_ENVIRONMENT js/globalThis) old-act)
+        (set! (.-ResizeObserver js/globalThis) old-observer)))))
 
 (defn- board
   [h-sizing v-sizing]
@@ -141,9 +162,10 @@
   react-dom, loaded before the jsdom document exists, handles the input
   events with a polyfill for old browsers that fails in jsdom."
   [container attr value]
-  (let [input (.querySelector container (str "input[data-attr='" attr "']"))
+  (let [input (constraint-input container attr)
         props (react-props input)]
     (set! (.-value input) value)
+    (await (react/act #((.-onChange props) #js {:target input})))
     (await (react/act #((.-onKeyDown props) #js {:key "Enter" :target input})))
     (await (react/act #((.-onBlur props) #js {:target input})))))
 
@@ -159,3 +181,55 @@
            (await (type-value container attr "120"))
            (t/testing (str attr ", " (if parent? "layout child" "top level"))
              (t/is (= [{:ids [(:id shape)] :attrs {key 120}}] @emitted)))))))))
+
+(defn- ^:async choose-option
+  "Chooses the radio-buttons* option `id`, calling the change handler of
+  its input directly, as `type-value` does."
+  [container id]
+  (let [input (.querySelector container (str "input[id='" id "']"))
+        props (react-props input)]
+    (await (react/act #((.-onChange props) #js {:target input})))))
+
+(t/deftest ^:async choosing-a-sizing-updates-the-selected-board
+  (let [shape (board :fix :fix)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "behaviour-h-fill"))
+         (await (choose-option container "behaviour-v-auto"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-h-sizing :fill}}
+                   {:ids [(:id shape)] :attrs {:layout-item-v-sizing :auto}}]
+                  @emitted)))))))
+
+(t/deftest ^:async choosing-a-position-updates-the-selected-board
+  (let [shape (board :fix :fix)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "absolute-position"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-absolute true}}]
+                  @emitted))))))
+  (let [shape (assoc (board :fix :fix) :layout-item-absolute true :layout-item-z-index 3)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "static-position"))
+         (t/testing "static also clears the z-index"
+           (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-z-index nil}}
+                     {:ids [(:id shape)] :attrs {:layout-item-absolute false}}]
+                    @emitted))))))))
+
+(t/deftest ^:async choosing-the-selected-align-self-clears-it
+  (let [shape (assoc (board :fix :fix) :layout-item-align-self :center)]
+    (await
+     (with-mounted-menu
+       {:shape shape :parent? true}
+       (^:async fn [container emitted]
+         (await (choose-option container "align-self-center"))
+         (await (choose-option container "align-self-end"))
+         (t/is (= [{:ids [(:id shape)] :attrs {:layout-item-align-self nil}}
+                   {:ids [(:id shape)] :attrs {:layout-item-align-self :end}}]
+                  @emitted)))))))

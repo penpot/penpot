@@ -107,7 +107,6 @@
                 (or (some->> (:email info)
                              (profile/clean-email)
                              (profile/get-profile-by-email conn))
-                    (->> (assoc info :is-active true :is-demo false)
-                         (auth/create-profile cfg)
-                         (auth/create-profile-rels cfg)
-                         (profile/strip-private-attrs))))))
+                    (-> (auth/create-profile-rels cfg
+                                                  (auth/create-profile cfg (assoc info :is-active true :is-demo false)))
+                        (profile/strip-private-attrs))))))

@@ -13,6 +13,7 @@
    [app.common.files.comp-processors :as cfcp]
    [app.common.files.defaults :as cfd]
    [app.common.files.helpers :as cfh]
+   [app.common.files.swap-slots :as cfss]
    [app.common.files.tokens :as cfo]
    [app.common.files.variant :as cfv]
    [app.common.geom.matrix :as gmt]
@@ -32,6 +33,7 @@
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.path :as path]
    [app.common.types.path.segment :as path.segment]
    [app.common.types.shape :as cts]
@@ -69,17 +71,50 @@
 (def xf:map-name
   (map :name))
 
+(def ^:private normalize-page-flows-id "0043-normalize-page-flows")
+
+(defn- normalize-file-page-flows
+  [data normalize-page]
+  (d/update-when data :pages-index
+                 (fn [pages]
+                   (reduce-kv (fn [result id page]
+                                (let [updated (normalize-page page)]
+                                  (if (identical? updated page)
+                                    result
+                                    (assoc result id updated))))
+                              pages
+                              pages))))
+
 (defn migrate
   [{:keys [id] :as file} libs]
 
   (let [diff
         (set/difference available-migrations (:migrations file))
 
+        recover-legacy-flows?
+        (contains? diff "legacy-55")
+
         data (-> (:data file)
                  (assoc :libs libs))
 
         data
-        (reduce migrate-data data diff)
+        (reduce (fn [data migration]
+                  (if (and recover-legacy-flows? (= migration normalize-page-flows-id))
+                    (normalize-file-page-flows data #(ctp/recover-page-flows % true))
+                    (migrate-data data migration)))
+                data
+                diff)
+
+        ;; Legacy-57 can remove pages before flow validation. If only the old
+        ;; flow source is pending, recover it here without rerunning 0043.
+        data
+        (if (and recover-legacy-flows? (not (contains? diff normalize-page-flows-id)))
+          (normalize-file-page-flows data
+                                     (fn [page]
+                                       (if (contains? page :flows)
+                                         page
+                                         (ctp/recover-page-flows page true))))
+          data)
 
         data
         (-> data
@@ -106,11 +141,23 @@
         result (transduce xform conj (d/ordered-set) (range 1 (inc cfd/version)))]
     result))
 
+(defn- get-file-version
+  [file]
+  (or (:version file) (get-in file [:data :version])))
+
+(defn legacy-page-flows-pending?
+  "Whether the decoded file's migration history authorizes options.flows."
+  [file]
+  (if-let [migrations (not-empty (:migrations file))]
+    (and (set? migrations) (not (contains? migrations "legacy-55")))
+    (let [version (get-file-version file)]
+      (and (int? version) (< version 55)))))
+
 (defn migrate-file
   [file libs]
   (binding [cfeat/*new* (atom #{})]
     (let [version
-          (or (:version file) (-> file :data :version))
+          (get-file-version file)
 
           migrations
           (not-empty (get file :migrations))
@@ -931,12 +978,12 @@
                   libraries {component-file {:id component-file :data data}}
                   ref-shape  (ctf/find-ref-shape file page libraries shape {:include-deleted? true :with-context? true})
                   ref-parent (get (:objects (:container (meta ref-shape))) (:parent-id ref-shape))
-                  shape-swap-slot (ctk/get-swap-slot shape)
-                  ref-swap-slot   (ctk/get-swap-slot ref-shape)]
+                  shape-swap-slot (cfss/get-swap-slot shape)
+                  ref-swap-slot   (cfss/get-swap-slot ref-shape)]
               (if (and (some? shape-swap-slot)
                        (= shape-swap-slot ref-swap-slot)
                        (ctk/main-instance? ref-parent))
-                (ctk/remove-swap-slot shape)
+                (cfss/remove-swap-slot shape)
                 shape)))
 
           (update-page [page]
@@ -947,10 +994,10 @@
 (defmethod migrate-data "legacy-48"
   [data _]
   (letfn [(fix-shape [shape]
-            (let [swap-slot (ctk/get-swap-slot shape)]
+            (let [swap-slot (cfss/get-swap-slot shape)]
               (if (and (some? swap-slot)
                        (not (ctk/subcopy-head? shape)))
-                (ctk/remove-swap-slot shape)
+                (cfss/remove-swap-slot shape)
                 shape)))
 
           (update-page [page]
@@ -1080,11 +1127,6 @@
             (and (some? (:background options))
                  (not (contains? page :background)))
             (assoc :background (:background options))
-
-            (and (some? (:flows options))
-                 (or (not (contains? page :flows))
-                     (not (map? (:flows page)))))
-            (assoc :flows (d/index-by :id (:flows options)))
 
             (and (some? (:guides options))
                  (not (contains? page :guides)))
@@ -1376,16 +1418,7 @@
 (defmethod migrate-data "0005-deprecate-image-type"
   [data _]
   (letfn [(update-object [object]
-            (if (cfh/image-shape? object)
-              (let [metadata (:metadata object)
-                    fills (into [{:fill-image (assoc metadata :keep-aspect-ratio false)
-                                  :opacity    1}]
-                                (:fills object))]
-                (-> object
-                    (assoc :fills fills)
-                    (dissoc :metadata)
-                    (assoc :type :rect)))
-              object))
+            (cts/convert-image-shape object))
 
           (update-container [container]
             (d/update-when container :objects d/update-vals update-object))]
@@ -1393,6 +1426,10 @@
     (-> data
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
+
+(defmethod migrate-data "0042-deprecate-image-type"
+  [data _]
+  (migrate-data data "0005-deprecate-image-type"))
 
 (defmethod migrate-data "0006-fix-old-texts-fills"
   [data _]
@@ -1486,11 +1523,11 @@
 (defmethod migrate-data "0010-fix-swap-slots-pointing-non-existent-shapes"
   [data _]
   (letfn [(fix-shape [page shape]
-            (if (ctk/get-swap-slot shape)
+            (if (cfss/get-swap-slot shape)
               (let [libs (some-> (:libs data) deref)
-                    ref-id (when libs (ctf/find-ref-id-for-swapped shape page libs))]
+                    ref-id (when libs (cfcp/find-ref-id-for-swapped shape page libs))]
                 (if (nil? ref-id)
-                  (ctk/remove-swap-slot shape)
+                  (cfss/remove-swap-slot shape)
                   shape))
               shape))
 
@@ -1502,7 +1539,7 @@
 (defmethod migrate-data "0011-fix-invalid-text-touched-flags"
   [data _]
   (letfn [(fix-shape [shape]
-            (let [touched-groups (ctk/normal-touched-groups shape)
+            (let [touched-groups (cfss/normal-touched-groups shape)
                   content-touched? (touched-groups :content-group)
                   text-touched?    (or (touched-groups :text-content-text)
                                        (touched-groups :text-content-attribute)
@@ -1833,7 +1870,12 @@
         (cfcp/fix-missing-swap-slots libraries)
         (cfcp/sync-component-id-with-ref-shape libraries))))
 
-(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets"
+;; The second version of this migration runs on the files that already
+;; applied "0023-repair-token-themes-with-inexistent-sets": a theme can
+;; reference a set that the library does not have when the theme is
+;; written with an outdated view of the library, and that reference makes
+;; the tokens status carry a nil set id (issue 13627).
+(defmethod migrate-data "0023-repair-token-themes-with-inexistent-sets-v2"
   [data _]
   (d/update-when data :tokens-lib ctob/fix-missing-sets-in-themes))
 
@@ -2241,7 +2283,7 @@
                               objects
                               objects))))
 
-(defmethod migrate-data "0033-normalize-main-instance-names-v2"
+(defmethod migrate-data "0033-normalize-main-instance-names-v3"
   [data _]
   ;; In penpot shape names always have "/" characters normalized with one space between and after,
   ;; to form paths. But this is not enforced and may be places that still admit names like
@@ -2254,8 +2296,40 @@
   ;; shape. They fail the shape schema and the uuid assert of get-shape, so the container is
   ;; repaired first (see `repair-container-children`). That repair is the reason for the `-v2`:
   ;; files that already applied the original migration need to run it again to get it.
-  (letfn [(update-shape [container shape-id]
-            (let [shape     (ctn/get-shape container shape-id)
+  ;; A container that lost its root can keep a stub of it with no `:id`; the walk then starts
+  ;; from the children of the stub. That, and the cycle guard below, are the reason for the
+  ;; `-v3`, so every file runs the walk again, including the ones that applied the `-v2`.
+  ;; A shape listed inside its own subtree (a cycle in `:shapes`) made the walk recurse forever
+  ;; and fail with a StackOverflowError, and the render, the validation repair and the thumbnail
+  ;; worker fail on it too. So the walk removes the cycle: a shape that lists itself or one of
+  ;; its ancestors loses that id from its `:shapes`. It also keeps the ids it has visited, so a
+  ;; shape listed by two parents is walked once.
+  ;; A page stub is replaced by a real root before the walk: the stub is not a shape, so the
+  ;; file schema check at the end of `migrate` would reject the file. A component has no
+  ;; `uuid/zero` root and its schema accepts the stub, so it is only walked.
+  (letfn [(repair-page-root [page]
+            (let [objects (:objects page)
+                  root    (get objects uuid/zero)]
+              (if (and (some? root) (not (uuid? (:id root))))
+                (assoc-in page [:objects uuid/zero] (ctp/make-root-shape objects))
+                page)))
+
+          (update-shape [ancestors [container visited :as state] shape-id]
+            (if (contains? visited shape-id)
+              state
+              (update-new-shape ancestors [container (conj visited shape-id)] shape-id)))
+
+          (remove-cycles [shape ancestors]
+            (let [shapes  (:shapes shape)
+                  shapes' (when (some ancestors shapes)
+                            (into [] (remove ancestors) shapes))]
+              (if shapes'
+                (assoc shape :shapes shapes')
+                shape)))
+
+          (update-new-shape [ancestors [container visited] shape-id]
+            (let [ancestors (conj ancestors shape-id)
+                  shape     (ctn/get-shape container shape-id)
                   shape'    (cond
                               ;; Variant container must have a normalized name
                               (ctk/is-variant-container? shape)
@@ -2287,27 +2361,38 @@
                                     (assoc shape :name expected-name))))
 
                               ;; Any other shape does not need processing
-                              :else shape)]
+                              :else shape)
+                  shape'    (remove-cycles shape' ancestors)]
 
               ;; Only assoc the shape when the normalization changed it, so an
               ;; ObjectsMap is not marked as modified, and the page is not
               ;; rewritten, when there is nothing to normalize.
-              (reduce update-shape
-                      (if (identical? shape shape')
-                        container
-                        (ctt/set-shape container shape'))
+              (reduce (partial update-shape ancestors)
+                      [(if (identical? shape shape')
+                         container
+                         (ctt/set-shape container shape'))
+                       visited]
                       (:shapes shape'))))
 
           (update-container
             [container]
             (let [container (repair-container-children container)
                   root      (ctn/get-container-root container)]
-              (if root
-                (update-shape container (:id root))
+              (cond
+                (uuid? (:id root))
+                (first (update-shape #{} [container #{}] (:id root)))
+
+                ;; A container that lost its root can keep a stub of it
+                ;; made only of `:shapes`, with no `:id`. The stub is not
+                ;; a shape, but its children are, so walk them instead.
+                (some? root)
+                (first (reduce (partial update-shape #{}) [container #{}] (:shapes root)))
+
+                :else
                 container)))]
 
     (-> data
-        (update :pages-index d/update-vals update-container)
+        (update :pages-index d/update-vals (comp update-container repair-page-root))
         (d/update-when :components d/update-vals update-container))))
 
 (defmethod migrate-data "0034-fix-path-content-offset"
@@ -2594,6 +2679,63 @@
         (update :pages-index d/update-vals update-container)
         (d/update-when :components d/update-vals update-container))))
 
+(defmethod migrate-data normalize-page-flows-id
+  [data _]
+  (normalize-file-page-flows data ctp/recover-page-flows))
+
+(defmethod migrate-data "0044-repair-stored-page-flows"
+  [data _]
+  (normalize-file-page-flows data ctp/recover-page-flows))
+
+(defmethod migrate-data "0045-convert-component-overrides"
+  ;; The swaps, text overrides and flips of copies in the form of older files.
+  ;; It leaves the converted ones as they are, so it can run on a file again.
+  ;; Keep this exact id: the previous version removes it from the files it
+  ;; saves, so that they are converted again.
+  [data _]
+  (let [libraries (if (:libs data)
+                    (deref (:libs data))
+                    {})]
+    (cfcp/convert-component-overrides data libraries)))
+
+(defmethod migrate-data "0048-repair-svg-attr-maps"
+  ;; Some imported files hold an svg attribute other than `:style` as a map
+  ;; an old reader split out of its text, as `{:url(#filter_2) nil}` for
+  ;; `filter: url(#filter_2)`, which the attribute schema, taking only
+  ;; scalars there, rejects. A reference to one of the shape's defs becomes
+  ;; that reference again, to the defs id as stored, which 0037 may have
+  ;; kebab-cased in the map; any other map value drops.
+  [data _]
+  (letfn [(id-key [id]
+            (-> (str id) (str/replace #"^[#-]+" "") (str/replace "_" "-") (str/lower)))
+
+          (def-reference [shape value]
+            (when-let [[_ id] (re-find #"url\(#?([^)\s\"]+)\)" (pr-str value))]
+              (when-let [def-id (some #(when (= (id-key %) (id-key id)) %) (keys (:svg-defs shape)))]
+                (str "url(#" def-id ")"))))
+
+          (repair-attrs [shape attrs]
+            (reduce-kv (fn [attrs k v]
+                         (if (and (map? v) (not= k :style))
+                           (if-let [reference (def-reference shape v)]
+                             (assoc attrs k reference)
+                             (dissoc attrs k))
+                           attrs))
+                       attrs
+                       attrs))
+
+          (migrate-shape [shape]
+            (if (map? (:svg-attrs shape))
+              (update shape :svg-attrs #(repair-attrs shape %))
+              shape))
+
+          (migrate-container [container]
+            (d/update-when container :objects d/update-vals migrate-shape))]
+
+    (-> data
+        (update :pages-index d/update-vals migrate-container)
+        (d/update-when :components d/update-vals migrate-container))))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2672,7 +2814,7 @@
          "0019-fix-missing-swap-slots"
          "0020-sync-component-id-with-near-main"
          "0022-normalize-component-root-and-resync"
-         "0023-repair-token-themes-with-inexistent-sets"
+         "0023-repair-token-themes-with-inexistent-sets-v2"
          "0024b-fix-stroke-cap-placement"
          "0025-repair-empty-text-content"
          "0026-fix-svg-raw-shapes-uuids"
@@ -2682,7 +2824,7 @@
          "0030-remove-stroke-per-side-attr"
          "0031-migrate-stroke-width-token-attr"
          "0032-fix-children-not-in-parent"
-         "0033-normalize-main-instance-names-v2"
+         "0033-normalize-main-instance-names-v3"
          "0034-fix-path-content-offset"
          "0035-fix-dangling-children"
          "0036-clear-nil-keys-in-objects"
@@ -2690,4 +2832,9 @@
          "0038-sanitize-variant-property-text"
          "0039-align-variant-component-names"
          "0040-repair-collapsed-layout-children"
-         "0041-reset-out-of-range-geometry"]))
+         "0041-reset-out-of-range-geometry"
+         "0042-deprecate-image-type"
+         normalize-page-flows-id
+         "0044-repair-stored-page-flows"
+         "0045-convert-component-overrides"
+         "0048-repair-svg-attr-maps"]))

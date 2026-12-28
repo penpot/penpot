@@ -1149,7 +1149,7 @@ PENPOT_INTERNAL_URI: http://penpot-frontend:8080
   `http://penpot-frontend:8080` used in the docker-compose is a good default and
   it is recommended to keep it unchanged.
 
-**Beta, new render engine (WebGL):** when you run more than one exporter, give
+**New render engine (WebGL):** when you run more than one exporter, give
 each one its own name and keep it across restarts and upgrades. An exporter
 uses it to cancel only its own unfinished exports when it restarts:
 
@@ -1272,6 +1272,16 @@ PENPOT_HTTP_SERVER_WORKER_CONNECTIONS: 2048
 
 The container refuses to start if either value is not valid.
 
+## Binary file formats
+
+Penpot exports `binfile-v3` packages only; the `enable-export-file-v3` flag no longer exists. The compact layout is the default on both the frontend and the backend when no layout is requested.
+
+- `enable-binfile-v1`: accepts legacy `binfile-v1` imports, including built-in v1 templates. Disabled by default; set it on both the frontend and backend for instances that still need to read v1 packages.
+- `disable-binfile-v3-compact`: stops the frontend from sending the compact layout parameter. The backend still writes compact packages by default, so this flag cannot restore the old verbose layout.
+- `enable-binfile-v3-compact-zstd`: writes compact chunks as zstd frames (manifest version 3). Off by default; it wins when enabled.
+
+See the [file format contract](/technical-guide/developer/data-model/penpot-file-format.md) for package compatibility and upgrade requirements.
+
 ## Other flags
 
 There are other flags that are useful for a more customized Penpot experience. This section has the list of the flags meant
@@ -1313,6 +1323,14 @@ __Since version 2.0.0__
 - <code class="language-bash">enable-link-preview</code>: enables Open Graph link previews for shared links.
   File names and dashboard thumbnails become readable by anyone holding the link, so only enable
   it if you accept that trade-off. More detail in the [link previews page][9].
+- <code class="language-bash">enable-gc-pause-metrics</code>: publishes individual JVM garbage
+  collection pause durations as a histogram on the backend <code class="language-bash">/metrics</code>
+  endpoint, labelled by collector name in kebab-case while keeping the GC letter,
+  for example `g1-old` or `z-minor`.
+  Disabled by default because the listener has a runtime cost; enable it only
+  for diagnosis or a controlled canary. Prometheus can scrape the new series
+  without configuration changes. The JVM runtime must include the `jdk.jfr`
+  module; the official backend image does.
 
 [1]: /technical-guide/getting-started#configure-penpot-with-elestio
 [2]: /technical-guide/getting-started#configure-penpot-with-docker

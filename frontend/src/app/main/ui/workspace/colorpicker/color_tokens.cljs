@@ -7,6 +7,7 @@
 (ns app.main.ui.workspace.colorpicker.color-tokens
   (:require-macros [app.main.style :as stl])
   (:require
+   [app.common.colors :as cc]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.main.constants :refer [max-input-length]]
@@ -46,7 +47,7 @@
            (on-token-pill-click event token)))
         id-tooltip  (mf/use-id)
         resolved    (:resolved-value token)
-        color-value (dwta/value->color resolved)
+        color-value (cc/parse-css-color resolved)
         item-ref (mf/use-ref nil)]
     [:> tooltip* {:id id-tooltip
                   :style {:width "100%"}
@@ -54,6 +55,7 @@
                   :content (:name token)}
      [:button {:class (stl/css-case :color-token-item true
                                     :color-token-selected selected)
+               :aria-current (when selected "true")
                :ref item-ref
                :aria-labelledby id-tooltip
                :on-click on-click}
@@ -77,9 +79,10 @@
            (on-token-pill-click event token)))
         resolved    (:resolved-value token)
         token-name  (:name token)
-        color-value (dwta/value->color resolved)]
+        color-value (cc/parse-css-color resolved)]
     [:div {:class (stl/css-case :color-token-item-grid true
-                                :color-token-selected-grid selected)}
+                                :color-token-selected-grid selected)
+           :aria-current (when selected "true")}
      [:> swatch* {:background color-value
                   :tooltip-content
                   (mf/html
@@ -108,15 +111,20 @@
 
 (mf/defc set-section*
   {::mf/private true}
-  [{:keys [collapsed toggle-sets-open group-or-set name color-origin on-token-change applied-token] :rest props}]
+  [{:keys [collapsed toggle-sets-open group-or-set name color-origin on-token-change applied-token on-view-change] :rest props}]
 
   (let [list-style* (mf/use-state :list)
         list-style  (deref list-style*)
+
+        ;; Set by the user switching the view, not by the first render
+        view-switched* (mf/use-ref false)
+
         toggle-list-style
         (mf/use-fn
          (mf/deps list-style)
          (fn []
            (let [new-style (if (= :list list-style) :grid :list)]
+             (mf/set-ref-val! view-switched* true)
              (reset! list-style* new-style))))
 
         toggle-set
@@ -174,6 +182,12 @@
                                       :token-type :color}))))))
 
         icon-id (if collapsed i/arrow-right i/arrow-down)]
+
+    ;; After the new view is rendered, so its items can be measured
+    (mf/with-effect [list-style on-view-change]
+      (when (mf/ref-val view-switched*)
+        (mf/set-ref-val! view-switched* false)
+        (on-view-change)))
 
     [:article {:class (stl/css :color-token-set)}
      [:header {:class (stl/css :set-title-bar)}
@@ -267,10 +281,23 @@
          (update entry :tokens #(sort-by :name %)))
        combined-tokens))
 
+(defn scroll-to-applied-token
+  "Scrolls the token list `container` so its applied token shows in the
+  middle, along with the tokens next to it."
+  [container]
+  (when-let [item (dom/query container "[aria-current=true]")]
+    (let [list-rect (.getBoundingClientRect container)
+          item-rect (.getBoundingClientRect item)
+          offset    (- (.-top item-rect) (.-top list-rect))]
+      (set! (.-scrollTop container)
+            (+ (.-scrollTop container)
+               (- offset (/ (- (.-height list-rect) (.-height item-rect)) 2)))))))
+
 (mf/defc token-section*
   {}
   [{:keys [combined-tokens color-origin on-token-change applied-token]}]
-  (let [filter-term* (mf/use-state "")
+  (let [list-ref     (mf/use-ref nil)
+        filter-term* (mf/use-state "")
         filter-term  (deref filter-term*)
 
         file-id      (mf/use-ctx ctx/current-file-id)
@@ -300,7 +327,17 @@
              (swap! collapsed-sets* assoc file-id #{}))))
 
         filtered-combined (filter-combined-tokens combined-tokens filter-term)
-        sorted-tokens     (sort-combined-tokens filtered-combined)]
+        sorted-tokens     (sort-combined-tokens filtered-combined)
+        searching?        (not (str/blank? filter-term))
+
+        center-applied-token
+        (mf/use-fn #(scroll-to-applied-token (mf/ref-val list-ref)))]
+
+    ;; When the list opens and when the search is emptied, since the
+    ;; whole list is built again. While searching, the scroll stays.
+    (mf/with-effect [searching?]
+      (when-not searching?
+        (center-applied-token)))
 
     (if (seq combined-tokens)
       [:div {:class (stl/css :color-tokens-section)}
@@ -313,7 +350,8 @@
                    :auto-focus true
                    :on-change on-filter-tokens}]
        (if (seq sorted-tokens)
-         [:div {:class (stl/css :color-tokens-inputs)}
+         [:div {:class (stl/css :color-tokens-inputs)
+                :ref list-ref}
           (for [combined-sets sorted-tokens]
             (let  [name (label-group-or-set combined-sets)]
               [:> set-section*
@@ -322,6 +360,7 @@
                 :toggle-sets-open toggle-sets-open
                 :color-origin color-origin
                 :on-token-change on-token-change
+                :on-view-change center-applied-token
                 :name name
                 :applied-token applied-token
                 :group-or-set combined-sets}]))]

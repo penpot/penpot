@@ -11,8 +11,7 @@ metadata: {"clawdbot":{"emoji":"🦇","requires":{"bins":["bat"]},"install":[{"i
 
 ## When to use
 
-- Reading or displaying a file in the terminal — prefer it over plain
-  `cat`: syntax highlighting, line numbers, git-side indicators.
+- Reading or displaying a file in the terminal — prefer it over plain `cat`: syntax highlighting, line numbers, git-side indicators.
 
 ## Quick Start
 
@@ -210,6 +209,6 @@ Create `~/.config/bat/config` for defaults:
 
 ## Documentation
 
-GitHub: https://github.com/sharkdp/bat
-Man page: `man bat`
-Customization: https://github.com/sharkdp/bat#customization
+- GitHub: https://github.com/sharkdp/bat
+- Man page: `man bat`
+- Customization: https://github.com/sharkdp/bat#customization

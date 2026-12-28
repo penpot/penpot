@@ -14,7 +14,7 @@
 
 (def ^:private measurement-defaults
   {:seed 42 :filter nil :warmups 3 :repetitions 10
-   :timeout-ms 30000 :startup-timeout-ms 30000 :output-dir nil
+   :timeout-ms 120000 :startup-timeout-ms 30000 :output-dir nil
    :screenshots false :require-gpu false :memory false :browsers [:chromium]})
 
 (def ^:private comparison-defaults
@@ -102,6 +102,14 @@
              "--warmups" "0" "--repetitions" "2" "--timeout-ms" "1000"
              "--startup-timeout-ms" "2000" "--output-dir" " ./runs "
              "--screenshots" "--remove" "--require-gpu" "--memory" "--no-color"]))))
+
+(t/deftest exact-cases-cannot-mix-with-a-filter
+  (let [error (failure ["ab" "--features" "cache" "--case" "rects/load" "--filter" "rects"])]
+    (t/is (= ::cli/invalid-args (:type (ex-data error))))))
+
+(t/deftest repeated-case-ids-are-invalid
+  (let [error (failure ["run" "--case" "rects/load" "--case" "rects/load"])]
+    (t/is (= ::cli/invalid-args (:type (ex-data error))))))
 
 (t/deftest measurement-commands-select-browsers-in-flag-order
   (doseq [base [["run"] ["ab" "--features" "cache" "--filter" "rects"]]]
@@ -234,6 +242,7 @@
       (t/is (str/includes? (ex-message error) message))))
   (doseq [argv [["ab"] ["ab" "--features" "cache"]
                 ["ab" "--features" "cache" "--filter" " "]
+                ["ab" "--features" "cache" "--case" " " "--dry-run"]
                 ["ab" "--features" "a,b,c,d" "--dry-run"]
                 ["ab" "--features" "a,b,c,d" "--max-features" "4" "--filter" "rects"]]]
     (t/is (= ::cli/invalid-args (:type (ex-data (failure argv))))))
@@ -241,7 +250,7 @@
     (t/is (= ::cli/invalid-args
              (:type (ex-data (failure ["ab" "--features" "cache" "--dry-run"
                                        "--max-features" limit]))))))
-  (doseq [flags [["--confirm"] ["--dry-run"] ["--filter" "rects"]]]
+  (doseq [flags [["--confirm"] ["--dry-run"] ["--filter" "rects"] ["--case" "rects/load"]]]
     (t/is (= ["a" "b" "c"]
              (get-in (cli/parse-resolve (into ["ab" "--features" "c,b,a,c"] flags))
                      [:options :features]))))
@@ -263,10 +272,10 @@
   (doseq [[topic flags]
           [["build" #{"--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"}]
            ["run" #{"--build" "--[no-]default-features" "--features" "--build-timeout-ms" "--font-dir"
-                    "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
+                    "--seed" "--filter" "--case" "--warmups" "--repetitions" "--timeout-ms"
                     "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser" "--remove"}]
            ["ab" #{"--features" "--max-features" "--confirm" "--dry-run" "--build-timeout-ms" "--font-dir"
-                   "--seed" "--filter" "--warmups" "--repetitions" "--timeout-ms"
+                   "--seed" "--filter" "--case" "--warmups" "--repetitions" "--timeout-ms"
                    "--startup-timeout-ms" "--output-dir" "--screenshots" "--memory" "--require-gpu" "--browser"
                    "--allow-build-differences" "--allow-scene-differences" "--allow-all-differences"}]
            ["compare" #{"--cases" "--allow-build-differences" "--allow-browser-differences"
@@ -283,8 +292,8 @@
                            ["run" #"--warmups N\s+3"]
                            ["run" #"--seed N\s+42"]
                            ["run" #"--repetitions N\s+10"]
-                           ["run" #"--timeout-ms MS\s+30000\s+Case deadline"]
-                           ["ab" #"--timeout-ms MS\s+30000\s+Case deadline"]
+                           ["run" #"--timeout-ms MS\s+120000\s+Case deadline"]
+                           ["ab" #"--timeout-ms MS\s+120000\s+Case deadline"]
                            ["run" #"--features FEATURES\s+\[\]"]
                            ["run" #"--\[no-\]default-features\s+true"]
                            ["run" #"--build-timeout-ms MS\s+300000"]

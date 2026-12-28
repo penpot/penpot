@@ -4,31 +4,9 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
-@use "ds/typography.scss" as t;
-@use "ds/_borders.scss" as *;
+@use "ds/typography.scss" as *;
 @use "ds/spacing.scss" as *;
 @use "ds/_sizes.scss" as *;
-@use "ds/_utils.scss" as *;
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-
-  z-index: var(--z-index-notifications);
-}
-
-.modal-dialog {
-  @extend %modal-container-base;
-
-  max-block-size: initial;
-  min-inline-size: px2rem(608);
-  max-inline-size: px2rem(608);
-  padding: var(--sp-xxxl);
-}
-
-.close-btn {
-  @extend %modal-close-btn-base;
-}
 
 .modal-content {
   display: flex;
@@ -45,7 +23,7 @@
   }
 }
 
-.modal-start svg {
+.modal-start-logo {
   inline-size: 100%;
   block-size: auto;
 }
@@ -58,19 +36,19 @@
 }
 
 .modal-title {
-  @include t.use-typography("title-large");
+  @include use-typography("title-large");
 
-  color: var(--modal-title-foreground-color);
+  color: var(--color-foreground-primary);
 }
 
 .modal-text-primary {
-  @include t.use-typography("body-large");
+  @include use-typography("body-large");
 
   color: var(--color-foreground-primary);
 }
 
 .modal-text {
-  @include t.use-typography("body-large");
+  @include use-typography("body-large");
 }
 
 .modal-button {

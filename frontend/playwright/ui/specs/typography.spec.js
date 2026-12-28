@@ -102,7 +102,7 @@ test.describe("BUG 13124 - Applying a typography resizes an auto-width text", ()
     const { widthInput, autoWidth } = await setupAutoWidthText(workspace);
 
     await page.getByRole("button", { name: "Typographies (Alt+T)" }).click();
-    await page.getByTitle("typography 2", { exact: true }).click();
+    await workspace.palette.getByText("typography 2", { exact: true }).click();
 
     await expectGrowthAndUndo(page, widthInput, autoWidth);
   });

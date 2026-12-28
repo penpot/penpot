@@ -18,6 +18,7 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
+   [app.main.ui.components.truncated-text :refer [truncated-text*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
@@ -233,10 +234,10 @@
                       :auto-focus   true
                       :default-value name}]
              [:*
-              [:span {:class (stl/css :page-item-label)
-                      :title name
-                      :data-testid "page-name"}
-               name]
+              [:> truncated-text* {:class (stl/css :page-item-label)
+                                   :tooltip-class (stl/css :page-item-tooltip)
+                                   :text name
+                                   :data-testid "page-name"}]
               [:div {:class (stl/css :page-item-actions)}
                (when (and is-deletable (not read-only?))
                  [:> icon-button* {:variant "action"

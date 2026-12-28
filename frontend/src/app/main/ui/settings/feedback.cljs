@@ -111,6 +111,7 @@
       [:label {:class (stl/css :field-label)} (tr "feedback.type")]
       [:& fm/select {:label (tr "feedback.type")
                      :name :type
+                     :placeholder (tr "feedback.type.placeholder")
                      :options [{:label (tr "feedback.type.idea") :value "idea"}
                                {:label (tr "feedback.type.issue") :value "issue"}
                                {:label (tr "feedback.type.doubt") :value "doubt"}]}]]

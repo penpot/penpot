@@ -61,6 +61,10 @@
   color: var(--modal-text-foreground-color);
 }
 
+.modal-scope {
+  margin-block-start: var(--sp-l);
+}
+
 .modal-footer {
   margin-block-start: var(--sp-xxl);
   gap: var(--sp-s);

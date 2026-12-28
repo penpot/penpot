@@ -22,7 +22,8 @@
    [benches.render-wasm.runtime.render :as render]
    [benches.render-wasm.runtime.text :as text]
    [benches.render-wasm.snapshot :as snapshot]
-   [cljs.test :as t]))
+   [cljs.test :as t]
+   [performance-tests.render-wasm.test-helpers :as helpers]))
 
 (defcommand move
   "Adds the supplied offsets to the command context's view."
@@ -640,6 +641,48 @@
     (t/is (identical? cause (:error result)))
     (t/is (= 2 @frames))
     (t/is (empty? (:events result)))))
+
+(defn- board-context
+  []
+  (let [scene (builder/scene {:seed 1}
+                             (builder/frame :board {:x 10 :y 20 :width 100 :height 80}
+                                            (builder/group :group {}
+                                                           (builder/rect :tile {:x 15 :y 30 :width 10 :height 8})
+                                                           (builder/rect {:x 35 :y 40 :width 10 :height 8})))
+                             (builder/rect :sibling {:x 150 :y 20 :width 10 :height 8}))]
+    (-> (context (volatile! 0))
+        (assoc :scene scene)
+        (update :hooks assoc
+                :apply-modifier-preview (fn [_])
+                :set-base-geometry (fn [_])))))
+
+(t/deftest ^:async translations-move-the-board-and-its-descendants-from-the-last-commit
+  (let [rtx     (board-context)
+        refs    (get-in rtx [:scene :refs])
+        board   (:board refs)
+        result  (await (cmd/execute rtx #(-> %
+                                             (modifiers/translate* board 2 12 6)
+                                             modifiers/commit
+                                             (modifiers/translate board 3 -3 9)
+                                             modifiers/commit)))
+        metrics (get-in result [:events 0 :metrics])
+        objects (get-in result [:context :scene :objects])
+        sibling (:sibling refs)]
+    (t/is (= :completed (:outcome result)))
+    (t/is (= 2 (count (:modifier/apply-preview-elapsed metrics))))
+    (t/is (= 2 (count (:renderer/call-elapsed metrics))))
+    (t/is (= [19 35 100 80] (helpers/selrect (get objects board))))
+    (t/is (= [24 45 30 18] (helpers/selrect (get objects (:group refs)))))
+    (t/is (= [24 45 10 8] (helpers/selrect (get objects (:tile refs)))))
+    (t/is (= (get-in rtx [:scene :objects sibling]) (get objects sibling)))))
+
+(t/deftest ^:async translation-rejects-pixel-snapping
+  (let [rtx    (board-context)
+        board  (get-in rtx [:scene :refs :board])
+        result (await (cmd/execute rtx #(-> %
+                                            (modifiers/set-snap true)
+                                            (modifiers/translate* board 2 12 6))))]
+    (t/is (= ::cmd/invalid-arguments (:type (ex-data (:error result)))))))
 
 (t/deftest ^:async resize-commits-scaling-about-the-anchor
   (let [draws  (volatile! [])

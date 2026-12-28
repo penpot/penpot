@@ -273,7 +273,7 @@ Debug Main Page
       <desc>Given an FILE-ID, repair the referential integrity errors.
         <br/>
         <br/>
-        <b>WARNING: the reparation is not guaranteed and may cause loss of data!</b>
+        <b>WARNING: repair may cause data loss. This action does not make a backup.</b>
         <br/>
         <br/>
         You may need to give several repair rounds until all errors are cleared.
@@ -281,14 +281,6 @@ Debug Main Page
       <form method="get" action="/dbg/actions/file-repair">
         <div class="row">
           <input type="text" style="width:300px" name="file-id" placeholder="file-id" />
-        </div>
-        <div class="row">
-          <label for="check-snapshot">Skip snapshot</label>
-          <input id="check-snapshot" type="checkbox" name="skip-snapshot" />
-          <br />
-          <small>
-            A snapshot is made just before the validation, unless skipped. 
-          </small>
         </div>
         <div class="row">
           <input type="submit" name="repair" value="Repair" />

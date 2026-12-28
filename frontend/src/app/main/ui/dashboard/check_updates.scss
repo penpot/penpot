@@ -4,50 +4,12 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "ds/_utils.scss" as *;
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
 @use "ds/typography.scss" as *;
 
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-index-set);
-  background-color: var(--color-overlay-default);
-}
-
-.modal-container {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xxl);
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-inline-size: $sz-364;
-  max-inline-size: $sz-512;
-}
-
-.modal-container-available {
-  max-inline-size: $sz-480;
-  max-block-size: min(90vh, $sz-712);
-}
-
-.modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--sp-m);
-  padding-inline-end: var(--sp-xl);
-}
-
+// The DS header already lays out its children in a centered row.
 .modal-title-row {
-  display: flex;
-  align-items: center;
   gap: var(--sp-s);
 }
 
@@ -58,12 +20,6 @@
 
 .modal-title {
   color: var(--color-foreground-primary);
-}
-
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-m);
-  inset-inline-end: var(--sp-m);
 }
 
 .version-bar {
@@ -162,28 +118,18 @@
     border-radius: $br-circle;
     background-color: var(--color-accent-primary);
   }
+}
 
-  a {
-    color: var(--color-accent-primary);
-    text-decoration: none;
+.highlight-link {
+  color: var(--color-accent-primary);
+  text-decoration: none;
 
-    &:hover {
-      text-decoration: underline;
-    }
-  }
-
-  strong {
-    color: var(--color-foreground-primary);
-    font-weight: 700;
+  &:hover {
+    text-decoration: underline;
   }
 }
 
-.modal-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-s);
-}
-
-.modal-footer-available {
-  flex-shrink: 0;
+.highlight-bold {
+  color: var(--color-foreground-primary);
+  font-weight: 700;
 }

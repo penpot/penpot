@@ -40,11 +40,27 @@
       variant-id (update-in [:components id] assoc :variant-id variant-id)
       variant-properties (update-in [:components id] assoc :variant-properties variant-properties))))
 
+(def removable-attrs
+  "The optional component attrs that a `:mod-component` change can remove."
+  [:annotation :variant-id :variant-properties])
+
+(defn get-removed-attrs
+  "The set of `removable-attrs` that a `:mod-component` change removes. With
+  `:removed-attrs`, only the attrs that it names. A change without that list
+  removes every attr that is absent or nil. `:only-modified-at` removes
+  nothing."
+  [{:keys [removed-attrs only-modified-at] :as change}]
+  (cond
+    only-modified-at      #{}
+    (some? removed-attrs) (set removed-attrs)
+    :else                 (into #{} (filter #(nil? (get change %))) removable-attrs)))
+
 (defn mod-component
   [file-data {:keys [id name path main-instance-id main-instance-page objects annotation variant-id variant-properties modified-at] :as change}]
   (d/update-in-when file-data [:components id]
                     (fn [component]
-                      (let [new-comp (cond-> component
+                      (let [removed  (get-removed-attrs change)
+                            new-comp (cond-> component
                                        (some? name)
                                        (assoc :name name)
 
@@ -73,19 +89,19 @@
                                        (some? annotation)
                                        (assoc :annotation annotation)
 
-                                       (nil? annotation)
+                                       (contains? removed :annotation)
                                        (dissoc :annotation)
 
                                        (some? variant-id)
                                        (assoc :variant-id variant-id)
 
-                                       (nil? variant-id)
+                                       (contains? removed :variant-id)
                                        (dissoc :variant-id)
 
                                        (some? variant-properties)
                                        (assoc :variant-properties variant-properties)
 
-                                       (nil? variant-properties)
+                                       (contains? removed :variant-properties)
                                        (dissoc :variant-properties))
 
                             ;; The set of properties that doesn't mark a component as touched

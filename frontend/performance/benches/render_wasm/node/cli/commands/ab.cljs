@@ -36,7 +36,7 @@
           :parse-fn shared/parse-feature-list]
          (shared/number-option "--max-features N" "Maximum number of requested features"
                                schema:max-features "must be an integer from 1 to 6")
-         [nil "--confirm" "Confirm above eight configurations or with a blank filter"]
+         [nil "--confirm" "Confirm above eight configurations or without a case selection"]
          [nil "--dry-run" "Validate and print the plan"]
          build/font-dir-option
          (shared/build-timeout-option "Deadline for metadata and each configuration build")]
@@ -54,5 +54,6 @@
 (defn check-options
   "Checks feature limits and confirmation for resolved AB options."
   [options]
+  (shared/check-case-selection options)
   (feature-plan/plan (:features options) options)
   options)

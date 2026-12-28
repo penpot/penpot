@@ -23,6 +23,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.exports.assets :refer [progress-widget]]
    [app.main.ui.formats :as fmt]
    [app.main.ui.workspace.presence :refer [active-sessions*]]
@@ -73,13 +74,14 @@
         zoom (fmt/format-percent zoom {:precision 0})]
 
     [:*
-     [:button {:type "button"
-               :on-click toggle-dropdown
-               :class (stl/css-case :zoom-widget true
-                                    :selected open?)
-               :title (tr "workspace.header.zoom")
-               :aria-expanded open?}
-      [:span {:class (stl/css :label)} zoom]]
+     [:> tooltip* {:content (tr "workspace.header.zoom")
+                   :placement "bottom"}
+      [:button {:type "button"
+                :on-click toggle-dropdown
+                :class (stl/css-case :zoom-widget true
+                                     :selected open?)
+                :aria-expanded open?}
+       [:span {:class (stl/css :label)} zoom]]]
      [:& dropdown {:show open? :on-close close-dropdown}
       [:ul {:class (stl/css :dropdown)}
        [:li {:class (stl/css :basic-zoom-bar)}

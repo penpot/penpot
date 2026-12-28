@@ -130,13 +130,17 @@
   }
 }
 
+// The tooltip wraps the delete button and takes its place on the avatar.
+.image-change-field .delete-overlay-tooltip {
+  position: absolute;
+  inset-block-start: var(--sp-xs);
+  inset-inline-end: var(--sp-xs);
+}
+
 .delete-overlay {
   --delete-overlay-background-color: var(--color-background-primary);
   --delete-overlay-foreground-color: var(--color-foreground-primary);
 
-  position: absolute;
-  inset-block-start: var(--sp-xs);
-  inset-inline-end: var(--sp-xs);
   display: flex;
   align-items: center;
   justify-content: center;

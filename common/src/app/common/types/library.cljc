@@ -13,7 +13,8 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.time :as dt]
-   [app.common.types.shape :as types.shape]))
+   [app.common.types.shape :as types.shape]
+   [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; COLOR LIBRARY
@@ -64,6 +65,30 @@
                :asset-id (:id color)
                :asset-type :color}))))
 
+(defn- same-color?
+  "True when the shape color `shape-color` already holds the library color
+  `library-color`, its hex spelled in any case."
+  [shape-color library-color]
+  (and (= (some-> (:color shape-color) str/lower) (some-> (:color library-color) str/lower))
+       (= (:opacity shape-color) (:opacity library-color))
+       (= (:gradient shape-color) (:gradient library-color))
+       (= (:image shape-color) (:image library-color))))
+
+(defn- get-color-sync-action
+  [shape-color library-color]
+  (cond
+    (nil? library-color) :detach
+    (not (same-color? shape-color library-color)) :replace))
+
+(defn get-color-ids-to-sync
+  "IDs of library color references whose value or link would change on sync."
+  [shape library-id library-colors]
+  (keep (fn [{:keys [ref-id ref-file] :as color}]
+          (when (and ref-id (= ref-file library-id)
+                     (get-color-sync-action color (get library-colors ref-id)))
+            ref-id))
+        (types.shape/get-all-colors shape)))
+
 ;: FIXME: revisit the API of this, i think we should pass the whole
 ;; library data here instead of only colors
 (defn sync-colors
@@ -73,14 +98,15 @@
   (letfn [(sync-color [shape position shape-color set-fn _ detach-fn]
             (if (= (:ref-file shape-color) library-id)
               (let [library-color (get library-colors (:ref-id shape-color))]
-                (if (some? library-color)
-                  (set-fn shape
-                          position
-                          (:color library-color)
-                          (:opacity library-color)
-                          (:gradient library-color)
-                          (:image library-color))
-                  (detach-fn shape position)))
+                (case (get-color-sync-action shape-color library-color)
+                  :detach (detach-fn shape position)
+                  :replace (set-fn shape
+                                   position
+                                   (:color library-color)
+                                   (:opacity library-color)
+                                   (:gradient library-color)
+                                   (:image library-color))
+                  shape))
               shape))]
 
     (types.shape/process-shape-colors shape sync-color)))

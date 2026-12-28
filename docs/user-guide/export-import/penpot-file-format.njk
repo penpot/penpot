@@ -19,7 +19,7 @@ desc: Understand the .penpot file format, what's inside, and how to inspect your
 
 <h2 id="whats-inside">What's inside a .penpot file?</h2>
 
-<p>When you unzip a .penpot file, you'll find this structure:</p>
+<p>Default exports use the compact layout (manifest version <code class="language-text">2</code>), which packs pages and collections into chunked entries. The tree below shows the verbose layout (manifest version <code class="language-text">1</code>):</p>
 
 <figure>
 <pre class="language-text"><code>your-design.penpot (ZIP archive)
@@ -118,14 +118,14 @@ desc: Understand the .penpot file format, what's inside, and how to inspect your
   </tbody>
 </table>
 
-<p class="advice">All current Penpot versions export in v3 format. Old v1 files can still be imported, but new exports will use v3.</p>
+<p class="advice">All current Penpot versions export in v3 format. Imports of old v1 files are off by default; add <code class="language-text">enable-binfile-v1</code> to <code class="language-text">PENPOT_FLAGS</code> on both the frontend and the backend to accept them.</p>
 
 <h3>Version numbers inside the file</h3>
 
 <p>Inside a .penpot file, you'll see two different version numbers:</p>
 
 <ul>
-  <li><strong>Format version</strong> (in <code class="language-text">manifest.json</code>) — Tracks changes to the ZIP structure itself. Currently <code class="language-text">1</code>.</li>
+  <li><strong>Manifest version</strong> (in <code class="language-text">manifest.json</code>) — Tracks the layout of the package. Default exports write <code class="language-text">2</code> (compact); <code class="language-text">1</code> is the verbose layout.</li>
   <li><strong>Data version</strong> (in each file's JSON) — Tracks changes to the data model. This number increases as Penpot evolves.</li>
 </ul>
 

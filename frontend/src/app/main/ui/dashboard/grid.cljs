@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.logging :as log]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.time :as ct]
    [app.config :as cf]
    [app.main.data.common :as dcm]
@@ -17,6 +18,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.project :as dpj]
    [app.main.data.team :as dtm]
+   [app.main.data.workspace.tokens.previews :as dwtpv]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
    [app.main.rasterizer :as thr]
@@ -26,6 +28,7 @@
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.components.color-bullet :as bc]
+   [app.main.ui.dashboard.drag :as drag]
    [app.main.ui.dashboard.file-menu :refer [file-menu* file-menu-items*]]
    [app.main.ui.dashboard.import :refer [use-import-file]]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
@@ -44,6 +47,7 @@
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
+   [promesa.core :as p]
    [rumext.v2 :as mf]))
 
 (log/set-level! :debug)
@@ -68,7 +72,9 @@
   (->> (mw/ask! {:cmd :thumbnails/generate-for-file-wasm
                  :revn revn
                  :file-id file-id
-                 :width wasm-thumbnail-width})
+                 :width wasm-thumbnail-width
+                 :custom-fonts (fonts/custom-fonts)
+                 :tokenscript (contains? cf/flags :tokenscript)})
        (rx/map :blob)))
 
 (defn- render-thumbnail-with-svg
@@ -77,7 +83,9 @@
   (->> (mw/ask! {:cmd :thumbnails/generate-for-file
                  :revn revn
                  :file-id file-id
-                 :width thumbnail-width})
+                 :width thumbnail-width
+                 :custom-fonts (fonts/custom-fonts)
+                 :tokenscript (contains? cf/flags :tokenscript)})
        (rx/mapcat
         (fn [{:keys [fonts] :as result}]
           (->> (fonts/render-font-styles fonts)
@@ -144,6 +152,53 @@
 
 ;; --- Grid Item Library
 
+(defn- use-summary-resolution
+  "Resolved tokens of the library `summary`, the ones its component samples
+  apply; nil while they resolve or when it carries none."
+  [summary]
+  (let [tokens         (:tokens summary)
+        base-font-size (:base-font-size summary)
+        resolved*      (mf/use-state nil)]
+    (mf/with-effect [tokens base-font-size]
+      (when (seq tokens)
+        (let [mounted? (volatile! true)]
+          (p/then (ctr/resolve-for-reader tokens {:tokenscript? (contains? cf/flags :tokenscript)
+                                                  :base-font-size base-font-size})
+                  #(when @mounted? (reset! resolved* %)))
+          #(vreset! mounted? false))))
+    (deref resolved*)))
+
+(mf/defc library-components*
+  "The component samples of the library `summary`, set to the current values
+  of their tokens."
+  [{:keys [summary]}]
+  (let [components (:components summary)
+        resolved   (use-summary-resolution summary)]
+    [:div {:class (stl/css :library-asset-section)}
+     [:div {:class (stl/css :library-asset-title)}
+      [:span (tr "workspace.assets.components")]
+      [:span {:class (stl/css :library-num-assets)} (str "\u00A0(") (:count components) ")"]] ;; Unicode 00A0 is non-breaking space
+     [:div {:class (stl/css :library-asset-list)}
+      (for [component (:sample components)]
+        (let [root-id (:main-instance-id component)
+              ;; Components in the summary come loaded with objects, even in v2
+              objects (dwtpv/main-objects {:id (:main-instance-page component)
+                                           :objects (:objects component)}
+                                          root-id resolved @fonts/fontsdb)]
+          [:div {:class (stl/css :library-asset-item)
+                 :key (str "assets-component-" (:id component))}
+           [:& render/component-svg {:class (stl/css :library-asset-icon)
+                                     :root-shape (get objects root-id)
+                                     :objects objects}]
+           [:div {:class (stl/css :library-name-block)}
+            [:span {:class (stl/css :library-item-name)
+                    :title (:name component)}
+             (:name component)]]]))
+      (when (> (:count components) (count (:sample components)))
+        [:div {:class (stl/css :library-asset-item)}
+         [:div {:class (stl/css :library-name-block)}
+          [:span {:class (stl/css :library-item-name)} "(...)"]]])]]))
+
 (mf/defc grid-item-library*
   [{:keys [file can-restore]}]
   (mf/with-effect [file]
@@ -179,26 +234,7 @@
 
 
         (when (pos? (:count components))
-          [:div {:class (stl/css :library-asset-section)}
-           [:div {:class (stl/css :library-asset-title)}
-            [:span (tr "workspace.assets.components")]
-            [:span {:class (stl/css :library-num-assets)} (str "\u00A0(") (:count components) ")"]] ;; Unicode 00A0 is non-breaking space
-           [:div {:class (stl/css :library-asset-list)}
-            (for [component (:sample components)]
-              (let [root-id (:main-instance-id component)]
-                [:div {:class (stl/css :library-asset-item)
-                       :key (str "assets-component-" (:id component))}
-                 [:& render/component-svg {:class (stl/css :library-asset-icon)
-                                           :root-shape (get-in component [:objects root-id])
-                                           :objects (:objects component)}] ;; Components in the summary come loaded with objects, even in v2
-                 [:div {:class (stl/css :library-name-block)}
-                  [:span {:class (stl/css :library-item-name)
-                          :title (:name component)}
-                   (:name component)]]]))
-            (when (> (:count components) (count (:sample components)))
-              [:div {:class (stl/css :library-asset-item)}
-               [:div {:class (stl/css :library-name-block)}
-                [:span {:class (stl/css :library-item-name)} "(...)"]]])]])
+          [:> library-components* {:summary summary}])
 
         (when (pos? (:count colors))
           [:div {:class (stl/css :library-asset-section)}
@@ -346,21 +382,26 @@
 
         on-drag-start
         (mf/use-fn
-         (mf/deps selected? selected-num)
+         (mf/deps file can-edit)
          (fn [event]
            (reset! menu-open* false)
            (when can-edit
-             (let [offset     (dom/get-offset-position (dom/event->native-event event))
-                   item-el    (mf/ref-val node-ref)
-                   counter-el (create-counter-element item-el
-                                                      (if (not selected?)
-                                                        1
-                                                        selected-num))]
+             (let [token         (drag/begin-drag)
+                   selected-ids  (set (get @st/state :selected-files))
+                   selected?     (contains? selected-ids file-id)
+                   selected-num  (count selected-ids)
+                   offset        (dom/get-offset-position (dom/event->native-event event))
+                   item-el       (mf/ref-val node-ref)
+                   counter-el    (create-counter-element item-el
+                                                         (if (not selected?)
+                                                           1
+                                                           selected-num))]
                (when (not selected?)
                  (st/emit! (dd/clear-selected-files))
                  (st/emit! (dd/toggle-file-select file)))
 
                (dnd/set-data! event "penpot/files" "dummy")
+               (drag/write-token event token)
                (dnd/set-allowed-effect! event "move")
 
                ;; set-drag-image requires that the element is rendered
@@ -374,6 +415,11 @@
                ;; counter-el is no longer a child — removeChild would throw.
                (ts/raf #(when (dom/child? counter-el item-el)
                           (dom/remove-child! item-el counter-el)))))))
+
+        on-drag-end
+        (mf/use-fn
+         (fn [_]
+           (drag/end-drag)))
 
         on-menu-click
         (mf/use-fn
@@ -480,6 +526,7 @@
                              :on-key-down on-key-down
                              :on-double-click on-navigate
                              :on-drag-start on-drag-start
+                             :on-drag-end on-drag-end
                              :on-context-menu on-context-menu}
 
                             (if ^boolean editing?
@@ -521,6 +568,7 @@
                                   :on-key-down on-key-down
                                   :on-double-click on-navigate
                                   :on-drag-start on-drag-start
+                                  :on-drag-end on-drag-end
                                   :on-context-menu on-context-menu}
 
                             (if ^boolean library-view?
@@ -693,7 +741,6 @@
         team-id          (:id team)
 
         selected-files   (mf/deref refs/selected-files)
-        selected-project (mf/deref refs/selected-project)
 
         on-finish-import
         (mf/use-fn
@@ -706,7 +753,7 @@
 
         on-drag-enter
         (mf/use-fn
-         (mf/deps selected-project can-edit)
+         (mf/deps project-id can-edit)
          (fn [e]
            (when can-edit
              (cond
@@ -715,7 +762,7 @@
                  (dom/prevent-default e)
                  (when-not (or (dnd/from-child? e)
                                (dnd/broken-event? e))
-                   (when (not= selected-project project-id)
+                   (when (not= (get @st/state :selected-project) project-id)
                      (reset! dragging? true))))
 
                (or (dnd/has-type? e "Files")
@@ -748,21 +795,18 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps files selected-files can-edit)
+         (mf/deps project-id can-edit on-drop-success)
          (fn [e]
            (if can-edit
              (cond
                (dnd/has-type? e "penpot/files")
                (do
                  (reset! dragging? false)
-                 ;; A drop can arrive with nothing selected (e.g. a drag
-                 ;; started in another tab); there is nothing to move then.
-                 (when (and (seq selected-files)
-                            (not= selected-project project-id))
-                   (let [data  {:ids (into #{} (keys selected-files))
-                                :project-id project-id}
-                         mdata {:on-success on-drop-success}]
-                     (st/emit! (dd/move-files (with-meta data mdata))))))
+                 (when (drag/active-drag? (drag/read-token e))
+                   (drag/end-drag)
+                   (st/emit! (dd/move-selected-files
+                              (with-meta {:project-id project-id}
+                                {:on-success on-drop-success})))))
 
                (or (dnd/has-type? e "Files")
                    (dnd/has-type? e "application/x-moz-file"))

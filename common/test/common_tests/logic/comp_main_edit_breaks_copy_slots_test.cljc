@@ -76,6 +76,62 @@
        (filter #(= :del-obj (:type %)))
        (map :id)))
 
+(defn- add-flow
+  [file flow-label board-label]
+  (let [page-id (thf/current-page-id file)
+        flow-id (thi/new-id! flow-label)]
+    (assoc-in file [:data :pages-index page-id :flows flow-id]
+              {:id flow-id :name (name flow-label)
+               :starting-frame (:id (ths/get-shape file board-label))})))
+
+(t/deftest deleting-a-parent-removes-all-descendant-board-flows-with-undo-redo
+  (let [file     (-> (thf/sample-file :file1)
+                     (tho/add-frame :parent)
+                     (tho/add-frame :child :parent-label :parent)
+                     (tho/add-frame :other)
+                     (add-flow :flow1 :child)
+                     (add-flow :flow2 :child)
+                     (add-flow :other-flow :other))
+        page-id  (thf/current-page-id file)
+        changes  (delete-changes file :parent)
+        deleted  (thf/apply-changes file changes)
+        restored (thf/apply-undo-changes deleted changes)
+        redone   (thf/apply-changes restored changes)]
+    (t/is (nil? (ths/get-shape deleted :child)))
+    (t/is (= #{(thi/id :other-flow)}
+             (set (keys (get-in deleted [:data :pages-index page-id :flows])))))
+    (t/is (= (get-in file [:data :pages-index page-id :flows])
+             (get-in restored [:data :pages-index page-id :flows])))
+    (t/is (= (get-in deleted [:data :pages-index page-id :flows])
+             (get-in redone [:data :pages-index page-id :flows])))))
+
+(t/deftest ignored-descendant-and-explicitly-ignored-board-flows-are-preserved
+  (let [file     (-> (thf/sample-file :file1)
+                     (tho/add-frame :parent)
+                     (tho/add-frame :child :parent-label :parent)
+                     (add-flow :parent-flow :parent)
+                     (add-flow :child-flow :child))
+        page     (thf/current-page file)
+        parent   (:id (ths/get-shape file :parent))
+        child    (:id (ths/get-shape file :child))
+        [_ changes]
+        (cls/generate-delete-shapes (pcb/empty-changes nil (:id page))
+                                    file page (:objects page) #{parent}
+                                    {:ignore-children-fn #{child}
+                                     :ignore-flows-for #{parent}})]
+    ;; A component swap moves ignored children and replaces the selected board
+    ;; in the surrounding batch, so only inspect this partial batch here.
+    (t/is (empty? (filter #(= :set-flow (:type %)) (:redo-changes changes))))))
+
+(t/deftest hiding-a-board-in-a-copy-preserves-its-flow
+  (let [file    (-> (setup-file)
+                    (add-flow :copy-flow :copy-1))
+        changes (delete-changes file :copy-1)
+        hidden  (thf/apply-changes file changes)]
+    (t/is (true? (:hidden (ths/get-shape hidden :copy-1))))
+    (t/is (= (get-in file [:data :pages-index (thf/current-page-id file) :flows])
+             (get-in hidden [:data :pages-index (thf/current-page-id file) :flows])))))
+
 ;; Deleting a nested sub-head of a COPY only hides it (deleted-subinstance).
 (t/deftest deleting-a-copy-subhead-only-hides-it
   (let [file    (setup-file)

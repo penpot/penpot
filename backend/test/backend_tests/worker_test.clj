@@ -89,14 +89,14 @@
       (t/is (not (some #(= :audit-log-gc (:job %))
                        (main/worker-cron-entries)))))))
 
-(t/deftest file-gc-scheduler-cron-is-gated-by-its-own-flag
-  (t/testing "default configuration schedules the file GC"
-    (binding [cf/flags (#'cf/parse-flags {})]
-      (t/is (some #(= :file-gc-scheduler (:job %)) (main/worker-cron-entries)))))
-  (t/testing "an explicit disable suppresses the scheduler"
-    (binding [cf/flags (#'cf/parse-flags {:flags [:disable-file-gc-scheduler]})]
-      (t/is (not (some #(= :file-gc-scheduler (:job %))
-                       (main/worker-cron-entries)))))))
+(t/deftest cron-skips-paused-collectors-and-keeps-storage-gc
+  (doseq [flags [#{:file-gc-scheduler} #{}]]
+    (binding [cf/flags flags]
+      (let [jobs (into #{} (map :job) (main/worker-cron-entries))]
+        (t/is (not (contains? jobs :file-gc-scheduler)))
+        (t/is (not (contains? jobs :objects-gc)))
+        (t/is (contains? jobs :storage-gc-touched))
+        (t/is (contains? jobs :storage-gc-deleted))))))
 
 (t/deftest the-binfile-runner-is-wired
   (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]

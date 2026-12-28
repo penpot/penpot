@@ -4,7 +4,20 @@
 
 ### 🩹 Fixes
 
+- **plugin-runtime:** `openPage` resolves once the page can be exported. With the WebGL renderer, `shape.export` on a shape whose page is not open rejects with an error that the page must be open, and no export resolves with an empty or invalid image.
+- **plugin-types:** Plugin data setters accept `null` to delete entries.
+- **plugin-runtime:** Plugin data setters require non-empty ASCII letters, digits, `.`, `_` or `-` in keys and shared namespaces for non-null values. Existing names remain readable and can be deleted with `null`, including on files. Omitted or `undefined` values are rejected instead of deleting data.
+- **plugins-runtime:** Closing a plugin no longer fails with `Cannot delete property 'Object'` when a sandbox global property cannot be deleted, for example after plugin code made `Object` non-configurable on its global. The other globals are still removed, and the host is always told that the plugin closed. Closes #13916.
 - **plugins-runtime:** `Shape.remove()` and `penpot.ungroup()` on the root shape of a page (`page.root`, also returned by `page.findShapes()`) now raise a validation error. It used to delete the root and every shape in the page; the next save then failed, or the page was saved without a root and could no longer be edited. To clear a page, remove the children of its root (`page.root.children.forEach((shape) => shape.remove())`); a loop over `findShapes()` now stops at the root when `throwValidationErrors` is on. Closes #13416.
+- **plugin-runtime:** `Shape.swapComponent()` keeps the overrides of the copy only when both components are variants of the same set, as the editor does. It used to keep them for any component. It now rejects a shape that is not the head of a component copy.
+- **plugin-runtime:** `Shape.detach()` rejects a shape that is not a component copy or that is inside another copy. Detach the outer copy first.
+- **plugin-runtime:** `Shape.switchVariant()` rejects a switch that would nest a component inside itself.
+- **plugin-runtime:** `Shape.isVariantHead()` returns `true` for a copy of a variant from a linked library. It used to look for the component in the file of the copy.
+- **plugin-runtime:** `addProperty()`, `removeProperty()`, `renameProperty()` and `setVariantProperty()` reject a variant of another file. `addVariant()` also needs the variant to be on the current page.
+- **plugin-types, plugin-runtime:** For a copy that was swapped for another component, `Shape.componentRefShape()` returns the shape of the main instance that it replaces.
+- **plugins-runtime:** `File.saveVersion()` returns the existing manual version when the file has not changed since that version was saved. It keeps the original label. If the snapshot for that revision cannot be reused, the promise rejects.
+- **plugin-runtime:** Plugin writes to a file being restored from History fail with a read-only error instead of being silently discarded. Reads remain available. If the restore command succeeds but the new version fails to load, the file stays locked for edits.
+- **plugin-runtime:** For the open file, `FileVersion.restore()` waits until the restored page and its token values are ready. For a file that is not open, it resolves when the server confirms the restore.
 
 ## 1.7.0 (2026-12-03)
 

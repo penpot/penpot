@@ -221,3 +221,48 @@ test("Swap component menu keeps the search when changing library", async ({
     workspace.rightSidebar.getByText("Rectangle", { exact: true }),
   ).toBeVisible();
 });
+
+test("Swap component menu switches between list and grid", async ({ page }) => {
+  const workspace = new WasmWorkspacePage(page);
+  await workspace.setupEmptyFile(page);
+
+  await workspace.mockRPC(
+    /get\-file\?/,
+    "workspace/get-file-9066-swap-groups.json",
+  );
+  await workspace.mockRPC(
+    new RegExp(`get\\-file\\?id=${sharedFileId}`),
+    "workspace/get-file-9056_shared.json",
+  );
+  await workspace.mockRPC(
+    "get-file-libraries?file-id=*",
+    "workspace/get-file-libraries-9056.json",
+  );
+
+  await workspace.goToWorkspace({
+    fileId: "e179d9df-de35-80bf-8005-283bbd5516b0",
+    pageId: "e179d9df-de35-80bf-8005-283bbd5516b1",
+  });
+
+  await workspace.clickToggableLayer("Board");
+  await workspace.clickToggableLayer("Group");
+  await workspace.layers.getByText("A", { exact: true }).click();
+  await workspace.rightSidebar.getByRole("button", { name: /^A / }).click();
+
+  const sidebar = workspace.rightSidebar;
+  const listView = sidebar.getByRole("button", { name: "List view" });
+  const gridView = sidebar.getByRole("button", { name: "Grid view" });
+  const library = sidebar.locator("[class*='swap-library-']").filter({
+    has: page.locator("[class*='swap-item-']"),
+  });
+
+  await expect(listView).toHaveAttribute("aria-pressed", "true");
+  await expect(library.first()).toHaveClass(/swap-library-list/);
+
+  await gridView.click();
+  await expect(gridView).toHaveAttribute("aria-pressed", "true");
+  await expect(library.first()).toHaveClass(/swap-library-grid/);
+
+  await listView.click();
+  await expect(library.first()).toHaveClass(/swap-library-list/);
+});

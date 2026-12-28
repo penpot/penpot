@@ -52,7 +52,7 @@
 
 (defn- saved
   [revn]
-  #(rx/of {:revn revn}))
+  #(rx/of (thp/save-response revn)))
 
 (def ^:private lock
   "The lock a failed save leaves, set by hand."
@@ -110,12 +110,7 @@
         rename  (fn [from to]
                   (dch/commit-changes {:redo-changes [(thp/rename page-id rect-id to)]
                                        :undo-changes [(thp/rename page-id rect-id from)]}))
-        group   (uuid/next)
-        entry   {:undo-changes [(thp/rename page-id rect-id "A")]
-                 :redo-changes [(thp/rename page-id rect-id "B")]
-                 :undo-group group
-                 :undo-groups #{group}
-                 :tags #{}}
+        entry   (thp/undo-entry (thp/rename-commit (:id file) page-id rect-id "A" "B"))
         name-of #(:name (cths/get-shape (ths/get-file-from-state @store) :rect1))]
     (ptk/emit! store (rename "A" "B") #(assoc % :workspace-undo {:items [entry] :index 0}))
     (await (async/wait-for #(= "B" (name-of)) "the shape is renamed"))
@@ -170,7 +165,7 @@
          (t/is (= 3 (count @requests)))
          (t/is (= lib-id (get-in (nth @requests 2) [1 :id])))
          (t/is (not (plk/locked? @store)))))
-     (answers (saved 1) server-error (saved 2)))))
+     (answers (saved 0) server-error (saved 1)))))
 
 ;; Scenario: texts without layout data are measured while the workspace is
 ;; locked, as on a reload during the lock. Proves: the derived layout still

@@ -7,6 +7,7 @@
 (ns app.main.ui.workspace.sidebar.options.menus.frame-grid
   (:require-macros [app.main.style :as stl])
   (:require
+   [app.common.data :as d]
    [app.common.geom.grid :as gg]
    [app.common.types.grid :as ctg]
    [app.main.data.workspace.grid :as dw]
@@ -14,10 +15,10 @@
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.components.editable-select :refer [editable-select]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.workspace.sidebar.options.common :refer [advanced-options*]]
    [app.main.ui.workspace.sidebar.options.rows.color-row :refer [color-row*]]
@@ -85,6 +86,10 @@
         on-save-default     (mf/use-fn #(st/emit! (dw/set-default-grid (:type %) (:params %))))
 
         size-options        (mf/use-memo get-size-options)
+        type-options        (mf/with-memo []
+                              [{:id "square" :label (tr "workspace.options.grid.square")}
+                               {:id "column" :label (tr "workspace.options.grid.column")}
+                               {:id "row" :label (tr "workspace.options.grid.row")}])
         state*              (mf/use-state {:show-advanced-options false
                                            :show-more-options false})
         state               (deref state*)
@@ -95,6 +100,17 @@
         is-hidden? (not (:display grid))
 
         {:keys [type display params]} grid
+
+        orientation-options
+        (mf/with-memo [type]
+          [{:id "stretch" :label (tr "workspace.options.grid.params.type.stretch")}
+           {:id "left" :label (if (= type :row)
+                                (tr "workspace.options.grid.params.type.top")
+                                (tr "workspace.options.grid.params.type.left"))}
+           {:id "center" :label (tr "workspace.options.grid.params.type.center")}
+           {:id "right" :label (if (= type :row)
+                                 (tr "workspace.options.grid.params.type.bottom")
+                                 (tr "workspace.options.grid.params.type.right"))}])
 
         toggle-advanced-options
         (mf/use-fn #(swap! state* update :show-advanced-options not))
@@ -114,11 +130,19 @@
         handle-change-type
         (mf/use-fn
          (mf/deps grid)
-         (fn [grid-type]
-           (let [defaults (grid-type default-grid-params)]
+         (fn [id]
+           (let [grid-type (keyword id)
+                 defaults  (grid-type default-grid-params)]
              (on-change (assoc grid
                                :type grid-type
                                :params defaults)))))
+
+        handle-change-orientation
+        (mf/use-fn
+         (mf/deps grid)
+         (fn [id]
+           (on-change (assoc-in grid [:params :type] (keyword id)))))
+
         handle-change
         (fn [& keys-path]
           (fn [value]
@@ -200,13 +224,12 @@
                    :aria-hidden true
                    :class (stl/css :show-options-icon)}]]
        [:div {:class (stl/css :type-select-wrapper)}
-        [:& select
-         {:class (stl/css :grid-type-select)
-          :default-value type
-          :options [{:value :square :label (tr "workspace.options.grid.square")}
-                    {:value :column :label (tr "workspace.options.grid.column")}
-                    {:value :row :label (tr "workspace.options.grid.row")}]
-          :on-change handle-change-type}]]
+        [:> select* {:class (stl/css :grid-type-select)
+                     :disabled is-hidden?
+                     :has-portal true
+                     :default-selected (name type)
+                     :options type-options
+                     :on-change handle-change-type}]]
        (if (= type :square)
          [:div {:class (stl/css :grid-size)
                 :title (tr "workspace.options.size")}
@@ -266,18 +289,11 @@
           [:div {:class (stl/css :column-row)}
            [:div {:class (stl/css :advanced-row)}
             [:div {:class (stl/css :orientation-select-wrapper)}
-             [:& select {:data-mousetrap-dont-stop true ;; makes mousetrap to not stop at this element
-                         :default-value (:type params)
-                         :class (stl/css :orientation-select)
-                         :options [{:value :stretch :label (tr "workspace.options.grid.params.type.stretch")}
-                                   {:value :left :label (if (= type :row)
-                                                          (tr "workspace.options.grid.params.type.top")
-                                                          (tr "workspace.options.grid.params.type.left"))}
-                                   {:value :center :label (tr "workspace.options.grid.params.type.center")}
-                                   {:value :right :label (if (= type :row)
-                                                           (tr "workspace.options.grid.params.type.bottom")
-                                                           (tr "workspace.options.grid.params.type.right"))}]
-                         :on-change (handle-change :params :type)}]]
+             [:> select* {:class (stl/css :orientation-select)
+                          :has-portal true
+                          :default-selected (name (d/nilv (:type params) :stretch))
+                          :options orientation-options
+                          :on-change handle-change-orientation}]]
 
             [:div {:class (stl/css :color-wrapper)}
              [:> color-row* {:color (:color params)

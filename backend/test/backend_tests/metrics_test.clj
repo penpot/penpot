@@ -233,3 +233,20 @@
     (mtx/run! metrics :id :update-file-validation-timing :val 9000 :labels (into-array String ["validate-affected"]))
     (t/is (= 0.0 (bucket-value metrics "penpot_rpc_update_file_validation_timing" ["step"] ["validate-affected"] "7500.0")))
     (t/is (= 1.0 (bucket-value metrics "penpot_rpc_update_file_validation_timing" ["step"] ["validate-affected"] "10000.0")))))
+
+(t/deftest gc-pause-histogram-is-defined-and-records
+  (let [definition (get main/default-metrics :gc-pause)]
+    (t/is (= "penpot_jvm_gc_pause_milliseconds" (::mdef/name definition)))
+    (t/is (= :histogram (::mdef/type definition)))
+    (t/is (= ["gc"] (::mdef/labels definition)))
+    (t/is (contains? (set (::mdef/buckets definition)) 0.1)))
+
+  (let [metrics (ig/init-key :app.metrics/metrics {:default main/default-metrics})]
+    (t/is (true? (mtx/run! metrics
+                           :id :gc-pause
+                           :val 1.5
+                           :labels (into-array String ["g1-new"]))))
+    (t/is (= 1.0 (bucket-value metrics "penpot_jvm_gc_pause_milliseconds"
+                               ["gc"] ["g1-new"] "2.0")))
+    (t/is (contains? (sample-names metrics)
+                     "penpot_jvm_gc_pause_milliseconds_count"))))

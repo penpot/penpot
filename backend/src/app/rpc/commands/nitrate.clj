@@ -16,6 +16,7 @@
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
    [app.common.types.team :as ctt]
+   [app.common.uri :as u]
    [app.config :as cf]
    [app.db :as db]
    [app.loggers.audit :as audit]
@@ -145,7 +146,8 @@
   "UPDATE team
       SET name = ? || name,
           is_default = FALSE
-    WHERE id = ?;")
+    WHERE id = ?
+RETURNING id, name;")
 
 (def ^:private sql:get-member-teams-info
   "SELECT t.id,
@@ -342,7 +344,8 @@
 (defn leave-organization
   [{:keys [::db/conn] :as cfg}
    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
-           user-who-delete-member deleted-by-role]}]
+           user-who-delete-member deleted-by-role]
+    :as params}]
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
@@ -368,12 +371,40 @@
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
-      (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
+      (let [actor-id (or user-who-delete-member profile-id)
+            params   {:profile-id profile-id :id id :reassign-to reassign-to
+                      :actor-id actor-id}]
+        (teams/leave-team cfg params)
+        (when cf/audit-persist?
+          (audit/submit cfg
+                        (-> (audit/event-from-rpc-params params)
+                            (assoc :name "leave-team"
+                                   :type "action"
+                                   :profile-id actor-id)
+                            (assoc :props (d/without-nils
+                                           {:id id
+                                            :team-id id
+                                            :member-id profile-id
+                                            :reassign-to reassign-to})))))))
 
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
       (if keep-default-team?
-        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+        (let [actor-id (or user-who-delete-member profile-id)
+              team     (db/exec-one! conn [sql:prefix-team-name-and-unset-default
+                                           organization-prefix default-team-id])]
+          (when cf/audit-persist?
+            (audit/submit
+             cfg
+             (-> (audit/event-from-rpc-params params)
+                 (assoc :name "update-team"
+                        :type "action"
+                        :profile-id actor-id)
+                 (assoc :props (d/without-nils
+                                {:id (:id team)
+                                 :team-id (:id team)
+                                 :name (:name team)
+                                 :is-default false}))))))
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id})))
 
@@ -394,7 +425,8 @@
                    :throw-on-error? restore-default-team?})
 
     (when restore-default-team?
-      (teams/restore-read-only-owners conn [default-team-id]))
+      (teams/restore-read-only-owners cfg [default-team-id]
+                                      :actor-id (or user-who-delete-member profile-id)))
 
     ;; Leaving takes the profile off the organization's SSO exceptions list,
     ;; so a cached pass must not outlive it if the profile is invited back.
@@ -630,7 +662,7 @@
                                 (remove #{profile-id})
                                 (remove organization-member-ids-before))]
         (doseq [member-id new-member-ids]
-          (teams/initialize-user-in-organization cfg member-id organization-id)))
+          (teams/initialize-user-in-organization cfg member-id organization-id nil nil profile-id)))
 
       ;; Api call to nitrate
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
@@ -774,8 +806,10 @@
    [:map {:title "CheckNitrateSsoParams"}
     [:team-id {:optional true} ::sm/uuid]
     [:organization-id {:optional true} ::sm/uuid]
-    [:query-string [:string {:max 2048}]]]
-   [::sm/contains-any #{:team-id :organization-id}]])
+    [:query-string {:optional true} [:string {:max 2048}]]
+    [:url {:optional true} [:string {:max 4096}]]]
+   [::sm/contains-any #{:team-id :organization-id}]
+   [::sm/contains-any #{:query-string :url}]])
 
 (sv/defmethod ::check-nitrate-sso
   "Check if a user needs to login into the organization SSO.
@@ -796,14 +830,21 @@
   The :query-string is the route of the client as a query string
   (`screen=…&params`, without the `?` that separates it from the path; the root
   of the application may carry only its params, like `template=…`): the server
-  builds the destination URL from it, so it can never point outside the public
-  URI. A value without params of its own is not a route, is ignored with a
-  warning, and the user lands on the home page."
+  builds the destination URL from it under the effective public URI, which
+  uses an alternate origin only when the server trusts it.
+  A value without params of its own is not a route, is ignored with a
+  warning, and the user lands on the home page.
+
+  For compatibility with frontends bundled before 2.20, an absolute `:url`
+  with the route is also accepted. Only its query string is used
+  (`app.common.uri/raw-query`), so the destination is still built by the
+  server under the effective public URI. When both are present,
+  `:query-string` wins."
   {::rpc/auth true
    ::doc/added "2.18"
    ::sm/params schema:check-nitrate-sso
    ::nitrate/sso false}
-  [cfg {:keys [::rpc/profile-id team-id organization-id query-string] :as params}]
+  [cfg {:keys [::rpc/profile-id team-id organization-id query-string url] :as params}]
   (if (contains? cf/flags :admin-console)
     (if (and team-id
              (not (teams/has-read-permissions? cfg profile-id team-id)))
@@ -824,7 +865,7 @@
               (try
                 (let [redirect-uri (oidc/build-organization-sso-auth-redirect-uri
                                     cfg sso
-                                    :query-string query-string
+                                    :query-string (or query-string (u/raw-query url))
                                     :organization-id organization-id
                                     :profile-id profile-id
                                     ;; Trusted alternate origin stamped by the

@@ -38,6 +38,7 @@
    [app.loggers.webhooks :as-alias webhooks]
    [app.metrics :as mtx]
    [app.metrics.definition :as-alias mdef]
+   [app.metrics.gc-pauses :as-alias gc.pause]
    [app.msgbus :as-alias mbus]
    [app.redis :as-alias rds]
    [app.rpc :as-alias rpc]
@@ -84,6 +85,29 @@
     ::mdef/labels ["step"]
     ::mdef/buckets mtx/default-request-histogram-buckets
     ::mdef/type :histogram}
+
+   :update-file-refused
+   {::mdef/name "penpot_rpc_update_file_refused_total"
+    ::mdef/help "update-file and update-file-v2 exceptions from the save body and committed rejection results, by stage, code and outcome. Partial means at least one commit was accepted, even if it wrote no revision. A failed auto-repair also appears in the repair counter."
+    ::mdef/labels ["stage" "code" "outcome"]
+    ::mdef/type :counter}
+
+   :update-file-rejected-commits
+   {::mdef/name "penpot_rpc_update_file_rejected_commits_total"
+    ::mdef/help "Rejected commits in committed update-file and update-file-v2 results, all under the code of the first rejected commit."
+    ::mdef/labels ["code"]
+    ::mdef/type :counter}
+
+   :update-file-soft-failure
+   {::mdef/name "penpot_rpc_update_file_soft_failure_total"
+    ::mdef/help "Soft validation failures in update-file and update-file-v2, by check and bounded reason, excluding bisection retries."
+    ::mdef/labels ["check" "reason"]
+    ::mdef/type :counter}
+
+   :update-file-lagged
+   {::mdef/name "penpot_rpc_update_file_lagged_total"
+    ::mdef/help "update-file-v2 requests that pass the revision checks with a revn behind the stored head, regardless of whether the save writes a revision."
+    ::mdef/type :counter}
 
    :update-file-repair
    {::mdef/name "penpot_rpc_update_file_repair_total"
@@ -377,7 +401,7 @@
 
    :audit-consumer-lag
    {::mdef/name "penpot_audit_consumer_lag_events"
-    ::mdef/help "Audit log events confirmed in the buffer that a consumer has not processed yet (capped at 10000)."
+    ::mdef/help "Approximate audit lag from the nonnegative seq difference to the visible frontier; not an exact event count."
     ::mdef/labels ["destination"]
     ::mdef/type :gauge}
 
@@ -404,7 +428,14 @@
     ::mdef/help "Time spent offloading one file from hot to cold storage (milliseconds)."
     ::mdef/labels ["result"]
     ::mdef/type :histogram
-    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000]}})
+    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000]}
+
+   :gc-pause
+   {::mdef/name "penpot_jvm_gc_pause_milliseconds"
+    ::mdef/help "Individual JVM garbage collection pause durations (milliseconds)."
+    ::mdef/labels ["gc"]
+    ::mdef/type :histogram
+    ::mdef/buckets [0.1 0.5 1 2 5 10 25 50 100 250 500 1000 5000]}})
 
 (def system-config
   {::db/pool
@@ -431,6 +462,9 @@
 
    ::mtx/metrics
    {:default default-metrics}
+
+   ::gc.pause/listener
+   {::mtx/metrics (ig/ref ::mtx/metrics)}
 
    ::mtx/routes
    {::mtx/metrics (ig/ref ::mtx/metrics)}
@@ -867,9 +901,6 @@
           :job :session-gc}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :objects-gc}
-
-         {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-deleted}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
@@ -880,10 +911,6 @@
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}
-
-         (when (contains? cf/flags :file-gc-scheduler)
-           {:cron #penpot/cron "0 0 2 * * ?" ;; daily
-            :job :file-gc-scheduler})
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}

@@ -106,6 +106,18 @@
                           :font-weight (d/nilv (obj/get variant "fontWeight") (:weight default-variant))}]
               (st/emit! (dwt/update-text-range range-id start end values)))))))))
 
+;; The catalog has longer names that contain shorter ones ("Inter Tight" and
+;; "Inter", "Roboto Mono" and "Roboto"), and its order is not defined, so the
+;; first partial match is not the font that was asked for.
+(defn- find-font
+  "The font whose `attr` equals `value`, ignoring case; without one, the first
+  font whose `attr` contains it."
+  [attr value]
+  (let [value (str/lower value)
+        fonts (vals @fonts/fontsdb)]
+    (or (d/seek #(= (str/lower (get % attr)) value) fonts)
+        (d/seek #(str/includes? (str/lower (get % attr)) value) fonts))))
+
 (defn fonts-subcontext
   [plugin-id]
   (obj/reify {:name "PenpotFontsSubcontext"}
@@ -125,9 +137,7 @@
         (u/not-valid plugin-id :findbyId id)
 
         :else
-        (->> (vals @fonts/fontsdb)
-             (d/seek #(str/includes? (str/lower (:id %)) (str/lower id)))
-             (font-proxy plugin-id))))
+        (font-proxy plugin-id (find-font :id id))))
 
     :findByName
     (fn [name]
@@ -136,9 +146,7 @@
         (u/not-valid plugin-id :findByName name)
 
         :else
-        (->> (vals @fonts/fontsdb)
-             (d/seek #(str/includes? (str/lower (:name %)) (str/lower name)))
-             (font-proxy plugin-id))))
+        (font-proxy plugin-id (find-font :name name))))
 
     :findAllById
     (fn [id]

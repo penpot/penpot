@@ -172,7 +172,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; Request profile to be deleted
@@ -197,8 +197,9 @@
                          {::db/remove-deleted false})]
       (t/is (ct/inst? (:deleted-at row))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    ;; Exercise the legacy collector on a file without an initial history base.
+    (th/delete-initial-file-base (:id file))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -359,8 +360,8 @@
 
     (th/run-pending-jobs)
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -398,8 +399,8 @@
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
       (t/is (= 3 (count rows))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 10 (:processed result))))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
@@ -445,7 +446,8 @@
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base file-id)
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (pos? (:processed result))))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]
@@ -525,7 +527,29 @@
 
     (let [profile (-> (th/db-get :profile {:email "user@example.com"})
                       (profile/decode-row))]
-      (t/is (= :wasm (get-in profile [:props :renderer]))))))
+      (t/is (= :wasm (get-in profile [:props :renderer])))
+      (t/is (= (:default-team-id profile) (:default-team-id props)))
+      (t/is (true? (:is-default (th/db-get :team {:id (:default-team-id profile)})))))))
+
+(t/deftest register-profile-emits-default-team-and-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [token    (prepare-register-token "register-audit@example.com")
+            result   (th/command-raw! {::th/type :register-profile :token token})
+            props    (:app.loggers.audit/replace-props (meta result))
+            events   (map second (:call-args-list @audit-mock))
+            teams    (filter #(= "create-team" (:name %)) events)
+            projects (filter #(= "create-project" (:name %)) events)
+            team     (th/db-get :team {:id (:default-team-id props)})
+            profile  (th/db-get :profile {:email "register-audit@example.com"})]
+        (t/is (uuid? (:default-team-id props)))
+        (t/is (true? (:is-default team)))
+        (t/is (= 1 (count teams) (count projects)))
+        (t/is (= (:id profile) (:profile-id (first teams)) (:profile-id (first projects))))
+        (t/is (= (:id team) (get-in (first teams) [:props :id])
+                 (get-in (first projects) [:props :team-id])))
+        (t/is (= (:default-project-id profile) (get-in (first projects) [:props :id])))
+        (t/is (true? (get-in (first projects) [:props :is-default])))))))
 
 (t/deftest register-profile-retry-has-no-renderer-default
   (with-redefs [cf/flags (conj cf/flags :email-verification)]

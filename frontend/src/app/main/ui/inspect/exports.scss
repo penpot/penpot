@@ -4,9 +4,9 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
+@use "ds/_borders.scss" as *;
+@use "ds/_sizes.scss" as *;
 @use "ds/typography.scss" as *;
-@use "ds/_utils.scss" as *;
 
 .element-set {
   padding-block-end: var(--sp-l);
@@ -39,7 +39,16 @@
 }
 
 .label {
-  @extend %mixed-bar;
+  @include use-typography("body-small");
+
+  display: flex;
+  align-items: center;
+  flex-grow: 1;
+  border-radius: $br-8;
+  block-size: $sz-32;
+  padding: var(--sp-s);
+  background-color: var(--color-background-tertiary);
+  color: var(--color-foreground-primary);
 }
 
 .actions {
@@ -60,28 +69,19 @@
   grid-template-columns: subgrid;
 }
 
-.format-select {
+// The scale select is as wide as the format one, so "0.75x" fits.
+.format-select,
+.size-select {
   grid-column: span 3;
   padding: 0;
-
-  .dropdown {
-    inline-size: px2rem(80);
-  }
-}
-
-.size-select {
-  grid-column: span 2;
-  padding: 0;
-
-  .dropdown {
-    inline-size: px2rem(80);
-  }
 }
 
 .suffix-input {
-  @extend %input-element;
-  @include use-typography("body-small");
+  grid-column: span 2;
+}
 
+// SVG and PDF exports have no scale select: the suffix keeps its width.
+.format-select + .suffix-input {
   grid-column: span 3;
 }
 

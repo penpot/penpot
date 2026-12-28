@@ -17,9 +17,9 @@
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.hooks :as h]
-   [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.workspace.sidebar.options.rows.color-row :refer [color-row*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -93,7 +93,6 @@
         open-content   (mf/use-fn #(reset! open* true))
         close-content  (mf/use-fn #(reset! open* false))
 
-        checkbox-ref   (mf/use-ref)
 
         can-add-fills?
         (if render-wasm?
@@ -188,14 +187,6 @@
                                           :attributes #{:fill}
                                           :shape-ids ids}))))]
 
-    (mf/with-layout-effect [hide-on-export]
-      (when-let [checkbox (mf/ref-val checkbox-ref)]
-        ;; Note that the "indeterminate" attribute only may be set by code, not as a static attribute.
-        ;; See https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input/checkbox#attr-indeterminate
-        (if (= hide-on-export :multiple)
-          (dom/set-attribute! checkbox "indeterminate" true)
-          (dom/remove-attribute! checkbox "indeterminate"))))
-
     [:section {:class (stl/css :fill-section)
                :aria-label (tr "workspace.options.fill.section")}
      [:div {:class (stl/css :fill-title)}
@@ -255,16 +246,9 @@
         (when (or (= type :frame)
                   (and (= type :multiple)
                        (some? hide-on-export)))
-          [:div {:class (stl/css :fill-checkbox)}
-           [:label {:for "show-fill-on-export"
-                    :class (stl/css-case :global/checked (not hide-on-export))}
-            [:span {:class (stl/css-case :check-mark true
-                                         :checked (not hide-on-export))}
-             (when (not hide-on-export)
-               deprecated-icon/status-tick)]
-            (tr "workspace.options.show-fill-on-export")
-            [:input {:type "checkbox"
-                     :id "show-fill-on-export"
-                     :ref checkbox-ref
-                     :checked (not hide-on-export)
-                     :on-change on-change-show-on-export}]]])])]))
+          ;; A mixed selection (:multiple) shows unchecked, as before.
+          [:> checkbox* {:id "show-fill-on-export"
+                         :class (stl/css :fill-checkbox)
+                         :label (tr "workspace.options.show-fill-on-export")
+                         :checked (not hide-on-export)
+                         :on-change on-change-show-on-export}])])]))

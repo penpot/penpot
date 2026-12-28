@@ -20,7 +20,6 @@
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.guides :as dwgu]
    [app.main.data.workspace.interactions :as dwi]
-   [app.main.data.workspace.pages :as dwpg]
    [app.main.repo :as rp]
    [app.main.router :as-alias rt]
    [app.main.store :as st]
@@ -34,8 +33,7 @@
    [app.plugins.utils :as u]
    [app.util.object :as obj]
    [beicon.v2.core :as rx]
-   [cuerdas.core :as str]
-   [potok.v2.core :as ptk]))
+   [cuerdas.core :as str]))
 
 (declare page-proxy)
 
@@ -240,13 +238,13 @@
     :setPluginData
     (fn [key value]
       (cond
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" file-id))
         (u/not-valid plugin-id :setPluginData "Plugin doesn't have 'content:write' permission")
 
         :else
@@ -273,16 +271,16 @@
     :setSharedPluginData
     (fn [namespace key value]
       (cond
-        (not (string? namespace))
+        (not (u/valid-plugin-data-name? namespace value))
         (u/not-valid plugin-id :setSharedPluginData-namespace namespace)
 
-        (not (string? key))
+        (not (u/valid-plugin-data-name? key value))
         (u/not-valid plugin-id :setSharedPluginData-key key)
 
-        (and (some? value) (not (string? value)))
+        (not (or (string? value) (identical? value nil)))
         (u/not-valid plugin-id :setSharedPluginData-value value)
 
-        (not (r/check-permission plugin-id "content:write"))
+        (not (r/check-file-permission plugin-id "content:write" file-id))
         (u/not-valid plugin-id :setSharedPluginData "Plugin doesn't have 'content:write' permission")
 
         :else
@@ -308,20 +306,16 @@
         (do (st/emit! (dcm/go-to-workspace :page-id id ::rt/new-window true))
             (js/Promise.resolve nil))
 
-        ;; Navigating to the already-active page emits no initialization
-        ;; event, so resolve right away instead of waiting forever.
-        (u/page-active? id)
+        ;; Already exportable: resolve without navigating. An active page
+        ;; whose WASM load is still running waits below.
+        (u/page-ready-to-export? id)
         (js/Promise.resolve nil)
 
         :else
-        (js/Promise.
-         (fn [resolve _]
-           (->> st/stream
-                (rx/filter (ptk/type? ::dwpg/initialized))
-                (rx/filter #(= (deref %) id))
-                (rx/take 1)
-                (rx/subs! #(resolve nil)))
-           (st/emit! (dcm/go-to-workspace :page-id id))))))
+        (let [ready (u/wait-page-open-ready id)]
+          (when-not (u/page-active? id)
+            (st/emit! (dcm/go-to-workspace :page-id id)))
+          ready)))
 
     :createFlow
     (fn [name frame]

@@ -6,13 +6,18 @@
 
 (ns frontend-tests.tokens.tokenscript-test
   (:require
+   [app.common.files.changes :as ch]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.tokens :as cfo]
+   [app.common.logic.tokens :as clo]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.test-helpers.ids-map :as cthi]
-   [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.config :as cf]
    [app.main.data.style-dictionary :as sd]
    [app.main.data.tokenscript :as ts]
+   [app.main.data.workspace.tokens.application :as dwta]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]))
 
@@ -219,6 +224,60 @@
     (t/is (= :error.style-dictionary/invalid-token-value-shadow (code "shadow.bad")))
     (t/is (= 16 (get-in resolved ["size.ok" :resolved-value])))
     (t/is (= 1.5 (get-in resolved ["number.ok" :resolved-value])))))
+
+;; Dimension tokens take px, rem and %, letter spacing px and rem, and
+;; line heights also a plain multiplier. Any other unit is an error.
+(t/deftest resolve-tokens-units-test
+  (let [resolved (ts/resolve-tokens
+                  (tokens-map {:name "size.px" :value "8px" :type :sizing}
+                              {:name "size.rem" :value "2rem" :type :sizing}
+                              {:name "size.plain" :value "8" :type :dimensions}
+                              {:name "size.percent" :value "50%" :type :sizing}
+                              {:name "size.em" :value "2em" :type :sizing}
+                              {:name "size.vw" :value "10vw" :type :dimensions}
+                              {:name "radius.deg" :value "4deg" :type :border-radius}
+                              {:name "font.pt" :value "12pt" :type :font-size}
+                              {:name "spacing.em-ref" :value "{size.plain} * 1em" :type :spacing}
+                              {:name "stroke.em" :value "1em" :type :stroke-width}
+                              {:name "letter.rem" :value "0.1rem" :type :letter-spacing}
+                              {:name "letter.percent" :value "10%" :type :letter-spacing}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "px and rem resolve to pixels, a plain number is pixels"
+      (t/is (= 8 (get-in resolved ["size.px" :resolved-value])))
+      (t/is (= 32 (get-in resolved ["size.rem" :resolved-value])))
+      (t/is (= 8 (get-in resolved ["size.plain" :resolved-value])))
+      (t/is (= 1.6 (get-in resolved ["letter.rem" :resolved-value]))))
+    (t/testing "a percentage is still taken"
+      (t/is (nil? (get-in resolved ["size.percent" :errors]))))
+    (t/testing "other units are invalid values"
+      (doseq [name ["size.em" "size.vw" "radius.deg" "font.pt" "spacing.em-ref" "stroke.em"]]
+        (t/is (nil? (get-in resolved [name :resolved-value])) name)
+        (t/is (= :error.style-dictionary/invalid-token-value (code name)) name))
+      (t/is (= "2em" (get-in resolved ["size.em" :errors 0 :error/value]))))
+    (t/testing "letter spacing takes no percentage"
+      (t/is (= :error.style-dictionary/value-with-percent (code "letter.percent"))))))
+
+(t/deftest resolve-tokens-composite-units-test
+  (let [typography (fn [fields] {:type :typography :value (merge {:font-size "16"} fields)})
+        resolved   (ts/resolve-tokens
+                    (tokens-map (assoc (typography {:line-height "150%"}) :name "lh.percent")
+                                (assoc (typography {:line-height "1.5"}) :name "lh.plain")
+                                (assoc (typography {:line-height "24px"}) :name "lh.px")
+                                (assoc (typography {:line-height "1.5rem"}) :name "lh.rem")
+                                (assoc (typography {:line-height "1.5em"}) :name "lh.em")
+                                (assoc (typography {:letter-spacing "10%"}) :name "ls.percent")
+                                {:name "shadow.em" :type :shadow
+                                 :value [{:offset-x "0" :offset-y "4" :blur "1em" :spread "0"
+                                          :color "#000" :inset false}]}))
+        code (fn [name] (get-in resolved [name :errors 0 :error/code]))]
+    (t/testing "a line height is a percentage, a multiplier, or pixels and rems relative to the font size"
+      (doseq [name ["lh.percent" "lh.plain" "lh.px" "lh.rem"]]
+        (t/is (= 1.5 (get-in resolved [name :resolved-value :line-height])) name)))
+    (t/testing "a field in another unit fails its composite"
+      (t/is (= :error.style-dictionary/invalid-token-value-typography (code "lh.em")))
+      (t/is (= :error.style-dictionary/invalid-token-value-shadow (code "shadow.em"))))
+    (t/testing "a percentage letter spacing says so"
+      (t/is (= :error.style-dictionary/value-with-percent (code "ls.percent"))))))
 
 ;; A token with a `nil` value (e.g. a composite typography token saved via
 ;; the workspace form with no fields filled in) is tagged with an empty
@@ -512,9 +571,9 @@
   (t/is (= {} (ts/resolve-tokens {}))))
 
 ;; Renaming a token, with or without updating the references to it (see
-;; `remap/build-remap-changes`), resolves as with StyleDictionary. The
-;; renamed library is resolved from the interpreter state of the library
-;; before the rename, as in the workspace.
+;; `clo/generate-rename-token-references`), resolves as with
+;; StyleDictionary. The renamed library is resolved from the interpreter
+;; state of the library before the rename, as in the workspace.
 
 (defn- rename-token
   [lib set-name old-name new-name]
@@ -524,15 +583,11 @@
 
 (defn- update-references
   [lib old-name new-name]
-  (reduce (fn [lib token-set]
-            (let [set-id (ctob/get-id token-set)]
-              (reduce (fn [lib token]
-                        (ctob/update-token lib set-id (:id token)
-                                           #(update % :value cto/update-token-value-references old-name new-name)))
-                      lib
-                      (vals (ctob/get-tokens lib set-id)))))
-          lib
-          (ctob/get-sets lib)))
+  (let [data    {:tokens-lib lib}
+        changes (-> (pcb/empty-changes)
+                    (pcb/with-library-data data)
+                    (clo/generate-rename-token-references {old-name new-name} {:scope :all}))]
+    (:tokens-lib (ch/process-changes data (:redo-changes changes)))))
 
 (defn- resolved-values
   [resolved]
@@ -599,3 +654,53 @@
             (fn [cause]
               (t/is (nil? cause))
               (done)))))))
+
+(t/deftest text-values-resolve-as-with-style-dictionary
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "weight" :value "700" :type :font-weight}
+                             {:name "weight.ref" :value "{weight}" :type :font-weight}
+                             {:name "family" :value ["Work Sans" "sans-serif"] :type :font-family}
+                             {:name "typo" :type :typography
+                              :value {:font-family "Work Sans, sans-serif" :font-weight "400" :font-size "16"}}
+                             {:name "typo.ref" :type :typography
+                              :value {:font-family "{family}" :font-weight "{weight}"}})
+          tokenscript (resolved-values (ts/resolve-tokens tokens))]
+      (t/is (= "700" (get tokenscript "weight")) "font weights are strings")
+      (t/is (= ["Work Sans" "sans-serif"] (get-in tokenscript ["typo" :font-family]))
+            "a string of families is split at the commas, not at the spaces")
+      (->> (sd/resolve-tokens tokens)
+           (rx/map resolved-values)
+           (rx/subs!
+            (fn [style-dictionary]
+              (doseq [token-name (keys tokens)]
+                (t/is (= (get style-dictionary token-name) (get tokenscript token-name)) token-name))
+              (done))
+            (fn [cause]
+              (t/is (nil? cause))
+              (done)))))))
+
+(t/deftest rem-values-take-the-base-font-size
+  (t/async
+    done
+    (let [flags  cf/flags
+          tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"})]
+      (set! cf/flags (conj flags :tokenscript))
+      (->> (rx/zip (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 16)
+                   (dwta/resolve-sets [[(cthi/id :core-set) tokens]] 20))
+           (rx/subs! (fn [[default base-20]]
+                       (set! cf/flags flags)
+                       (t/is (= 24 (get-in default ["size" :resolved-value])) "1rem = 16px by default")
+                       (t/is (= 30 (get-in base-20 ["size" :resolved-value])) "1rem = the base font size")
+                       (done)))))))
+
+(t/deftest readers-resolve-with-tokenscript-and-the-rem-base
+  (t/async
+    done
+    (let [tokens (tokens-map {:name "size" :type :font-size :value "1.5rem"}
+                             {:name "broken" :type :font-size :value "{missing} * 2"})]
+      (-> (ctr/resolve-for-reader tokens {:tokenscript? true :base-font-size "20"})
+          (.then (fn [resolved]
+                   (t/is (= 30 (get-in resolved ["size" :resolved-value])) "1rem = the file's base font size")
+                   (t/is (not (contains? resolved "broken")) "a token that doesn't resolve is left out")
+                   (done)))))))

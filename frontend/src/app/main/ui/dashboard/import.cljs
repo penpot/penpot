@@ -28,9 +28,10 @@
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
    [app.main.ui.jobs.progress :as jp]
-   [app.main.ui.modal :as modal-ui]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -92,12 +93,16 @@
 
 (defn- update-with-analyze-result
   [entries {:keys [file-id status] :as updated}]
-  (let [entries (filterv (comp uuid? :file-id) entries)
+  ;; The first results replace the entries of the dropped files, which are
+  ;; still being analyzed. A file that failed its analysis has no file id:
+  ;; its entry stays, and it never matches the result of another file.
+  (let [entries (filterv #(not= :analyze (:status %)) entries)
         status  (case status
                   :success :import-ready
                   :error :analyze-error)
         updated (assoc updated :status status)]
-    (if (some #(= file-id (:file-id %)) entries)
+    (if (and (some? file-id)
+             (some #(= file-id (:file-id %)) entries))
       (mapv (fn [entry]
               (if (= (:file-id entry) file-id)
                 (merge entry updated)
@@ -108,7 +113,11 @@
 (defn- update-entry-status
   [entries message]
   (mapv (fn [entry]
-          (if (= (:file-id entry) (:file-id message))
+          ;; a message without a file id (the resolution of the libraries)
+          ;; is about no entry, not about the ones that failed their analysis
+          ;; and have no file id either
+          (if (and (some? (:file-id message))
+                   (= (:file-id entry) (:file-id message)))
             (let [status (case (:status message)
                            :progress :import-progress
                            :started  :import-progress
@@ -231,9 +240,10 @@
                              (imp/upload-done? entry))
 
         ;; a file can be dropped while the wizard has not started yet: once
-        ;; the import runs, its entries are committed
+        ;; the import runs, its entries are committed. The last file to
+        ;; import stays, whatever files failed their analysis
         can-be-deleted? (and import-ready?
-                             (> (count entries) 1))
+                             (> (count (imp/importable-entries entries)) 1))
 
         is-shared?      (:shared entry)
         subtitle        (imp/format-file-size (:size entry))
@@ -676,6 +686,24 @@
                  :style (when (some? pct)
                           #js {:width (str pct "%")})}]])])))
 
+(defn import-error-detail
+  "The text that explains why an entry could not be imported."
+  [err]
+  (cond
+    (= err (tr "dashboard.import.components-v1-error"))
+    err
+
+    (and (string? err)
+         (str/includes? (str/lower err) "check error"))
+    (tr "dashboard.import.import-error.check-error")
+
+    (and (string? err)
+         (str/includes? (str/lower err) "corrupt"))
+    (tr "dashboard.import.import-error.corrupt-file")
+
+    :else
+    (tr "dashboard.import.import-error.unknown-error")))
+
 (mf/defc import-files-stage*
   {::mf/private true}
   [{:keys [entries template status step errors? import-success-total auto-linked-count
@@ -683,133 +711,128 @@
            on-cancel on-cancel-import on-continue on-accept pending-analysis?
            cancellation-blocked ambiguous-creation]}]
   [:*
-   [:> import-steps* {:step step}]
-   ;; the header and the notices stay in place: only the files scroll
-   [:div {:class (stl/css :modal-body)}
-    [:> import-phase-header* {:status status
-                              :step step
-                              :entries entries
-                              :template template}]
-    (when ambiguous-creation
-      [:> context-notification* {:level :warning}
-       (tr "jobs.creation-ambiguous-warning")])
-    (when (and (= :analyze status) errors?)
-      [:> context-notification*
-       {:level :warning
-        :class (stl/css :context-notification-error)}
-       (tr "dashboard.import.import-warning")])
-
-    (when (= :import-success status)
-      [:*
+   [:> modal-content* {:class (stl/css :import-content)}
+    [:> import-steps* {:step step}]
+    ;; the header and the notices stay in place: only the files scroll
+    [:div {:class (stl/css :modal-body)}
+     [:> import-phase-header* {:status status
+                               :step step
+                               :entries (imp/importable-entries entries)
+                               :template template}]
+     (when ambiguous-creation
+       [:> context-notification* {:level :warning}
+        (tr "jobs.creation-ambiguous-warning")])
+     (when (and (= :analyze status) errors?)
        [:> context-notification*
-        {:level (if (zero? import-success-total) :warning :success)}
-        (tr "dashboard.import.import-message" (i18n/c import-success-total))]
-       (when (pos? auto-linked-count)
-         [:> context-notification*
-          {:level :success}
-          (tr "dashboard.import.auto-linked-libraries" (i18n/c auto-linked-count))])])
+        {:level :warning
+         :class (stl/css :context-notification-error)}
+        (tr "dashboard.import.import-warning")])
 
-    (when (= :import-error status)
-      [:> context-notification*
-       {:level :error
-        :class (stl/css :context-notification-error)}
-       (tr "dashboard.import.import-error.disclaimer")])
+     ;; the import goes on without the files that failed the check
+     (when (and (= :import-ready status)
+                (some #(= :analyze-error (:status %)) entries))
+       [:> context-notification* {:level :warning}
+        (tr "dashboard.import.import-error.message2")])
 
-    [:div {:class (stl/css :modal-content)}
-     (cond
-       (or (= :import-error status) (and (= :analyze status) errors?))
-       [:div {:class (stl/css :import-error-disclaimer)}
-        ;; files that fail the check are left out of the upload; by the
-        ;; import step every file was uploaded, so the note only applies
-        ;; while checking
-        (when (= :analyze status)
-          [:> text* {:as "p" :typography t/body-medium}
-           (tr "dashboard.import.import-error.message2")])
-        [:> text* {:as "p" :typography t/body-medium}
-         (tr "dashboard.import.import-error.message1")]
-        [:ul {:class (stl/css :import-error-list)}
-         (for [entry entries]
-           (when (contains? #{:import-error :analyze-error} (:status entry))
-             [:li {:class (stl/css :import-error-item)
-                   :key (dm/str (or (:file-id entry) (:uri entry) (:name entry)))}
-              [:> text* {:as "span"
-                         :class (stl/css :import-error-name)
-                         :typography t/body-medium}
-               (:name entry)]
-              (when-let [err (:error entry)]
-                [:> text* {:as "p"
-                           :class (stl/css :import-error-detail)
-                           :typography t/body-small}
-                 (cond
-                   ;; a limit message is written for the user
-                   (= :limit (:error-kind entry))
-                   err
+     (when (= :import-success status)
+       [:*
+        [:> context-notification*
+         {:level (if (zero? import-success-total) :warning :success)}
+         (tr "dashboard.import.import-message" (i18n/c import-success-total))]
+        (when (pos? auto-linked-count)
+          [:> context-notification*
+           {:level :success}
+           (tr "dashboard.import.auto-linked-libraries" (i18n/c auto-linked-count))])])
 
-                   (and (string? err)
-                        (str/includes? (str/lower err) "check error"))
-                   (tr "dashboard.import.import-error.check-error")
+     (when (= :import-error status)
+       [:> context-notification*
+        {:level :error
+         :class (stl/css :context-notification-error)}
+        (tr "dashboard.import.import-error.disclaimer")])
 
-                   (and (string? err)
-                        (str/includes? (str/lower err) "corrupt"))
-                   (tr "dashboard.import.import-error.corrupt-file")
+     [:div {:class (stl/css :modal-content)}
+      (cond
+        (or (= :import-error status) (and (= :analyze status) errors?))
+        [:div {:class (stl/css :import-error-disclaimer)}
+         ;; files that fail the check are left out of the upload; by the
+         ;; import step every file was uploaded, so the note only applies
+         ;; while checking
+         (when (= :analyze status)
+           [:> text* {:as "p" :typography t/body-medium}
+            (tr "dashboard.import.import-error.message2")])
+         [:> text* {:as "p" :typography t/body-medium}
+          (tr "dashboard.import.import-error.message1")]
+         [:ul {:class (stl/css :import-error-list)}
+          (for [entry entries]
+            (when (contains? #{:import-error :analyze-error} (:status entry))
+              [:li {:class (stl/css :import-error-item)
+                    :key (dm/str (or (:file-id entry) (:uri entry) (:name entry)))}
+               [:> text* {:as "span"
+                          :class (stl/css :import-error-name)
+                          :typography t/body-medium}
+                (:name entry)]
+               (when-let [err (:error entry)]
+                 [:> text* {:as "p"
+                            :class (stl/css :import-error-detail)
+                            :typography t/body-small}
+                  (if (= :limit (:error-kind entry))
+                    ;; a limit message is written for the user
+                    err
+                    (import-error-detail err))])]))]]
 
-                   :else
-                   (tr "dashboard.import.import-error.unknown-error"))])]))]]
+        (imp/awaiting-analysis? status errors?)
+        ;; while checking, the phase header carries the message: no rows,
+        ;; no spinners
+        nil
 
-       (imp/awaiting-analysis? status errors?)
-       ;; while checking, the phase header carries the message: no rows,
-       ;; no spinners
-       nil
+        :else
+        (for [entry entries]
+          [:> import-entry* {:edition edition
+                             :key (dm/str (:uri entry) "/" (:file-id entry))
+                             :entry entry
+                             :entries entries
+                             :on-edit on-edit
+                             :on-change on-change
+                             :on-delete on-delete}]))
 
-       :else
-       (for [entry entries]
-         [:> import-entry* {:edition edition
-                            :key (dm/str (:uri entry) "/" (:file-id entry))
-                            :entry entry
-                            :entries entries
-                            :on-edit on-edit
-                            :on-change on-change
-                            :on-delete on-delete}]))
+      (when (and (some? template)
+                 (not (imp/awaiting-analysis? status errors?)))
+        [:> import-entry* {:entry (assoc template :status status)}])]]]
 
-     (when (and (some? template)
-                (not (imp/awaiting-analysis? status errors?)))
-       [:> import-entry* {:entry (assoc template :status status)}])]]
+   [:> modal-footer* {}
+    (case status
+      :analyze
+      [:> button* {:class (stl/css :cancel-button)
+                   :variant "secondary"
+                   :on-click on-cancel}
+       (tr "labels.cancel")]
 
-   [:div {:class (stl/css :modal-footer)}
-    [:div {:class (stl/css :action-buttons)}
-     (case status
-       :analyze
+      :import-ready
+      [:> button* {:class (stl/css :accept-btn)
+                   :variant "primary"
+                   :disabled pending-analysis?
+                   :on-click on-continue}
+       (tr "labels.continue")]
+
+      :import-progress
+      [:*
        [:> button* {:class (stl/css :cancel-button)
                     :variant "secondary"
-                    :on-click on-cancel}
-        (tr "labels.cancel")]
-
-       :import-ready
-       [:> button* {:class (stl/css :accept-btn)
-                    :variant "primary"
-                    :disabled pending-analysis?
-                    :on-click on-continue}
-        (tr "labels.continue")]
-
-       :import-progress
-       [:*
-        [:> button* {:class (stl/css :cancel-button)
-                     :variant "secondary"
-                     :disabled cancellation-blocked
-                     :on-click on-cancel-import}
-         (tr "labels.cancel")]
-        [:> button* {:class (stl/css :accept-btn)
-                     :variant "primary"
-                     :disabled true
-                     :on-click on-accept}
-         (tr "labels.accept")]]
-
-       (:import-success :import-error)
-       [:> button* {:class (stl/css :accept-btn)
-                    :variant "primary"
                     :disabled cancellation-blocked
+                    :on-click on-cancel-import}
+        (tr "labels.cancel")]
+       [:> button* {:class (stl/css :accept-btn)
+                    :variant "primary"
+                    :disabled true
                     :on-click on-accept}
-        (tr "labels.accept")])]]])
+        (tr "labels.accept")]]
+
+      (:import-success :import-error)
+      [:> button* {:class (stl/css :accept-btn)
+                   :variant "primary"
+                   :disabled cancellation-blocked
+                   :on-click on-accept}
+       (tr "labels.accept")])]])
 
 (mf/defc import-library-resolution-stage*
   {::mf/private true}
@@ -817,55 +840,62 @@
            visited last-file?
            on-wizard-prev on-wizard-next on-wizard-skip]}]
   [:*
-   [:div {:class (stl/css :modal-content)}
-    [:> library-resolution*
-     {:unresolved-file current-unresolved-file
-      :selection selection
-      :on-select on-select
-      :on-disconnect on-disconnect}]]
+   [:> modal-content* {:class (stl/css :import-content)}
+    [:> import-steps* {:step :import}]
+    [:div {:class (stl/css :modal-content)}
+     [:> library-resolution*
+      {:unresolved-file current-unresolved-file
+       :selection selection
+       :on-select on-select
+       :on-disconnect on-disconnect}]]]
 
-   [:div {:class (stl/css :modal-footer)}
-    [:div {:class (stl/css :action-buttons)}
-     (when (seq visited)
-       [:> button* {:class (stl/css :cancel-button)
-                    :variant "secondary"
-                    :on-click on-wizard-prev}
-        (tr "labels.previous")])
-     [:div {:class (stl/css :action-buttons-end)}
-      [:> button* {:class (stl/css :secondary-btn)
-                   :variant "secondary"
-                   :on-click on-wizard-skip}
-       (tr "labels.skip")]
+   [:> modal-footer*
+    {:variant "split"
+     :start (when (seq visited)
+              (mf/html
+               [:> button* {:class (stl/css :cancel-button)
+                            :variant "secondary"
+                            :on-click on-wizard-prev}
+                (tr "labels.previous")]))
+     :end (mf/html
+           [:*
+            [:> button* {:class (stl/css :secondary-btn)
+                         :variant "secondary"
+                         :on-click on-wizard-skip}
+             (tr "labels.skip")]
 
-      [:> button* {:class (stl/css :accept-btn)
-                   :variant "primary"
-                   :on-click on-wizard-next}
-       (if last-file?
-         (tr "dashboard.import.connect-selected-libraries")
-         (tr "dashboard.import.next-file"))]]]]])
+            [:> button* {:class (stl/css :accept-btn)
+                         :variant "primary"
+                         :on-click on-wizard-next}
+             (if last-file?
+               (tr "dashboard.import.connect-selected-libraries")
+               (tr "dashboard.import.next-file"))]])}]])
 
 (mf/defc import-library-summary-stage*
   {::mf/private true}
   [{:keys [resolution selection visited
            on-summary-back on-confirm-library-links]}]
   [:*
-   [:div {:class (stl/css :modal-content)}
-    [:> library-resolution-summary*
-     {:resolution resolution
-      :selection selection}]]
+   [:> modal-content* {:class (stl/css :import-content)}
+    [:> import-steps* {:step :import}]
+    [:div {:class (stl/css :modal-content)}
+     [:> library-resolution-summary*
+      {:resolution resolution
+       :selection selection}]]]
 
-   [:div {:class (stl/css :modal-footer)}
-    [:div {:class (stl/css :action-buttons)}
-     (when (seq visited)
-       [:> button* {:class (stl/css :cancel-button)
-                    :variant "secondary"
-                    :on-click on-summary-back}
-        (tr "labels.back")])
-     [:div {:class (stl/css :action-buttons-end)}
-      [:> button* {:class (stl/css :accept-btn)
-                   :variant "primary"
-                   :on-click on-confirm-library-links}
-       (tr "dashboard.import.confirm-library-links")]]]]])
+   [:> modal-footer*
+    {:variant "split"
+     :start (when (seq visited)
+              (mf/html
+               [:> button* {:class (stl/css :cancel-button)
+                            :variant "secondary"
+                            :on-click on-summary-back}
+                (tr "labels.back")]))
+     :end (mf/html
+           [:> button* {:class (stl/css :accept-btn)
+                        :variant "primary"
+                        :on-click on-confirm-library-links}
+            (tr "dashboard.import.confirm-library-links")])}]])
 
 (mf/defc import-dialog
   {::mf/register modal/components
@@ -1146,8 +1176,6 @@
          (fn [file-id old-lib-id]
            (swap! selection* update file-id (fnil dissoc {}) old-lib-id)))]
 
-    (modal-ui/use-escape-handler on-cancel)
-
     (mf/with-effect []
       (fn [] (stop-import)))
 
@@ -1170,80 +1198,69 @@
         (imp/ready-to-import? entries analysis-ended?)
         (reset! status* :import-ready)
 
-        (and (seq entries)
-             (every? #(= :import-success (:status %)) entries))
-        (reset! status* (if (seq resolution)
-                          (if (seq (filter has-unresolved? (vals resolution)))
-                            :library-resolution
-                            :library-summary)
-                          :import-success))
-        (and (seq entries)
-             (and (every? #(contains? #{:import-error :import-success} (:status %)) entries)
-                  (some #(= :import-error (:status %)) entries)))
-        (reset! status* :import-error)))
+        :else
+        (case (imp/import-outcome entries)
+          :import-success
+          (reset! status* (if (seq resolution)
+                            (if (seq (filter has-unresolved? (vals resolution)))
+                              :library-resolution
+                              :library-summary)
+                            :import-success))
+
+          :import-error
+          (reset! status* :import-error)
+
+          nil)))
 
     ;; Run analyze operation on component mount
     (mf/with-effect []
       (let [sub (analyze-entries state* entries #(reset! analysis-ended* true))]
         (partial rx/dispose! sub)))
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-container)}
-      [:div {:class (stl/css :modal-header)}
-       [:> heading* {:level 2
-                     :typography t/headline-large
-                     :class (stl/css :modal-title)}
-        (tr "dashboard.import.title")]
-       [:> icon-button* {:variant "ghost"
-                         :aria-label (tr "labels.close")
-                         :on-click on-cancel
-                         :class (stl/css :modal-close-btn)
-                         :icon i/close}]]
+    [:> dialog* {:size "large"
+                 :on-close on-cancel}
+     [:> modal-header* {:title (tr "dashboard.import.title")}]
 
-      (case status
-        (:analyze :import-ready :import-progress :import-success :import-error)
-        [:> import-files-stage*
-         {:entries entries
-          :template template
-          :status status
-          :step (imp/import-step status entries)
-          :errors? errors?
-          :import-success-total import-success-total
-          :auto-linked-count auto-linked-count
-          :edition edition
-          :on-edit on-edit
-          :on-change on-entry-change
-          :on-delete on-entry-delete
-          :on-cancel on-cancel
-          :on-cancel-import on-cancel-import
-          :on-continue on-continue
-          :on-accept on-accept
-          :cancellation-blocked false
-          :ambiguous-creation (:ambiguous operation-view)
-          :pending-analysis? pending-analysis?}]
+     (case status
+       (:analyze :import-ready :import-progress :import-success :import-error)
+       [:> import-files-stage*
+        {:entries entries
+         :template template
+         :status status
+         :step (imp/import-step status entries)
+         :errors? errors?
+         :import-success-total import-success-total
+         :auto-linked-count auto-linked-count
+         :edition edition
+         :on-edit on-edit
+         :on-change on-entry-change
+         :on-delete on-entry-delete
+         :on-cancel on-cancel
+         :on-cancel-import on-cancel-import
+         :on-continue on-continue
+         :on-accept on-accept
+         :cancellation-blocked false
+         :ambiguous-creation (:ambiguous operation-view)
+         :pending-analysis? pending-analysis?}]
 
-        :library-resolution
-        [:*
-         [:> import-steps* {:step :import}]
-         [:> import-library-resolution-stage*
-          {:current-unresolved-file current-unresolved-file
-           :selection selection
-           :on-select manage-on-select
-           :on-disconnect manage-on-disconnect
-           :visited visited
-           :last-file? last-unresolved-file?
-           :on-wizard-prev on-wizard-prev
-           :on-wizard-next on-wizard-next
-           :on-wizard-skip on-wizard-skip}]]
+       :library-resolution
+       [:> import-library-resolution-stage*
+        {:current-unresolved-file current-unresolved-file
+         :selection selection
+         :on-select manage-on-select
+         :on-disconnect manage-on-disconnect
+         :visited visited
+         :last-file? last-unresolved-file?
+         :on-wizard-prev on-wizard-prev
+         :on-wizard-next on-wizard-next
+         :on-wizard-skip on-wizard-skip}]
 
-        :library-summary
-        [:*
-         [:> import-steps* {:step :import}]
-         [:> import-library-summary-stage*
-          {:resolution resolution
-           :selection selection
-           :visited visited
-           :on-summary-back on-summary-back
-           :on-confirm-library-links on-confirm-library-links}]]
+       :library-summary
+       [:> import-library-summary-stage*
+        {:resolution resolution
+         :selection selection
+         :visited visited
+         :on-summary-back on-summary-back
+         :on-confirm-library-links on-confirm-library-links}]
 
-        nil)]]))
+       nil)]))

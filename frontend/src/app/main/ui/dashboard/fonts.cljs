@@ -28,6 +28,7 @@
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.product.empty-placeholder :refer [empty-placeholder*]]
    [app.main.ui.ds.product.loader :refer [loader*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.notifications.context-notification :refer [context-notification]]
    [app.util.dom :as dom]
    [app.util.http :as http]
@@ -460,15 +461,15 @@
          [:span {:class (stl/css :label)}
           [:> font-variant-display-name* {:variant item}]]
          (when can-edit
-           [:button {:type "button"
-                     :class (stl/css :variant-delete)
-                     :aria-label (tr "dashboard.fonts.delete-variant")
-                     :title (tr "dashboard.fonts.delete-variant")
-                     :data-id (dm/str id)
-                     :on-click on-delete-variant}
-            [:> icon* {:icon-id i/close
-                       :size "s"
-                       :aria-hidden true}]])])]
+           [:> tooltip* {:content (tr "dashboard.fonts.delete-variant")}
+            [:button {:type "button"
+                      :class (stl/css :variant-delete)
+                      :aria-label (tr "dashboard.fonts.delete-variant")
+                      :data-id (dm/str id)
+                      :on-click on-delete-variant}
+             [:> icon* {:icon-id i/close
+                        :size "s"
+                        :aria-hidden true}]]])])]
 
      (if ^boolean edition?
        [:div {:class (stl/css :table-field :options)}

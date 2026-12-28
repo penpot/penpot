@@ -4,38 +4,10 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
-@use "ds/typography.scss" as t;
+@use "ds/typography.scss" as *;
 @use "ds/spacing.scss" as *;
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
-
-.close-btn {
-  @extend %modal-close-btn-base;
-}
-
-.modal-overlay {
-  @extend %modal-overlay-base;
-
-  z-index: var(--z-index-notifications);
-}
-
-.modal-dialog {
-  @extend %modal-container-base;
-
-  inline-size: $sz-480;
-  max-inline-size: $sz-480;
-  max-block-size: none;
-  max-height: none;
-  padding: var(--sp-xxxl);
-}
-
-.modal-title {
-  @include t.use-typography("headline-large");
-
-  color: var(--modal-title-foreground-color);
-  margin-block-end: var(--sp-xxxl);
-}
 
 .modal-content {
   display: flex;
@@ -50,9 +22,8 @@
 }
 
 .accept-btn {
-  @extend %modal-accept-btn;
-
   inline-size: 100%;
+  justify-content: center;
 }
 
 .code-field {
@@ -62,13 +33,15 @@
 }
 
 .code-label {
-  @include t.use-typography("body-medium");
+  @include use-typography("body-medium");
 
   color: var(--color-foreground-primary);
 }
 
 .code-textarea {
-  @include t.use-typography("body-medium");
+  --code-textarea-border-color: var(--color-background-tertiary);
+
+  @include use-typography("body-medium");
 
   block-size: $sz-200;
   resize: vertical;
@@ -76,32 +49,28 @@
   word-break: break-all;
   padding: var(--sp-s);
   border-radius: $br-8;
-  border: $b-1 solid var(--input-border-color);
-  background-color: var(--input-background-color);
+  border: $b-1 solid var(--code-textarea-border-color);
+  background-color: var(--color-background-tertiary);
   color: var(--color-foreground-primary);
   outline: none;
-}
 
-.code-textarea:focus {
-  border-color: var(--color-accent-primary);
+  &:focus {
+    --code-textarea-border-color: var(--color-accent-primary);
+  }
 }
 
 .invalid .code-textarea {
-  border-color: var(--input-border-color-error);
-}
-
-.invalid .code-textarea:focus {
-  border-color: var(--input-border-color-error);
+  --code-textarea-border-color: var(--color-foreground-error);
 }
 
 .error-msg {
-  @include t.use-typography("body-small");
+  @include use-typography("body-small");
 
-  color: var(--element-foreground-error);
+  color: var(--color-foreground-error);
 }
 
 .footer-text {
-  @include t.use-typography("body-medium");
+  @include use-typography("body-medium");
 
   color: var(--color-foreground-secondary);
   margin-block-start: var(--sp-xxxl);

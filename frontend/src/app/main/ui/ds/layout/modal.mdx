@@ -144,6 +144,19 @@ The modal automatically provides:
 - Keyboard support
 - Optional dismissal with **Escape** and backdrop click
 
+While the modal is open, the rest of the page is inert. Selects with a
+portal, tooltips and menus opened from inside the modal stay usable:
+their portal containers (`use-portal-container`) are marked as a top
+layer.
+
+## Registered modals
+
+A modal opened with `modal/show` uses `dialog*` from `app.main.ui.modal`
+instead of `modal*`. It is always open, closes with `modal/hide`, and
+runs one `on-close` for the close button, Escape and (with
+`is-dismissable`, off by default) a click outside. It also takes
+`data-testid`.
+
 ---
 
 # Best practices

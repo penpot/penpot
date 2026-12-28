@@ -11,10 +11,7 @@ Compliance note (for you, not for output): the official specification and its di
 
 ## When to use
 
-Only when the user explicitly invokes it: they type `@ste`, or say "use
-the ste skill" / "apply ASD-STE100". Requests like "simplify this",
-"make it clearer", or "shorter sentences" do NOT invoke it — respond
-normally unless it is named.
+Only when the user explicitly invokes it: they type `@ste`, or say "use the ste skill" / "apply ASD-STE100". Requests like "simplify this", "make it clearer", or "shorter sentences" do NOT invoke it — respond normally unless it is named.
 
 ## Step 0 — Classify the text
 
@@ -57,8 +54,7 @@ Before writing a single sentence, decide: is this **procedural** text (instructi
 
 ### Warnings, cautions, notes
 - **WARNING** = risk of injury or death. **CAUTION** = risk of damage. **NOTE** = information only, never an instruction.
-- Start a warning or caution with the command or condition, then give the risk:
-  "WARNING: Do not touch the terminal. The terminal has a dangerous voltage."
+- Start a warning or caution with the command or condition, then give the risk: "WARNING: Do not touch the terminal. The terminal has a dangerous voltage."
 - Notes obey the 25-word descriptive limit.
 
 ## Step 2 — Self-check pass

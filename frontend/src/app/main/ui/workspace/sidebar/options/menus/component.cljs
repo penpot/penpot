@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.variant :as cfv]
+   [app.common.logic.variants :as clv]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -27,15 +28,14 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.combobox :refer [combobox*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.controls.switch :refer [switch*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
@@ -398,11 +398,11 @@
          (mf/deps component-ids)
          (fn [pos value]
            (when-let [value (ctv/prepare-property-value value)]
-             (doseq [id component-ids]
-               (st/emit!
-                (ev/event {::ev/name "variant-edit-property-value" ::ev/origin "workspace:combo-design-tab"})
-                (dwv/update-property-value id pos value))
-               (st/emit! (dwv/update-error id))))))
+             (apply st/emit!
+                    (dwv/update-property-value component-ids pos value)
+                    (repeat (count component-ids)
+                            (ev/event {::ev/name "variant-edit-property-value"
+                                       ::ev/origin "workspace:combo-design-tab"}))))))
 
         update-property-name
         (mf/use-fn
@@ -420,7 +420,7 @@
         (mf/use-fn
          (mf/deps variant-id)
          (fn [from-pos to-space-between-pos]
-           (st/emit! (dwv/reorder-variant-poperties variant-id from-pos to-space-between-pos))))]
+           (st/emit! (dwv/reorder-variant-properties variant-id from-pos to-space-between-pos))))]
 
     [:*
      [:> h/sortable-container* {}
@@ -718,7 +718,7 @@
                                  :components
                                  vals
                                  (remove #(true? (:deleted %)))
-                                 (remove #(cfv/is-secondary-variant? % current-lib-data))
+                                 (remove #(cfv/is-secondary-variant? current-lib-data %))
                                  (map #(assoc % :full-name (cpn/merge-path-item-with-dot (:path %) (:name %)))))
 
         count-variants      (fn [component]
@@ -751,16 +751,18 @@
                               (->> (concat groups components)
                                    (sort-by :name)))
 
-        libraries-options  (map (fn [library] {:value (:id library)
-                                               :label (:name library)})
-                                (vals libraries))
+        libraries-options
+        (mf/with-memo [libraries]
+          (mapv (fn [library] {:id (str (:id library))
+                               :label (:name library)})
+                (vals libraries)))
 
         on-library-change
         (mf/use-fn
          (fn [id]
            ;; Keep the search term: it describes what the user is looking
            ;; for, not where, so it applies to the newly selected library.
-           (swap! filters* assoc :file-id id :path "")))
+           (swap! filters* assoc :file-id (uuid/parse id) :path "")))
 
         on-search-term-change
         (mf/use-fn
@@ -783,6 +785,17 @@
          (fn [style]
            (swap! filters* assoc :listing-thumbs? (= style "grid"))))
 
+        listing-style-options
+        (mf/with-memo []
+          [{:id "swap-opt-list"
+            :icon i/view-as-list
+            :label (tr "workspace.assets.list-view")
+            :value "list"}
+           {:id "swap-opt-grid"
+            :icon i/flex-grid
+            :label (tr "workspace.assets.grid-view")
+            :value "grid"}])
+
         filter-path-with-dots (->> (:path filters)
                                    (cpn/split-path)
                                    (cpn/join-path-with-dot))]
@@ -798,22 +811,17 @@
                         :placeholder (str (tr "labels.search") " " (get-in libraries [current-library-id :name]))
                         :on-change on-search-term-change
                         :on-clear on-search-clear-click}]
-       [:& select {:default-value current-library-id
-                   :options libraries-options
-                   :on-change on-library-change}]]
+       [:> select* {:default-selected (str current-library-id)
+                    :options libraries-options
+                    :on-change on-library-change}]]
 
       [:div  {:class (stl/css :swap-library)}
        [:div {:class (stl/css :swap-library-title)}
         [:div {:class (stl/css :swap-library-name)} current-lib-name]
-        [:& radio-buttons {:selected (if (:listing-thumbs? filters) "grid" "list")
-                           :on-change toggle-list-style
-                           :name "swap-listing-style"}
-         [:& radio-button {:icon i/view-as-list
-                           :value "list"
-                           :id "swap-opt-list"}]
-         [:& radio-button {:icon i/flex-grid
-                           :value "grid"
-                           :id "swap-opt-grid"}]]]
+        [:> radio-buttons* {:selected (if (:listing-thumbs? filters) "grid" "list")
+                            :on-change toggle-list-style
+                            :name "swap-listing-style"
+                            :options listing-style-options}]]
 
        (when-not (or search? (str/empty? (:path filters)))
          [:button {:class (stl/css :swap-library-back)
@@ -842,7 +850,7 @@
             (let [data       (dm/get-in libraries [current-library-id :data])
                   container  (ctf/get-component-page data item)
                   root-shape (ctf/get-component-root data item)
-                  loop?      (some #(dwl/component-swap-nesting-loop?
+                  loop?      (some #(clv/swap-nesting-loop?
                                      objects % data (:id item))
                                    shapes)]
               [:> component-swap-item* {:key (dm/str (:id item))
@@ -941,11 +949,12 @@
                       :on-close on-menu-close}
          [:ul {:class (stl/css-case :pill-actions-dropdown true
                                     :extended subtext)}
-          (for [{:keys [title action]} menu-entries]
+          (for [{:keys [title action disabled]} menu-entries]
             (when (some? title)
               [:li {:key title
                     :class (stl/css :pill-actions-dropdown-item)
-                    :on-click (partial do-action action)}
+                    :disabled disabled
+                    :on-click (when-not disabled (partial do-action action))}
                [:span {:class (stl/css :pill-actions-dropdown-item-label)} title]]))]]])]))
 
 (mf/defc component-menu*
@@ -997,9 +1006,7 @@
 
         on-click-variant-title-help
         (mf/use-fn
-         (fn []
-           (modal/show! {:type :variants-help-modal})
-           (modal/allow-click-outside!)))
+         #(modal/show! {:type :variants-help-modal}))
 
         on-component-back
         (mf/use-fn
@@ -1049,7 +1056,7 @@
          (fn []
            (swap! state* update :render inc)))
 
-        menu-entries (cmm/generate-components-menu-entries shapes {:for-design-tab? true})
+        menu-entries (cmm/use-components-menu-entries shapes {:for-design-tab? true})
         path         (->> component (:path) (cpn/split-path) (cpn/join-path-with-dot))]
 
     (when (seq shapes)
@@ -1268,9 +1275,7 @@
 
         on-click-variant-title-help
         (mf/use-fn
-         (fn []
-           (modal/show! {:type :variants-help-modal})
-           (modal/allow-click-outside!)))
+         #(modal/show! {:type :variants-help-modal}))
 
         update-property-name
         (mf/use-fn
@@ -1300,7 +1305,7 @@
         (mf/use-fn
          (mf/deps variant-id)
          (fn [from-pos to-space-between-pos]
-           (st/emit! (dwv/reorder-variant-poperties variant-id from-pos to-space-between-pos))))
+           (st/emit! (dwv/reorder-variant-properties variant-id from-pos to-space-between-pos))))
 
         select-shapes-with-malformed
         (mf/use-fn

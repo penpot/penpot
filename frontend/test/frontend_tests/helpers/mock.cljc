@@ -249,10 +249,11 @@
      ;; ═══════════════════════════════════════════════════════════════
      ;;
      ;; The `:esm` test build compiles calls to a *multi-arity* var as
-     ;; `f.cljs$core$IFn$_invoke$arity$N(...)`. A plain single-arity `fn`
-     ;; (including `identity`) does not expose that property, so using one
-     ;; to redefine such a var throws "arity$N is not a function". Multi-arity
-     ;; fns do expose the property, hence the helpers below.
+     ;; `f.cljs$core$IFn$_invoke$arity$N(...)`. Keyword-rest calls
+     ;; (`& {:keys ...}`) use `arity$variadic` with `(fixed... more-seq)`.
+     ;; A plain single-arity `fn` (including `identity`) exposes neither, so
+     ;; redefining such a var throws. Multi-arity fns (and the helpers below)
+     ;; expose those properties.
 
      (defn noop
        "Multi-arity no-op. Use to stub static-dispatched multi-arity vars
@@ -265,18 +266,29 @@
        ([_ _ _ _ & _] nil))
 
      (defn stub
-       "Wraps `f` in a multi-arity fn (arities 0-6) delegating to `f`, so the
-       result exposes `cljs$core$IFn$_invoke$arity$N`. Required when replacing
-       a multi-arity var in a `with-redefs`/`set!` mock with a capturing fn."
+       "Wraps `f` in a multi-arity fn (arities 0-6 plus `arity$variadic`)
+       delegating to `f`. Required when replacing a multi-arity or
+       keyword-rest var in a `with-redefs`/`set!` mock with a capturing
+       fn. Variadic call sites pass `(fixed... more-seq)`; those are
+       flattened before applying `f`."
        [f]
-       (fn
-         ([] (f))
-         ([a] (f a))
-         ([a b] (f a b))
-         ([a b c] (f a b c))
-         ([a b c d] (f a b c d))
-         ([a b c d e] (f a b c d e))
-         ([a b c d e g] (f a b c d e g))))
+       (let [s (fn
+                 ([] (f))
+                 ([a] (f a))
+                 ([a b] (f a b))
+                 ([a b c] (f a b c))
+                 ([a b c d] (f a b c d))
+                 ([a b c d e] (f a b c d e))
+                 ([a b c d e g] (f a b c d e g)))]
+         (set! (.-cljs$core$IFn$_invoke$arity$variadic s)
+               (fn [& xs]
+                 (let [more  (last xs)
+                       fixed (butlast xs)]
+                   (apply f (concat fixed (seq more))))))
+         (set! (.-cljs$lang$applyTo s)
+               (fn [args]
+                 (apply f args)))
+         s))
 
      ;; Scheduling
      ;; ═══════════════════════════════════════════════════════════════

@@ -533,3 +533,15 @@
                               "the leave-page warning is released"))
        (t/is (= ["translated:errors.export-failed"] @flashed))
        (t/is (= :worker-error (get-in @store [:export :error-code])))))))
+
+(t/deftest scale-options-show-the-scale-of-the-export
+  (t/testing "a preset scale keeps the preset list"
+    (t/is (= ["0.5" "0.75" "1" "1.5" "2" "3" "4" "6"]
+             (mapv :id (de/scale-options 2)))))
+  (t/testing "a scale out of the presets is added in its place"
+    (let [options (de/scale-options 0.25)]
+      (t/is (= ["0.25" "0.5" "0.75" "1" "1.5" "2" "3" "4" "6"]
+               (mapv :id options)))
+      (t/is (= "0.25x" (:label (first options))))))
+  (t/testing "no scale keeps the preset list"
+    (t/is (= 8 (count (de/scale-options nil))))))

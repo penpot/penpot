@@ -9,24 +9,32 @@
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.types.page :as ctp]
    [app.common.uuid :as uuid]
    [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.store :as st]
    [app.plugins.api :as api]
    [app.plugins.page :as page]
    [app.plugins.register :as r]
    [app.plugins.shape :as shape]
    [app.plugins.utils :as u]
+   [app.render-wasm.api :as wasm.api]
    [app.util.object :as obj]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as a]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
-  {:before (fn [] (thw/setup-wasm-mocks!))
-   :after  thw/teardown-wasm-mocks!})
+  {:before (fn []
+             (thw/setup-wasm-mocks!)
+             (wasm.api/reset-page-export-ready))
+   :after  (fn []
+             (wasm.api/reset-page-export-ready)
+             (thw/teardown-wasm-mocks!))})
 
 (defn- setup
   "Creates a file with two pages (page1 as current) and a plugin context."
@@ -76,9 +84,25 @@
       (t/is (= (str board-id) (.-id sb2)))
       (t/is (= plugin-id (obj/get sb2 "$plugin"))))))
 
+(defn- mock-tokens-ready
+  [store page-id]
+  (let [state @store]
+    (ptk/emit! store (ptk/data-event ::dwtc/tokens-ready
+                                     {:page-id page-id
+                                      :opening (select-keys state [:current-file-id :workspace-load-id])
+                                      :vern (get-in state [:files (:current-file-id state) :vern])}))))
+
 (defn- mock-page-initialized
-  "Simulates the two effects of initialize-page* without routing:
-  updates current-page-id in state, then emits the public ::dwpg/initialized event."
+  "Simulates opening a page without routing: the page becomes current,
+  tokens are ready, and the renderer can export it."
+  [store page-id]
+  (ptk/emit! store #(assoc % :current-page-id page-id))
+  (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id))
+  (mock-tokens-ready store page-id)
+  (wasm.api/mark-page-export-ready page-id))
+
+(defn- mock-page-store-initialized
+  "Simulates initialize-page* only: the page is current, WASM is not ready."
   [store page-id]
   (ptk/emit! store #(assoc % :current-page-id page-id))
   (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id)))
@@ -101,21 +125,67 @@
   (let [^js context (:context (setup))]
     (t/is (thrown? js/Error (.openPage context "not-a-page")))))
 
-(t/deftest test-open-page-resolves-when-page-changes
+(t/deftest ^:async test-open-page-resolves-when-page-changes
+  (let [result      (setup)
+        store       (:store result)
+        ^js context (:context result)
+        ^js pages   (.. context -currentFile -pages)
+        ^js page2   (aget pages 1)
+        page2-id    (obj/get page2 "$id")
+        ready       (.openPage context page2)
+        resolved?   (atom false)]
+    (.then ready #(reset! resolved? true))
+    (mock-page-initialized store page2-id)
+    (await (a/wait-for #(deref resolved?) "openPage resolves after page and token readiness"))
+    (t/is (= (:current-page-id @store) page2-id))))
+
+(t/deftest test-open-page-waits-until-wasm-export-ready
   (t/async done
-    (let [result                  (setup)
-          store                   (:store result)
-          ^js context             (:context result)
-          ^js pages               (.. context -currentFile -pages)
-          ^js page2               (aget pages 1)
-          page2-id                (obj/get page2 "$id")]
-
+    (let [result      (setup)
+          store       (:store result)
+          ^js context (:context result)
+          ^js pages   (.. context -currentFile -pages)
+          ^js page2   (aget pages 1)
+          page2-id    (obj/get page2 "$id")
+          resolved?   (atom false)]
       (-> (.openPage context page2)
-          (.then (fn [_]
-                   (t/is (= (:current-page-id @store) page2-id))
-                   (done))))
+          (.then (fn [_] (reset! resolved? true))))
+      (mock-page-store-initialized store page2-id)
+      (mock-tokens-ready store page2-id)
+      (js/setTimeout
+       (fn []
+         (t/is (not @resolved?))
+         (wasm.api/mark-page-export-ready page2-id)
+         (js/setTimeout
+          (fn []
+            (t/is @resolved?)
+            (done))
+          0))
+       0))))
 
-      (mock-page-initialized store page2-id))))
+(t/deftest test-page-open-page-waits-until-wasm-export-ready
+  (t/async done
+    (let [result      (setup)
+          store       (:store result)
+          ^js context (:context result)
+          ^js pages   (.. context -currentFile -pages)
+          ^js page2   (aget pages 1)
+          page2-id    (obj/get page2 "$id")
+          resolved?   (atom false)]
+      (-> (.openPage page2)
+          (.then (fn [_] (reset! resolved? true))))
+      (mock-page-store-initialized store page2-id)
+      (mock-tokens-ready store page2-id)
+      (js/setTimeout
+       (fn []
+         (t/is (not @resolved?))
+         (wasm.api/mark-page-export-ready page2-id)
+         (js/setTimeout
+          (fn []
+            (t/is @resolved?)
+            (done))
+          0))
+       0))))
 
 (t/deftest test-flows-returns-empty-array-when-no-flows
   ;; page.flows must always return an array, even when the page has no flows
@@ -125,6 +195,38 @@
         ^js flows   (.-flows page1)]
     (t/is (array? flows))
     (t/is (= 0 (.-length flows)))))
+
+(t/deftest ^:async recovered-flow-proxy-updates-and-removes-only-its-map-key
+  (let [file       (-> (cthf/sample-file :file1 :page-label :page1)
+                       (cths/add-sample-shape :board1 :type :frame))
+        page-id    (cthf/current-page-id file)
+        board-id   (thi/id :board1)
+        flow-a     (uuid/next)
+        flow-b     (uuid/next)
+        file       (update-in file [:data :pages-index page-id]
+                              #(ctp/recover-page-flows
+                                (assoc % :flows
+                                       {flow-a {:id flow-b :name "Recovered" :starting-frame board-id}
+                                        flow-b {:id flow-b :name "Other" :starting-frame board-id}})))
+        store      (ths/setup-store file)
+        _          (set! st/state store)
+        _          (set! st/stream (ptk/input-stream store))
+        ^js ctx    (api/create-context plugin-id)
+        ^js page   (.-currentPage ctx)
+        flows      (array-seq (.-flows page))
+        ^js target (first (filter #(= "Recovered" (.-name ^js %)) flows))
+        ^js other  (first (filter #(= "Other" (.-name ^js %)) flows))]
+    (t/is (= 2 (count flows)))
+    (t/is (some? target))
+    (t/is (some? other))
+    (t/is (= (str board-id) (.. target -startingBoard -id)))
+    (set! (.-name target) "Renamed")
+    (await (a/wait-for #(= "Renamed" (.-name target)) "recovered flow rename"))
+    (t/is (= "Other" (.-name other)))
+    (.remove target)
+    (await (a/wait-for #(= 1 (.-length (.-flows page))) "recovered flow removal"))
+    (t/is (= "Other" (.-name other)))
+    (t/is (= "Other" (.-name ^js (aget (.-flows page) 0))))))
 
 (t/deftest test-open-page-does-not-resolve-for-wrong-page
   ;; Promise should not resolve when a different page is initialized

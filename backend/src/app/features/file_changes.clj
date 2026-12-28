@@ -9,8 +9,8 @@
 
   A snapshot is the state of a file at a point: it has a label and its
   data lives in `file_data` (old `legacy-db` payloads live in
-  `file_change.data`). A revision is the delta of a save: it has
-  no label and it holds the changes.")
+  `file_change.data`). A revision has no label and records either the
+  changes from a save or the snapshot that establishes a base.")
 
 (def snapshot-kind
   "The kind of a snapshot row."

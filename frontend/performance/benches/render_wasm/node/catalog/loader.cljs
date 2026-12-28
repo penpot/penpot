@@ -27,6 +27,11 @@
     (throw (ex-info message (dissoc data :message)))
     (get response result-key)))
 
+(defn get-selection
+  "Returns the master seed and case selectors for a run or feature comparison."
+  [{:keys [seed filter case-ids]}]
+  {:master-seed seed :filter filter :case-ids case-ids})
+
 (defn ^:async collect
   "Collects validated cases from a build and checks both identity responses."
   [build selection]

@@ -8,12 +8,14 @@
   "A custom, perfromance and efficiency focused binfile format impl"
   (:refer-clojure :exclude [assert])
   (:require
+   [app.binfile.cleaner :as bfl]
    [app.binfile.common :as bfc]
    [app.binfile.migrations :as bfm]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.files.migrations :as fmg]
    [app.common.fressian :as fres]
    [app.common.logging :as l]
    [app.common.spec :as us]
@@ -22,6 +24,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -484,14 +487,17 @@
                     (read-section options))))
               [:v1/metadata :v1/files :v1/rels :v1/sobjects])
 
+        (bfc/convert-deferred-files cfg)
         (bfm/apply-pending-migrations! cfg)
 
         ;; Knowing that the ids of the created files are in index,
         ;; just lookup them and return them in the same shape as v3. The
         ;; metadata of an old package may repeat a file id, so the answer
         ;; carries one id per imported file.
-        (let [files (-> bfc/*state* deref :files)]
-          {:file-ids (into [] (comp (keep #(get-in @bfc/*state* [:index %])) (distinct)) files)})))))
+        (let [{:keys [files index]} @bfc/*state*
+              file-ids             (into [] (comp (keep index) (distinct)) files)]
+          (run! #(fsnap/record-current-base cfg % nil) file-ids)
+          {:file-ids file-ids})))))
 
 (defmethod read-import :v1
   [options]
@@ -538,9 +544,12 @@
                   :file-id (str file-id)
                   ::l/sync? true)
 
-          (let [file-id'   (bfc/lookup-index file-id)
-                file       (bfc/clean-file-features file)
-                thumbnails (:thumbnails file)]
+          (let [file-id'        (bfc/lookup-index file-id)
+                recover-legacy? (fmg/legacy-page-flows-pending? file)
+                file            (-> file
+                                    (bfc/clean-file-features)
+                                    (update :data bfl/remove-file-plugin-data))
+                thumbnails      (:thumbnails file)]
 
             (vswap! imported conj file-id)
 
@@ -573,8 +582,10 @@
                            (cond-> (and (= idx 0) (some? name))
                              (assoc :name name))
                            (assoc :project-id project-id)
-                           (dissoc :thumbnails))
-                  file (bfc/process-file system file)]
+                           (dissoc :thumbnails)
+                           (bfc/check-components-v2)
+                           (bfl/clean-page-flows recover-legacy?))
+                  file (bfc/process-imported-file system file)]
 
               ;; All features that are enabled and requires explicit migration
               ;; are added to the state for a posterior migration step.

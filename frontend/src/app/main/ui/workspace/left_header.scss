@@ -110,6 +110,11 @@
   color: var(--color-foreground-secondary);
 }
 
+// The save status tooltip wraps the dot: keep it from shrinking in the row.
+.status-tooltip {
+  flex-shrink: 0;
+}
+
 .status-notification {
   --status-notification-background-color: transparent;
 

@@ -12,8 +12,12 @@
    [app.common.files.changes :as cpc]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
+   [app.common.logic.tokens-propagation :as cltp]
+   [app.common.logic.tokens-resolution :as ctr]
    [app.common.schema :as sm]
    [app.common.transit :as t]
+   [app.common.types.file :as ctf]
+   [app.common.types.page :as ctp]
    [app.common.types.shape-tree :as ctt]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.uuid :as uuid]
@@ -23,14 +27,21 @@
    [app.main.data.event :as ev]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
+   [app.main.data.notifications :as ntf]
    [app.main.features :as features]
    [app.main.features.pointer-map :as fpmap]
+   [app.main.fonts :as fonts]
+   [app.main.render-viewer-wasm :as rwv]
    [app.main.repo :as rp]
    [app.main.router :as rt]
+   [app.main.store :as st]
    [app.render-wasm.api :as wasm.api]
+   [app.render-wasm.reader-texts :as rtx]
    [app.util.globals :as ug]
+   [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
-   [potok.v2.core :as ptk]))
+   [potok.v2.core :as ptk]
+   [promesa.core :as p]))
 
 ;; --- Local State Initialization
 
@@ -38,6 +49,7 @@
   default-local-state
   {:zoom 1
    :fullscreen? false
+   :chrome-hidden? false
    :interactions-mode :show-on-click
    :show-interactions false
    :comments-mode :all
@@ -50,6 +62,7 @@
 (declare fetch-comment-threads)
 (declare fetch-bundle)
 (declare bundle-fetched)
+(declare resolve-token-values)
 (declare zoom-to-fill)
 (declare zoom-to-fit)
 
@@ -78,6 +91,9 @@
                       default-local-state
                       lstate)))
           (assoc-in [:viewer-local :share-id] share-id)
+          ;; Hiding the chrome is a way of looking at this viewer visit,
+          ;; not a preference: every visit starts with the interface on.
+          (assoc-in [:viewer-local :chrome-hidden?] false)
           (update :comments-local dcmt/merge-persisted-filters)))
 
     ptk/WatchEvent
@@ -128,6 +144,17 @@
   [file-id share-id entry]
   (fpmap/resolve-pointer file-id share-id entry))
 
+(defn- page-placeholder
+  "The page `id` of a pointer-mapped file before its fragment is fetched:
+  its id and `name`, with the `pointer` to the fragment in its metadata."
+  [id pointer name]
+  (with-meta {:id id :name name} {::fragment pointer}))
+
+(defn- page-fragment
+  "The pointer to the fragment of `page` when it is a placeholder."
+  [page]
+  (::fragment (meta page)))
+
 (defn- fetch-bundle
   [{:keys [file-id share-id] :as params}]
 
@@ -152,16 +179,18 @@
 
         (->> (rp/cmd! :get-view-only-bundle params')
              (rx/mapcat
-              (fn [bundle]
-                (->> (rx/from (-> bundle :file :data :pages-index seq))
-                     (rx/merge-map
-                      (fn [[_ page :as kp]]
-                        (if (t/pointer? page)
-                          (resolve kp)
-                          (rx/of kp))))
-                     (rx/reduce conj {})
-                     (rx/map (fn [pages-index]
-                               (update-in bundle [:file :data] assoc :pages-index pages-index))))))
+              (fn [{:keys [page-names] :as bundle}]
+                (let [shown-id (or (:page-id params) (-> bundle :file :data :pages first))]
+                  (->> (rx/from (-> bundle :file :data :pages-index seq))
+                       (rx/merge-map
+                        (fn [[id page :as kp]]
+                          (cond
+                            (not (t/pointer? page)) (rx/of kp)
+                            (= id shown-id)         (resolve kp)
+                            :else                   (rx/of [id (page-placeholder id page (get page-names id))]))))
+                       (rx/reduce conj {})
+                       (rx/map (fn [pages-index]
+                                 (update-in bundle [:file :data] assoc :pages-index pages-index)))))))
              (rx/mapcat
               (fn [bundle]
                 (->> (rx/from (-> bundle :file :data seq))
@@ -175,100 +204,243 @@
                                (update bundle :file assoc :data data))))))
              (rx/mapcat
               (fn [{:keys [fonts team] :as bundle}]
-                (rx/of (df/fonts-fetched fonts)
-                       (features/initialize (:features team))
-                       (bundle-fetched (merge bundle params))))))))))
+                (rx/concat
+                 (rx/of (df/fonts-fetched fonts)
+                        (features/initialize (:features team)))
+                 ;; The page holds the values of its tokens before the
+                 ;; viewer shows it
+                 (->> (resolve-token-values bundle (:page-id params))
+                      (rx/map #(bundle-fetched (merge % params))))))))))))
 
 (declare go-to-frame)
 (declare go-to-frame-by-index)
 (declare go-to-frame-auto)
 
-;; Applies to the viewer the changes passed as parameters
-;; will not save the data but just modify the data localy
+(defn- viewer-page
+  "The page `page-id` of `file` with the frames the viewer shows."
+  [file page-id]
+  (let [page       (get-in file [:data :pages-index page-id])
+        ;; Sorted once: the frames are the ones not hidden in the viewer
+        all-frames (ctt/get-viewer-frames (:objects page) {:all-frames? true})]
+    (assoc page
+           :frames (into [] (remove :hide-in-viewer) all-frames)
+           :all-frames all-frames)))
+
 (defn- apply-changes-viewer
-  [changes]
+  "Applies local changes to the current viewer page."
+  [current-page? changes]
   (ptk/reify ::apply-changes-viewer
     ptk/UpdateEvent
     (update [_ state]
-      (let [file (-> (dm/get-in state [:viewer :file])
-                     (update :data cpc/process-changes changes false))
+      (if (current-page? state)
+        (let [file  (-> (dm/get-in state [:viewer :file])
+                        (update :data cpc/process-changes changes false))
+              pages (reduce (fn [pages page-id]
+                              (update pages page-id merge (viewer-page file page-id)))
+                            (dm/get-in state [:viewer :pages])
+                            (into #{} (keep :page-id) changes))]
+          (-> state
+              (assoc-in [:viewer :file] file)
+              (assoc-in [:viewer :pages] pages)))
+        state))))
 
-            pages
-            (->> (dm/get-in file [:data :pages])
-                 (map (fn [page-id]
-                        (let [data (get-in file [:data :pages-index page-id])]
-                          [page-id (assoc data
-                                          :frames (ctt/get-viewer-frames (:objects data))
-                                          :all-frames (ctt/get-viewer-frames (:objects data) {:all-frames? true}))])))
-                 (into {}))]
+(defn layout-changes
+  "Changes that set the shapes of `page-id` from `objects` to the ones of
+  `objects'` that differ, as derived values."
+  [objects objects' page-id]
+  (into []
+        (keep (fn [[id shape']]
+                (let [shape (get objects id)]
+                  (when (and (some? shape) (not= shape shape'))
+                    {:type :mod-obj
+                     :id id
+                     :page-id page-id
+                     :operations
+                     (into []
+                           (keep (fn [attr]
+                                   (let [value (get shape' attr)]
+                                     (when (not= (get shape attr) value)
+                                       {:type :set
+                                        :attr attr
+                                        :val value
+                                        :ignore-touched true
+                                        :ignore-geometry true}))))
+                           (distinct (concat (keys shape) (keys shape'))))}))))
+        objects'))
 
-        (-> state
-            (assoc-in [:viewer :file] file)
-            (assoc-in [:viewer :pages] pages))))))
-
-(defn- generate-update-position-data-changes
-  [shapes page-id]
-  (reduce
-   (fn [result shape]
-     (conj result
-           {:type :mod-obj
-            :id (:id shape)
-            :page-id page-id
-            :operations
-            [{:type :set
-              :attr :position-data
-              :val (wasm.api/calculate-position-data shape)
-              :ignore-touched true
-              :ignore-geometry true}]}))
-   []
-   shapes))
+(defn- with-viewer-renderer
+  "Observable of the result of `layout`, a function that returns an
+  observable, run on a temporary renderer of the viewer while
+  `(current?)`, or of nil when it can't run."
+  [current? layout]
+  (rx/from
+   (rwv/with-temporary-renderer
+     64 64 current?
+     (fn [_ _]
+       (p/create
+        (fn [resolve reject]
+          (rx/subs! resolve reject (layout))))))))
 
 (defn update-page-position-data
+  "Event that lays out the texts of the page without position data, set
+  to the values of their tokens without being measured: the ones that grow
+  with their content are resized to it, with the layouts that hold them,
+  and they all get their position data. Without the renderer the texts
+  take the position data they had, moved with their box. The result applies
+  only while the viewer still shows the page."
   [file-id page-id]
   (ptk/reify ::update-page-position-data
     ptk/WatchEvent
+    (watch [_ state stream]
+      ;; Fallback matches the viewer UI when the URL omits page-id.
+      (let [page-id  (or page-id
+                         (-> (dsh/lookup-file-data state file-id)
+                             :pages
+                             first))
+            page     (dsh/lookup-page state file-id page-id)
+            objects  (:objects page)
+            share-id (:current-share-id state)
+
+            current-page?
+            (fn [state]
+              (let [params (rt/get-params state)]
+                (and (= :viewer (rt/lookup-name state))
+                     (= share-id (uuid/parse* (rt/get-query-param params :share-id)))
+                     (= file-id (uuid/parse* (rt/get-query-param params :file-id)))
+                     (= page-id (uuid/parse* (rt/get-query-param params :page-id)))
+                     (identical? objects (dsh/lookup-page-objects state file-id page-id)))))]
+
+        (if (d/not-empty? (rtx/texts-without-position-data objects))
+          (->> (rtx/layout-reader-texts @wasm.api/module
+                                        objects
+                                        (::stale-position-data page)
+                                        (partial with-viewer-renderer #(current-page? @st/state)))
+               (rx/mapcat
+                (fn [objects']
+                  (let [changes (layout-changes objects objects' page-id)]
+                    (if (d/not-empty? changes)
+                      (rx/of (apply-changes-viewer current-page? changes))
+                      (rx/empty)))))
+               ;; The renderer lays out one page at a time
+               (rx/take-until (rx/filter (ptk/type? ::update-page-position-data) stream)))
+          (rx/empty))))))
+
+(defn- set-token-values
+  "`data`, the data of the file, with the out of date shapes of `page-id`
+  set to `resolved`, the resolved values of their tokens. The page keeps
+  the position data its texts lose (`cltp/dropped-position-data`)."
+  [data page-id resolved]
+  (if (contains? (:pages-index data) page-id)
+    (update-in data [:pages-index page-id]
+               (fn [page]
+                 (let [objects (cltp/correct-objects page resolved @fonts/fontsdb)
+                       ;; Shown when the renderer can't lay out the texts
+                       stale   (cltp/dropped-position-data (:objects page) objects)]
+                   (cond-> (assoc page :objects objects)
+                     (seq stale) (assoc ::stale-position-data stale)))))
+    data))
+
+(defn resolve-token-values
+  "Observable of `bundle` with the shapes of `page-id`, or of its first
+  page, set to the current values of their tokens: the tokens it carries,
+  resolved. The bundle keeps them in `:resolved-tokens` for the other
+  pages."
+  [{:keys [tokens] :as bundle} page-id]
+  (let [page-id (or page-id (first (get-in bundle [:file :data :pages])))]
+    (->> (rx/from (ctr/resolve-for-reader tokens
+                                          {:tokenscript? (contains? cf/flags :tokenscript)
+                                           :base-font-size (ctf/get-base-font-size (get-in bundle [:file :data]))}))
+         (rx/map (fn [resolved]
+                   (-> bundle
+                       (update-in [:file :data] set-token-values page-id resolved)
+                       (assoc :resolved-tokens resolved)))))))
+
+(defn- prepare-page
+  "`state` with the page `page-id` of the viewer ready to show: its shapes
+  set to the current values of their tokens and its frames, when the file
+  has it and it isn't yet."
+  [state page-id]
+  (let [file (dm/get-in state [:viewer :file])]
+    (if (or (contains? (dm/get-in state [:viewer :pages]) page-id)
+            (not (contains? (dm/get-in file [:data :pages-index]) page-id)))
+      state
+      (let [file (update file :data set-token-values page-id
+                         (dm/get-in state [:viewer :resolved-tokens]))]
+        (-> state
+            (assoc-in [:viewer :file] file)
+            (assoc-in [:files (:id file)] file)
+            (assoc-in [:viewer :pages page-id] (viewer-page file page-id)))))))
+
+(defn- page-shown
+  "Events that follow showing a page: the zoom, the position of its texts
+  and its frame, from the route."
+  [state]
+  (let [qparams  (dm/get-in state [:route :query-params])
+        index    (some-> (rt/get-query-param qparams :index) parse-long)
+        frame-id (some-> (:frame-id qparams) uuid/parse)
+        page-id  (some-> (rt/get-query-param qparams :page-id) uuid/parse)
+        file-id  (some-> (rt/get-query-param qparams :file-id) uuid/parse)]
+    (rx/of (case (:zoom qparams)
+             "fit" zoom-to-fit
+             "fill" zoom-to-fill
+             nil)
+           (update-page-position-data file-id page-id)
+           (cond
+             (some? frame-id) (go-to-frame frame-id)
+             (some? index) (go-to-frame-by-index index)
+             :else (go-to-frame-auto)))))
+
+(declare show-page)
+
+(defn- page-fetched
+  "Event that keeps `page`, the fetched fragment of the page `page-id`,
+  and shows it when the route still asks for it (`params` of `show-page`)."
+  [page-id page params]
+  (ptk/reify ::page-fetched
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [file-id (dm/get-in state [:viewer :file :id])
+            path    [:data :pages-index page-id]]
+        (if (page-fragment (get-in state (into [:viewer :file] path)))
+          (-> state
+              (assoc-in (into [:viewer :file] path) page)
+              (d/update-in-when [:files file-id] assoc-in path page))
+          state)))
+
+    ptk/WatchEvent
     (watch [_ state _]
-      (if (and (features/active-feature? state "render-wasm/v1")
-               (contains? cf/flags :available-viewer-wasm))
-        ;; Fallback matches the viewer UI when the URL omits page-id.
-        (let [page-id (or page-id
-                          (-> (dsh/lookup-file-data state file-id)
-                              :pages
-                              first))
-              objects (dsh/lookup-page-objects state file-id page-id)
+      (let [route-id (some-> (rt/get-query-param (dm/get-in state [:route :query-params]) :page-id)
+                             uuid/parse)]
+        (when (= route-id (:page-id params))
+          (rx/of (show-page params)))))))
 
-              shapes
-              (reduce-kv
-               (fn [result _ shape]
-                 (cond-> result
-                   (and (cfh/text-shape? shape) (nil? (:position-data shape)))
-                   (conj shape)))
-               []
-               objects)
+(defn show-page
+  "Event that shows the page `page-id` of the loaded file, or its first
+  one. A page of a pointer-mapped file is fetched the first time it is
+  shown; the others are prepared here, without fetching the file again."
+  [{:keys [page-id share-id] :as params}]
+  (let [shown-id #(or page-id (first (dm/get-in % [:viewer :file :data :pages])))
+        fragment #(page-fragment (dm/get-in % [:viewer :file :data :pages-index (shown-id %)]))]
+    (ptk/reify ::show-page
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (fragment state)
+          state
+          (-> (prepare-page state (shown-id state))
+              (assoc-in [:viewer :page-id] page-id))))
 
-              ;; Positive size required: OffscreenCanvas(0, 0) crashes
-              ;; `_set_render_options` on some browsers.
-              set-objects-stream
-              (rx/create
-               (fn [subs]
-                 (wasm.api/init-canvas-context (js/OffscreenCanvas. 64 64))
-                 (wasm.api/set-objects-callback shapes #(rx/push! subs :done))
-                 nil))]
-
-          (if (d/not-empty? shapes)
-            (->> (rx/from @wasm.api/module)
-                 (rx/mapcat (constantly set-objects-stream))
-                 (rx/mapcat
-                  (fn []
-                    (let [changes (generate-update-position-data-changes shapes page-id)
-                          _ (wasm.api/clear-canvas)]
-                      (if (d/not-empty? changes)
-                        (rx/of (apply-changes-viewer changes))
-                        (rx/empty))))))
-            (rx/empty)))
-
-        ;; Render wasm disabled, we do nothing
-        (rx/empty)))))
+      ptk/WatchEvent
+      (watch [_ state _]
+        (if-let [pointer (fragment state)]
+          (->> (resolve-viewer-fragment (:current-file-id state) share-id [(shown-id state) pointer])
+               (rx/map (fn [[id page]] (page-fetched id page params))))
+          (rx/merge
+           (page-shown state)
+           ;; Only fetch threads for logged-in users
+           (if (some? (:profile state))
+             (rx/of (fetch-comment-threads (assoc params :file-id (:current-file-id state)
+                                                  :share-id share-id)))
+             (rx/empty))))))))
 
 (def ^:private decoded-page-ref-re
   ;; A page uuid, optionally followed by `&section=` decoded as the HTML
@@ -286,14 +458,14 @@
       {:page-id page-id :section section})))
 
 (defn bundle-fetched
-  [{:keys [project file team share-links libraries users permissions thumbnails] :as bundle}]
-  (let [pages (->> (dm/get-in file [:data :pages])
-                   (map (fn [page-id]
-                          (let [data (get-in file [:data :pages-index page-id])]
-                            [page-id (assoc data
-                                            :frames (ctt/get-viewer-frames (:objects data))
-                                            :all-frames (ctt/get-viewer-frames (:objects data) {:all-frames? true}))])))
-                   (into {}))]
+  "Event that keeps the fetched `bundle` with the frames of the page it
+  shows, `page-id` or the first one; the other pages are fetched, when the
+  file is pointer-mapped, and prepared when they are shown (`show-page`)."
+  [{:keys [project file team share-links libraries users permissions thumbnails page-id resolved-tokens] :as bundle}]
+  (let [shown-id (or page-id (first (dm/get-in file [:data :pages])))
+        pages    (if (contains? (dm/get-in file [:data :pages-index]) shown-id)
+                   {shown-id (viewer-page file shown-id)}
+                   {})]
 
     (ptk/reify ::bundle-fetched
       ptk/UpdateEvent
@@ -311,44 +483,32 @@
                               :permissions permissions
                               :project project
                               :pages pages
+                              ;; The page of the route, nil until it names one
+                              :page-id page-id
+                              :resolved-tokens resolved-tokens
                               :thumbnails thumbnails
                               :file file}))))
 
       ptk/WatchEvent
       (watch [_ state _]
-        (let [route          (:route state)
-              qparams        (:query-params route)
-              index          (some-> (rt/get-query-param qparams :index) parse-long)
-              frame-id       (some-> (:frame-id qparams) uuid/parse)
+        (let [qparams        (dm/get-in state [:route :query-params])
               raw-page-id    (rt/get-query-param qparams :page-id)
               page-id        (some-> raw-page-id uuid/parse*)
-              file-id        (some-> (rt/get-query-param qparams :file-id) uuid/parse)
               recovered      (when (nil? page-id)
                                (some-> raw-page-id parse-decoded-page-ref))
               target-page-id (or (:page-id recovered)
                                  (-> file :data :pages first))]
-
           (if (and (nil? page-id) (some? target-page-id))
             ;; Every viewer event reads the page from the route, so a URL
             ;; without a valid page-id is replaced by one naming the
-            ;; recovered page, or the first page; the viewer then
-            ;; initializes again on the completed route.
+            ;; recovered page, or the first page; the viewer then shows it
+            ;; (`show-page`).
             (rx/of (rt/nav :viewer
                            (cond-> (assoc (rt/get-params state) :page-id target-page-id)
                              (:section recovered)
                              (assoc :section (:section recovered)))
                            {::rt/replace true}))
-            (rx/merge
-             (rx/of (case (:zoom qparams)
-                      "fit" zoom-to-fit
-                      "fill" zoom-to-fill
-                      nil))
-             (rx/of
-              (update-page-position-data file-id page-id)
-              (cond
-                (some? frame-id) (go-to-frame frame-id)
-                (some? index) (go-to-frame-by-index index)
-                :else (go-to-frame-auto))))))))))
+            (page-shown state)))))))
 
 (defn fetch-comment-threads
   [{:keys [file-id page-id share-id] :as params}]
@@ -447,15 +607,18 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-            minzoom (min wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] minzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fit))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fit
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                minzoom (min wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] minzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fit)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))
@@ -471,18 +634,19 @@
 
             frames  (dm/get-in state [:viewer :pages page-id :frames])
             index   (min (or index 0) (max 0 (dec (count frames))))
-            srect   (-> (nth frames index)
+            srect   (-> (get frames index)
                         (get :selrect))
 
-            osize   (dm/get-in state [:viewer-local :viewport-size])
-
-            wdiff   (/ (:width osize) (:width srect))
-            hdiff   (/ (:height osize) (:height srect))
-
-            maxzoom (max wdiff hdiff)]
-        (-> state
-            (assoc-in  [:viewer-local :zoom] maxzoom)
-            (assoc-in  [:viewer-local :zoom-type] :fill))))
+            osize   (dm/get-in state [:viewer-local :viewport-size])]
+        ;; a page without boards has nothing to fill
+        (if (some? srect)
+          (let [wdiff   (/ (:width osize) (:width srect))
+                hdiff   (/ (:height osize) (:height srect))
+                maxzoom (max wdiff hdiff)]
+            (-> state
+                (assoc-in  [:viewer-local :zoom] maxzoom)
+                (assoc-in  [:viewer-local :zoom-type] :fill)))
+          state)))
 
     ptk/WatchEvent
     (watch [_ _ _] (rx/of update-zoom-querystring))))
@@ -508,6 +672,52 @@
     ptk/UpdateEvent
     (update [_ state]
       (assoc-in state [:viewer-local :fullscreen?] false))))
+
+;; The "chrome" is everything the viewer puts around the frames: the top
+;; bar, the previous/next buttons, the bottom bar with the reset button
+;; and the frame counter, and the thumbnails panel. Hiding it is not the
+;; same as `fullscreen`: it never touches the browser fullscreen API, so
+;; the viewport keeps exactly the size of the browser window.
+
+(def ^:private chrome-hidden-hint-timeout 2500)
+
+(defn- inspect-section?
+  "The inspect section brings its own panels and shows no chrome, so
+  hiding it there would flip the state with nothing to hide."
+  [state]
+  (= "inspect" (get-in state [:route :query-params :section])))
+
+(def toggle-chrome-hidden
+  (ptk/reify ::toggle-chrome-hidden
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (inspect-section? state)
+        state
+        (-> state
+            (update-in [:viewer-local :chrome-hidden?] (fnil not false))
+            ;; The thumbnails panel is part of the chrome, and the only way
+            ;; to open it is the top bar we are hiding.
+            (assoc-in [:viewer-local :show-thumbnails] false))))
+
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (and (not (inspect-section? state))
+               (get-in state [:viewer-local :chrome-hidden?]))
+        (rx/of (ntf/info (tr "viewer.interface-hidden-hint")
+                         {:timeout chrome-hidden-hint-timeout}))
+        (rx/empty)))))
+
+(def show-chrome
+  "Bring the chrome back. A no-op when it is already visible or the
+   section shows no chrome, so binding it to `escape` cannot interfere
+   with the controls that use escape."
+  (ptk/reify ::show-chrome
+    ptk/UpdateEvent
+    (update [_ state]
+      (if (and (not (inspect-section? state))
+               (get-in state [:viewer-local :chrome-hidden?]))
+        (assoc-in state [:viewer-local :chrome-hidden?] false)
+        state))))
 
 (defn set-viewport-size
   [{:keys [size]}]
@@ -709,10 +919,14 @@
       (let [route   (:route state)
             qparams (:query-params route)
             page-id (some-> (:page-id qparams) uuid/parse)
-            flows   (get-in state [:viewer :pages page-id :options :flows])]
-        (if (seq flows)
-          (let [frame-id (:starting-frame (first flows))]
-            (rx/of (go-to-frame frame-id)))
+            {:keys [flows frames]} (get-in state [:viewer :pages page-id])
+
+            frame-id
+            (when (seq flows)
+              (let [frame-ids (into #{} (map :id) frames)]
+                (some frame-ids (map (comp :starting-frame val) (ctp/get-ordered-flows flows)))))]
+        (if (some? frame-id)
+          (rx/of (go-to-frame frame-id))
           (rx/of (go-to-frame-by-index 0)))))))
 
 (defn go-to-section

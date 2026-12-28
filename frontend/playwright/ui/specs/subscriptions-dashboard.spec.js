@@ -84,6 +84,8 @@ test("Team with unlimited subscription has specific icon in menu", async ({
     "href",
     "#icon-character-u",
   );
+  await icon.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Unlimited plan");
 });
 
 test("The Unlimited subscription has its name in the sidebar dropdown", async ({
