@@ -206,7 +206,8 @@
       (t/is (= jobs/lost-error (:error row)))
       (t/is (= [{:kind "end" :payload {:outcome "aborted"}}] (:events row)))
       (t/testing "an aborted job is terminal: it is never retried"
-        (t/is (zero? (jobs/retry-job cfg (:id row) 1 (ct/now) jobs/lost-error :backoff)))))))
+        (t/is (zero? (jobs/retry-job cfg (:id row) (:scheduled-at row)
+                                     1 (ct/now) jobs/lost-error :backoff)))))))
 
 (t/deftest dispatcher-leaves-a-fresh-scheduled-job-alone
   (let [cfg   (mk-cfg)
@@ -401,6 +402,7 @@
       (t/testing "an aborted job is terminal: it is never retried nor reclaimed"
         (t/is (zero? (jobs/retry-job cfg
                                      (:id stale-row)
+                                     (:scheduled-at stale-row)
                                      1 (ct/now) jobs/orphan-error :backoff)))))
 
     (t/testing "recent running job is not touched"

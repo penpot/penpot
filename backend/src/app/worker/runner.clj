@@ -271,6 +271,7 @@
                   delay  (->> (iterate #(* 2 %) delay-ms) (take (max 1 nretry)) (last))]
               (jobs/retry-job cfg
                               (:id job)
+                              (:scheduled-at job)
                               nretry
                               (-> (ct/plus now (ct/duration {:millis delay}))
                                   (ct/truncate :millisecond))

@@ -26,7 +26,8 @@
    [integrant.core :as ig])
   (:import
    io.prometheus.client.Collector$MetricFamilySamples
-   io.prometheus.client.Collector$MetricFamilySamples$Sample))
+   io.prometheus.client.Collector$MetricFamilySamples$Sample
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 
@@ -593,6 +594,40 @@
     (run-one (mk-cfg {:defs defs}))
     (t/is (= [{:kind "start" :payload {:attempt 1}}
               {:kind "retry" :payload {:attempt 2 :reason "backoff"}}]
+             (get-events job-id)))))
+
+(t/deftest runner-does-not-replay-a-retry-after-the-next-claim
+  (let [scheduled-at (ct/truncate (ct/now) :millisecond)
+        job-id       (mk-job {:scheduled-at scheduled-at :max-retries 3})
+        defs         {:echo-runner
+                      (assoc (echo-job-def)
+                             ::jobs/handler
+                             (fn [_context _params]
+                               (throw (ex-info "transient" {:type ::wrk/retry
+                                                            :delay (ct/duration {:millis 1})}))))}
+        cfg          (assoc (mk-cfg {:defs defs}) ::wrkr/timeout (ct/duration {:millis 1}))
+        retry-job    jobs/retry-job
+        calls        (atom 0)]
+    (push-payload job-id scheduled-at)
+    (try
+      (with-redefs [jobs/retry-job
+                    (fn [& args]
+                      (let [result (apply retry-job args)]
+                        (when (= 1 (swap! calls inc))
+                          ;; Simulate a lost acknowledgement after commit, once the
+                          ;; next worker has claimed the retry.
+                          (let [at (:scheduled-at (get-row job-id))]
+                            (t/is (= 1 (jobs/claim cfg job-id at))))
+                          (throw (SQLException. "connection lost after commit" "08006")))
+                        result))]
+        (run-one cfg))
+      (finally
+        (rds/close (::rds/conn cfg))))
+    (t/is (= 2 @calls))
+    (t/is (= "running" (:status (get-row job-id))))
+    (t/is (= [{:kind "start" :payload {:attempt 1}}
+              {:kind "retry" :payload {:attempt 2 :reason "backoff"}}
+              {:kind "start" :payload {:attempt 2}}]
              (get-events job-id)))))
 
 (t/deftest runner-records-a-noop-retry-as-the-same-attempt
