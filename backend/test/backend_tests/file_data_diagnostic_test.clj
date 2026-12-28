@@ -10,7 +10,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [backend-tests.helpers :as th]
-   [clojure.string :as str]
+   [backend-tests.runbook :as runbook]
    [clojure.test :as t]))
 
 (t/use-fixtures :once th/state-init)
@@ -24,9 +24,11 @@
 
 (defn- get-inventory
   [file-id]
-  (let [sql (-> (slurp "../operations/2.21.0-file-data-diagnostic.sql")
-                (str/replace ":'file_id'" "?"))]
-    (db/exec! th/*pool* [sql file-id])))
+  (let [sql (runbook/get-sql "### Historical `file_data` diagnostic"
+                             {"<file-id>" (str file-id)})]
+    (db/tx-run! (assoc th/*system* ::db/read-only true)
+                (fn [cfg]
+                  (db/exec! cfg [sql])))))
 
 (defn- get-row
   [rows id]

@@ -101,6 +101,8 @@ Cron entries without an explicit queue use `:cron`. Other maintenance producers 
 
 The four `:cron` slots are not reservations by job type. Within a queue, `app.jobs/claim` orders eligible jobs by `priority DESC, scheduled_at, id`; `:cron` now applies that order across maintenance jobs that used to run in separate queues. Exclusivity and deduplication still use the tenant, job name, physical queue and label as their key.
 
+`create-demo-profile` submits `:demo-purge` as safe to repeat. A transient failure can retry, and the reconciler can requeue the same job after a lost lease. The handler marks the demo profile for deletion and leaves an existing mark unchanged. This policy applies to new submissions, not existing rows.
+
 ### Execution controller
 
 The execution controller runs the five internal queues whenever backend workers are enabled and the database pool is writable. Each queue has one dispatcher on a virtual thread and a `permit-ch` with one permit per configured slot. The dispatcher takes a permit before calling `jobs/claim`. When all permits are in use, it waits without querying PostgreSQL or blocking another dispatcher. If the claim finds no job or fails, the dispatcher returns the permit and backs off before trying again. If `jobs/claim` throws `InterruptedException`, the dispatcher exits instead. A permit means local capacity, not that a job was added to PostgreSQL; the polling pattern across instances stays the same. If the commit reply was lost, the dispatcher does not look up or retry that claim. The existing reconciler handles the persisted attempt after its lease expires.

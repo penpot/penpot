@@ -7,11 +7,14 @@
 (ns backend-tests.demo-purge-test
   (:require
    [app.common.time :as ct]
+   [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
    [backend-tests.helpers :as th]
    [backend-tests.job-attempt-fixture :as attempt]
-   [clojure.test :as t]))
+   [clojure.test :as t])
+  (:import
+   java.sql.SQLException))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
@@ -27,6 +30,68 @@
 (defn- submit-demo-purge
   [params]
   (jobs/submit th/*system* {::jobs/name :demo-purge ::jobs/params params}))
+
+(defn- make-purge-ready
+  [job-id]
+  (th/db-update! :job {:scheduled-at (ct/in-past "1m")} {:id job-id}))
+
+(defn- create-demo-with-ready-purge
+  []
+  (let [out   (binding [cf/flags (conj cf/flags :demo-users)]
+                (th/command! {::th/type :create-demo-profile}))
+        [job] (th/db-query :job {:name "demo-purge"})
+        demo  (th/db-get :profile {:email (get-in out [:result :email])})]
+    (t/is (th/success? out))
+    (make-purge-ready (:id job))
+    {:job job :profile-id (:id demo)}))
+
+(t/deftest demo-expiration-retries-after-a-transient-marking-failure
+  (let [{:keys [job profile-id]} (create-demo-with-ready-purge)
+        job-id                 (:id job)
+        update-profile         db/update!
+        retry                  (with-redefs [db/update!
+                                             (fn [cfg table changes where & opts]
+                                               (let [result (apply update-profile cfg table changes where opts)]
+                                                 (when (and (= :profile table) (= {:id profile-id} where))
+                                                   (throw (SQLException. "demo mark deadlock" "40P01")))
+                                                 result))]
+                                 (th/execute-job th/*system* job))]
+    (t/is (= "retry" (:status retry)))
+    (t/is (= 1 (:retry-num retry)))
+    (t/is (nil? (get-profile-deadline profile-id)))
+    (make-purge-ready job-id)
+    (t/is (= "completed" (:status (th/execute-job th/*system* job))))
+    (t/is (some? (get-profile-deadline profile-id)))))
+
+(t/deftest demo-expiration-replays-after-losing-its-lease-before-marking
+  (let [{:keys [job profile-id]} (create-demo-with-ready-purge)
+        {job-id :id :keys [tenant]} job]
+    (t/is (= job-id (:id (th/claim-job th/*system* job-id))))
+    (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+    (jobs/reconcile-expired th/*system* tenant)
+    (t/is (= {:id job-id :status "retry" :retry-num 0}
+             (select-keys (jobs/get-job th/*system* job-id) [:id :status :retry-num])))
+    (t/is (nil? (get-profile-deadline profile-id)))
+    (make-purge-ready job-id)
+    (t/is (= "completed" (:status (th/execute-job th/*system* job))))
+    (t/is (some? (get-profile-deadline profile-id)))))
+
+(t/deftest demo-expiration-replays-after-the-profile-mark-commits-without-a-job-outcome
+  (let [{:keys [job profile-id]} (create-demo-with-ready-purge)
+        {job-id :id :keys [tenant]} job]
+    (t/is (= job-id (:id (th/claim-job th/*system* job-id))))
+    (th/run-claimed-handler th/*system* job-id {:profile-id profile-id})
+    (let [marked-at (get-profile-deadline profile-id)]
+      (t/is (some? marked-at))
+      (th/db-update! :job {:lease-until (ct/in-past "1m")} {:id job-id})
+      (jobs/reconcile-expired th/*system* tenant)
+      (t/is (= {:id job-id :status "retry" :retry-num 0}
+               (select-keys (jobs/get-job th/*system* job-id) [:id :status :retry-num])))
+      (make-purge-ready job-id)
+      (let [completed (th/execute-job th/*system* job)]
+        (t/is (= "completed" (:status completed)))
+        (t/is (= 2 (:attempt-no completed)))
+        (t/is (= marked-at (get-profile-deadline profile-id)))))))
 
 (t/deftest revoked-demo-purge-rolls-back-profile-mark
   (let [profile-id (:id (th/create-profile* 1 {:is-demo true}))

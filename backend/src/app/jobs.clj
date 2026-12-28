@@ -1304,7 +1304,13 @@
        WHERE profile_id = ? AND name = 'import-binfile'
          AND status IN ('new', 'scheduled', 'running', 'retry')
          AND params->>'upload-id' = ?
-   ) AS active")
+    ) AS active")
+
+(defn active-import-for-upload?
+  "Check whether an active import references the upload, including legacy jobs
+   and other tenants. Call in the transaction holding the upload session lock."
+  [cfg {:keys [id profile-id]}]
+  (:active (db/exec-one! cfg [sql:active-upload-reference profile-id (str id)])))
 
 (def ^:private sql:retire-upload-chunks
   "WITH chunks AS (
@@ -1314,10 +1320,8 @@
     WHERE id IN (SELECT object_id FROM chunks)")
 
 (defn- retire-terminal-upload
-  [cfg {:keys [id profile-id]}]
-  ;; Re-read references under the session lock after the transition, including
-  ;; imports from other tenants and legacy deliveries.
-  (when-not (:active (db/exec-one! cfg [sql:active-upload-reference profile-id (str id)]))
+  [cfg {:keys [id] :as upload}]
+  (when-not (active-import-for-upload? cfg upload)
     (db/exec-one! cfg [sql:retire-upload-chunks id])
     (db/delete! cfg :upload-session {:id id})))
 

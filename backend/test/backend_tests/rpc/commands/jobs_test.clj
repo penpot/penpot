@@ -29,6 +29,7 @@
    [app.storage.tmp :as tmp]
    [app.tasks.import-binfile :as import]
    [backend-tests.helpers :as th]
+   [backend-tests.runbook :as runbook]
    [clojure.java.io :as jio]
    [clojure.test :as t]
    [cuerdas.core :as str]
@@ -1156,21 +1157,18 @@
 
 (defn- get-runbook-candidates
   ([]
-   (th/db-exec! [(slurp "../operations/2.21.0-job-upload-diagnostic.sql")]))
+   (get-runbook-candidates nil))
   ([profile-id]
-   (db/tx-run! (assoc th/*system* ::db/read-only true)
-               (fn [cfg]
-                 (db/exec-one! cfg ["SELECT set_config('penpot.legacy_import_profile_id', ?, true)"
-                                    (str profile-id)])
-                 (db/exec! cfg [(slurp "../operations/2.21.0-job-upload-diagnostic.sql")])))))
+   (let [sql (runbook/get-sql "#### Find abandoned uploads" {"<profile-id>" (str profile-id)})]
+     (db/tx-run! (assoc th/*system* ::db/read-only true)
+                 (fn [cfg]
+                   (db/exec! cfg [sql]))))))
 
 (defn- run-upload-cleanup
-  [ids]
-  (db/tx-run! th/*system*
-              (fn [cfg]
-                (db/exec-one! cfg ["SELECT set_config('penpot.legacy_import_job_ids', ?, true)"
-                                   (str "{" (str/join "," ids) "}")])
-                (db/exec! cfg [(slurp "../operations/2.21.0-job-upload-cleanup.sql")]))))
+  [ids & {:as opts}]
+  (let [statements (runbook/get-statements "#### Remove abandoned uploads"
+                                           {"<approved-job-id>" (str/join "," ids)})]
+    (runbook/run-transaction th/*system* statements opts)))
 
 (t/deftest runbook-releases-quota-for-a-verified-abandoned-upload
   (binding [cf/config (assoc cf/config :quotes-upload-sessions-per-profile 1)]
@@ -1181,8 +1179,10 @@
           request {::th/type :create-upload-session ::rpc/profile-id (:id profile) :total-chunks 1}]
       (t/is (= :max-quote-reached (th/ex-code (:error (th/command! request)))))
       (t/is (= [job-id] (mapv :job-id (get-runbook-candidates))))
-      (run-upload-cleanup [job-id])
-      (run-upload-cleanup [job-id])
+      (doseq [{:keys [object-id]} chunks]
+        (th/db-update! :storage-object {:touched-at nil} {:id object-id}))
+      (t/is (= [{:session-id upload :profile-id (:id profile)}] (run-upload-cleanup [job-id])))
+      (t/is (empty? (run-upload-cleanup [job-id])))
       (t/is (nil? (session-row upload)))
       (doseq [{:keys [object-id]} chunks]
         (t/is (some? (:touched-at (th/db-get :storage-object {:id object-id})))))
@@ -1190,6 +1190,31 @@
       (t/is (empty? (get-runbook-candidates)))
       (t/is (= "aborted" (:status (jobs/get-job th/*system* job-id))))
       (t/is (empty? (th/db-query :job-event {:job-id job-id}))))))
+
+(t/deftest runbook-only-removes-uploads-of-selected-jobs
+  (let [profile  (th/create-profile* 1)
+        selected (upload-chunked! profile)
+        unlisted (upload-chunked! profile)
+        job-id   (insert-legacy-import (:id profile) selected :lost)]
+    (insert-legacy-import (:id profile) unlisted :orphan)
+    (t/is (empty? (run-upload-cleanup (repeat 65 job-id))))
+    (t/is (= [selected] (mapv :session-id (run-upload-cleanup [job-id]))))
+    (t/is (nil? (session-row selected)))
+    (t/is (some? (session-row unlisted)))
+    (t/is (seq (th/db-query :upload-session-chunk {:session-id unlisted})))))
+
+(t/deftest runbook-rolls-back-session-chunks-and-storage-touches-together
+  (let [profile (th/create-profile* 1)
+        upload  (upload-chunked! profile)
+        job-id  (insert-legacy-import (:id profile) upload :lost)
+        chunks  (th/db-query :upload-session-chunk {:session-id upload})]
+    (doseq [{:keys [object-id]} chunks]
+      (th/db-update! :storage-object {:touched-at nil} {:id object-id}))
+    (t/is (= [upload] (mapv :session-id (run-upload-cleanup [job-id] :rollback true))))
+    (t/is (some? (session-row upload)))
+    (t/is (= (set chunks) (set (th/db-query :upload-session-chunk {:session-id upload}))))
+    (doseq [{:keys [object-id]} chunks]
+      (t/is (nil? (:touched-at (th/db-get :storage-object {:id object-id})))))))
 
 (t/deftest runbook-diagnostic-filters-before-limiting-the-page
   (let [other  (:id (th/create-profile* 1))
@@ -1208,27 +1233,32 @@
     (t/is (= [target] (mapv :job-id (get-runbook-candidates (:id owner)))))))
 
 (t/deftest runbook-keeps-uploads-without-evidence-or-with-an-active-import
-  (let [profile   (th/create-profile* 1)
-        other     (th/create-profile* 2)
-        upload    (upload-chunked! profile)
-        consumed  (upload-chunked! profile)
-        missing   (upload-chunked! profile)
-        legacy    (insert-legacy-import (:id profile) upload :orphan)
-        old-shape (insert-legacy-import (:id profile) nil :lost)
-        bad       (insert-legacy-import (:id profile) "not-a-uuid" :lost)
-        used      (insert-legacy-import (:id profile) consumed :lost)
-        foreign   (insert-legacy-import (:id other) missing :lost)]
+  (let [profile    (th/create-profile* 1)
+        other      (th/create-profile* 2)
+        upload     (upload-chunked! profile)
+        consumed   (upload-chunked! profile)
+        missing    (upload-chunked! profile)
+        no-proof   (upload-chunked! profile)
+        legacy     (insert-legacy-import (:id profile) upload :orphan)
+        old-shape  (insert-legacy-import (:id profile) nil :lost)
+        bad        (insert-legacy-import (:id profile) "not-a-uuid" :lost)
+        used       (insert-legacy-import (:id profile) consumed :lost)
+        foreign    (insert-legacy-import (:id other) missing :lost)
+        wrong-code (insert-legacy-import (:id profile) no-proof :unknown)
+        postgres   (insert-legacy-import (:id profile) no-proof :lost)]
     (th/db-update! :upload-session {:deleted-at (ct/now)} {:id consumed})
+    (th/db-update! :job {:delivery-mode "postgres"} {:id postgres})
     (t/is (= [legacy] (mapv :job-id (get-runbook-candidates))))
     (let [job (submit-import-on-upload profile upload)]
       ;; An import that confirms after the diagnostic invalidates the evidence
       ;; that the session is unused, including if it belongs to another tenant.
       (th/db-update! :job {:tenant (str (cf/get :tenant) "-other")} {:id job})
-      (run-upload-cleanup [legacy old-shape bad used foreign (uuid/next)])
+      (t/is (empty? (run-upload-cleanup [legacy old-shape bad used foreign wrong-code postgres (uuid/next)])))
       (t/is (empty? (get-runbook-candidates)))
       (t/is (= "new" (:status (jobs/get-job th/*system* job))))
       (t/is (some? (session-row upload)))
       (t/is (some? (:deleted-at (session-row consumed))))
+      (t/is (some? (session-row no-proof)))
       (t/is (some? (session-row missing))))))
 
 (t/deftest runbook-skips-an-upload-locked-by-a-new-admission

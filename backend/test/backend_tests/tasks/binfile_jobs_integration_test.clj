@@ -11,6 +11,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
    [app.binfile.v3 :as v3]
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -422,6 +423,32 @@
       (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload-id}
                                            {::db/remove-deleted false})))))))
 
+(t/deftest upload-gc-keeps-an-old-package-during-and-after-import-admission
+  (let [profile    (th/create-profile* 1)
+        project-id (:default-project-id profile)
+        upload-id  (upload-chunked! profile)
+        submit     jobs/submit]
+    (th/db-update! :upload-session {:created-at (ct/in-past "61m")} {:id upload-id})
+    (let [out (with-redefs [jobs/submit
+                            (fn [cfg opts]
+                              (let [job-id (submit cfg opts)]
+                                (when (= :import-binfile (::jobs/name opts))
+                                  ;; Admission still holds the upload lock. GC uses its own transaction.
+                                  (t/is (= {:processed 0} (th/run-task! :upload-sessions-gc))))
+                                job-id))]
+                (th/command! {::th/type :create-import-binfile-job
+                              ::rpc/profile-id (:id profile)
+                              :params {:project-id project-id :name "imported"}
+                              :upload-id upload-id}))
+          job-id (get-in out [:result :id])]
+      (t/is (th/success? out))
+      (t/is (= {:processed 0} (th/run-task! :upload-sessions-gc)))
+      (run-jobs job-id)
+      (t/is (= "completed" (:status (job-row job-id))))
+      (t/is (= 1 (count (project-files project-id))))
+      (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload-id}
+                                           {::db/remove-deleted false})))))))
+
 (t/deftest locked-owner-retries-without-consuming-upload
   (let [profile (th/create-profile* 1)
         upload  (upload-chunked! profile)
@@ -524,15 +551,18 @@
       (run-jobs job-id)
       (t/is (= "completed" (:status (job-row job-id)))))))
 
-(t/deftest reaped-upload-fails-the-waiting-job
+(t/deftest gc-reaped-upload-rejects-a-new-import
   (let [profile (th/create-profile* 1)
-        upload  (upload-chunked! profile)
-        job-id  (submit-upload-import profile upload)]
+        upload  (upload-chunked! profile)]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-    (th/run-task! :upload-sessions-gc {})
-    (run-jobs job-id)
-    (t/is (= "failed" (:status (job-row job-id))))
-    (t/is (empty? (project-files (:default-project-id profile))))))
+    (t/is (= {:processed 1} (th/run-task! :upload-sessions-gc)))
+    (let [out (th/command! {::th/type :create-import-binfile-job
+                            ::rpc/profile-id (:id profile)
+                            :params {:project-id (:default-project-id profile) :name "imported"}
+                            :upload-id upload})]
+      (t/is (= :not-found (th/ex-type (:error out))))
+      (t/is (empty? (th/db-query :job {:name "import-binfile"})))
+      (t/is (empty? (project-files (:default-project-id profile)))))))
 
 (t/deftest gc-skips-an-upload-being-assembled
   (let [profile (th/create-profile* 1)

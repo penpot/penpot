@@ -8,10 +8,13 @@
   (:require
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
+   [app.jobs :as jobs]
    [app.rpc.commands.media :as media]
    [app.storage :as sto]
    [app.tasks.profile-purge-data :as profile-data]
+   [app.worker :as wrk]
    [backend-tests.helpers :as th]
    [backend-tests.job-attempt-fixture :as attempt]
    [clojure.test :as t]))
@@ -48,9 +51,27 @@
   [id]
   (th/db-get :storage-object {:id id} {::db/remove-deleted false}))
 
-(t/deftest expired-consumed-session-releases-its-chunk
-  (let [profile-id                     (:id (th/create-profile* 1))
-        {:keys [session-id object-id]} (create-session profile-id (ct/in-past "10m") (ct/in-past "5m"))]
+(defn- submit-import
+  [{:keys [id default-project-id default-team-id]} session-id]
+  (jobs/submit th/*system* {::jobs/name :import-binfile
+                            ::jobs/queue :binfile
+                            ::jobs/profile-id id
+                            ::jobs/params {:project-id default-project-id
+                                           :team-id default-team-id
+                                           :upload-id session-id
+                                           :name "imported"}}))
+
+(defn- assert-upload-kept
+  [{:keys [session-id object-id]}]
+  (t/is (= {:processed 0} (th/run-task! :upload-sessions-gc)))
+  (t/is (some? (get-session session-id)))
+  (t/is (= [object-id] (mapv :object-id (get-chunks session-id))))
+  (t/is (nil? (:touched-at (get-blob object-id)))))
+
+(t/deftest expired-consumed-session-releases-its-chunk-even-with-an-active-import
+  (let [profile                        (th/create-profile* 1)
+        {:keys [session-id object-id]} (create-session (:id profile) (ct/in-past "10m") (ct/in-past "5m"))]
+    (submit-import profile session-id)
     (t/is (= {:processed 1} (th/run-task! :upload-sessions-gc)))
     (t/is (nil? (get-session session-id)))
     (t/is (empty? (get-chunks session-id)))
@@ -65,6 +86,39 @@
     (t/is (nil? (get-session session-id)))
     (t/is (empty? (get-chunks session-id)))
     (t/is (some? (:touched-at (get-blob object-id))))))
+
+(t/deftest an-old-upload-is-kept-while-its-import-is-running
+  (let [profile (th/create-profile* 1)
+        upload  (create-session (:id profile) (ct/in-past "61m") nil)
+        job-id  (submit-import profile (:session-id upload))]
+    (t/is (= job-id (:id (th/claim-job th/*system* job-id))))
+    (assert-upload-kept upload)))
+
+(t/deftest an-old-upload-is-kept-while-its-import-waits-for-retry
+  (let [profile (th/create-profile* 1)
+        upload  (create-session (:id profile) (ct/in-past "61m") nil)
+        job-id  (submit-import profile (:session-id upload))
+        claim   (th/claim-job th/*system* job-id)
+        cfg     (assoc th/*system* ::jobs/attempt-token (:attempt-token claim))
+        error   {:type ::wrk/retry :code :job-owner-busy :hint "job owner is busy"}]
+    (t/is (= 1 (jobs/retry-job cfg job-id 0 (ct/in-future "1m") error :noop)))
+    (assert-upload-kept upload)))
+
+(t/deftest an-old-upload-is-kept-for-a-legacy-scheduled-import-in-another-tenant
+  (let [profile (th/create-profile* 1)
+        upload  (create-session (:id profile) (ct/in-past "61m") nil)
+        job-id  (uuid/next)]
+    (th/db-insert! :job {:id job-id
+                         :name "import-binfile"
+                         :queue "binfile"
+                         :status "scheduled"
+                         :tenant (str (cf/get :tenant) "-other")
+                         :profile-id (:id profile)
+                         :params (db/json {:upload-id (:session-id upload)})})
+    (assert-upload-kept upload)
+    (th/db-update! :job {:status "aborted"} {:id job-id})
+    (t/is (= {:processed 1} (th/run-task! :upload-sessions-gc)))
+    (t/is (nil? (get-session (:session-id upload))))))
 
 (t/deftest a-recent-unconsumed-session-keeps-its-chunk
   (let [profile-id                     (:id (th/create-profile* 1))

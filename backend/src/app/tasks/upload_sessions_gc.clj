@@ -24,7 +24,7 @@
          ORDER BY created_at ASC"))
 
 (def ^:private sql:lock-sessions
-  (str "SELECT id FROM upload_session
+  (str "SELECT id, profile_id, deleted_at FROM upload_session
          WHERE id = ANY(?::uuid[]) AND " sql:expired "
          FOR UPDATE SKIP LOCKED"))
 
@@ -35,9 +35,13 @@
                 (fn [{:keys [::db/conn] :as cfg}]
                   (let [ids     (db/create-array conn "uuid" ids)
                         rows    (db/exec! conn [sql:lock-sessions ids threshold stalled-threshold])
-                        deleted (reduce (fn [total {:keys [id]}]
-                                          (l/trc :obj "upload-session" :id id)
-                                          (+ total (profile-data/purge-upload-session cfg id)))
+                        deleted (reduce (fn [total {:keys [id deleted-at] :as session}]
+                                          (if (and (nil? deleted-at)
+                                                   (jobs/active-import-for-upload? cfg session))
+                                            total
+                                            (do
+                                              (l/trc :obj "upload-session" :id id)
+                                              (+ total (profile-data/purge-upload-session cfg id)))))
                                         0 rows)]
                     (when jobs/*job-id*
                       (jobs/protect-attempt cfg jobs/*job-id*))
