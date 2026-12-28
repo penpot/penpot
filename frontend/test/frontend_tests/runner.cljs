@@ -332,6 +332,7 @@
    [frontend-tests.util-queue-test]
    [frontend-tests.util-range-tree-test]
    [frontend-tests.util-simple-math-test]
+   [frontend-tests.util-storage-test]
    [frontend-tests.util-text-clipboard-test]
    [frontend-tests.util-text-editor-test]
    [frontend-tests.util-theme-test]
@@ -702,6 +703,7 @@
    'frontend-tests.util-queue-test
    'frontend-tests.util-range-tree-test
    'frontend-tests.util-simple-math-test
+   'frontend-tests.util-storage-test
    'frontend-tests.util-text-clipboard-test
    'frontend-tests.util-text-editor-test
    'frontend-tests.util-theme-test

@@ -108,8 +108,10 @@
               (finally
                 (unchecked-set last-data "content" curr-state)))))
 
+        ;; Saves what the storage holds when it runs: a `*sync*` write made
+        ;; during the delay is newer than the change that asked for it.
         on-change
-        (fns/debounce on-change* 2000)]
+        (fns/debounce #(on-change* (unchecked-get curr-data "content")) 2000)]
 
     (reify
       IAtom
@@ -130,7 +132,7 @@
           (unchecked-set curr-data "content" newval)
           (if *sync*
             (on-change* newval)
-            (on-change newval))
+            (on-change))
           (when (> (.-size watches) 0)
             (-notify-watches self oldval newval))
           newval))
