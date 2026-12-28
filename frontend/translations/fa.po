@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-28 08:56+0000\n"
-"Last-Translator: Ahmad HosseinBor <ahmadhb@users.noreply.hosted.weblate.org>"
-"\n"
+"PO-Revision-Date: 2026-12-28 09:16+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
 "fa/>\n"
 "Language: fa\n"
@@ -3745,6 +3744,7 @@ msgstr[0] "در هیچ فایلی فعال نیست."
 msgstr[1] "در هیچ فایلی فعال نیستند."
 
 #: src/app/main/ui/delete_shared.cljs:60
+#, fuzzy
 msgid "modals.delete-shared-confirm.activated.scd-message"
 msgid_plural "modals.delete-shared-confirm.activated.scd-message"
 msgstr[0] "این کتابخانه در اینجا فعال است: "
