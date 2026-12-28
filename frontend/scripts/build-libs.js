@@ -1,5 +1,4 @@
 import * as esbuild from "esbuild";
-import { readFile } from "node:fs/promises";
 import { execSync } from "node:child_process";
 import { assetPaths } from "./asset-paths.js";
 
@@ -17,20 +16,6 @@ const watchExtraDirPlugin = {
         };
       },
     );
-  },
-};
-
-const filter =
-  /react-virtualized[/\\]dist[/\\]es[/\\]WindowScroller[/\\]utils[/\\]onScroll\.js$/;
-
-const fixReactVirtualized = {
-  name: "esbuild-plugin-react-virtualized",
-  setup({ onLoad }) {
-    onLoad({ filter }, async ({ path }) => {
-      const code = await readFile(path, "utf8");
-      const broken = `import { bpfrpt_proptype_WindowScroller } from "../WindowScroller.js";`;
-      return { contents: code.replace(broken, "") };
-    });
   },
 };
 
@@ -55,7 +40,7 @@ const config = {
     js: '"use strict";\nvar global = globalThis;',
   },
   outfile: `${assetPaths(process.env.VERSION_TAG, process.env.PENPOT_VERSIONED_ASSETS === "true").outputJs}/libs.js`,
-  plugins: [fixReactVirtualized, rebuildNotify, watchExtraDirPlugin],
+  plugins: [rebuildNotify, watchExtraDirPlugin],
 };
 
 // The libraries of the token resolution for the web worker, which loads

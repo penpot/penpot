@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    ["react-virtualized" :as rvt]
+   ["react-virtualized-auto-sizer" :as rvas]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
@@ -482,7 +483,7 @@
       (let [index (d/index-of-pred fonts #(= (:id %) (:id current-font)))
             node  (mf/ref-val flist)]
         (tm/schedule
-         #(let [offset (.getOffsetForRow ^js node #js {:alignment "center" :index index})]
+         #(let [offset (.getOffsetForRow ^js node #js {:align "center" :index index})]
             ;; Safe operaton, do nothing if node or offset has invalid values
             (dom/scroll-to-position node offset)))))
 
@@ -514,18 +515,19 @@
        (when (empty? fonts)
          [:p {:class (stl/css :fonts-list-empty)}
           (tr "workspace.options.no-font-results")])
-       [:> rvt/AutoSizer {}
+       [:> rvas/AutoSizer {}
         (fn [props]
           (let [width  (unchecked-get props "width")
                 height (unchecked-get props "height")
                 render #(row-renderer fonts (:id initial-font) (:id focused) on-select-and-close %)]
             (mf/html
-             [:> rvt/List #js {:height height
-                               :ref flist
-                               :width width
-                               :rowCount (count fonts)
-                               :rowHeight 36
-                               :rowRenderer render}])))]]]]))
+             (when (and width height)
+               [:> rvt/List #js {:height height
+                                 :ref flist
+                                 :width width
+                                 :rowCount (count fonts)
+                                 :rowHeight 36
+                                 :rowRenderer render}]))))]]]]))
 
 (defn row-renderer
   [fonts current-id focused-id on-select props]
