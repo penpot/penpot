@@ -64,6 +64,13 @@
 (def ^:private sql:get-chosen-organization-role
   (format sql:chosen-organization-role "lower(?)"))
 
+(def ^:private sql:get-chosen-organization-roles
+  (str "SELECT e.email, chosen.org_role
+          FROM unnest(?::text[]) AS e(email)
+          JOIN LATERAL ("
+       (format sql:chosen-organization-role "e.email")
+       ") AS chosen ON true"))
+
 (def ^:private sql:get-pending-organization-role
   (str "SELECT COALESCE(("
        (format sql:chosen-organization-role "lower(?)")
@@ -113,6 +120,18 @@
     (some-> (db/exec-one! conn [sql:get-chosen-organization-role email organization-id ids-array])
             :org-role
             keyword)))
+
+(defn get-chosen-organization-roles
+  "Like `get-chosen-organization-role`, for several `emails` at once,
+  written as stored (lowercase): a map of email to org role, without the
+  emails nobody chose one for."
+  [conn organization-id team-ids emails]
+  (let [emails-array (db/create-array conn "text" emails)
+        ids-array    (db/create-array conn "uuid" team-ids)]
+    (into {}
+          (map (juxt :email (comp keyword :org-role)))
+          (db/exec! conn [sql:get-chosen-organization-roles
+                          emails-array organization-id ids-array]))))
 
 (defn get-pending-organization-role
   "The org role `email` joins the organization with, as a keyword, after

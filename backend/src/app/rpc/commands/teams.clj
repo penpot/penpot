@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
+   [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.organization :as cto]
@@ -398,6 +399,89 @@
               :code :member-is-organization-viewer
               :hint "a Viewer of the organization can only be viewer in its teams")))
 
+;; --- People Invited to the Organization as Viewers
+
+(defn get-invited-organization-viewer-emails
+  "The emails, among `invitations` (maps with the `:email` and the
+  `:profile-id` it has, if any), of people outside the organization whose
+  pending invitations make them join it as Viewers: the org role chosen
+  for them is Viewer, so they can only be viewers in its teams. Fails
+  closed when Nitrate cannot answer. `joining-team-ids` count as teams of
+  the organization: teams about to join it, which Nitrate does not list
+  yet.
+
+  Calls Nitrate over HTTP: use it outside a transaction."
+  ([cfg organization-id invitations]
+   (get-invited-organization-viewer-emails cfg organization-id invitations nil))
+  ([cfg organization-id invitations joining-team-ids]
+   (let [params     {:organization-id organization-id :throw-on-error? true}
+         summary    (nitrate/call cfg :get-organization-summary params)
+         member-ids (nitrate/call cfg :get-organization-members params)]
+     (when (or (nil? summary) (nil? member-ids))
+       (ex/raise :type :nitrate-unavailable
+                 :hint "nitrate did not return the organization teams and members"))
+     (let [member-ids (set member-ids)
+           emails     (into []
+                            (comp (remove #(contains? member-ids (:profile-id %)))
+                                  (map :email))
+                            invitations)]
+       (if (empty? emails)
+         #{}
+         (let [team-ids (into (noh/get-organization-team-ids summary) joining-team-ids)
+               roles    (db/run! cfg (fn [{:keys [::db/conn]}]
+                                       (noh/get-chosen-organization-roles
+                                        conn organization-id team-ids emails)))]
+           (into #{}
+                 (keep (fn [[email role]] (when (= :viewer role) email)))
+                 roles)))))))
+
+(defn check-invited-organization-viewer-role
+  "Raises `:member-is-organization-viewer` when `role` is not viewer and
+  `email`, outside the organization, is invited to it as a Viewer: its
+  team invitations can only be viewer ones until the organization owner
+  changes that org role. `profile-id` is the profile of `email`, if any.
+  Fails closed when Nitrate cannot answer.
+
+  Calls Nitrate over HTTP: use it outside a transaction."
+  [cfg organization-id email profile-id role]
+  (let [email (profile/clean-email email)]
+    (when (and (not= :viewer role)
+               (contains? (get-invited-organization-viewer-emails
+                           cfg organization-id [{:email email :profile-id profile-id}])
+                          email))
+      (ex/raise :type :validation
+                :code :member-is-organization-viewer
+                :hint "a person invited to the organization as a Viewer can only be viewer in its teams"))))
+
+(defn- mark-invited-organization-viewers
+  "Flags with `:is-organization-viewer` the viewer `invitations` of people
+  invited to the organization of the team as Viewers (see
+  `get-invited-organization-viewer-emails`). Only to show it: a failed
+  Nitrate lookup flags nobody, and the role changes check it again
+  strictly. An invitation still stored as editor or admin is not flagged:
+  it keeps its role selector, which only accepts viewer, so the flag never
+  shows a role the invitation does not hold."
+  [cfg team-id invitations]
+  (let [pending (filter #(and (= :viewer (:role %))
+                              (not (:is-organization-viewer %)))
+                        invitations)]
+    (if (and (contains? cf/flags :admin-console) (seq pending))
+      (try
+        (let [organization-id (-> (nitrate/call cfg :get-team-organization {:team-id team-id})
+                                  :organization
+                                  :id)
+              emails          (if organization-id
+                                (get-invited-organization-viewer-emails cfg organization-id pending)
+                                #{})]
+          (mapv #(cond-> % (contains? emails (:email %)) (assoc :is-organization-viewer true))
+                invitations))
+        (catch Throwable cause
+          (l/error :hint "failed to get the people invited to the organization as viewers"
+                   :team-id team-id
+                   :cause cause)
+          invitations))
+      invitations)))
+
 ;; --- Query: Team Members
 
 (def sql:team-members
@@ -604,6 +688,7 @@
                       (get-team-invitations conn team-id))]
     ;; The profile id only serves to find the Viewers: the list shows emails.
     (->> (mark-organization-viewers cfg team-id :profile-id invitations)
+         (mark-invited-organization-viewers cfg team-id)
          (mapv #(dissoc % :profile-id)))))
 
 

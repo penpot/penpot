@@ -543,38 +543,52 @@ RETURNING id, name;")
     WHERE email = ANY(?)
       AND deleted_at IS NULL")
 
+(defn- get-external-invitation-emails
+  "Returns the emails of the pending invitations of a team sent to users
+  who are not members of the given organization."
+  [{:keys [::db/conn] :as cfg} team-id organization-id]
+  (let [emails (map :email (noh/get-team-invitation-emails conn team-id))]
+    (if (empty? emails)
+      []
+      (let [emails-array             (db/create-array conn "text" (vec emails))
+            profiles                 (db/exec! conn [sql:get-profiles-by-emails emails-array])
+            organization-member-ids  (into #{} (nitrate/call cfg :get-organization-members {:organization-id organization-id}))
+            member-emails            (->> profiles
+                                          (filter #(contains? organization-member-ids (:id %)))
+                                          (map :email)
+                                          (into #{}))]
+        (into [] (remove member-emails emails))))))
+
 (defn- get-external-invitation-info
   "Returns info about external (non-organization-member) invitations pending for a team.
    External invitations are those sent to users who are not members of the given organization.
    Returns {:allows-anybody bool :external-emails [...]}"
-  [{:keys [::db/conn] :as cfg} team-id organization-id profile-id]
+  [cfg team-id organization-id profile-id]
   (let [organization-perms      (nitrate/call cfg :get-organization-permissions
                                               {:organization-id organization-id
                                                ::rpc/profile-id profile-id})
         allows-anybody (cto/allowed? :add-anybody-to-team {:organization-perms organization-perms})]
     (if allows-anybody
       {:allows-anybody true :external-emails []}
-      (let [emails (map :email (noh/get-team-invitation-emails conn team-id))]
-        (if (empty? emails)
-          {:allows-anybody false :external-emails []}
-          (let [emails-array             (db/create-array conn "text" (vec emails))
-                profiles                 (db/exec! conn [sql:get-profiles-by-emails emails-array])
-                organization-member-ids  (into #{} (nitrate/call cfg :get-organization-members {:organization-id organization-id}))
-                member-emails            (->> profiles
-                                              (filter #(contains? organization-member-ids (:id %)))
-                                              (map :email)
-                                              (into #{}))
-                external-emails          (into [] (remove member-emails emails))]
-            {:allows-anybody false :external-emails external-emails}))))))
+      {:allows-anybody false
+       :external-emails (get-external-invitation-emails cfg team-id organization-id)})))
 
 (defn- limit-organization-viewers-in-team
   "Limits the members of a team that just joined an organization who are
   Viewers there to viewer, as the organization owner does by making them
-  Viewers. Records each ownership that passes to the organization owner."
-  [cfg {:keys [team-id organization-id] :as params} organization-owner-id]
+  Viewers, and turns the pending editor or admin team invitations of
+  the organization's Viewers into viewer invitations. Records each
+  ownership that passes to the organization owner."
+  [{:keys [::db/conn] :as cfg} {:keys [team-id organization-id] :as params} organization-owner-id]
   (let [viewer-ids (nitrate/get-team-organization-viewer-ids-strict cfg team-id)
         member-ids (->> (db/query cfg :team-profile-rel {:team-id team-id})
                         (map :profile-id))]
+    (doseq [{:keys [email profile-id role]} (teams/get-team-invitations conn team-id)
+            :when (and (not= :viewer role)
+                       (contains? viewer-ids profile-id))]
+      (teams/limit-invitations-to-viewer cfg (assoc params
+                                                    :email email
+                                                    :team-ids [team-id])))
     (doseq [viewer-id member-ids
             :when (contains? viewer-ids viewer-id)]
       (let [transferred (teams/limit-member-to-viewer
@@ -591,6 +605,28 @@ RETURNING id, name;")
                                                  :team-name name
                                                  :previous-owner-id viewer-id
                                                  :new-owner-id organization-owner-id})))))))))
+
+(defn- get-invited-organization-viewer-emails-in-team
+  "The emails of the pending editor or admin invitations of a team about
+  to join an organization whose people are invited to it as Viewers, so
+  they can only be viewers in its teams. Fails closed when Nitrate cannot
+  answer: call it before Nitrate records the team in the organization, so
+  a failed lookup leaves Nitrate unchanged."
+  [{:keys [::db/conn] :as cfg} team-id organization-id]
+  (let [invitations (->> (teams/get-team-invitations conn team-id)
+                         (remove #(= :viewer (:role %))))]
+    (if (seq invitations)
+      (teams/get-invited-organization-viewer-emails cfg organization-id invitations [team-id])
+      #{})))
+
+(defn- limit-invitations-in-team-to-viewer
+  "Turns the pending team invitations of `emails` into viewer invitations,
+  as inviting them to the organization as Viewers does for its other teams."
+  [cfg {:keys [team-id] :as params} emails]
+  (doseq [email emails]
+    (teams/limit-invitations-to-viewer cfg (assoc params
+                                                  :email email
+                                                  :team-ids [team-id]))))
 
 (def ^:private schema:add-team-to-organization
   [:map
@@ -664,23 +700,35 @@ RETURNING id, name;")
         (doseq [member-id new-member-ids]
           (teams/initialize-user-in-organization cfg member-id organization-id nil nil profile-id)))
 
-      ;; Api call to nitrate
-      (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
-                                                           :organization-id organization-id
-                                                           :is-default false})]
-        ;; Notify connected users
-        (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
+      ;; Pending invitations of people outside the target organization stay
+      ;; when it lets anybody join its teams, limited to viewer for the ones
+      ;; invited to it as Viewers; otherwise they are deleted. Those Viewers
+      ;; are looked up before Nitrate records the team in the organization:
+      ;; a failed lookup rolls back the transaction, which cannot undo the
+      ;; Nitrate change.
+      (let [allows-anybody        (cto/allowed? :add-anybody-to-team
+                                                {:organization-perms target-organization-perms})
+            invited-viewer-emails (when allows-anybody
+                                    (get-invited-organization-viewer-emails-in-team cfg team-id organization-id))]
 
-      ;; Members who are Viewers in the organization become viewers in
-      ;; the team; the ones who own it hand it to the organization owner.
-      (limit-organization-viewers-in-team cfg params (:owner-id target-organization-perms))
+        ;; Api call to nitrate
+        (let [team (nitrate/call cfg :set-team-organization {:team-id team-id
+                                                             :organization-id organization-id
+                                                             :is-default false})]
+          ;; Notify connected users
+          (notifications/notify-team-change cfg team "dashboard.team-belong-organization"))
 
-      ;; Delete pending invitations for users who are not members of the target organization
-      (let [{:keys [allows-anybody external-emails]} (get-external-invitation-info cfg team-id organization-id profile-id)]
-        (when (and (not allows-anybody) (seq external-emails))
-          (let [conn         (::db/conn cfg)
-                emails-array (db/create-array conn "text" external-emails)]
-            (db/exec! conn [sql:delete-team-external-invitations team-id emails-array]))))
+        ;; Members who are Viewers in the organization become viewers in
+        ;; the team; the ones who own it hand it to the organization owner.
+        (limit-organization-viewers-in-team cfg params (:owner-id target-organization-perms))
+
+        (if allows-anybody
+          (limit-invitations-in-team-to-viewer cfg params invited-viewer-emails)
+          (let [external-emails (get-external-invitation-emails cfg team-id organization-id)]
+            (when (seq external-emails)
+              (let [conn         (::db/conn cfg)
+                    emails-array (db/create-array conn "text" external-emails)]
+                (db/exec! conn [sql:delete-team-external-invitations team-id emails-array]))))))
 
       ;; Send warnings via email if the organization has sso
       (neh/send-organization-setup-sso-emails-for-team!

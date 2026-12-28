@@ -399,3 +399,215 @@
         (t/testing "a Viewer owns their Personal Projects read-only"
           (t/is (= {:is-owner true :is-admin false :can-edit false}
                    (get-member-flags (:team-id (first @added)) (:id invitee)))))))))
+
+(defn- get-flagged-invitations
+  "Whether each team invitation is flagged as limited to viewer, by email."
+  [{:keys [owner team]}]
+  (->> (th/command! {::th/type :get-team-invitations
+                     ::rpc/profile-id (:id owner)
+                     :team-id (:id team)})
+       :result
+       (into {} (map (juxt :email :is-organization-viewer)))))
+
+(defn- change-team-invitation-role
+  [{:keys [owner team]} email role]
+  (th/command! {::th/type :update-team-invitation-role
+                ::rpc/profile-id (:id owner)
+                :team-id (:id team)
+                :email email
+                :role role}))
+
+(t/deftest team-invitations-of-people-invited-as-viewers-are-flagged
+  (let [{:keys [invitee organization team] :as state} (setup)]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    (insert-organization-invitation (:id organization) "dan@example.com" "editor")
+    (insert-team-invitation (:id team) (:email invitee) "viewer")
+    (insert-team-invitation (:id team) "dan@example.com" "editor")
+    (insert-team-invitation (:id team) "erik@example.com" "editor")
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (nitrate-call state (atom []))]
+      (t/is (= {(:email invitee) true
+                "dan@example.com" false
+                "erik@example.com" false}
+               (get-flagged-invitations state))))))
+
+(t/deftest team-invitations-flag-a-viewer-org-role-chosen-on-another-team
+  (let [{:keys [owner team] :as state} (setup)
+        team-2 (create-team 2 owner)]
+    (th/db-insert! :team-invitation
+                   {:id (uuid/random)
+                    :team-id (:id team-2)
+                    :email-to "carol@example.com"
+                    :role "viewer"
+                    :org-role "viewer"
+                    :valid-until (ct/in-future "48h")})
+    (insert-team-invitation (:id team) "carol@example.com" "viewer")
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (nitrate-call state (atom []) [team team-2])]
+      (t/is (= {"carol@example.com" true}
+               (get-flagged-invitations state))))))
+
+(t/deftest team-invitation-of-a-person-invited-as-viewer-stays-viewer
+  (let [{:keys [invitee organization team] :as state} (setup)]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    (insert-organization-invitation (:id organization) "carol@example.com" "viewer")
+    (insert-organization-invitation (:id organization) "dan@example.com" "editor")
+    (insert-team-invitation (:id team) (:email invitee) "viewer")
+    (insert-team-invitation (:id team) "carol@example.com" "viewer")
+    (insert-team-invitation (:id team) "dan@example.com" "editor")
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (nitrate-call state (atom []))]
+
+      (t/testing "with a Penpot account"
+        (let [out (change-team-invitation-role state (:email invitee) :admin)]
+          (t/is (= :member-is-organization-viewer (th/ex-code (:error out))))
+          (t/is (= "viewer" (:role (get-team-invitation (:id team) (:email invitee)))))))
+
+      (t/testing "without a Penpot account"
+        (let [out (change-team-invitation-role state "carol@example.com" :editor)]
+          (t/is (= :member-is-organization-viewer (th/ex-code (:error out))))
+          (t/is (= "viewer" (:role (get-team-invitation (:id team) "carol@example.com"))))))
+
+      (t/testing "the invitation of a person invited as Editor changes as usual"
+        (t/is (th/success? (change-team-invitation-role state "dan@example.com" :admin)))
+        (t/is (= "admin" (:role (get-team-invitation (:id team) "dan@example.com"))))))))
+
+(t/deftest team-invitation-role-changes-once-the-org-role-is-editor
+  (with-mocks [_audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (let [{:keys [invitee organization team] :as state} (setup)]
+      (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+      (insert-team-invitation (:id team) (:email invitee) "viewer")
+      (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                    nitrate/call (nitrate-call state (atom []))]
+        (t/is (th/success? (change-org-role state (:email invitee) :editor)))
+        (t/is (= {(:email invitee) false} (get-flagged-invitations state)))
+        (t/is (th/success? (change-team-invitation-role state (:email invitee) :admin)))
+        (t/is (= "admin" (:role (get-team-invitation (:id team) (:email invitee)))))))))
+
+(t/deftest team-invitation-of-an-organization-editor-is-not-limited
+  (let [{:keys [invitee team] :as state} (setup)
+        call (nitrate-call state (atom []))]
+    ;; A Viewer org role left on a team invitation of someone who joined as Editor
+    (th/db-insert! :team-invitation
+                   {:id (uuid/random)
+                    :team-id (:id team)
+                    :email-to (:email invitee)
+                    :role "viewer"
+                    :org-role "viewer"
+                    :valid-until (ct/in-future "48h")})
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (if (= :get-organization-members method)
+                                   [(:id invitee)]
+                                   (call cfg method params)))]
+      (t/is (= {(:email invitee) false} (get-flagged-invitations state)))
+      (t/is (th/success? (change-team-invitation-role state (:email invitee) :editor))))))
+
+(t/deftest team-invitation-role-is-not-changed-when-nitrate-cannot-answer
+  (let [{:keys [invitee organization team] :as state} (setup)
+        call (nitrate-call state (atom []))]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    (insert-team-invitation (:id team) (:email invitee) "viewer")
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (fn [cfg method params]
+                                 (if (= :get-organization-members method)
+                                   (throw (ex-info "nitrate down" {:type :nitrate-unavailable}))
+                                   (call cfg method params)))]
+      (t/testing "the list flags nobody instead of failing"
+        (t/is (= {(:email invitee) false} (get-flagged-invitations state))))
+
+      (t/testing "the role change is refused"
+        (let [out (change-team-invitation-role state (:email invitee) :admin)]
+          (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+          (t/is (= "viewer" (:role (get-team-invitation (:id team) (:email invitee))))))))))
+
+(t/deftest team-invitation-of-a-person-invited-as-viewer-stored-as-admin-can-only-be-lowered
+  (let [{:keys [invitee organization team] :as state} (setup)]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    ;; Saved as admin before the role change was refused
+    (insert-team-invitation (:id team) (:email invitee) "admin")
+    (with-redefs [cf/flags     (conj cf/flags :admin-console)
+                  nitrate/call (nitrate-call state (atom []))]
+
+      (t/testing "the list does not show it as a locked viewer invitation"
+        (t/is (= {(:email invitee) false} (get-flagged-invitations state))))
+
+      (t/testing "its role cannot change to editor"
+        (let [out (change-team-invitation-role state (:email invitee) :editor)]
+          (t/is (= :member-is-organization-viewer (th/ex-code (:error out))))
+          (t/is (= "admin" (:role (get-team-invitation (:id team) (:email invitee)))))))
+
+      (t/testing "its role changes to viewer, and then it is locked"
+        (t/is (th/success? (change-team-invitation-role state (:email invitee) :viewer)))
+        (t/is (= {(:email invitee) true} (get-flagged-invitations state)))))))
+
+(defn- add-team-to-organization
+  "Adds the team of the state to its organization, which it did not belong
+  to, as its owner, with `call` as Nitrate (`nitrate-call` by default)."
+  ([state]
+   (add-team-to-organization state (nitrate-call state (atom []))))
+  ([{:keys [owner organization team]} call]
+   (with-redefs [nitrate/call (fn [cfg method params]
+                                (case method
+                                  :get-organization-membership
+                                  {:is-member true :organization-id (:id organization)}
+
+                                  :get-team-organization
+                                  {:organization nil :is-your-penpot false}
+
+                                  :get-organization-permissions
+                                  organization
+
+                                  (call cfg method params)))]
+     (th/command! {::th/type :add-team-to-organization
+                   ::rpc/profile-id (:id owner)
+                   :team-id (:id team)
+                   :organization-id (:id organization)}))))
+
+(t/deftest team-joining-an-organization-limits-invitations-of-people-invited-as-viewers
+  (let [{:keys [invitee organization team] :as state} (setup)]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    (insert-organization-invitation (:id organization) "dan@example.com" "editor")
+    (insert-team-invitation (:id team) (:email invitee) "admin")
+    (insert-team-invitation (:id team) "dan@example.com" "admin")
+    (insert-team-invitation (:id team) "erik@example.com" "editor")
+    (with-redefs [cf/flags (conj cf/flags :admin-console)]
+      (t/is (th/success? (add-team-to-organization state)))
+      (t/is (= "viewer" (:role (get-team-invitation (:id team) (:email invitee)))))
+      (t/is (= "admin" (:role (get-team-invitation (:id team) "dan@example.com"))))
+      (t/is (= "editor" (:role (get-team-invitation (:id team) "erik@example.com")))))))
+
+(t/deftest team-joining-an-organization-limits-invitations-of-its-viewers
+  (let [{:keys [invitee team] :as state} (setup)
+        base (nitrate-call state (atom []))
+        call (fn [cfg method params]
+               (case method
+                 ;; invitee is a Viewer of the organization, not of the team
+                 (:get-team-organization-viewers :get-organization-members)
+                 [(:id invitee)]
+
+                 (base cfg method params)))]
+    (insert-team-invitation (:id team) (:email invitee) "admin")
+    (insert-team-invitation (:id team) "dan@example.com" "admin")
+    (with-redefs [cf/flags (conj cf/flags :admin-console)]
+      (t/is (th/success? (add-team-to-organization state call)))
+      (t/is (= "viewer" (:role (get-team-invitation (:id team) (:email invitee)))))
+      (t/is (= "admin" (:role (get-team-invitation (:id team) "dan@example.com")))))))
+
+(t/deftest team-does-not-join-an-organization-when-nitrate-cannot-answer
+  (let [{:keys [invitee organization team] :as state} (setup)
+        base    (nitrate-call state (atom []))
+        methods (atom [])
+        call    (fn [cfg method params]
+                  (swap! methods conj method)
+                  (if (and (= :get-organization-summary method)
+                           (:throw-on-error? params))
+                    (throw (ex-info "nitrate down" {:type :nitrate-unavailable}))
+                    (base cfg method params)))]
+    (insert-organization-invitation (:id organization) (:email invitee) "viewer")
+    (insert-team-invitation (:id team) (:email invitee) "admin")
+    (with-redefs [cf/flags (conj cf/flags :admin-console)]
+      (let [out (add-team-to-organization state call)]
+        (t/is (= :nitrate-unavailable (th/ex-type (:error out))))
+        (t/is (not-any? #{:set-team-organization} @methods))
+        (t/is (= "admin" (:role (get-team-invitation (:id team) (:email invitee)))))))))

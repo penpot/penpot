@@ -47,6 +47,12 @@
         (get-viewers params)
         (if (= team-id (:team-id params)) viewer-ids []))
 
+      :get-organization-summary
+      {:id (:id organization)
+       :name (:name organization)
+       :owner-id (:owner-id organization)
+       :teams [{:id team-id :is-your-penpot false}]}
+
       :get-organization-members
       []
 

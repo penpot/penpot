@@ -753,12 +753,14 @@
       (ex/raise :type :validation
                 :code :cant-promote-to-owner))
 
-    ;; Checked outside a transaction: it may call Nitrate over HTTP, and the
-    ;; update below is a single statement.
-    (check-send-invitations-policy cfg profile-id team-id perms)
-
-    (when-let [member (profile/get-profile-by-email cfg email)]
-      (teams/check-organization-viewer-role cfg team-id (:id member) role))
+    ;; Checked outside a transaction: they may call Nitrate over HTTP, and
+    ;; the update below is a single statement.
+    (let [team   (check-send-invitations-policy cfg profile-id team-id perms)
+          member (profile/get-profile-by-email cfg email)]
+      (when member
+        (teams/check-organization-viewer-role cfg team-id (:id member) role))
+      (when-let [organization-id (dm/get-in team [:organization :id])]
+        (teams/check-invited-organization-viewer-role cfg organization-id email (:id member) role)))
 
     (db/update! cfg :team-invitation
                 {:role (name role) :updated-at (ct/now)}

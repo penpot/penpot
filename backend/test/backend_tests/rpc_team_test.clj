@@ -1194,6 +1194,9 @@
                         nitrate/call (fn [_cfg method params]
                                        (case method
                                          :get-team-organization (get-team-organization params)
+                                         :get-organization-summary {:id (:organization-id params)
+                                                                    :teams [{:id team-id :is-your-penpot false}]}
+                                         :get-organization-members []
                                          nil))]
             (th/command! (assoc command
                                 ::rpc/profile-id (:id profile)
