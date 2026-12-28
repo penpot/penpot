@@ -227,9 +227,12 @@ CRITICAL: The `penpotUtils` object provides essential utilities - USE THESE INST
     - children: recursive, limited by maxDepth
     - layout: present if shape has flex/grid layout, contains { type: "flex" | "grid", ... }
   * findShapeById(id: string): Shape | null
+    Searches all pages. Fast even on large files; when you know the ID, use this instead of `findShape`.
   * findShape(predicate: (shape: Shape) => boolean, root: Shape | null = null): Shape | null
-    If no root is provided, search globally (in all pages).
+    If no root is provided, search globally (in all pages), starting with the current page.
   * findShapes(predicate: (shape: Shape) => boolean, root: Shape | null = null): Shape[]
+    If no root is provided, search globally; matches on the current page come first.
+    On large files, pass a root (e.g. `penpot.root`) when you only need one page.
   * isContainedIn(shape: Shape, container: Shape): boolean
     Returns true iff shape is fully within the container's geometric bounds.
     Note that a shape's bounds may not always reflect its actual visual content - descendants can overflow; check using analyzeDescendants (see below).
