@@ -13,9 +13,9 @@
   },
   "devDependencies": {
     "@penpot/mcp-common": "workspace:../common",
-    "@types/chrome": "^0.3.7",
+    "@types/chrome": "^0.3.10",
     "esbuild": "^0.28.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   }
 }
