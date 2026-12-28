@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-05 22:19+0000\n"
+"PO-Revision-Date: 2026-12-28 09:15+0000\n"
 "Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Spanish <https://hosted.weblate.org/projects/penpot/frontend/"
 "es/>\n"
@@ -9,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:126,
 #: src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:194
@@ -5470,6 +5470,7 @@ msgstr[0] "No está activa en ningún fichero."
 msgstr[1] "No están activas en ningún fichero."
 
 #: src/app/main/ui/delete_shared.cljs:60
+#, fuzzy
 msgid "modals.delete-shared-confirm.activated.scd-message"
 msgid_plural "modals.delete-shared-confirm.activated.scd-message"
 msgstr[0] "Esta biblioteca está activa aquí: "
