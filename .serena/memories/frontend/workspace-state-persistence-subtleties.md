@@ -15,6 +15,8 @@
 - `repo/retryable-types` is public and is the single source of truth for the transient transport classification. `persistence/transient-error?` and `errors/environment-error-types` both derive from it; extend that set, never copy it.
 - GET retry is limited to transient `:network`, `:bad-gateway`, `:service-unavailable`, `:gateway-error` (504, Cloudflare 52x), and `:offline` errors with exponential backoff. Mutations are not retried.
 - A server SSE response is only accepted when the command is configured `:stream?`; otherwise it raises an unexpected-response assertion.
+- `repo/default-options` can opt a command into minimal response validation with a `:response-validator` predicate of `[request-params value]`. It checks only decoded normal successes (200, 204 as nil), before handing the value to the consumer, and follows the original command rather than the endpoint alias. Raw Transit, SSE, commands without a validator, HTTP errors, and GET retry policy stay unchanged.
+- Only `get-file` opts in: require a map, a matching UUID and map `:data` before workspace and library loading. Do not walk file contents or resolve pointers here. `get-raw-file` still expects raw text. See `mem:frontend/routing-app-shell-subtleties` for recovery and reporting.
 - `rp/cmd!` is a multimethod: to spy on a command from the REPL, `defmethod` it around `(get-method rp/cmd! :default)` and `remove-method` after; `set!` on the var or its arity property breaks every call.
 
 ## Commits, undo, persistence
