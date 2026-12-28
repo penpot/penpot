@@ -9,6 +9,7 @@
    [app.common.exceptions :as ex]
    [app.common.features :as cfeat]
    [app.common.files.changes :as cpc]
+   [app.common.files.revision-replay :as replay]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
    [app.common.time :as ct]
@@ -87,6 +88,12 @@
        (filter :changes)
        (mapv #(update % :changes blob/decode))))
 
+(defn- get-revision-payload
+  [{:keys [file-id]} id]
+  (-> (th/db-get :file-data {:file-id file-id :id id :type "revision"})
+      :data
+      blob/decode))
+
 (defn- save-at-revision
   [{:keys [file-id page-id] :as ctx} revn idle]
   (let [shape-id    (uuid/next)
@@ -160,6 +167,7 @@
 
 (t/deftest saves-the-commits-before-the-first-invalid-one
   (let [{:keys [page-id] :as ctx} (create-file)
+        before  {:data (get-file-data ctx)}
         shape-a (uuid/next)
         shape-c (uuid/next)
         commit1 (commit (th/add-rect-change page-id shape-a))
@@ -184,22 +192,28 @@
         (t/is (= uuid/zero (get-in objects [shape-a :parent-id])))
         (t/is (not (contains? objects shape-c)))))
 
-    (t/testing "the change log holds the accepted commit only"
-      (let [rows (get-file-changes ctx)]
+    (t/testing "the revision reproduces the accepted effect and keeps its source ID"
+      (let [rows    (get-file-changes ctx)
+            row     (first rows)
+            payload (get-revision-payload ctx (:id row))
+            repair  (get-in out [:result :repair])]
         (t/is (= 1 (count rows)))
-        (t/is (= 1 (:revn (first rows))))
-        (t/is (= (:changes commit1) (:changes (first rows))))))
+        (t/is (= 1 (:revn row)))
+        (t/is (= [(:commit-id commit1)] (mapv :id (:source-commits payload))))
+        (t/is (= (get-file-data ctx) (:data (replay/apply-revision before payload))))
+        (t/is (= :replace-edit (:position repair)))
+        (t/is (= (:changes row) (:changes repair)))))
 
-    (t/testing "peers get the accepted commit only"
-      (let [file-changes (filter #(= :file-change (:type %)) messages)]
+    (t/testing "peers get the canonical effect of the accepted prefix"
+      (let [file-changes (filter #(= :file-change (:type %)) messages)
+            row          (get-in out [:result :repair])]
         (t/is (= 1 (count file-changes)))
-        (t/is (= (:changes commit1) (:changes (first file-changes))))))))
+        (t/is (= [(:id row)] (:revision-ids (first file-changes))))
+        (t/is (= (:changes row) (:changes (first file-changes))))))))
 
-(t/deftest stores-but-does-not-broadcast-the-validate-shapes-change
-  ;; The frontend-only :validate-shapes change is stored with the revision
-  ;; but stripped from the peer broadcast, where another session would run it
-  ;; against its own libraries and could drop the remote change.
+(t/deftest validation-markers-are-not-part-of-the-stored-or-broadcast-effect
   (let [{:keys [page-id] :as ctx} (create-file)
+        before   (get-file-data ctx)
         shape-a  (uuid/next)
         edit     (th/add-rect-change page-id shape-a)
         validate {:type :validate-shapes
@@ -210,19 +224,15 @@
 
         {:keys [out messages]}
         (capture-messages
-         #(update-file ctx {:commits [commit]}))]
-
+         #(update-file ctx {:commits [commit]}))
+        row      (first (get-file-changes ctx))
+        payload  (get-revision-payload ctx (:id row))
+        redo     (get-in payload [:commits 0 :redo-changes])]
     (t/is (nil? (:error out)))
-
-    (t/testing "the change log keeps the marker"
-      (let [rows (get-file-changes ctx)]
-        (t/is (= 1 (count rows)))
-        (t/is (= [edit validate] (:changes (first rows))))))
-
-    (t/testing "peers get the change without the marker"
-      (let [file-changes (filter #(= :file-change (:type %)) messages)]
-        (t/is (= 1 (count file-changes)))
-        (t/is (= [edit] (:changes (first file-changes))))))))
+    (t/is (= [(:id row)] (mapcat :revision-ids (filter #(= :file-change (:type %)) messages))))
+    (t/is (replay/valid-resolved-projection? redo))
+    (t/is (= redo (:changes row) (:changes (first messages))))
+    (t/is (= (get-file-data ctx) (cpc/process-changes before redo)))))
 
 (t/deftest saves-nothing-when-the-first-commit-is-invalid
   (let [{:keys [page-id] :as ctx} (create-file)
@@ -488,6 +498,7 @@
   (let [{:keys [page-id] :as ctx} (create-file)
         shape-a (uuid/next)
         _       (update-file ctx {:changes [(th/add-rect-change page-id shape-a)]})
+        before  {:data (get-file-data ctx)}
         renames (mapv #(commit (rename-rect page-id shape-a (str "name " %))) (range 50))
         invalid (commit (break-parent page-id shape-a))
 
@@ -502,11 +513,13 @@
         (t/is (= "name 49" (get-in objects [shape-a :name])))
         (t/is (= uuid/zero (get-in objects [shape-a :parent-id])))))
 
-    (t/testing "the change log holds the renames in one revision"
-      (let [rows (get-file-changes ctx)]
+    (t/testing "one revision records the final effect and all fifty accepted IDs in order"
+      (let [rows    (get-file-changes ctx)
+            row     (last rows)
+            payload (get-revision-payload ctx (:id row))]
         (t/is (= 2 (count rows)))
-        (t/is (= (into [] (mapcat :changes) renames)
-                 (:changes (last rows))))))
+        (t/is (= (mapv :commit-id renames) (mapv :id (:source-commits payload))))
+        (t/is (= (get-file-data ctx) (:data (replay/apply-revision before payload))))))
 
     (t/testing "the search takes log2 of the commits attempts"
       (t/is (= 51 (:commits rejected)))

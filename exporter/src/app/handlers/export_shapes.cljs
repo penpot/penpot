@@ -63,9 +63,7 @@
   (rd/with-scope exports
     (fn [render]
       (jobs/check-cancelled! job)
-      (->> exports
-           (map (fn [export] (render export on-object)))
-           (p/all)))))
+      (p/all (map #(render % on-object) exports) :fail-in-order true))))
 
 (defn- with-tokenscript
   "`export` with the choice of the workspace to resolve the tokens with

@@ -149,19 +149,12 @@
                                hash bucket backend])))
 
 (defn- promote-object!
-  [storage object]
-  (let [ds  (db/get-connectable storage)
-        res (-> (db/update! ds :storage-object
-                            {:status "valid"}
-                            {:id (:id object)}
-                            {::db/return-keys false})
-                (db/get-update-count))]
-    (when-not (pos? res)
-      ;; The pending row disappeared while the blob was being written
-      ;; (e.g. reclaimed by :storage-pending-gc); make it observable.
-      (l/wrn :hint "unable to promote storage object, pending row not found"
-             :id (str (:id object))))
-    res))
+  [pool id]
+  (-> (db/update! pool :storage-object
+                  {:status "valid"}
+                  {:id id :status "pending"}
+                  {::db/return-keys false})
+      (db/get-update-count)))
 
 (defn row->storage-object [res]
   (let [mdata (or (some-> (:metadata res) (stsch/decode-metadata)) {})]
@@ -300,14 +293,14 @@
                              (run conn))))))
 
 (defn put-object!
-  "Creates a new object with the provided content."
+  "Store content under a generated ID, or reuse or repair a deduplication hit.
+   The content must support reopening its stream if GC wins the promotion race."
   [{:keys [::backend ::db/pool] :as storage}
    {:keys [::content ::expired-at ::touched-at ::touch] :as params}]
   (assert (valid-storage? storage))
   (assert (impl/content? content) "expected an instance of content")
 
-  (let [id         (or (::id params) (uuid/random))
-        mdata      (cond-> (get-metadata params)
+  (let [mdata      (cond-> (get-metadata params)
                      (satisfies? impl/IContentHash content)
                      (assoc :hash (impl/get-hash content)))
 
@@ -369,40 +362,49 @@
           (emit-op! storage "exists" bucket)
           (emit-op! storage "repair" bucket)
           (emit-dedup! storage :repair bucket)
-          (promote-object! storage object)
           object))
 
-      ;; PHASE 3: no dedup hit: create a fresh object. The row is
-      ;; inserted in 'pending' state so it is not visible to the normal
-      ;; lifecycle (dedup, gc, reads) until the blob has been written
-      ;; and the object promoted to 'valid'.
-      (let [row    (db/insert! pool :storage-object
-                               {:id id
-                                :size (impl/get-size content)
-                                :backend (name backend)
-                                :metadata (stsch/encode-metadata mdata)
-                                :deleted-at expired-at
-                                :touched-at touched-at
-                                :status "pending"})
-            object (row->storage-object row)]
-        (impl/put-object backend' object content)
-        (emit-op! storage "put" bucket)
-        (emit-dedup! storage (if dedupable? :miss :skip) bucket)
-        (promote-object! storage object)
-        object))))
+      ;; PHASE 3: no dedup hit: write a fresh pending object without holding
+      ;; a database connection across the blob write.
+      (let [metadata (stsch/encode-metadata mdata)]
+        (loop []
+          (let [id     (uuid/random)
+                row    (db/insert! pool :storage-object
+                                   {:id id
+                                    :size (impl/get-size content)
+                                    :backend (name backend)
+                                    :metadata metadata
+                                    :deleted-at expired-at
+                                    :touched-at touched-at
+                                    :status "pending"})
+                object (row->storage-object row)]
+            (impl/put-object backend' object content)
+            ;; Only a confirmed zero means GC won; never replay an I/O or
+            ;; SQL failure, including a lost reply from promotion.
+            (if (zero? (promote-object! pool id))
+              (recur)
+              (do
+                (emit-op! storage "put" bucket)
+                (emit-dedup! storage (if dedupable? :miss :skip) bucket)
+                object))))))))
 
 (defn touch-object!
   "Mark object as touched. Takes the object id (UUID). The metric labels
-  come from the updated row itself (RETURNING); no row, no metric."
+  come from the updated row itself (RETURNING); no row, no metric. Invalid
+  metadata only costs the bucket label: the mark must still be written."
   [storage id]
   (assert (valid-storage? storage))
   (let [ds  (db/get-connectable storage)
         res (db/update! ds :storage-object
                         {:touched-at (ct/now)}
                         {:id id}
-                        {::db/return-keys [:id :backend :metadata]})]
-    (when-some [object (some-> res row->storage-object)]
-      (emit-op! storage "touch" (-> object meta :bucket) object))
+                        {::db/return-keys [:id :backend :metadata]})
+        bucket (try
+                 (some-> res :metadata stsch/decode-metadata :bucket)
+                 (catch Exception _
+                   nil))]
+    (when (some? res)
+      (emit-op! storage "touch" bucket {:backend (:backend res)}))
     (some? res)))
 
 (defn readable-object?
@@ -433,6 +435,17 @@
                       (impl/get-object-bytes object))]
        (emit-op! storage "get-bytes" (-> object meta :bucket) object)
        result))))
+
+(defn get-object-bytes-bounded
+  "Read a live object within the byte budget. The backend verifies the actual
+  length against the registered size without downloading an unbounded body."
+  [storage {:keys [size] :as object} limit]
+  (assert (valid-storage? storage))
+  (when (and (readable? object nil) (<= 1 size limit) (< size Integer/MAX_VALUE))
+    (let [result (-> (impl/resolve-backend storage (:backend object))
+                     (impl/get-object-bytes-bounded object))]
+      (emit-op! storage "get-bytes" (-> object meta :bucket) object)
+      result)))
 
 (defn get-object-url
   ([storage object]

@@ -92,6 +92,8 @@
     :error-reporting
     ;; Still recognized while the legacy scheduler is paused.
     :file-gc-scheduler
+    ;; Read missing revisions and confirm the open file subscription on reconnect.
+    :file-catch-up
     ;; Activates the schema validation during update file.
     :file-schema-validation
     ;; Reports the schema validation errors internally.
@@ -249,6 +251,7 @@
    :enable-backend-worker
    :enable-audit-log-gc
    :enable-file-gc-scheduler
+   :enable-file-catch-up
    :enable-secure-session-cookies
    :enable-email-verification
    :enable-onboarding

@@ -59,6 +59,13 @@
     (let [{:keys [error]} (th/command! {::th/type :create-demo-profile})]
       (t/is (th/ex-of-code? error :demo-users-not-allowed)))))
 
+(t/deftest demo-expiration-uses-the-maintenance-queue
+  (binding [cf/flags (conj cf/flags :demo-users)]
+    (t/is (th/success? (th/command! {::th/type :create-demo-profile})))
+    (let [[job] (th/db-query :job {:name "demo-purge"})]
+      (t/is (= "maintenance" (:queue job)))
+      (t/is (true? (:replay-safe job))))))
+
 (t/deftest create-demo-profile-keeps-onboarding-by-default
   (with-redefs [cf/flags (conj cf/flags :demo-users)]
     (let [{:keys [error result]} (th/command! {::th/type :create-demo-profile})]

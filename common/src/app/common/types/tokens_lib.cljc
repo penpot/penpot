@@ -81,17 +81,17 @@
   (rename [this new-name]
     (assoc this
            :name new-name
-           :modified-at (ct/now)))
+           :modified-at (ct/get-change-instant)))
 
   (reid [this new-id]
     (assoc this
            :id new-id
-           :modified-at (ct/now)))
+           :modified-at (ct/get-change-instant)))
 
   (set-description [this new-description]
     (assoc this
            :description new-description
-           :modified-at (ct/now))))
+           :modified-at (ct/get-change-instant))))
 
 (defmethod pp/simple-dispatch Token
   [^Token obj]
@@ -146,7 +146,7 @@
   [& {:as attrs}]
   (-> attrs
       (update :id #(or % (uuid/next)))
-      (update :modified-at #(or % (ct/now)))
+      (update :modified-at #(or % (ct/get-change-instant)))
       (update :description d/nilv "")
       (check-token-attrs)
       (map->Token)))
@@ -238,21 +238,21 @@
     (TokenSet. id
                new-name
                description
-               (ct/now)
+               (ct/get-change-instant)
                tokens))
 
   (reid [_ new-id]
     (TokenSet. new-id
                name
                description
-               (ct/now)
+               (ct/get-change-instant)
                tokens))
 
   (set-description [_ new-description]
     (TokenSet. id
                name
                (d/nilv new-description "")
-               (ct/now)
+               (ct/get-change-instant)
                tokens))
 
   ITokenSet
@@ -261,7 +261,7 @@
       (TokenSet. id
                  name
                  description
-                 (ct/now)
+                 (ct/get-change-instant)
                  (assoc tokens (:name token) token))))
 
   (update-token- [this token-id f]
@@ -269,11 +269,11 @@
     (if-let [token (get-token- this token-id)]
       (let [token' (f token)]
         (if (not= token token')
-          (let [token' (assoc token' :modified-at (ct/now))]
+          (let [token' (assoc token' :modified-at (ct/get-change-instant))]
             (TokenSet. id
                        name
                        description
-                       (ct/now)
+                       (ct/get-change-instant)
                        (if (= (:name token) (:name token'))
                          (assoc tokens (:name token') token')
                          (-> tokens
@@ -288,7 +288,7 @@
       (TokenSet. id
                  name
                  description
-                 (ct/now)
+                 (ct/get-change-instant)
                  (dissoc tokens (:name token)))))
 
   (get-token- [_ token-id]
@@ -426,7 +426,7 @@
   [& {:as attrs}]
   (-> attrs
       (update :id #(or % (uuid/next)))
-      (update :modified-at #(or % (ct/now)))
+      (update :modified-at #(or % (ct/get-change-instant)))
       (update :tokens #(into (d/ordered-map) %))
       (update :description d/nilv "")
       (update :name normalize-set-name)
@@ -631,7 +631,7 @@
                  description
                  is-source
                  external-id
-                 (ct/now)
+                 (ct/get-change-instant)
                  (into #{} (filter some?) set-names)))
 
   (enable-set [this set-name]
@@ -741,7 +741,7 @@
         (update :description d/nilv "")
         (update :is-source d/nilv false)
         (update :external-id #(or % (str new-id)))
-        (update :modified-at #(or % (ct/now)))
+        (update :modified-at #(or % (ct/get-change-instant)))
         (update :sets #(into #{} (comp (filter some?)
                                        (map normalize-set-name)) %))
         (check-token-theme-attrs)
@@ -1007,7 +1007,8 @@
       (TokensLib. (d/dissoc-in sets prefixed-path)
                   (walk/postwalk
                    (fn [form]
-                     (if (instance? TokenTheme form)
+                     (if (and (instance? TokenTheme form)
+                              (contains? (:sets form) set-name))
                        (disable-set form set-name)
                        form))
                    themes)
@@ -1157,7 +1158,7 @@
             theme'      (make-token-theme (f theme))]
         (if (= theme theme')
           this
-          (let [theme'      (assoc theme' :modified-at (ct/now))
+          (let [theme'      (assoc theme' :modified-at (ct/get-change-instant))
                 group'      (:group theme')
                 name'       (:name theme')
                 same-group? (= group group')

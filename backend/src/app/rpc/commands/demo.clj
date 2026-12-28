@@ -103,7 +103,9 @@
 
     (jobs/submit cfg
                  {::jobs/name :demo-purge
+                  ::jobs/queue :cron
                   ::jobs/delay deletion-delay
+                  ::jobs/replay-safe true
                   ::jobs/params {:profile-id (:id profile)}})
 
     (with-meta {:email email

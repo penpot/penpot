@@ -7,24 +7,21 @@
 (ns app.binfile.jobs
   "The progress bridge of the binfile jobs.
 
-  A job has no SSE channel, so the `:progress` points that `bf.v1` and
-  `bf.v3` emit become `progress` events of the job through
-  `jobs/heartbeat`, which throttles them and drops the ones that do not
-  fit. The adapter turns a tap into a self-contained milestone: a `:stage`
-  of a single vocabulary (the two formats name the same work differently)
+  A job has no SSE channel. The adapter passes the `:progress` points that
+  `bf.v1` and `bf.v3` emit to the controller through `jobs/heartbeat`.
+  The controller can combine several checkpoints into one durable
+  `progress` event. The adapter turns a tap into a self-contained milestone:
+  a `:stage` of a single vocabulary (the two formats name the same work differently)
   and the counters the tap carries, with the outer scopes in course as
   context. The reader puts the outer counters in every tap inside them,
   so the adapter holds no state between taps. The ids the taps carry are
   not part of the job event contract.
 
-  The handlers in `app.tasks.export-binfile` and
-  `app.tasks.import-binfile` run the core through `run` and
-  guard it with `check-active`: a job that was cancelled, or that
-  already reached a terminal state, raises an `:interrupt` right there on
-  the run thread, so the work stops at its next event point and the
-  transaction of its handler rolls back with it. A run whose last tap
-  happened before the interruption is discarded once it returns, which is
-  what makes that transaction roll back too."
+  The handlers in `app.tasks.export-binfile` and `app.tasks.import-binfile`
+  use `run` to report checkpoints. If the controller rejects a checkpoint,
+  the interruption unwinds the open transaction. `check-active` checks
+  the attempt outside those checkpoints but cannot undo work that already
+  committed."
   (:require
    [app.jobs :as jobs]
    [app.util.events :as events]))
@@ -100,13 +97,12 @@
   `f` is called with the cfg, so the adapter forwards what it receives
   and a caller can pass the core directly.
 
-  Every tap is reported: the substrate throttles the durable events, and
-  a milestone that does not fit loses no information because the next one
-  carries the same state.
+  Every progress tap reports a checkpoint. The controller can persist
+  fewer events because each milestone carries its own counters.
 
   The taps run on this same thread: the sink calls the heartbeat inline,
-  so an `:interrupt` it raises aborts the core right there, inside the
-  transaction of its handler, which rolls back."
+  so an `:interrupt` it raises aborts the core and rolls back its open
+  transaction."
   [cfg context f]
   (let [job-id (:id context)
         sink   (fn [[type data]]

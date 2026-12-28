@@ -6,6 +6,7 @@
 
 (ns frontend-tests.data.workspace-thumbnails-test
   (:require
+   [app.common.files.changes :as cpc]
    [app.common.thumbnails :as thc]
    [app.common.uuid :as uuid]
    [app.main.data.workspace.thumbnails :as thumbnails]
@@ -46,6 +47,33 @@
     (t/is (= #{["frame" root-id]
                ["component" shape-b-id]}
              (#'thumbnails/extract-frame-changes page-id [event [old-data new-data]])))))
+
+(t/deftest replacing-a-page-invalidates-its-removed-and-new-frames-only
+  (let [[page-id other-page old-id new-id unrelated] (repeatedly 5 uuid/next)
+        page    (fn [id frame-id]
+                  {:id id
+                   :objects {uuid/zero {:id uuid/zero :type :frame :shapes [frame-id]}
+                             frame-id {:id frame-id :type :frame :parent-id uuid/zero :frame-id uuid/zero}}})
+        before  {:pages-index {page-id (page page-id old-id)
+                               other-page (page other-page unrelated)}}
+        changes [{:type :patch-entry :section :pages-index :id page-id :op :replace
+                  :value (page page-id new-id)}]
+        after   (:data (cpc/process-file-changes {:data before} changes :exact))
+        event   [{:changes changes} [before after]]]
+    (t/is (= #{["frame" old-id] ["frame" new-id]} (#'thumbnails/extract-frame-changes page-id event)))
+    (t/is (empty? (#'thumbnails/extract-frame-changes other-page event)))))
+
+(t/deftest deleting-a-shape-invalidates-its-former-frame
+  (let [[page-id frame-id shape-id] (repeatedly 3 uuid/next)
+        objects {frame-id {:id frame-id :type :frame :parent-id uuid/zero :frame-id uuid/zero
+                           :shapes [shape-id]}
+                 shape-id {:id shape-id :type :rect :parent-id frame-id :frame-id frame-id}}
+        before  {:pages-index {page-id {:id page-id :objects objects}}}
+        changes [{:type :patch-entry :page-id page-id :id frame-id :op :modify :set {:shapes []}}
+                 {:type :patch-entry :page-id page-id :id shape-id :op :delete}]
+        after   (:data (cpc/process-file-changes {:data before} changes :exact))]
+    (t/is (= #{["frame" frame-id]}
+             (#'thumbnails/extract-frame-changes page-id [{:changes changes} [before after]])))))
 
 ;; --- Batch deletion queue state management ---
 

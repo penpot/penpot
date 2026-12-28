@@ -286,23 +286,25 @@
 (defn- set-values
   "Set the token values `targets` and the `background` of `page-id` from its
   shapes when it runs."
-  [{:keys [page-id] :as scope} resolved targets background undo-group]
+  [{:keys [page-id] :as scope} resolved targets background undo-group current?]
   (ptk/reify ::set-values
     ptk/WatchEvent
     (watch [it state _]
       (when (= scope (get-page-scope state))
-        (let [objects (:objects (dsh/lookup-page state page-id))]
-          (set-page-values it state page-id objects resolved targets background
-                           (edit-undo-group state undo-group)))))))
+        (if (and current? (not (current? state)))
+          (rx/of (clear-guard (cond-> (keys targets) background (conj page-id))))
+          (let [objects (:objects (dsh/lookup-page state page-id))]
+            (set-page-values it state page-id objects resolved targets background
+                             (edit-undo-group state undo-group))))))))
 
 (defn- set-out-of-date
   "Set the out of date token attributes of the page for `resolved` tokens,
   reading the shapes when it runs."
-  [{:keys [ids opening? remote? undo-group scope] :as opts} resolved changed source]
+  [{:keys [ids opening? remote? undo-group scope current?] :as opts} resolved changed source]
   (ptk/reify ::set-out-of-date
     ptk/WatchEvent
     (watch [it state _]
-      (if (= scope (get-page-scope state))
+      (if (and (= scope (get-page-scope state)) (or (nil? current?) (current? state)))
         (let [page-id  (:current-page-id state)
               file-id  (:current-file-id state)
               page     (dsh/lookup-page state file-id page-id)
@@ -343,7 +345,7 @@
                       ;; The dialog that blocks the workspace is painted before the work
                       (rx/concat
                        (rx/of (dwtpr/show))
-                       (->> (rx/of (set-values scope resolved targets background undo-group))
+                       (->> (rx/of (set-values scope resolved targets background undo-group current?))
                             (rx/delay dwtpr/paint-delay-ms)))
                       (try
                         (set-page-values it state page-id objects resolved targets background
@@ -374,12 +376,14 @@
   - `:remote?`: what changed comes from other sessions, so this session
     only sets the values when it is the first in line, or after a wait.
   - `:author-id`: session of the last change of the tokens, first in line.
+  - `:current?`: check that a linked update is still current before applying
+    the resolved values.
   - `:undo-group`: undo group of the last edit of this session checked;
     the values it left out of date are undone with it.
 
   Without the `token-values/v1` feature every page is set when the tokens
   change, so the page is ready as it is."
-  [{:keys [scope libraries-loaded?] :as opts}]
+  [{:keys [scope libraries-loaded? current?] :as opts}]
   (ptk/reify ::check-page
     ptk/WatchEvent
     (watch [_ state stream]
@@ -388,7 +392,7 @@
             source-id (:tokens-source (dsh/lookup-file-data state (:current-file-id state)))
             missing-source? (and source-id (nil? (dsh/lookup-tokens-source-data state)))]
         (cond
-          (or (nil? page-id) (and scope (not= scope current)))
+          (or (nil? page-id) (and scope (not= scope current)) (and current? (not (current? state))))
           (rx/empty)
 
           (not (dwta/lazy? state))
@@ -464,9 +468,6 @@
 
 ;; --- Watcher
 
-(def ^:private shape-change-types
-  #{:add-obj :mod-obj :mov-objects})
-
 (defn- commit-info
   "What a commit may leave out of date: the token change, and the shapes it
   changes on any page."
@@ -483,9 +484,12 @@
    :skip?   (or (contains? tags :token-propagation)
                 (= :in-memory source))
    :ids     (into #{}
-                  (comp (filter #(contains? shape-change-types (:type %)))
-                        (mapcat (fn [{:keys [type id shapes]}]
-                                  (if (= type :mov-objects) shapes [id]))))
+                  (mapcat (fn [{:keys [type id shapes page-id component-id]}]
+                            (case type
+                              (:add-obj :mod-obj) [id]
+                              :mov-objects shapes
+                              :patch-entry (when (or page-id component-id) [id])
+                              nil)))
                   redo-changes)})
 
 (defn initialize

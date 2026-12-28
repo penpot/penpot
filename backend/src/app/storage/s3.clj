@@ -52,6 +52,7 @@
    software.amazon.awssdk.services.s3.model.DeleteObjectsRequest
    software.amazon.awssdk.services.s3.model.DeleteObjectsResponse
    software.amazon.awssdk.services.s3.model.GetObjectRequest
+   software.amazon.awssdk.services.s3.model.GetObjectResponse
    software.amazon.awssdk.services.s3.model.HeadObjectRequest
    software.amazon.awssdk.services.s3.model.HeadObjectResponse
    software.amazon.awssdk.services.s3.model.NoSuchKeyException
@@ -196,6 +197,34 @@
                   :cause cause)
         (throw cause)))))
 
+(defmethod impl/get-object-bytes-bounded :s3
+  [{:keys [::client ::bucket ::prefix] :as backend} {:keys [id size]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  ;; Request no more than the registered size. Content-Range must attest
+  ;; that those bytes are the whole object, not a prefix of a larger one.
+  ;; Do not buffer the SDK response or drain a failed body.
+  (let [request (.. (GetObjectRequest/builder)
+                    (bucket bucket)
+                    (key (str prefix (impl/id->path id)))
+                    (range (str "bytes=0-" (dec size)))
+                    (build))
+        future  (.getObject ^S3AsyncClient client ^GetObjectRequest request
+                            ^AsyncResponseTransformer (AsyncResponseTransformer/toBlockingInputStream))
+        input   (try
+                  (.get future)
+                  (catch InterruptedException cause
+                    (.cancel future true)
+                    (throw cause)))]
+    (try
+      (let [^GetObjectResponse response (.response ^ResponseInputStream input)]
+        (when (and (= size (.contentLength response))
+                   (= (str "bytes 0-" (dec size) "/" size) (.contentRange response)))
+          (let [data (.readNBytes ^ResponseInputStream input (int size))]
+            (when (= (alength data) size)
+              data))))
+      (finally
+        (.abort ^ResponseInputStream input)))))
+
 (defmethod impl/get-object-url :s3
   [backend object options]
   (assert (valid-backend? backend) "expected a valid backend instance")
@@ -256,21 +285,24 @@
 (defmethod impl/del-objects-in-bulk :s3
   [backend ids]
   (assert (valid-backend? backend) "expected a valid backend instance")
+  (impl/check-interrupted)
   (let [key->id (into {} (map (fn [id]
                                 [(str (::prefix backend) (impl/id->path id)) id]))
                       ids)
         result  (try
                   (p/await! (del-object-in-bulk backend ids))
-                  (catch Throwable cause
+                  (catch Exception cause
+                    (impl/check-interrupted cause)
                     (l/err :hint "error on s3 bulk deletion"
                            :ids ids
                            :cause cause)
                     ::network-error))]
+    (impl/check-interrupted)
     (cond
       (= ::network-error result) (set ids)
-      (map? result)              (into #{} (map (fn [{:keys [key]}]
-                                                  (get key->id key)))
-                                       (:errors result))
+      (map? result)              (let [failed (into #{} (map #(get key->id (:key %))) (:errors result))]
+                                   ;; An error for an unknown key does not confirm the requested deletes.
+                                   (if (contains? failed nil) (set ids) failed))
       :else                      #{})))
 
 ;; --- HELPERS

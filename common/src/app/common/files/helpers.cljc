@@ -657,24 +657,29 @@
       (into xform:collect-media-refs (vals (:components data)))
       (into (keys (:media data)))))
 
+(defn- relink-media-in-map
+  [form lookup-index]
+  (cond-> form
+    (and (map? (:metadata form)) (= :image (:type form)))
+    (update-in [:metadata :id] lookup-index)
+
+    (map? (:fill-image form))
+    (update-in [:fill-image :id] lookup-index)
+
+    (map? (:stroke-image form))
+    (update-in [:stroke-image :id] lookup-index)))
+
+(defn relink-media-refs
+  "Rewrite only media IDs, leaving other file and library references intact."
+  [shape lookup-index]
+  (walk/postwalk #(if (map? %) (relink-media-in-map % lookup-index) %) shape))
+
 (defn relink-refs
   "A function responsible to analyze the file data or shape for references
   and apply lookup-index on it."
   [data lookup-index]
   (letfn [(process-map-form [form]
-            (cond-> form
-              ;; Relink image shapes
-              (and (map? (:metadata form))
-                   (= :image (:type form)))
-              (update-in [:metadata :id] lookup-index)
-
-              ;; Relink paths with fill image
-              (map? (:fill-image form))
-              (update-in [:fill-image :id] lookup-index)
-
-              (map? (:stroke-image form))
-              (update-in [:stroke-image :id] lookup-index)
-
+            (cond-> (relink-media-in-map form lookup-index)
               ;; This covers old shapes and the new :fills.
               (uuid? (:fill-color-ref-file form))
               (update :fill-color-ref-file lookup-index)

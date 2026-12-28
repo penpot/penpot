@@ -17,6 +17,7 @@
    [datoteka.io :as io])
   (:import
    java.nio.ByteBuffer
+   java.nio.channels.ClosedByInterruptException
    java.nio.file.Files
    java.nio.file.Path
    java.util.UUID))
@@ -49,6 +50,16 @@
 (defmulti get-object-bytes (fn [cfg _] (::sto/type cfg)))
 
 (defmethod get-object-bytes :default
+  [cfg _]
+  (ex/raise :type :internal
+            :code :invalid-storage-backend
+            :context cfg))
+
+(defmulti get-object-bytes-bounded
+  "Read exactly the registered size, or return nil on a size mismatch."
+  (fn [cfg _] (::sto/type cfg)))
+
+(defmethod get-object-bytes-bounded :default
   [cfg _]
   (ex/raise :type :internal
             :code :invalid-storage-backend
@@ -99,6 +110,24 @@
             :context cfg))
 
 ;; --- HELPERS
+
+(defn check-interrupted
+  "Stop storage work on a thread interrupt or an interruption wrapped by I/O."
+  ([]
+   (when (Thread/interrupted)
+     (throw (InterruptedException.))))
+  ([cause]
+   (if-let [signal (some (fn [cause]
+                           (cond
+                             (instance? InterruptedException cause) cause
+                             (instance? ClosedByInterruptException cause) (doto (InterruptedException.)
+                                                                            (.initCause cause))
+                             (= :interrupt (:type (ex-data cause))) cause))
+                         (take-while some? (iterate ex-cause cause)))]
+     (do
+       (Thread/interrupted)
+       (throw signal))
+     (check-interrupted))))
 
 (defn uuid->hex
   [^UUID v]

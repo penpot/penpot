@@ -14,7 +14,15 @@
    [app.db.sql :as-alias sql]))
 
 (def ^:private sql:get-file-migrations
-  "SELECT name FROM file_migration WHERE file_id = ? ORDER BY created_at ASC")
+  "SELECT name FROM file_migration WHERE file_id = ? ORDER BY created_at ASC, name ASC")
+
+(def sql:applied-migrations-column
+  "An ordered array for a file ID expression in a SELECT list."
+  "ARRAY(SELECT name FROM file_migration WHERE file_id = %s ORDER BY created_at ASC, name ASC) AS migrations")
+
+(defn decode-applied-migrations
+  [file]
+  (update file :migrations #(not-empty (db/decode-pgarray % (d/ordered-set)))))
 
 (defn resolve-applied-migrations
   [cfg {:keys [id] :as file}]

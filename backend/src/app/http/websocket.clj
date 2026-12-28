@@ -11,6 +11,8 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.files.changes :as cpc]
+   [app.common.files.changes-json :as changes-json]
    [app.common.json :as json]
    [app.common.logging :as l]
    [app.common.pprint :as pp]
@@ -21,6 +23,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.features.file-changes :as fchanges]
    [app.http.content-negotiation :as cnegot]
    [app.http.session :as session]
    [app.metrics :as mtx]
@@ -479,8 +482,66 @@
               :cause cause)
       nil)))
 
+(defn- compatible-message?
+  [{:keys [type changes origin session-id profile-id revn vern revision-ids catch-up-verified] :as message}]
+  (and (if (contains? message :origin)
+         (and (= :system origin) (nil? session-id) (nil? profile-id))
+         (or (not (or catch-up-verified (fchanges/indivisible-effect? changes)))
+             (and (uuid? session-id) (uuid? profile-id))))
+       (or (not= :file-change type)
+           (not (or origin (some cpc/resolved-change? changes)))
+           (true? catch-up-verified))
+       (or (not catch-up-verified)
+           (and (nat-int? revn) (sm/valid-safe-int? vern)
+                (vector? revision-ids) (= 1 (count revision-ids))
+                (uuid? (first revision-ids))))))
+
+(defn- encode-message-changes
+  [format {:keys [changes] :as message}]
+  (cond
+    (not (contains? message :changes))
+    message
+
+    (= :json format)
+    (try
+      (update message :changes changes-json/encode-changes)
+      (catch InterruptedException cause (throw cause))
+      (catch Exception _ nil))
+
+    (and (vector? changes) (every? cpc/valid-change? changes))
+    message))
+
+(defn- project-message
+  [format {:keys [type] :as message}]
+  (let [public (dissoc message :document-attrs :changes-version)]
+    (case type
+      :library-revision
+      (select-keys message [:type :topic :file-id :revn :vern])
+
+      ;; A legacy team projection is not evidence of a complete revision.
+      :library-change
+      (assoc (select-keys message [:topic :file-id :revn :vern]) :type :file-invalidated :library-change true)
+
+      :file-invalidated
+      (dissoc public :session-id)
+
+      :file-change
+      (or (when (compatible-message? message)
+            (encode-message-changes format public))
+          (assoc (select-keys message [:topic :file-id :revn :vern]) :type :file-invalidated))
+
+      public)))
+
+(defn- subscription-channel
+  "Filter the author before stripping identity from notices, then project
+  for the socket format before enqueueing any client data."
+  [{:keys [::session-id ::format]}]
+  (sp/chan :buf (sp/dropping-buffer 64)
+           :xf (comp (remove #(= (:session-id %) session-id))
+                     (map #(project-message format %)))))
+
 (defmethod handle-message :subscribe-team
-  [cfg {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp} {:keys [team-id] :as params}]
+  [cfg {:keys [::ws/id ::ws/state ::profile-id] :as wsp} {:keys [team-id]}]
   (l/trace :fn "handle-message" :event "subscribe-team" :team-id team-id :conn-id id)
   (teams/check-read-permissions! cfg profile-id team-id)
   (let [prev-subs       (::team-subscription @state)
@@ -489,12 +550,9 @@
         topics          (cond-> [team-id]
                           (some? organization-id)
                           (conj organization-id))
-        channel         (sp/chan :buf (sp/dropping-buffer 64)
-                                 :xf  (remove #(= (:session-id %) session-id)))]
+        channel         (subscription-channel wsp)]
 
-    ;; The team topic also carries library change diffs, so a
-    ;; subscription that outlives access to the team leaks content, not
-    ;; just presence.
+    ;; Team access covers revision notices, not the library's file data.
     (let [subs {:team-id team-id
                 :organization-id organization-id
                 :channel channel
@@ -561,7 +619,7 @@
                  :cause cause)))))
 
 (defmethod handle-message :subscribe-file
-  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp}
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/id ::ws/state ::profile-id] :as wsp}
    {:keys [file-id subscription-id] :as params}]
   (l/trace :fn "handle-message" :event "subscribe-file" :file-id file-id :conn-id id)
   (when (and (contains? params :subscription-id) (not (uuid? subscription-id)))
@@ -570,8 +628,7 @@
               :hint "subscription-id must be a UUID"))
   (bfc/check-file-exists cfg file-id)
   (files/check-read-permissions! cfg profile-id file-id)
-  (let [channel      (sp/chan :buf (sp/dropping-buffer 64)
-                              :xf  (remove #(= (:session-id %) session-id)))
+  (let [channel      (subscription-channel wsp)
         confirmation (when subscription-id (sp/chan :buf 1))
         can-edit     (boolean (files/has-edit-permissions? cfg profile-id file-id))
         subs         {:file-id file-id :channel channel :topic file-id
@@ -683,6 +740,45 @@
             (vswap! closed inc)))))
     @closed))
 
+(defn- get-team-file-ids
+  [cfg team-ids file-ids]
+  (if (and (seq team-ids) (seq file-ids))
+    (db/run! cfg
+             (fn [{:keys [::db/conn]}]
+               (into #{}
+                     (map :id)
+                     (db/exec! conn ["SELECT f.id FROM file AS f
+                                       JOIN project AS p ON p.id = f.project_id
+                                      WHERE f.id = ANY(?) AND p.team_id = ANY(?)"
+                                     (db/create-array conn "uuid" file-ids)
+                                     (db/create-array conn "uuid" team-ids)]))))
+    #{}))
+
+(defn- revalidate-profile-root-teams
+  "Recheck only local subscriptions to these teams and their current files.
+   Membership is not an index: an organization owner can read without it."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (let [team-ids (set team-ids)
+          connections (mapv (fn [wsp] [wsp (some-> wsp ::ws/state deref)])
+                            (vals (:connections @state)))
+          file-ids (into #{} (keep (comp :file-id ::file-subscription second)) connections)
+          affected-files (get-team-file-ids cfg team-ids file-ids)
+          closed (volatile! 0)]
+      (doseq [[wsp subs] connections]
+        (let [profile-id (::profile-id wsp)
+              file-id (-> subs ::file-subscription :file-id)
+              team-id (-> subs ::team-subscription :team-id)]
+          (when (and (contains? affected-files file-id)
+                     (not (file-readable? cfg profile-id file-id)))
+            (close-file-subscription cfg wsp file-id)
+            (vswap! closed inc))
+          (when (and (contains? team-ids team-id)
+                     (not (team-readable? cfg profile-id team-id)))
+            (close-team-subscription cfg wsp team-id)
+            (vswap! closed inc))))
+      @closed)))
+
 (defn- watch-revocations
   "Consumes revocation events and applies them to the connections this
   instance owns. Returns the subscription channel, which `ig/halt-key!`
@@ -693,7 +789,7 @@
                :topic notifications/internal-revocation-topic
                :chan ch)
     (sp/go-loop []
-      (when-let [{:keys [type profile-id team-id]} (sp/take! ch)]
+      (when-let [{:keys [type profile-id team-id team-ids]} (sp/take! ch)]
         (try
           (cond
             (= :profile-permissions-changed type)
@@ -709,7 +805,10 @@
               (when (pos? revoked)
                 (l/debug :hint "revoked websocket subscriptions"
                          :team-id team-id
-                         :count revoked))))
+                         :count revoked)))
+
+            (= :profile-root-teams-changed type)
+            (revalidate-profile-root-teams cfg team-ids))
           (catch Throwable cause
             (l/error :hint "cannot revalidate websocket subscriptions"
                      :profile-id profile-id
@@ -818,6 +917,7 @@
                                      ::ws/encode-fn (resolve-encoder format)
                                      ::ws/decode-fn (resolve-decoder format)
                                      ::ws/prepare-fn (partial prepare-message format)
+                                     ::format format
                                      ::profile-id profile-id
                                      ::session-id session-id)}))))
 

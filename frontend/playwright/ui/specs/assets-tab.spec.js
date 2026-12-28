@@ -11,6 +11,22 @@ test("User adds a library and its automatically selected in the color palette", 
 }) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
+
+  // The workspace refreshes the linked-library inventory after linking and
+  // unlinking, so the mock follows the link state.
+  let linked = false;
+  await page.route("**/api/main/methods/get-file-libraries?*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      path: `playwright/data/workspace/${
+        linked
+          ? "get-file-libraries-library.json"
+          : "get-file-libraries-empty.json"
+      }`,
+    }),
+  );
+
   await workspacePage.mockRPC(
     "link-file-to-library",
     "workspace/link-file-to-library.json",
@@ -33,6 +49,7 @@ test("User adds a library and its automatically selected in the color palette", 
   await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-library.json");
   await workspacePage.openLibrariesModal();
   await workspacePage.librariesModal.getByRole("tab", { name: "Libraries" }).click();
+  linked = true;
   await workspacePage.clickLibrary("Testing library 1");
   await workspacePage.closeLibrariesModal();
 
@@ -43,6 +60,7 @@ test("User adds a library and its automatically selected in the color palette", 
   // Remove Testing library 1
   await workspacePage.openLibrariesModal();
   await workspacePage.librariesModal.getByRole("tab", { name: "This file" }).click();
+  linked = false;
   await workspacePage.clickLibrary("Testing library 1");
   await workspacePage.closeLibrariesModal();
 

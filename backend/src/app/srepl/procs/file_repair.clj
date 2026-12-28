@@ -24,20 +24,18 @@
   is private and implementation detail."
   [file libs & {:keys [max-iterations] :or {max-iterations 10}}]
 
-  (let [orig-revn (:revn file)
-        result    (cfr/repair-file-until-valid
-                   file libs
-                   (fn [file _]
-                     (cfv/validate-file file libs))
-                   :max-iterations max-iterations)
-        file'     (update (:file result) :revn (fnil + 0) (:iterations result))]
+  (let [result (cfr/repair-file-until-valid
+                file libs
+                (fn [file _]
+                  (cfv/validate-file file libs))
+                :max-iterations max-iterations)]
 
     (when (>= (:iterations result) max-iterations)
       (l/wrn :hint "max retry num reached on repairing file"
              :file-id (str (:id file))
              :iteration (:iterations result)))
 
-    (when (not= orig-revn (:revn file'))
+    (when (pos? (:iterations result))
       (l/trc :hint "file repaired" :file-id (str (:id file))))
 
-    file'))
+    (:file result)))

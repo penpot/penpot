@@ -8,7 +8,61 @@
   (:require
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
+   [app.features.file-lifecycle :as lifecycle]
    [app.msgbus :as mbus]))
+
+(defn- invalidation
+  [{:keys [id revn vern]} session-id]
+  (cond-> {:type :file-invalidated :file-id id :revn revn :vern vern}
+    session-id (assoc :session-id session-id)))
+
+(defn notify-change
+  "Capture optional file and team messages in the writing transaction.
+  The callback owns neither the connection nor a lazy file. Maintenance may run offline."
+  [{:keys [::mbus/msgbus]} {:keys [id team-id]} message library]
+  (let [library (when team-id library)]
+    (when (and msgbus (or message library))
+      (db/after-commit
+       (fn []
+         (when message
+           (mbus/pub! msgbus :topic id :message message))
+         (when library
+           (mbus/pub! msgbus :topic team-id :message library)))))))
+
+(defn- notify-library?
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [id team-id is-shared]}]
+  (and msgbus is-shared team-id
+       (= team-id (:team-id (lifecycle/get-live-file-path cfg id)))
+       (not (deletion-model/profile-root-hidden-team? cfg team-id))))
+
+(defn notify-file-invalidated
+  ([cfg file]
+   (notify-file-invalidated cfg file nil))
+  ([cfg file session-id]
+   (let [message (invalidation file session-id)]
+     (notify-change cfg file message (when (notify-library? cfg file) (assoc message :library-change true))))))
+
+(defn- get-library-revision-notice
+  [cfg file revision]
+  (when (notify-library? cfg file)
+    ;; The session is for the relay's author filter, not for subscribers.
+    (assoc (select-keys revision [:file-id :revn :vern :session-id]) :type :library-revision)))
+
+(defn notify-revision
+  "Publish a certified revision. A shared library's team learns only its
+  new head; the file channel can fall back to invalidation for a large effect."
+  [cfg file {:keys [id redo-changes library-change session-id] :as row} document-attrs
+   & {:keys [file-delta] :or {file-delta true}}]
+  (let [revision (assoc (select-keys row [:file-id :revn :origin :repaired :profile-id :session-id])
+                        :vern (:vern file) :revision-ids [id])
+        event    (if file-delta
+                   (cond-> (assoc revision :type :file-change :changes redo-changes
+                                  :catch-up-verified true :document-attrs document-attrs)
+                     library-change (assoc :library-change true))
+                   (invalidation file session-id))
+        library  (get-library-revision-notice cfg file revision)]
+    (notify-change cfg file event library)))
 
 (defn notify-team-change
   [cfg team notification]
@@ -129,3 +183,16 @@
                   :topic internal-revocation-topic
                   :message {:type :team-permissions-changed
                             :team-id team-id})))))
+
+(defn notify-profile-root-teams-changed
+  "Ask every backend to revalidate subscriptions to these teams and files.
+   Publish only after the transaction that marked the profile commits."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (db/after-commit
+     (fn []
+       (let [msgbus (::mbus/msgbus cfg)]
+         (mbus/pub! msgbus
+                    :topic internal-revocation-topic
+                    :message {:type :profile-root-teams-changed
+                              :team-ids (vec team-ids)}))))))

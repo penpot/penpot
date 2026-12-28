@@ -22,8 +22,7 @@
    [app.features.fdata :as fdata]
    [app.features.file-changes :as fchanges]
    [app.features.file-migrations :as fmigr]
-   [app.jobs :as jobs]
-   [app.msgbus :as mbus]
+   [app.rpc.notifications :as ntf]
    [app.storage :as sto]
    [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
@@ -259,7 +258,7 @@
 (defn- persist-snapshot
   "Write a snapshot and its encoded document in the caller's transaction."
   [cfg snapshot bytes]
-  (let [{:keys [id file-id created-at modified-at deleted-at]} snapshot]
+  (let [{:keys [id file-id created-at modified-at]} snapshot]
     (db/insert! cfg :file-change
                 (-> snapshot
                     (clojure.core/update :features into-array)
@@ -274,8 +273,7 @@
                         :type "snapshot"
                         :storage-object-id nil
                         :data bytes
-                        :created-at created-at
-                        :deleted-at deleted-at})))
+                        :created-at created-at})))
 
 (defn- insert-snapshot
   [cfg file {:keys [label created-by deleted-at profile-id session-id]}]
@@ -313,10 +311,22 @@
 
     (assoc snapshot :snapshot-result :created)))
 
+(defn- set-replay-base
+  "Advance the branch's replay base, not its head."
+  [cfg {:keys [id revn vern]}]
+  (let [result (db/update! cfg :file-branch
+                           {:replay-base-revn revn :replay-base-vern vern}
+                           {:file-id id :id uuid/zero}
+                           {::db/return-keys false})]
+    (when-not (= 1 (db/get-update-count result))
+      (ex/raise :type :internal :code :missing-file-branch
+                :hint "cannot record a base without a default branch"
+                :file-id id))))
+
 (defn- record-base
-  "Record the installed state and advance the branch's base, not its head.
+  "Record the installed state with a metadata-only revision.
   The caller owns the transaction and the lock on the installed file."
-  [cfg {:keys [id revn vern version features migrations]} snapshot-id
+  [cfg {:keys [id revn vern version features migrations] :as file} snapshot-id
    {:keys [revision-id created-at profile-id session-id]}]
   (let [revision-id (or revision-id (uuid/next))
         created-at  (or created-at (ct/now))]
@@ -342,25 +352,12 @@
                         :backend "db"
                         :storage-object-id nil
                         :created-at created-at})
-    (let [result (db/update! cfg :file-branch
-                             {:replay-base-revn revn :replay-base-vern vern}
-                             {:file-id id :id uuid/zero}
-                             {::db/return-keys false})]
-      (when-not (= 1 (db/get-update-count result))
-        (ex/raise :type :internal :code :missing-file-branch
-                  :hint "cannot record a base without a default branch"
-                  :file-id id)))
+    (set-replay-base cfg file)
     nil))
 
-(defn record-current-base
-  "Snapshot the final stored state without decoding it or running migrations.
-  The caller holds the file lock (or has just inserted it) and owns the transaction."
-  [cfg file-id params]
-  (let [{:keys [id revn data version features migrations] :as file}
-        (bfc/get-file cfg file-id :decode? false :migrate? false)
-
-        snapshot-id (uuid/next)
-        created-at  (or (:created-at params) (ct/now))]
+(defn- persist-base-snapshot
+  [cfg {:keys [id revn data version features migrations]} created-at]
+  (let [snapshot-id (uuid/next)]
     (persist-snapshot cfg {:id snapshot-id
                            :file-id id
                            :revn revn
@@ -372,9 +369,18 @@
                            :modified-at created-at
                            :created-by "system"}
                       data)
+    snapshot-id))
+
+(defn record-current-base
+  "Snapshot the final stored state without decoding it or running migrations.
+  The caller holds the file lock (or has just inserted it) and owns the transaction."
+  [cfg file-id params]
+  (let [file        (bfc/get-file cfg file-id :decode? false :migrate? false)
+        created-at  (or (:created-at params) (ct/now))
+        snapshot-id (persist-base-snapshot cfg file created-at)]
     (record-base cfg file snapshot-id (assoc params :created-at created-at))))
 
-(defn can-adopt-base?
+(defn- can-adopt-base?
   "Check the new snapshot slot under the file lock. Expired and marked
   snapshots still occupy the slot until physically deleted."
   [cfg file-id revn]
@@ -385,6 +391,17 @@
                       {:file-id file-id :branch-id uuid/zero
                        :kind fchanges/snapshot-kind :revn revn}
                       {::db/remove-deleted false ::sql/columns [:id]}))))
+
+(defn adopt-current-base
+  "After the main write, retain its exact stored state if the file has no
+  base and the snapshot slot is available. The caller keeps the file lock
+  and links this snapshot to the ordinary edit revision in the same transaction."
+  [cfg {:keys [id revn]} created-at]
+  (when (can-adopt-base? cfg id revn)
+    (let [file        (bfc/get-file cfg id :decode? false :migrate? false)
+          snapshot-id (persist-base-snapshot cfg file created-at)]
+      (set-replay-base cfg file)
+      snapshot-id)))
 
 (def ^:private sql:revision-snapshots
   "SELECT id
@@ -543,37 +560,39 @@
 
 (defn update
   [cfg params]
-
   (let [{:keys [id file-id label modified-at]}
         (check-update-params params)
 
         modified-at
-        (or modified-at (ct/now))]
+        (or modified-at (ct/now))
 
-    ;; Keep the metadata → payload lock order used by promotion and deletion.
-    (when (-> (db/update! cfg :file-change
-                          {:label label
-                           :created-by "user"
-                           ;; The partition runbook uses updated_at as a watermark.
-                           :updated-at (ct/now)
-                           :deleted-at nil}
-                          (make-main-snapshot-key file-id id)
-                          {::db/return-keys false})
-              (db/get-update-count)
-              (pos?))
+        ;; Keep the metadata → payload lock order used by promotion and deletion.
+        updated? (-> (db/update! cfg :file-change
+                                 {:label label
+                                  :created-by "user"
+                                  ;; The partition runbook uses updated_at as a watermark.
+                                  :updated-at (ct/now)
+                                  :deleted-at nil}
+                                 (make-main-snapshot-key file-id id)
+                                 {::db/return-keys false})
+                     (db/get-update-count)
+                     (pos?))]
+    (when updated?
       (db/update! cfg :file-data
                   {:deleted-at nil
                    :modified-at modified-at}
                   {:file-id file-id
                    :id id
                    :type "snapshot"}
-                  {::db/return-keys false})
-      true)))
+                  {::db/return-keys false}))
+    updated?))
 
 (defn restore
   "Restore a default-branch snapshot in the caller's transaction and return its new head.
-   Register the team invalidation of a live shared library on that commit."
-  [{:keys [::db/conn ::mbus/msgbus] :as cfg} file-id snapshot-id & {:keys [expected-revn]}]
+  With `:with-version-info`, include the restored snapshot's notification fields.
+  Register the team invalidation of a live shared library on that commit."
+  [{:keys [::db/conn] :as cfg} file-id snapshot-id
+   & {:keys [expected-revn with-version-info]}]
   (let [lock-sql (str sql:get-minimal-file " FOR UPDATE OF f SKIP LOCKED")
         row      (db/exec-one! conn [lock-sql file-id])]
 
@@ -648,8 +667,7 @@
                 (clojure.core/update :features db/decode-pgarray #{})
                 (clojure.core/update :features cfeat/migrate-legacy-features))
 
-            ;; 2.20 only: old snapshots can contain pointers even after
-            ;; the team has stopped using the feature.
+            ;; A snapshot can retain pointers after the team stops using them.
             pointer-enabled?
             (contains? (cfeat/get-team-enabled-features cf/flags team)
                        "fdata/pointer-map")
@@ -709,14 +727,14 @@
         (when (and (:is-shared row)
                    (nil? (:deleted-at row))
                    (:active team))
-          (let [team-id (:id team)
-                message {:type :library-restored
-                         :file-id file-id
-                         :revn (:revn file)
-                         :vern vern}]
-            (db/after-commit #(mbus/pub! msgbus :topic team-id :message message))))
+          (ntf/notify-change cfg (assoc file :team-id (:id team)) nil
+                             {:type :library-restored
+                              :file-id file-id
+                              :revn (:revn file)
+                              :vern vern}))
 
-        (select-keys file [:revn :vern])))))
+        (cond-> (select-keys file [:revn :vern])
+          with-version-info (merge (select-keys snapshot [:created-at :created-by :label])))))))
 
 (defn delete
   [cfg & {:keys [id file-id deleted-at]}]
@@ -724,21 +742,13 @@
   (assert (uuid? file-id) "missing file-id")
   (assert (ct/inst? deleted-at) "missing deleted-at")
 
-  (when (-> (db/update! cfg :file-change
-                        {:deleted-at deleted-at
-                         :updated-at (ct/now)}
-                        (make-main-snapshot-key file-id id)
-                        {::db/return-keys false})
-            (db/get-update-count)
-            (pos?))
-    ;; The job targets the already marked row by its stable, file-wide key.
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :snapshot
-                                 :deleted-at deleted-at
-                                 :file-id file-id
-                                 :id id}})
-    true))
+  (-> (db/update! cfg :file-change
+                  {:deleted-at deleted-at
+                   :updated-at (ct/now)}
+                  (make-main-snapshot-key file-id id)
+                  {::db/return-keys false})
+      (db/get-update-count)
+      (pos?)))
 
 (defn lock-by
   [conn file-id id profile-id]

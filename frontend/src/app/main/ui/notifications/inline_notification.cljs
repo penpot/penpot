@@ -18,9 +18,9 @@
    of the application and require user interaction to disappear."
 
   {::mf/props :obj}
-  [{:keys [content accept cancel links] :as props}]
+  [{:keys [content accept cancel links in-stack]}]
 
-  [:> actionable* {:class (stl/css :new-inline)
+  [:> actionable* {:class (stl/css-case :new-inline true :in-stack in-stack)
                    :cancel-label (:label cancel)
                    :on-cancel (:callback cancel)
                    :accept-label (:label accept)

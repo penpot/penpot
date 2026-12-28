@@ -19,12 +19,14 @@
   (:import
    java.io.InputStream
    java.io.OutputStream
+   java.nio.file.AccessDeniedException
    java.nio.file.AtomicMoveNotSupportedException
    java.nio.file.attribute.BasicFileAttributes
    java.nio.file.CopyOption
    java.nio.file.Files
    java.nio.file.LinkOption
    java.nio.file.NoSuchFileException
+   java.nio.file.NotDirectoryException
    java.nio.file.Path
    java.nio.file.StandardCopyOption))
 
@@ -109,6 +111,15 @@
         ^Path full (fs/normalize (fs/join base path))]
     (fs/exists? full)))
 
+(defn- check-root-access
+  [^Path base]
+  (let [^"[Ljava.nio.file.LinkOption;" options (make-array LinkOption 0)
+        ^BasicFileAttributes attrs             (Files/readAttributes base BasicFileAttributes options)]
+    (when-not (.isDirectory attrs)
+      (throw (NotDirectoryException. (str base))))
+    (when-not (Files/isReadable base)
+      (throw (AccessDeniedException. (str base))))))
+
 (defmethod impl/readable-object? :fs
   [backend {:keys [id]}]
   (assert (valid-backend? backend) "expected a valid backend instance")
@@ -120,7 +131,7 @@
       true
       (catch NoSuchFileException _
         ;; A missing storage root is a backend failure, not a missing blob.
-        (Files/readAttributes base BasicFileAttributes options)
+        (check-root-access base)
         false))))
 
 (defn- get-object-path
@@ -151,6 +162,21 @@
                 :hint "storage object bytes are missing"
                 :cause cause))))
 
+(defmethod impl/get-object-bytes-bounded :fs
+  [backend {:keys [id size]}]
+  (assert (valid-backend? backend) "expected a valid backend instance")
+  (try
+    (with-open [^InputStream input (io/input-stream (get-object-path backend id))]
+      (let [data (.readNBytes input (int (inc size)))]
+        (when (= (alength data) size)
+          data)))
+    (catch NoSuchFileException cause
+      (check-root-access (fs/path (::directory backend)))
+      (ex/raise :type :internal
+                :code ::impl/object-bytes-not-found
+                :hint "storage object bytes are missing"
+                :cause cause))))
+
 (defmethod impl/get-object-url :fs
   [{:keys [::uri] :as backend} {:keys [id] :as object} _]
   (assert (valid-backend? backend) "expected a valid backend instance")
@@ -171,12 +197,17 @@
 (defmethod impl/del-objects-in-bulk :fs
   [backend ids]
   (assert (valid-backend? backend) "expected a valid backend instance")
-  (let [base (fs/path (::directory backend))]
-    (reduce (fn [fail-ids id]
-              (let [path (fs/normalize (fs/join base (fs/path (impl/id->path id))))]
-                (try
-                  (Files/deleteIfExists ^Path path)
-                  fail-ids
-                  (catch Throwable _
-                    (conj fail-ids id)))))
-            #{} ids)))
+  (let [base   (fs/path (::directory backend))
+        failed (reduce (fn [fail-ids id]
+                         (impl/check-interrupted)
+                         (let [path (get-object-path backend id)]
+                           (try
+                             (when-not (Files/deleteIfExists ^Path path)
+                               (check-root-access base))
+                             fail-ids
+                             (catch Exception cause
+                               (impl/check-interrupted cause)
+                               (conj fail-ids id)))))
+                       #{} ids)]
+    (impl/check-interrupted)
+    failed))

@@ -43,8 +43,6 @@
         cancel-label (tr "labels.cancel")
         accept-style (or accept-style :danger)
 
-        count-files  (count (keys references))
-
         title        (case origin
                        :delete    (tr "modals.delete-shared-confirm.title" (i18n/c count-libraries))
                        :unpublish (tr "modals.unpublish-shared-confirm.title" (i18n/c count-libraries))
@@ -60,11 +58,12 @@
                        :unpublish (tr "modals.unpublish-shared-confirm.accept" (i18n/c count-libraries))
                        :move      (tr "modals.move-shared-confirm.accept" (i18n/c count-libraries)))
 
-        no-files-msg (tr "modals.delete-shared-confirm.activated.no-files-message" (i18n/c count-libraries))
-
         scd-msg      (tr "modals.delete-shared-confirm.activated.scd-message" (i18n/c count-libraries))
 
-        hint         (tr "modals.delete-unpublish-shared-confirm.activated.hint" (i18n/c count-files))
+        hint         (case origin
+                       :delete (tr "modals.delete-shared-confirm.warning" (i18n/c count-libraries))
+                       :unpublish (tr "modals.unpublish-shared-confirm.warning" (i18n/c count-libraries))
+                       :move nil)
 
         accept
         (mf/use-fn
@@ -95,14 +94,16 @@
            (cancel)))]
 
     (mf/with-effect [ids]
-      (->> (rx/from ids)
-           (rx/filter some?)
-           (rx/mapcat #(rp/cmd! :get-library-file-references {:file-id %}))
-           (rx/mapcat identity)
-           (rx/map (juxt :id :name))
-           (rx/reduce conj [])
-           (rx/map distinct-references)
-           (rx/subs! #(reset! references* %))))
+      (let [subscription (->> (rx/from ids)
+                              (rx/filter some?)
+                              (rx/mapcat #(rp/cmd! :get-library-file-references {:file-id %}))
+                              (rx/mapcat identity)
+                              (rx/map (juxt :id :name))
+                              (rx/reduce conj [])
+                              (rx/map distinct-references)
+                              (rx/catch (fn [_] (rx/of [])))
+                              (rx/subs! #(reset! references* %)))]
+        #(rx/dispose! subscription)))
 
     [:> dialog* {:size "medium"
                  :on-close cancel
@@ -111,24 +112,20 @@
 
      [:> modal-content* {:class (stl/css :modal-content)}
       (when (and (string? subtitle) (not= subtitle ""))
-        [:h3 {:class (stl/css :modal-subtitle)}  subtitle])
-      (when (not= 0 count-libraries)
-        (if (pos? (count references))
-          [:*
-           (when (and (string? scd-msg) (not= scd-msg ""))
-             [:p {:class (stl/css :modal-scd-msg)} scd-msg])
-
-           [:ul {:class (stl/css :element-list)}
-            (for [[file-id file-name] references]
-              [:li {:class (stl/css :list-item)
-                    :key (dm/str file-id)}
-               [:span "- " file-name]])]
-           (when (and (string? hint) (not= hint ""))
-             [:> context-notification* {:level :info
-                                        :appearance :ghost}
-              hint])]
-          [:*
-           [:h3 {:class (stl/css :modal-msg)} no-files-msg]]))]
+        [:h3 {:class (stl/css :modal-subtitle)} subtitle])
+      (when (pos? (count references))
+        [:*
+         (when (and (string? scd-msg) (not= scd-msg ""))
+           [:p {:class (stl/css :modal-scd-msg)} scd-msg])
+         [:ul {:class (stl/css :element-list)}
+          (for [[file-id file-name] references]
+            [:li {:class (stl/css :list-item)
+                  :key (dm/str file-id)}
+             [:span "- " file-name]])]])
+      (when (and (string? hint) (not= hint ""))
+        [:> context-notification* {:level :info
+                                   :appearance :ghost}
+         hint])]
 
      [:> modal-footer* {}
       (when-not (= cancel-label :omit)

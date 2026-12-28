@@ -15,7 +15,6 @@
    [app.storage.s3 :as s3]
    [app.storage.tmp :as tmp]
    [app.tasks.export-binfile :as export]
-   [app.worker.dispatcher :as dispatcher]
    [backend-tests.binfile-test :as bt]
    [backend-tests.helpers :as th]
    [backend-tests.tasks.binfile-jobs-integration-test :as job-test]
@@ -49,9 +48,11 @@
                                        :path (str (.getRequestURI exchange))
                                        :range (.getFirst (.getRequestHeaders exchange) "Range")}
                               _       (swap! requests conj request)
-                              {:keys [status body]} (respond request)
+                              {:keys [status body content-range]} (respond request)
                               body    (if (bytes? body) body (.getBytes ^String (or body "") "UTF-8"))]
                           (.add (.getResponseHeaders exchange) "Content-Type" "application/xml")
+                          (when content-range
+                            (.add (.getResponseHeaders exchange) "Content-Range" content-range))
                           (if (= "HEAD" (:method request))
                             (.sendResponseHeaders exchange status -1)
                             (do (.sendResponseHeaders exchange status (long (count body)))
@@ -115,6 +116,25 @@
     (fn [backend requests]
       (t/is (true? (impl/readable-object? backend {:id (uuid/random)})))
       (t/is (= ["bytes=0-0"] (mapv :range @requests))))))
+
+(t/deftest bounded-object-download-requests-at-most-the-registered-bytes
+  (with-s3 (constantly {:status 206 :body "data" :content-range "bytes 0-3/4"})
+    (fn [backend requests]
+      (let [bytes (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})]
+        (t/is (= [100 97 116 97] (vec bytes)))
+        (t/is (= ["bytes=0-3"] (mapv :range @requests)))))))
+
+(t/deftest bounded-object-download-rejects-a-prefix-of-a-larger-object
+  (with-s3 (constantly {:status 206 :body "data" :content-range "bytes 0-3/8192"})
+    (fn [backend requests]
+      (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+      (t/is (= ["bytes=0-3"] (mapv :range @requests))))))
+
+(t/deftest bounded-object-download-rejects-a-server-that-ignores-range
+  (with-s3 (constantly {:status 200 :body (.repeat "x" (* 1024 1024))})
+    (fn [backend requests]
+      (t/is (nil? (impl/get-object-bytes-bounded backend {:id (uuid/next) :size 4})))
+      (t/is (= ["bytes=0-3"] (mapv :range @requests))))))
 
 (t/deftest service-unavailable-propagates
   (assert-probe-fails (error-response 503 "ServiceUnavailable") 503))
@@ -205,12 +225,10 @@
             out        (#'job-test/create-export-binfile-job profile (::bfc/file-ids cfg))
             job-id     (get-in out [:result :id])
             count-before (count (th/db-exec! ["SELECT id FROM storage_object"]))
-            runner     (#'job-test/runner-cfg "binfile")
-            handler    (fn [context params] (export/execute-export cfg context params))
-            runner     (assoc-in runner [::jobs/defs :export-binfile ::jobs/handler] handler)]
+            handler    (fn [context params] (export/execute-export cfg context params))]
         (t/is (th/success? out))
-        (dispatcher/run-batch (#'job-test/dispatcher-cfg))
-        (#'job-test/run-one runner)
+        (binding [th/*system* (assoc-in th/*system* [::jobs/defs :export-binfile ::jobs/handler] handler)]
+          (th/run-binfile-jobs [job-id]))
         (let [row (#'job-test/job-row job-id)]
           (t/is (= "failed" (:status row)))
           (t/is (nil? (:resource-id row)))

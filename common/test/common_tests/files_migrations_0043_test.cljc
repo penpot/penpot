@@ -6,6 +6,8 @@
 
 (ns common-tests.files-migrations-0043-test
   (:require
+   [app.common.files.changes :as cpc]
+   [app.common.files.changes-json :as changes-json]
    [app.common.files.migrations :as cfm]
    [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
@@ -82,6 +84,20 @@
         result (cfm/migrate-file file {})]
     (t/is (= {(:id legacy) legacy} (get-in result (conj path :flows))))
     (t/is (= #{"legacy-55"} (::cfm/migrated (meta result))))))
+
+(t/deftest deferred-flow-recovery-emits-the-installed-content
+  (let [{:keys [file path legacy]} (sample)
+        file   (-> file
+                   (update :migrations disj "legacy-55")
+                   (update :migrations conj migration-id)
+                   (assoc-in (conj path :options :flows) [legacy]))
+        result (cfm/migrate-file file {})
+        redo   (-> (cfm/get-emitted-changes result)
+                   (changes-json/encode-changes)
+                   (changes-json/decode-changes))
+        replay (cpc/process-file-changes file redo :exact)]
+    (t/is (= {(:id legacy) legacy} (get-in replay (conj path :flows))))
+    (t/is (= (:data result) (:data replay)))))
 
 (t/deftest detects-pending-55-in-the-old-numeric-version
   (let [{:keys [file path legacy]} (sample)

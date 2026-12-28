@@ -133,14 +133,23 @@
   [(dwta/base-font-size state)
    (dsh/get-token-resolution-input (dsh/lookup-tokens-status state) (dsh/lookup-tokens-lib state))])
 
+(defn- get-resolution-source-scope
+  [state]
+  (let [source-id (cfo/get-effective-tokens-source (dsh/lookup-file-data state))
+        source    (dsh/lookup-file state source-id)]
+    [source-id (:vern source) (:library-of source) (:library-link-id source)
+     (get-in state [:workspace-library-link-confirmations source-id])]))
+
 (defn- run-current?
-  [state {:keys [base context recovery token-input source derived-from]}]
+  [state {:keys [base context recovery token-input source source-scope current? derived-from]}]
   (let [file-id (:current-file-id state)
         current (dwta/resolution-source state)]
     (and (if recovery
            (reconciliation-context-current? state context)
            (= base (dch/get-commit-context state file-id)))
          (not (get-in state [:workspace-global :preview-id]))
+         (or (nil? current?) (current? state))
+         (or (nil? context) (= source-scope (get-resolution-source-scope state)))
          (dch/restore-allows-commit? state file-id derived-from)
          (or (and (identical? (:tokens-lib source) (:tokens-lib current))
                   (identical? (:tokens-status source) (:tokens-status current))
@@ -580,7 +589,7 @@
   finished. With `:action?` the undo action `:undo-group` is ended also
   when there is nothing to set or the propagation fails."
   [run-id base {:keys [previous-tokens previous-base-font-size token-names action? undo-group
-                       context recovery ::dch/derived-from] :as opts}]
+                       context recovery current? ::dch/derived-from] :as opts}]
   (ptk/reify ::run-propagation
     ptk/WatchEvent
     (watch [_ state stream]
@@ -589,6 +598,8 @@
                     :recovery recovery
                     :token-input (resolution-input state)
                     :source (dwta/resolution-source state)
+                    :source-scope (when context (get-resolution-source-scope state))
+                    :current? current?
                     :derived-from derived-from
                     :revision-undo-group (when-not context
                                            (get opts :revision-undo-group undo-group))}
@@ -705,6 +716,8 @@
   - `:recovery`: resolve a recovery read without waiting for older work.
     Requires `:context`; a new persistence proof with the same token input
     does not invalidate this run.
+  - `:current?`: check the link that started a recovery before applying
+    any of its scopes.
 
   With the `token-values/v1` feature the pages other than the current
   one only clear their thumbnails left out of date (see `dwta/lazy?`).

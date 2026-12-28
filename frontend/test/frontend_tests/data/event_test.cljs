@@ -117,19 +117,23 @@
     (t/is (not (contains? (:props prepared) :team-id)))))
 
 (t/deftest ^:async delayed-library-usage-events-do-not-inherit-another-team
-  (let [previous @st/state
-        file-id  (uuid/next)
-        library  (uuid/next)
-        project  (uuid/next)
-        usage    (rx/subject)
+  (let [previous  @st/state
+        file-id   (uuid/next)
+        library   (uuid/next)
+        project   (uuid/next)
+        usage     (rx/subject)
         requested (atom false)
-        events   (atom [])
-        state    {:current-file-id file-id
-                  :current-team-id (uuid/next)
-                  :files {file-id {:id file-id :project-id project}}
-                  :projects {project {:team-id (uuid/next)}}
-                  :shared-files {library {:library-summary {:variants [1]
-                                                            :tokens-count 1}}}}]
+        events    (atom [])
+        state     {:current-file-id file-id
+                   :current-team-id (uuid/next)
+                   :files {file-id {:id file-id :project-id project}}
+                   :projects {project {:team-id (uuid/next)}}
+                   :shared-files {library {:library-summary {:variants [1]
+                                                             :tokens-count 1}}}}
+        store     (ptk/store {:state state})
+        sub       (rx/sub! (->> (ptk/input-stream store)
+                                (rx/filter ptk/data-event?))
+                           #(swap! events conj %))]
     (try
       (reset! st/state {:current-team-id (uuid/next) :current-file-id file-id})
       (await
@@ -138,22 +142,24 @@
                    (fn [command _]
                      (case command
                        :link-file-to-library (rx/of [])
+                       :get-file-libraries (rx/of [])
                        :get-library-usage (do (reset! requested true) usage))))}
-         (let [observed (async/observe (ptk/watch (libraries/link-file-to-library file-id library)
-                                                  state (rx/empty))
-                                       :on-next #(swap! events conj %))]
-           (await (async/wait-for #(deref requested) "library usage requested"))
-           (reset! st/state {:current-team-id (uuid/next) :current-file-id (uuid/next)})
-           (rx/push! usage {:used-in 1})
-           (rx/end! usage)
-           (await observed))))
+         (ptk/emit! store (libraries/link-file-to-library file-id library))
+         (await (async/wait-for #(deref requested) "library usage requested"))
+         (reset! st/state {:current-team-id (uuid/next) :current-file-id (uuid/next)})
+         (rx/push! usage {:used-in 1})
+         (rx/end! usage)
+         (await (async/wait-for #(= 2 (count @events)) "library usage events emitted"))))
       (let [prepared (->> @events
                           (filter ptk/data-event?)
                           (map #(#'ev/make-event (uuid/next) %)))]
         (t/is (= #{"link-file-to-library-variants" "link-file-to-library-tokens"}
                  (set (map :name prepared))))
         (t/is (every? #(not (contains? (:props %) :team-id)) prepared)))
-      (finally (reset! st/state previous)))))
+      (finally
+        (rx/dispose! sub)
+        (rx/dispose! store)
+        (reset! st/state previous)))))
 
 (t/deftest prepared-move-event-uses-only-explicit-team
   (let [source (uuid/next)

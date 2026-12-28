@@ -21,7 +21,9 @@
    [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
    [app.util.objects-map :as omap.legacy]
-   [app.util.pointer-map :as pmap]))
+   [app.util.pointer-map :as pmap])
+  (:import
+   software.amazon.awssdk.services.s3.model.NoSuchKeyException))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; OBJECTS-MAP
@@ -132,6 +134,49 @@
     (-> file
         (assoc :data data)
         (dissoc :legacy-data))))
+
+(def ^:private sql:bounded-inline-revisions
+  "WITH requested (id, size) AS (
+     SELECT * FROM unnest(?::uuid[], ?::bigint[])
+   ), eligible AS MATERIALIZED (
+     SELECT fd.file_id, fd.id, r.size
+       FROM requested AS r
+       JOIN file_data AS fd ON (fd.file_id = ? AND fd.id = r.id)
+      WHERE fd.type = 'revision' AND fd.backend = 'db' AND fd.storage_object_id IS NULL
+        AND (fd.deleted_at IS NULL OR fd.deleted_at > now())
+        AND octet_length(fd.data) = r.size
+   )
+   SELECT fd.id, fd.data
+     FROM eligible AS e
+     JOIN file_data AS fd ON (fd.file_id = e.file_id AND fd.id = e.id)
+    WHERE (SELECT count(*) = (SELECT count(*) FROM requested) AND sum(size) <= ? FROM eligible)")
+
+(defn get-inline-revision-bytes
+  "Fetch all validated inline payloads in the caller's snapshot, or none.
+  PostgreSQL checks the complete size budget before transferring bytes."
+  [{:keys [::db/conn]} file-id candidates limit]
+  (let [ids   (db/create-array conn "uuid" (map :id candidates))
+        sizes (db/create-array conn "int8" (map :payload-size candidates))
+        rows  (db/exec! conn [sql:bounded-inline-revisions ids sizes file-id limit])]
+    (when (= (count candidates) (count rows))
+      (into {} (map (juxt :id :data)) rows))))
+
+(defn get-offloaded-revision-bytes
+  "Read an admitted revision object using the caller's connection for metadata."
+  [cfg {:keys [storage-object-id payload-size]} limit]
+  (when (<= payload-size limit)
+    (let [storage (sto/resolve cfg ::db/reuse-conn true)]
+      (when-let [object (sto/get-object storage storage-object-id)]
+        (when (and (= "file-data" (:bucket (meta object)))
+                   (= payload-size (:size object)))
+          (try
+            (sto/get-object-bytes-bounded storage object payload-size)
+            (catch Exception cause
+              ;; Only a definitive absence is missing history. Service
+              ;; failures and interruptions must reach the RPC error path.
+              (when-not (or (= ::stimpl/object-bytes-not-found (:code (ex-data cause)))
+                            (ex/instance? NoSuchKeyException cause))
+                (throw cause)))))))))
 
 (defn decode-file-data
   [_cfg {:keys [data] :as file}]
@@ -311,14 +356,14 @@
   Reads rows that a previous `file-gc` pass marked as deleted on purpose:
   the mark is a hypothesis about liveness that maintenance operations
   refute (a delete, an `absorb-library` or a snapshot restore may still
-  need a pointer that is marked but not purged yet; only `objects-gc`
-  removes the row). The public contract is the opposite one: the
+  need a pointer that is marked but not purged yet). The public contract
+  is the opposite one: the
   `get-file-fragment` RPC serves unmarked rows only, by design. Do not
   align the two."
   [cfg file-id id]
   ;; Keep the include-marked behavior explicit: `db/get*` only filters
   ;; rows by `deleted_at` when that column is selected, and a fragment a
-  ;; previous pass marked must still load until `objects-gc` purges it.
+  ;; previous pass marked must still load until `file-data-gc` purges it.
   (let [fragment (some-> (db/get* cfg :file-data
                                   {:id id :file-id file-id :type "fragment"}
                                   {::sql/columns [:data :backend :file_id :id :metadata :storage_object_id]
@@ -497,3 +542,41 @@
                          (cond-> (reattach-all data root)
                            (contains? data :pages-index)
                            (update :pages-index reattach-all pages))))))
+
+(defn- exclude-section
+  [original section]
+  (cond-> (update original :root dissoc section)
+    (= section :pages-index) (dissoc :pages)))
+
+(defn- exclude-migration-write
+  [original {:keys [type page-id section sections id] :as change}]
+  (case type
+    :patch-entry
+    (cond
+      (contains? change :page-id) (update original :pages dissoc page-id)
+      (contains? change :component-id) (update original :root dissoc :components)
+      (= section :pages-index) (update original :pages dissoc id)
+      :else (update original :root dissoc section))
+
+    :patch-data
+    (reduce-kv (fn [original section state]
+                 ;; :map leaves an existing map unchanged. If an earlier
+                 ;; operation removed it, that write already excluded it.
+                 (if (= state :map)
+                   original
+                   (exclude-section original section)))
+               (reduce exclude-section original (concat (keys (:set change)) (:remove change)
+                                                        (:remove-nil change)))
+               sections)
+
+    :patch-file-context
+    original
+
+    ;; Do not assume that an unrecognized operation left pointers intact.
+    (reduced {})))
+
+(defn reattach-after-migration
+  "Reuse equal fragments only at positions not written by the emitted
+  migration Changes. Value equality can hide a representation repair."
+  [original emitted-content file]
+  (reattach-unchanged (reduce exclude-migration-write original emitted-content) file))

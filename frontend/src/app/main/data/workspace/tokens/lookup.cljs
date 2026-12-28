@@ -141,8 +141,8 @@
          (comp (filter #(= page-id (:page-id %)))
                (mapcat (fn [{:keys [type id operations]}]
                          (case type
-                           (:add-obj :del-obj) [id]
-                           :mod-obj (when (some #(or (= :assign (:type %))
+                           (:add-obj :del-obj :patch-entry) [id]
+                           :mod-obj (when (some #(or (#{:assign :patch-applied-tokens} (:type %))
                                                      (= :applied-tokens (:attr %)))
                                                 operations)
                                       [id])

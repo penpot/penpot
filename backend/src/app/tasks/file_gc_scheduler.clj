@@ -38,6 +38,7 @@
                                  :modified-at (ct/format-inst modified-at))
                           (jobs/submit cfg
                                        {::jobs/name :file-gc
+                                        ::jobs/queue :cron
                                         ::jobs/params params
                                         ::jobs/priority 10
                                         ::jobs/delay 10000})

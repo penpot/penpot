@@ -19,6 +19,7 @@
    [app.main.data.changes :as dch]
    [app.main.data.event :as ev]
    [app.main.data.modal :as modal]
+   [app.main.data.notifications :as ntf]
    [app.main.data.persistence :as dps]
    [app.main.data.persistence.order :as porder]
    [app.main.data.workspace :as dw]
@@ -410,6 +411,93 @@
            (rx/empty)))
        #(reset! captured %)))))
 
+(defn- reconciliation-notices
+  [store]
+  (filterv #(= :persistence-reconciliation-failed (:tag %))
+           (ntf/get-notifications @store)))
+
+(defn- click-reconciliation-retry
+  [store]
+  (let [retry (-> (reconciliation-notices store) first :links first :callback)]
+    (with-redefs [st/emit! (fn
+                             ([event] (ptk/emit! store event))
+                             ([event & events] (apply ptk/emit! store event events)))]
+      (retry))))
+
+(defn- ^:async retry-followed-by-terminal-read
+  [library]
+  (let [terminal      (rx/subject)
+        cause         (ex-info "Forbidden" {:type :authorization})
+        transient     (ex-info "Unavailable" {:type :service-unavailable})
+        read-counts   (atom {})
+        captured      (atom nil)]
+    (await
+     (with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (let [page         (uuid/next)
+               data         (thp/file-data page (uuid/next) "Initial")
+               get-file-ids #(mapv :id (file-reads requests))
+               post-count   #(count (sent-commits requests))]
+           (ptk/emit! store
+                      #(cond-> (-> %
+                                   (assoc :route {:data {:name :workspace}}
+                                          :workspace-load-id :opening)
+                                   (assoc-in [:files file-id :data] data))
+                         library (assoc-in [:files library] {:id library :vern 0 :revn 0
+                                                             :library-of file-id :name "Library"
+                                                             :data data}))
+                      (#'dps/reconcile-file file-id {:minimum 0})
+                      (local-commit file-id)
+                      ::dps/force-persist)
+           (await (async/wait-for-store store #(seq (reconciliation-notices store))
+                                        "the failed read offers Retry"))
+           (await (async/wait-for-store store #(seq (get-in @store [:persistence :queue]))
+                                        "the edit remains queued"))
+           (click-reconciliation-retry store)
+           (await (async/wait-for #(= [file-id file-id] (get-file-ids))
+                                  "Retry sends another read" {:signal requests$}))
+           (when library
+             (ptk/emit! store (#'dps/reconcile-file library {:minimum 0}))
+             (await (async/wait-for-store store
+                                          #(false? (get-in @store [:persistence :reconciliations library :loading]))
+                                          "the library read also fails transiently")))
+           (let [queue (get-in @store [:persistence :queue])
+                 reads (get-file-ids)
+                 posts (post-count)]
+             (rx/error! terminal cause)
+             (await (async/wait-for #(identical? cause @captured)
+                                    "the terminal cause reaches the store error handler"))
+             (await (async/settle))
+             (t/is (= :error (get-in @store [:persistence :status])))
+             (t/is (= queue (get-in @store [:persistence :queue])))
+             (t/is (nil? (get-in @store [:persistence :reconciliations file-id])))
+             (t/is (= reads (get-file-ids)) "refreshing the notice must not read")
+             (t/is (= posts (post-count)) "refreshing the notice must not save")
+             (if library
+               (do
+                 (t/is (= 1 (count (reconciliation-notices store))))
+                 (click-reconciliation-retry store)
+                 (await (async/wait-for #(= (conj reads library) (get-file-ids))
+                                        "the remaining Retry only reads the library" {:signal requests$}))
+                 (t/is (= posts (post-count))))
+               (t/is (empty? (reconciliation-notices store))
+                     "the final terminal read removes the obsolete Retry")))))
+       (fn [cmd {:keys [id]}]
+         (if (= :get-file cmd)
+           (let [attempt (get (swap! read-counts update id (fnil inc 0)) id)]
+             (cond
+               (= attempt 1) (rx/throw transient)
+               (= id library) (rx/subject)
+               :else terminal))
+           (rx/empty)))
+       #(reset! captured %)))))
+
+(t/deftest ^:async a-terminal-retry-removes-the-last-reconciliation-notice
+  (await (retry-followed-by-terminal-read nil)))
+
+(t/deftest ^:async a-terminal-retry-keeps-the-unrelated-library-retry
+  (await (retry-followed-by-terminal-read (uuid/next))))
+
 (t/deftest ^:async a-reconciliation-notice-names-and-retries-every-failed-file
   (let [other (uuid/next)]
     (await
@@ -439,7 +527,9 @@
            (let [callback (-> @store :notification :links first :callback)]
              ;; The link emits through `st/emit!`, which targets the global
              ;; store; route it to the fixture's store instead.
-             (with-redefs [st/emit! (fn [& events] (apply ptk/emit! store events))]
+             (with-redefs [st/emit! (fn
+                                      ([event] (ptk/emit! store event))
+                                      ([event & events] (apply ptk/emit! store event events)))]
                (callback))
              (await (async/wait-for #(= 2 (count (filter (comp #{:get-file} first)
                                                          @requests)))
@@ -808,7 +898,10 @@
                 (await (async/wait-for-store store #(dps/terminal-status? (:persistence @store))
                                              "the persistence queue drains"))
                 (t/is (= [file-id] @settled) "the conflicted attempt is not a confirmed save")
-                (t/is (= [2000] @timers) "the restore does not restart the retry budget")
+                (let [notice (some #(when (= :persistence-library-save-rejected (:tag %)) %)
+                                   (ntf/get-notifications @store))]
+                  (t/is (pos-int? (:timeout notice)) "the rejected library POST shows a timed notice")
+                  (t/is (= [2000 (:timeout notice)] @timers) "only the toast timer follows the first backoff"))
                 (t/is (= "Restored" (thp/shape-name store library page shape)))
                 (finally (rx/dispose! sub)))))))
        (fn [cmd _]
@@ -849,7 +942,7 @@
                   scope    {:library-consumer file-id :load-id load-id :library-link-id link-id}
                   version  (fn [revn name]
                              {:id library :revn revn :vern 1 :data (thp/file-data page shape name)})
-                  register #(dwl/libraries-fetched file-id load-id [{:id library :library-link-id %}])
+                  register #(dwl/libraries-fetched file-id load-id [{:id library :library-link-id %}] {})
                   notice   #(dwn/handle-library-restored {:topic team :file-id library :revn % :vern 1})
                   delta    (dwn/handle-library-change
                             {:type :library-change :profile-id (uuid/next) :file-id library
@@ -883,7 +976,7 @@
                                          {:signal requests$})))
                 (when relink-before?
                   (ptk/emit! store
-                             (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} [])
+                             (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} {} [])
                              (register next-link) delta
                              (dps/linked-library-loaded (assoc scope :library-link-id next-link) (version 2 "Relinked"))))
                 (ptk/emit! store (local-commit file-id) ::dps/force-persist
@@ -949,7 +1042,7 @@
 
                   :relink
                   (let [link' [load-id (uuid/next)]]
-                    (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} [])
+                    (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} {} [])
                                (register link')
                                (dps/linked-library-loaded (assoc scope :library-link-id link') (version 4 "Relinked"))
                                (notice 5))

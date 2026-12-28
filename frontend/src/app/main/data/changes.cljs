@@ -10,11 +10,13 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   [app.common.files.focus :as cff]
    ;; Registers the frontend :validate-shapes change.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
    [app.common.logging :as log]
    [app.common.time :as ct]
+   [app.common.types.color :as clr]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
@@ -24,11 +26,14 @@
    [app.main.data.persistence.lock :as plk]
    [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.tokens.lookup :as tlookup]
+   [app.main.data.workspace.undo-history :as history]
    [app.main.features :as features]
    [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.shape :as wasm.shape]
+   [app.util.globals :as ug]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -56,51 +61,120 @@
   [transition]
   (ptk/data-event ::changes-recorded transition))
 
-(defn- fix-page-id
-  "For events that modifies the page, page-id does not comes
-  as a property so we assign it from the `id` property."
+(defn get-change-page-id
+  "Read the page selector without changing the Change's destination."
   [{:keys [id type page] :as change}]
-  (cond-> change
-    (and (page-change? type)
-         (nil? (:page-id change)))
-    (assoc :page-id (or id (:id page)))))
+  (if (or (page-change? type)
+          (and (= :patch-entry type) (= :pages-index (:section change))))
+    (or id (:id page))
+    (:page-id change)))
+
+(def ^:private xf:map-page-id (keep get-change-page-id))
+
+(defn page-objects-replaced?
+  "A whole-page effect may replace or remove the object map, unlike page metadata."
+  [page-id {:keys [type section op objects-state] :as change}]
+  (or (cpc/writes-page-index? change)
+      (and (= :patch-entry type) (= :pages-index section)
+           (= page-id (:id change))
+           (or (not= :modify op) objects-state))))
+
+(defn get-changed-entry-ids
+  "Compare entries only within the affected container."
+  [before after]
+  (when-not (identical? before after)
+    (into #{} (filter #(not= (get before %) (get after %)))
+          (concat (keys before) (keys after)))))
+
+(defn- get-index-replacements
+  [before after changes]
+  (let [needs-page? (fn [{:keys [type op tokens remove] assigned :set}]
+                      (and (= :patch-entry type)
+                           ;; Token assignments alone change none of the fields
+                           ;; kept by the selection and snap worker.
+                           (not (and (= :modify op) tokens (empty? assigned) (empty? remove)))))
+        page-ids    (into #{} (comp (filter needs-page?) (keep get-change-page-id)) changes)]
+    (if (some cpc/writes-page-index? changes)
+      (into page-ids
+            (filter #(not (identical? (get before %) (get after %))))
+            (concat (keys before) (keys after)))
+      page-ids)))
 
 (defn- update-indexes
   "Given a commit, send the changes to the worker for updating the
   indexes."
-  [commit attr]
+  [{:keys [resync-pages skip-index-pages] :as commit} attr]
   (ptk/reify ::update-indexes
     ptk/WatchEvent
     (watch [_ state _]
-      (when (= (:file-id commit) (:current-file-id state))
-        (let [changes (->> (get commit attr)
-                           (map fix-page-id)
-                           (filter :page-id)
-                           (group-by :page-id))]
-
-          (->> (rx/from changes)
-               (rx/merge-map (fn [[page-id changes]]
-                               (log/debug :hint "update-indexes" :page-id page-id :changes (count changes))
-                               (mw/ask! {:cmd :index/update
-                                         :page-id page-id
-                                         :changes changes})))
+      (if (= (:current-file-id state) (:file-id commit))
+        (let [groups   (group-by get-change-page-id (get commit attr))
+              delta    (for [[page-id changes] groups
+                             :when (and page-id (not (contains? skip-index-pages page-id)))]
+                         {:cmd :index/update :page-id page-id :changes changes})
+              resync   (for [page-id resync-pages]
+                         {:cmd :index/resync :page-id page-id :page (dsh/lookup-page state page-id)})]
+          (->> (rx/from (concat delta resync))
+               (rx/merge-map mw/ask!)
                (rx/catch (fn [cause]
                            (log/warn :hint "unable to update index"
                                      :cause cause)
                            (rx/empty)))
-               (rx/ignore)))))))
+               (rx/ignore)))
+        (rx/empty)))))
 
-(def ^:private xf:map-page-id
-  ;; Component-only changes have no :page-id; keep drops those nils so
-  ;; update-object-indices does not create a nil key in :pages-index.
-  (keep :page-id))
+(defn- wasm-structural-change?
+  [{:keys [type op]}]
+  (or (contains? #{:add-obj :mov-objects} type)
+      (and (= :patch-entry type) (#{:create :modify :replace} op))))
 
-(def ^:private wasm-structural-change-types
-  #{:add-obj :mov-objects})
+(defn- get-wasm-replacement
+  [page-id before after changes]
+  (some (fn [{:keys [id type] :as change}]
+          (or (and (page-objects-replaced? page-id change) (not (identical? before after)))
+              (when (and (= type :patch-entry) (= page-id (:page-id change)))
+                (let [old (get before id)
+                      new (get after id)]
+                  ;; The current shapes pool cannot apply a missing object or
+                  ;; clear every omitted renderer field from a full replacement.
+                  (or (and old (nil? new))
+                      (and old new
+                           (or (not= (:parent-id old) (:parent-id new))
+                               (not= (:shapes old) (:shapes new))
+                               (some #(not (contains? new %)) (keys old)))))))))
+        changes))
 
-(defn- redo-changes-need-wasm-object-sync?
-  [redo-changes]
-  (some #(contains? wasm-structural-change-types (:type %)) redo-changes))
+(defn- sync-wasm-page
+  [file-id page-id load-id]
+  (ptk/reify ::sync-wasm-page
+    ptk/EffectEvent
+    (effect [_ state _]
+      (when (and (= file-id (:current-file-id state))
+                 (= page-id (:current-page-id state))
+                 (= load-id (:workspace-load-id state))
+                 (not (dm/get-in state [:workspace-global :preview-id]))
+                 (wasm.api/initialized?))
+        (let [page           (dsh/lookup-page state)
+              {:keys [zoom vbox]} (:workspace-local state)
+              objects        (or (:objects page) {})
+              focus          (into (d/ordered-set) (filter #(contains? objects %)) (:workspace-focus-selected state))]
+          (when vbox
+            (wasm.api/initialize-viewport (cff/focus-objects objects focus)
+                                          (d/check-num zoom 1) vbox
+                                          :background (get page :background clr/canvas)
+                                          :force-sync true)))))))
+
+(defn rebuild-wasm-page
+  "Rebuild the active viewport from the installed page, not the replay operations."
+  [file-id page-id load-id stream]
+  (let [replace (sync-wasm-page file-id page-id load-id)]
+    (if @wasm.api/shapes-loading?
+      (->> (rx/from-event ug/document "penpot:wasm:set-objects")
+           (rx/filter (fn [_] (not @wasm.api/shapes-loading?)))
+           (rx/take 1)
+           (rx/map (constantly replace))
+           (rx/take-until (rx/filter (ptk/type? ::dwpg/finalize-page) stream)))
+      (rx/of replace))))
 
 (defn- sync-wasm-structural-changes
   [{:keys [file-id page-id redo-changes]}]
@@ -114,127 +188,179 @@
               shapes
               (into []
                     (comp
-                     (keep (fn [{:keys [type id parent-id]}]
-                             (when (contains? wasm-structural-change-types type)
+                     (keep (fn [{:keys [type id parent-id] :as change}]
+                             (when (and (= page-id (:page-id change))
+                                        (wasm-structural-change? change))
                                (case type
-                                 :add-obj id
+                                 (:add-obj :patch-entry) id
                                  :mov-objects parent-id))))
                      (distinct)
                      (keep #(wasm.api/get-render-shape objects %)))
                     redo-changes)]
 
-          (wasm.api/process-objects shapes objects)
-          (wasm.api/request-render "sync-wasm-structural-changes"))))))
-
-(defn- wasm-object-sync
-  [state {:keys [file-id redo-changes ignore-wasm?]}]
-  (when (and (= file-id (:current-file-id state))
-             (not ignore-wasm?)
-             (features/active-feature? state "render-wasm/v1")
-             (redo-changes-need-wasm-object-sync? redo-changes))
-    (let [page-id (:current-page-id state)
-          changes (filterv #(= (:page-id %) page-id) redo-changes)]
-      (when (redo-changes-need-wasm-object-sync? changes)
-        (sync-wasm-structural-changes
-         {:file-id file-id :page-id page-id :redo-changes changes})))))
+          (when (seq shapes)
+            (wasm.api/process-objects shapes objects)
+            (wasm.api/request-render "sync-wasm-structural-changes")))))))
 
 (defn- advance-token-index
   [before after pids changes]
-  (let [replaced (into #{} (keep (fn [{:keys [type id page]}]
-                                   (when (#{:add-page :del-page} type)
-                                     (or id (:id page)))))
-                       changes)]
-    (doseq [pid pids
-            :let [old-objects (dm/get-in before [:pages-index pid :objects])
-                  new-objects (dm/get-in after [:pages-index pid :objects])]
-            :when (and old-objects new-objects (not (contains? replaced pid)))]
-      (tlookup/advance pid old-objects new-objects changes)))
+  (when-not (some cpc/writes-page-index? changes)
+    (let [replaced (into #{}
+                         (keep (fn [change]
+                                 (when-let [page-id (get-change-page-id change)]
+                                   (when (or (#{:add-page :del-page} (:type change))
+                                             (page-objects-replaced? page-id change))
+                                     page-id))))
+                         changes)]
+      (doseq [pid pids
+              :let [old-objects (dm/get-in before [:pages-index pid :objects])
+                    new-objects (dm/get-in after [:pages-index pid :objects])]
+              :when (and old-objects new-objects (not (contains? replaced pid)))]
+        (tlookup/advance pid old-objects new-objects changes))))
   after)
 
-(defn- apply-change-steps
-  [data steps observe-step libraries]
-  (let [updated (reduce-kv (fn [data index changes]
-                             (let [updated (cpc/process-changes data changes false libraries)]
-                               (when observe-step
-                                 (observe-step index data updated))
-                               updated))
-                           data steps)
-        pids (into #{} (comp cat xf:map-page-id) steps)]
-    (advance-token-index data (reduce ctst/update-object-indices updated pids)
-                         pids (mapcat identity steps))))
-
 (defn- apply-model-changes
-  [state {:keys [file-id ignore-wasm? observe-step]} steps libraries]
-  (let [path [:files file-id :data]]
-    (if (and (= file-id (:current-file-id state))
-             (not ignore-wasm?)
-             (features/active-feature? state "render-wasm/v1"))
-      (let [shape-changes (js/Map.)
-            state         (binding [cts/*shape-changes* shape-changes]
-                            (update-in state path apply-change-steps steps observe-step libraries))
-            objects       (dsh/lookup-page-objects state)]
-        (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes)))
-        state)
-      (update-in state path apply-change-steps steps observe-step libraries))))
+  [{:keys [file-id ignore-wasm? observe-step observe-change]} steps libraries]
+  (let [tracked (volatile! nil)
+        apply-changes
+        (fn [file]
+          (let [file'  (reduce-kv (fn [current index changes]
+                                    (let [updated (cond
+                                                    (empty? changes) current
+                                                    (some? libraries) (cpc/process-file-changes current changes :file observe-change libraries)
+                                                    :else (cpc/process-file-changes current changes :exact observe-change))]
+                                      (when observe-step
+                                        (observe-step index (:data current) (:data updated)))
+                                      updated))
+                                  file steps)
+                before (dm/get-in file [:data :pages-index])
+                after  (dm/get-in file' [:data :pages-index])
+                pages  (into #{} (comp cat (keep get-change-page-id)) steps)
+                pages  (if (some #(some cpc/writes-page-index? %) steps)
+                         (into pages (concat (keys before) (keys after)))
+                         pages)
+                pids   (filter #(not (identical? (get-in before [% :objects])
+                                                 (get-in after [% :objects])))
+                               pages)]
+            (update file' :data #(advance-token-index (:data file)
+                                                      (reduce ctst/update-object-indices % pids)
+                                                      pids (mapcat identity steps)))))]
+    (ptk/reify ::apply-model-changes
+      ptk/UpdateEvent
+      (update [_ state]
+        (if (and (= file-id (:current-file-id state))
+                 (not ignore-wasm?)
+                 (features/active-feature? state "render-wasm/v1"))
+          (let [shape-changes (js/Map.)]
+            (vreset! tracked [(:current-page-id state) (:workspace-load-id state)
+                              (dsh/lookup-page-objects state) shape-changes])
+            (binding [cts/*shape-changes* shape-changes]
+              (update-in state [:files file-id] apply-changes)))
+          (update-in state [:files file-id] apply-changes)))
 
-(declare get-undo-footprint)
+      ptk/WatchEvent
+      (watch [_ state stream]
+        ;; The caller publishes effects only after installing the model and
+        ;; any matching revision proof.
+        (when-let [[page-id load-id before shape-changes] @tracked]
+          (when (and (= file-id (:current-file-id state)) (= page-id (:current-page-id state))
+                     (= load-id (:workspace-load-id state)))
+            (let [objects    (dsh/lookup-page-objects state)
+                  visible    (->> (es6-iterator-seq (.entries shape-changes))
+                                  (filter (fn [[id _]]
+                                            (and (contains? objects id)
+                                                 (not (identical? (get before id) (get objects id)))))))
+                  structural (into []
+                                   (comp cat (filter #(and (= page-id (:page-id %))
+                                                           (wasm-structural-change? %))))
+                                   steps)]
+              (if (some #(get-wasm-replacement page-id before objects %) steps)
+                (rebuild-wasm-page file-id page-id load-id stream)
+                (do
+                  (when (seq visible)
+                    (wasm.shape/process-shape-changes! objects visible))
+                  (when (seq structural)
+                    (rx/of (sync-wasm-structural-changes
+                            {:file-id file-id :page-id page-id :redo-changes structural}))))))))))))
+
+(declare get-undo-footprint get-commit-context)
+
+(defn- get-set-clock-capture
+  [state {:keys [file-id redo-changes]} file]
+  (let [{:keys [base-id through latest gap filtered]} (get-in state [:persistence :file-order file-id])]
+    (when (and base-id (not (or gap filtered)) (= through latest (:revn file)))
+      (history/make-set-clock-capture
+       {:context (get-commit-context state file-id)
+        :library-link-id (:library-link-id file)
+        :library-link-confirmation-id (get-in state [:workspace-library-link-confirmations file-id])
+        :revn through}
+       redo-changes))))
+
+(defn- get-set-clock-proof
+  [capture]
+  (when-let [get-evidence (:get-evidence capture)]
+    (get-evidence)))
 
 (defn- apply-changes-locally
   "Apply a commit before publishing it to persistence and undo."
   [{:keys [file-id source redo-changes undo-changes save-undo?] :as commit}
    {:keys [::compensation-replay ::on-committed ::undo-dependencies]}]
-  (let [old-data (volatile! nil)
-        pending  (volatile! [])
-        evidence (volatile! nil)]
+  (let [result (volatile! nil)]
     (ptk/reify ::apply-changes-locally
       IDeref
       (-deref [_] commit)
 
       ptk/UpdateEvent
       (update [_ state]
-        (if (= :local source)
-          (let [base    (get-in state [:persistence :file-order file-id :base-id])
-                data    (dsh/lookup-file-data state file-id)
-                targets (when (or base save-undo?) (replay/capture data commit))
-                changes (if compensation-replay
-                          (vec (cpc/skip-validate-changes redo-changes))
-                          redo-changes)]
-            (vreset! old-data data)
-            (vreset! evidence
-                     (cond-> {}
-                       (and base targets)
-                       (assoc :replay-base base :replay-targets targets)
-
-                       (and save-undo? (seq undo-changes))
-                       (assoc ::undo-footprint (get-undo-footprint data commit undo-dependencies targets))))
-            (apply-model-changes state commit [changes] (dsh/lookup-libraries state)))
-          (let [edits (pcm/pending-commits (:persistence state) file-id)
-                undo  (->> edits reverse (mapcat :undo-changes) cpc/skip-validate-changes vec)
-                redo  (->> edits (mapcat :redo-changes) (into redo-changes) cpc/skip-validate-changes vec)]
-            (vreset! pending (vec edits))
-            (apply-model-changes state commit [undo redo] nil))))
+        (let [local?    (= :local source)
+              file      (when local? (dsh/lookup-file state file-id))
+              capture   (when local? (get-set-clock-capture state commit file))
+              observe   (:observe capture)
+              validate? (and local? (not compensation-replay))
+              pending   (when-not local? (pcm/pending-commits (:persistence state) file-id))
+              evidence  (when local?
+                          (let [base  (get-in state [:persistence :file-order file-id :base-id])
+                                proof (when base (replay/capture-proof file commit base))]
+                            (cond-> proof
+                              (and save-undo? (seq undo-changes))
+                              (assoc ::undo-footprint
+                                     (get-undo-footprint (:data file) commit undo-dependencies
+                                                         (if base
+                                                           (:replay-targets proof)
+                                                           (replay/capture (:data file) commit)))))))
+              steps     (if local?
+                          [redo-changes]
+                          [(into [] (mapcat :undo-changes) (reverse pending))
+                           (into redo-changes (mapcat :redo-changes) pending)])
+              steps     (if validate? steps (mapv (comp vec cpc/skip-validate-changes) steps))
+              event     (apply-model-changes (assoc commit :observe-change observe)
+                                             steps (when validate? (dsh/lookup-libraries state)))
+              updated   (ptk/update event state)
+              evidence  (if-let [set-clock-proof (get-set-clock-proof capture)]
+                          (assoc evidence :set-clock-proof set-clock-proof)
+                          evidence)]
+          (vreset! result {:event event :commit (merge commit evidence)
+                           :old-data (:data file) :pending pending})
+          updated))
 
       ptk/WatchEvent
-      (watch [_ state _]
-        (let [applied (merge commit @evidence)]
+      (watch [_ state stream]
+        (when-let [{:keys [event commit old-data pending]} @result]
           (rx/concat
-           (if-let [event (wasm-object-sync state commit)]
-             (rx/of event)
-             (rx/empty))
-           (rx/of (ptk/data-event ::commit applied))
+           (or (ptk/watch event state stream) (rx/empty))
+           (rx/of (ptk/data-event ::commit commit))
            (if (= :local source)
-             (rx/of (ptk/data-event ::changes-applied
-                                    {:commit applied :old-data @old-data}))
+             (rx/of (ptk/data-event ::changes-applied {:commit commit :old-data old-data}))
              (rx/empty))
            (if on-committed
              (rx/defer (fn []
-                         (on-committed applied)
+                         (on-committed commit)
                          (rx/empty)))
              (rx/empty))
-           (->> (rx/from (reverse @pending))
+           (->> (rx/from (reverse pending))
                 (rx/map #(update-indexes % :undo-changes)))
            (rx/of (update-indexes commit :redo-changes))
-           (->> (rx/from @pending)
+           (->> (rx/from pending)
                 (rx/map #(update-indexes % :redo-changes)))))))))
 
 (defn- get-container-scope
@@ -480,6 +606,9 @@
                     (::mixed-undo-origins params)
                     (assoc ::mixed-undo-origins (::mixed-undo-origins params))
 
+                    (:undo-boundary params)
+                    (assoc :undo-boundary (:undo-boundary params))
+
                     (contains? params :revision-undo-group)
                     (assoc :revision-undo-group (:revision-undo-group params)))]
     commit))
@@ -523,9 +652,13 @@
       (update [_ state]
         (let [state (cond-> state before before)]
           (if (dsh/lookup-file-data state file-id)
-            (if-let [{:keys [undo remote remote-steps redo on-applied separate-steps observe-remote-step]}
+            (if-let [{:keys [undo remote remote-steps redo on-applied separate-steps observe-remote-step effective]}
                      (if prepare (prepare state) plan)]
               (let [remote-steps (or remote-steps [(vec remote)])
+                    original     (:workspace-undo state)
+                    reviewed     (volatile! original)
+                    optimistic   (volatile! nil)
+                    vern         (:vern (dsh/lookup-file state file-id))
                     start        (count undo)
                     end          (+ start (count remote-steps))
                     steps        (if separate-steps
@@ -537,17 +670,31 @@
                                     (into [] (mapcat :redo-changes) redo)])
                     steps        (mapv (comp vec cpc/skip-validate-changes) steps)
                     changes      (into [] cat steps)
-                    commit       (cond-> {:file-id file-id
-                                          :redo-changes changes
-                                          :change-steps (if separate-steps steps [changes])}
-                                   (and separate-steps observe-remote-step)
+                    steps        (if separate-steps steps [changes])
+                    commit       (cond-> {:file-id file-id :redo-changes changes :change-steps steps}
+                                   (and separate-steps (or observe-remote-step original))
                                    (assoc :observe-step (fn [index before after]
+                                                          ;; Compare an author's total effect to the
+                                                          ;; optimistic prefix, not its undone base.
+                                                          (when (and effective (= index (count redo)))
+                                                            (vreset! optimistic before))
                                                           (when (<= start index (dec end))
-                                                            (observe-remote-step before after)))))]
+                                                            (let [prior (or @optimistic before)]
+                                                              (when (and original (not (identical? prior after)))
+                                                                (vswap! reviewed history/reconcile file-id vern
+                                                                        prior after redo {:files (:files state)})))
+                                                            (when observe-remote-step
+                                                              (observe-remote-step before after))))))]
                 (try
-                  (let [updated (cond-> (apply-model-changes state commit (:change-steps commit) nil)
+                  (let [event   (apply-model-changes commit steps nil)
+                        updated (cond-> (ptk/update event state)
+                                  (not (identical? original @reviewed)) (assoc :workspace-undo @reviewed)
                                   on-applied on-applied)]
-                    (vreset! applied commit)
+                    (vreset! applied (assoc commit :event event
+                                            :resync-pages (get-index-replacements
+                                                           (:pages-index (dsh/lookup-file-data state file-id))
+                                                           (:pages-index (dsh/lookup-file-data updated file-id))
+                                                           changes)))
                     (vreset! outcome :applied)
                     updated)
                   (catch :default cause
@@ -558,15 +705,19 @@
             state)))
 
       ptk/WatchEvent
-      (watch [_ state _]
+      (watch [_ state stream]
         (rx/concat
          (if-let [commit @applied]
            (rx/concat
-            (if-let [event (wasm-object-sync state commit)]
-              (rx/of event)
-              (rx/empty))
-            (->> (rx/from (:change-steps commit))
-                 (rx/map #(update-indexes (assoc commit :redo-changes %) :redo-changes))))
+            (or (ptk/watch (:event commit) state stream) (rx/empty))
+            (let [pages (:resync-pages commit)
+                  delta (assoc (dissoc commit :resync-pages) :skip-index-pages pages)]
+              (rx/concat
+               (->> (rx/from (:change-steps commit))
+                    (rx/map #(update-indexes (assoc delta :redo-changes %) :redo-changes)))
+               (if (seq pages)
+                 (rx/of (update-indexes (assoc commit :redo-changes []) :redo-changes))
+                 (rx/empty)))))
            (rx/empty))
          (cond
            after (after state @outcome)
@@ -621,19 +772,23 @@
   (let [consumer (:current-file-id state)
         file     (dsh/lookup-file state file-id)
         demand   (get-in state [:persistence :library-restores file-id])
-        linked?  (and (some? consumer) (= consumer (:library-of file)))]
+        linked?  (and (some? consumer) (= consumer (:library-of file)))
+        confirmation (get-in state [:workspace-library-link-confirmations file-id])]
     (when (and file-id (some? file-vern) (= file-vern (:vern file)) (:data file)
                (or (= file-id consumer)
                    (and linked? (not (false? (get-in file [:permissions :can-edit])))))
                (not (and linked?
                          (= consumer (:library-consumer demand))
                          (= (:workspace-load-id state) (:load-id demand))
-                         (= (:library-link-id file) (:library-link-id demand))))
+                         (= (:library-link-id file) (:library-link-id demand))
+                         (or (not (contains? demand :library-link-confirmation-id))
+                             (= confirmation (:library-link-confirmation-id demand)))))
                (local-edit-allowed? state file-id nil))
       {:context (get-commit-context state file-id)
        :data (:data file)
        :revn (:revn file)
-       :link-id (:library-link-id file)})))
+       :link-id (:library-link-id file)
+       :link-confirmation-id confirmation})))
 
 (defn- satisfied-copy-move?
   [data objects {:keys [parent-id shapes restore-component-nesting] :as change}]
@@ -676,14 +831,18 @@
 (defn- apply-checked-replay
   "Checks each target against the candidate left by the preceding change.
    The normal processor still runs one touched pass and one index update
-  per replay step, even when it represents multiple contributions."
-  [data changes]
-  (let [changes (cpc/skip-validate-changes changes)]
-    (when-let [updated (cpc/process-changes data changes false nil valid-replay-target?)]
-      (reduce ctst/update-object-indices updated (into #{} xf:map-page-id changes)))))
+   per replay step, even when it represents multiple contributions."
+  [file changes observe]
+  (let [changes (into [] (cpc/skip-validate-changes changes))
+        valid?  (if observe
+                  (fn [data change]
+                    (and (valid-replay-target? data change) (observe data change)))
+                  valid-replay-target?)]
+    (when-let [updated (cpc/process-file-changes file changes :exact valid?)]
+      (reduce ctst/update-object-indices (:data updated) (into #{} xf:map-page-id changes)))))
 
 (defn- prepare-undo-replay
-  [state steps bases {:keys [origin undo-group undo-index translation]}]
+  [state steps bases {:keys [origin undo-group undo-index undo-boundary translation]}]
   (let [page-id       (:current-page-id state)
         current-file  (:current-file-id state)
         shape-changes (when (features/active-feature? state "render-wasm/v1") (js/Map.))
@@ -693,23 +852,26 @@
                                       redo-changes (mch/merge-reg-objects redo-changes)
                                       undo-changes (mch/merge-reg-objects (:undo-changes step))
                                       step    (assoc step :redo-changes redo-changes :undo-changes undo-changes)
-                                      targets (when (:base-id context) (replay/capture before step))
+                                      file    (assoc (dsh/lookup-file state file-id) :data before)
+                                      capture (get-set-clock-capture state step file)
+                                      proof   (when-let [base-id (:base-id context)]
+                                                (replay/capture-proof file step base-id))
                                       updated (binding [cts/*shape-changes* (when (= file-id current-file)
                                                                               shape-changes)]
-                                                (apply-checked-replay before redo-changes))]
+                                                (apply-checked-replay file redo-changes (:observe capture)))
+                                      proof   (if-let [set-clock-proof (get-set-clock-proof capture)]
+                                                (assoc proof :set-clock-proof set-clock-proof)
+                                                proof)]
                                   (if updated
                                     (let [event (commit (assoc step
                                                                ::applied true
                                                                ::context context
                                                                ::old-data before
-                                                               ::prepared-evidence
-                                                               (when targets
-                                                                 {:replay-base (:base-id context)
-                                                                  :replay-targets targets})
+                                                               ::prepared-evidence proof
                                                                :file-revn revn :base-revn revn :file-vern file-vern
                                                                :features (:features state)
                                                                :origin origin :tags #{} :undo-group undo-group
-                                                               :undo-index undo-index
+                                                               :undo-index undo-index :undo-boundary undo-boundary
                                                                :save-undo? false :translation? translation))]
                                       (-> result
                                           (assoc-in [:data file-id] updated)
@@ -722,7 +884,7 @@
                              (filter #(= current-file (:file-id %)))
                              (mapcat :redo-changes)
                              (filter #(and (= page-id (:page-id %))
-                                           (contains? wasm-structural-change-types (:type %)))))
+                                           (wasm-structural-change? %))))
                             steps)]
     (when result
       (assoc result :shape-changes shape-changes :structural structural))))

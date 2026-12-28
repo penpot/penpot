@@ -229,7 +229,7 @@
 
           (convert-to-svg [ppmpath {:keys [colors] :as node}]
             (l/trace :fn :convert-to-svg :ppmpath ppmpath :colors colors)
-            (-> (p/all (map (partial generate-color-layer ppmpath) colors))
+            (-> (p/all (map (partial generate-color-layer ppmpath) colors) :fail-in-order true)
                 (p/then (partial join-color-layers node))))
 
           (trace-node [{:keys [data] :as node}]
@@ -284,7 +284,8 @@
           (extract-txt-nodes [page {:keys [id] :as objects}]
             (l/trace :fn :process-text-nodes)
             (-> (bw/select-all page (str/concat "#screenshot-" id " foreignObject"))
-                (p/then (fn [nodes] (p/all (map (partial extract-txt-node page) nodes))))
+                (p/then (fn [nodes]
+                          (p/all (map (partial extract-txt-node page) nodes) :fail-in-order true)))
                 (p/then (fn [nodes] (d/index-by :id nodes)))))
 
           (extract-svg [page {:keys [id] :as object}]

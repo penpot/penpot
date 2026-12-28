@@ -30,6 +30,12 @@
 (t/deftest accepts-legacy-empty-redo-and-unknown-base
   (t/is (valid-payload? {:commits [(entry :base-revn nil :undo-group nil :redo-changes [])]})))
 
+(t/deftest legacy-replacement-markers-use-the-signed-version-range
+  (let [payload {:replacement {:vern -2147483648 :file-media-ids #{}}}]
+    (t/is (valid-payload? payload))
+    (t/is (not (valid-payload? (assoc-in payload [:replacement :vern] 2147483648))))
+    (t/is (not (valid-payload? (assoc payload :commits [(entry)]))))))
+
 (t/deftest accepts-the-shape-validation-marker
   (t/is (valid-payload? {:commits [(entry :redo-changes [{:type :validate-shapes
                                                           :page-id page-id

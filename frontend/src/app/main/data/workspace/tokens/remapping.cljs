@@ -181,7 +181,8 @@
                                         (clo/generate-rename-token-references {old-token-name new-token-name}
                                                                               {:scope scope :set-id set-id}))
                               (some? undo-group) (assoc :undo-group undo-group))
-                            (build-remap-changes file-data old-token-name new-token-name :undo-group undo-group))]
+                            (build-remap-changes file-data old-token-name new-token-name
+                                                 :undo-group undo-group))]
         (log/info :hint "token-remapping"
                   :old-name old-token-name
                   :new-name new-token-name)

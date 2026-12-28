@@ -1112,6 +1112,18 @@ PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES: 500000
 
 Raise a limit only as far as your server's memory allows: the import reads each design data entry into memory. These limits apply to the current `.penpot` format. Files in the deprecated v1 format keep a fixed 100 MiB limit per media object.
 
+### Maintenance worker parallelism
+
+`PENPOT_WORKER_CRON_PARALLELISM` sets how many maintenance jobs each backend worker instance can run at once. It defaults to `4`. These slots are shared by all `:cron` jobs, including purge, purge preview and `:project-modified`; they are not reserved by job type. The other internal queues and external workers do not use this setting.
+
+`PENPOT_WORKER_PURGE_PARALLELISM` is no longer used. An explicit `PENPOT_WORKER_CRON_PARALLELISM` sets the total for the shared queue; Penpot does not add the old purge value to it. See the [maintenance queue migration](/technical-guide/developer/backend/#maintenance-queue-migration) for upgrade requirements.
+
+### Durable job lease
+
+`PENPOT_JOBS_LEASE` is a backend duration that defaults to `30m`. It sets the lease duration that PostgreSQL records when a worker claims or renews a job. For internal jobs it also sets how long a handler can go without a progress checkpoint before the execution controller requests that it stop. It does not cap the total run time. External workers still renew through `report-job-progress`; the internal silence check does not apply to them.
+
+The execution controller runs by default when backend workers are enabled and the database pool is writable. No separate setting enables it. See the [backend guide](/technical-guide/developer/backend/#execution-controller) for how to monitor and stop internal workers.
+
 ## Frontend
 
 In comparison with backend, frontend only has a small number of runtime configuration

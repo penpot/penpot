@@ -98,6 +98,22 @@
   #?(:clj (Instant/now *clock*)
      :cljs (new js/Date)))
 
+(def ^:dynamic *change-instant*
+  "An explicit instant for model changes, independent of the runtime clock."
+  nil)
+
+(defn get-change-instant
+  []
+  (or *change-instant* (now)))
+
+(def ^:dynamic *asset-change-instant*
+  "The locked save time for library colors, typographies and components."
+  nil)
+
+(defn get-asset-change-instant
+  []
+  (or *asset-change-instant* (get-change-instant)))
+
 #?(:clj
    (defn tick-millis-clock
      "Alternate clock with a resolution of milliseconds instead of the default nanoseconds of the Java clock.

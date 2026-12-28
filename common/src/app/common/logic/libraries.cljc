@@ -32,6 +32,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.library :as ctl]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
@@ -252,6 +253,35 @@
     :typographies (if (nil? asset-id)
                     #(cty/uses-library-typographies? % library-id)
                     #(cty/uses-library-typography? % library-id asset-id))))
+
+(defn generate-unlink-library-changes
+  "Drop color and typography references to one library without copying values."
+  [changes file-data library-id]
+  (let [same-library? #(= library-id (:typography-ref-file %))
+        detach-shape  (fn [shape]
+                        (let [shape (ctl/sync-colors shape library-id nil)]
+                          (cond-> shape
+                            (cty/uses-library-typographies? shape library-id)
+                            (-> (update :content #(txt/transform-nodes
+                                                   same-library?
+                                                   (fn [node] (dissoc node :typography-ref-file :typography-ref-id))
+                                                   %))
+                                (assoc :position-data nil)))))]
+    (reduce (fn [changes {:keys [objects] :as container}]
+              (let [ids (into [] (keep (fn [shape]
+                                         (when (or (cts/uses-library-colors? shape library-id)
+                                                   (cty/uses-library-typographies? shape library-id))
+                                           (:id shape))))
+                              (vals objects))]
+                (if (seq ids)
+                  (pcb/concat-changes changes
+                                      (-> (pcb/empty-changes)
+                                          (pcb/with-container container)
+                                          (pcb/with-objects objects)
+                                          (pcb/update-shapes ids detach-shape)))
+                  changes)))
+            changes
+            (ctf/containers-seq file-data))))
 
 ;; ---- Component synchronization ----
 
@@ -2030,22 +2060,21 @@
                            (map (fn [attr] [attr (get-in dest-shape [:token-values attr])]))
                            (keys values))
 
-        operations   (fn [tokens values]
+        [redo undo]  (when (not= dest-tokens dest-tokens')
+                       (pcb/token-operations dest-shape (assoc dest-shape :applied-tokens dest-tokens') true))
+        operations   (fn [assignment values]
                        (cond-> []
-                         (not= dest-tokens dest-tokens')
-                         (conj {:type :set
-                                :attr :applied-tokens
-                                :val tokens
-                                :ignore-touched true})
+                         assignment
+                         (conj assignment)
                          (seq values)
                          (conj {:type :set-token-values
                                 :values values})))
-        redo-ops     (operations dest-tokens' values)]
+        redo-ops     (operations redo values)]
     (if (empty? redo-ops)
       changes
       (pcb/add-changes changes container
                        [{:type :mod-obj :id (:id dest-shape) :operations redo-ops}]
-                       [{:type :mod-obj :id (:id dest-shape) :operations (operations (:applied-tokens dest-shape) old-values)}]))))
+                       [{:type :mod-obj :id (:id dest-shape) :operations (operations undo old-values)}]))))
 
 ;; The token attributes of each attribute whose tokens sync; the
 ;; `layout-grid-cells` are not synced automatically.

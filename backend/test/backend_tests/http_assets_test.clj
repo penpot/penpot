@@ -6,11 +6,14 @@
 
 (ns backend-tests.http-assets-test
   (:require
+   [app.binfile.common :as bfc]
+   [app.common.files.helpers :as cfh]
    [app.common.time :as ct]
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
    [app.http :as-alias http]
    [app.http.access-token :as actoken]
    [app.http.assets :as assets]
@@ -20,7 +23,9 @@
    [app.metrics.definition :as-alias mdef]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.access-token :as access-token]
+   [app.rpc.commands.viewer :as viewer]
    [app.storage :as sto]
+   [app.util.blob :as blob]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [datoteka.fs :as fs]
@@ -632,7 +637,28 @@
         request  {:path-params {:id (str (:id media-obj))}
                   ::session/profile-id (:id owner)}
         response (assets/file-objects-handler cfg request)]
-    (t/is (= 204 (::yres/status response)))))
+    (t/is (= 204 (::yres/status response)))
+    (t/is (= "no-store" (get-in response [::yres/headers "cache-control"])))))
+
+(t/deftest file-objects-handler-s3-redirect-is-not-cached
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        cfg     (make-handler-cfg storage)
+        owner   (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id owner)
+                                    :project-id (:default-project-id owner)})
+        id      (uuid/next)
+        _       (db/insert! th/*pool* :storage-object
+                            {:id id :size 9 :backend "s3" :status "valid"
+                             :metadata (db/tjson {:bucket "file-media-object"
+                                                  :content-type "text/plain"})})
+        media   (th/create-file-media-object* {:file-id (:id file) :media-id id})
+        request {:path-params {:id (str (:id media))}
+                 ::session/profile-id (:id owner)}]
+    (with-mocks [_mock {:target 'app.storage/get-object-url
+                        :return (fn [_ _ & _] (u/uri "https://example.invalid/object"))}]
+      (let [response (assets/file-objects-handler cfg request)]
+        (t/is (= 307 (::yres/status response)))
+        (t/is (= "no-store" (get-in response [::yres/headers "cache-control"])))))))
 
 (t/deftest file-thumbnails-handler-unauthenticated-returns-404
   ;; Unauthenticated requests to file-thumbnail assets must return 404
@@ -670,7 +696,8 @@
                   ::session/profile-id (:id owner)}
         response (assets/file-thumbnails-handler cfg request)]
     ;; Falls back to media-id since no thumbnail-id, but still serves
-    (t/is (= 204 (::yres/status response)))))
+    (t/is (= 204 (::yres/status response)))
+    (t/is (= "no-store" (get-in response [::yres/headers "cache-control"])))))
 
 (t/deftest file-objects-handler-non-existent-media-returns-404
   ;; Request for non-existent file-media-object returns 404
@@ -706,9 +733,8 @@
 ;; Tests: file-objects-handler — share-link authz (issue #11338)
 ;; ----------------------------------------------------------------
 
-(t/deftest file-objects-handler-anonymous-with-valid-share-id-succeeds
-  ;; Anonymous request with a valid share-id matching the file must
-  ;; succeed (share-link viewers are unauthenticated by definition).
+(t/deftest file-objects-handler-share-with-no-pages-denies-media
+  ;; A valid share link with no permitted pages grants no media.
   (let [storage  (-> (:app.storage/storage th/*system*)
                      (configure-storage-backend))
         cfg      (make-handler-cfg storage)
@@ -730,7 +756,420 @@
         request  {:path-params {:id (str (:id media-obj))}
                   :query-params {:share-id (str (:id slink))}}
         response (assets/file-objects-handler cfg request)]
-    (t/is (= 204 (::yres/status response)))))
+    (t/is (= 404 (::yres/status response)))))
+
+(defn- linked-media-fixture
+  []
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        cfg     (assoc (make-handler-cfg storage) ::db/pool th/*pool*)
+        owner   (th/create-profile* 1)
+        params  {:profile-id (:id owner) :project-id (:default-project-id owner)}
+        source  (th/create-file* 1 params)
+        library (th/create-file* 2 (assoc params :is-shared true))
+        object  (create-storage-object! storage "file-media-object" "linked image")
+        thumb   (create-storage-object! storage "file-object-thumbnail" "linked thumbnail")
+        media   (th/create-file-media-object* {:file-id (:id library) :media-id (:id object)})
+        file    (bfc/get-file th/*system* (:id library) :read-only? true :migrate? false)
+        data    (assoc-in (:data file) [:media (:id media)] {:id (:id media)})]
+    (th/db-update! :file-data {:data (blob/encode data)}
+                   {:id (:id library) :file-id (:id library)})
+    (th/db-update! :file-media-object {:thumbnail-id (:id thumb)} {:id (:id media)})
+    (th/link-file-to-library* {:file-id (:id source) :library-id (:id library)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    {:cfg cfg :owner owner :source source :library library :media media :thumb thumb}))
+
+(defn- linked-media-request
+  [{:keys [owner source media]}]
+  {:path-params {:id (str (:id media))}
+   :query-params {:file-id (str (:id source))}
+   ::session/profile-id (:id owner)})
+
+(t/deftest deleted-linked-library-media-requires-current-authorized-consumer
+  (let [{:keys [cfg source library] :as fixture} (linked-media-fixture)
+        request (linked-media-request fixture)]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg (dissoc request :query-params)))))
+    (let [response (assets/file-objects-handler cfg request)]
+      (t/is (= 204 (::yres/status response)))
+      (t/is (= "no-store" (get-in response [::yres/headers "cache-control"]))))
+    (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-linked-library-thumbnail-is-scoped
+  (let [{:keys [cfg thumb] :as fixture} (linked-media-fixture)
+        response (assets/file-thumbnails-handler cfg (linked-media-request fixture))]
+    (t/is (= 204 (::yres/status response)))
+    (t/is (clojure.string/includes? (get-in response [::yres/headers "x-accel-redirect"])
+                                    (sto/object->relative-path thumb)))
+    (t/is (= "no-store" (get-in response [::yres/headers "cache-control"])))))
+
+(t/deftest linked-library-media-is-not-cached-before-deletion
+  (let [{:keys [cfg library] :as fixture} (linked-media-fixture)
+        request (linked-media-request fixture)]
+    (th/db-update! :file {:deleted-at nil} {:id (:id library)})
+    (let [response (assets/file-objects-handler cfg request)]
+      (t/is (= 204 (::yres/status response)))
+      (t/is (= "no-store" (get-in response [::yres/headers "cache-control"]))))))
+
+(t/deftest deleted-linked-library-denies-stranger-and-anonymous
+  (let [{:keys [cfg] :as fixture} (linked-media-fixture)
+        request  (linked-media-request fixture)
+        stranger (th/create-profile* 2)]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg (dissoc request ::session/profile-id)))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg (assoc request ::session/profile-id (:id stranger))))))))
+
+(t/deftest deleted-linked-library-denies-unreferenced-media
+  (let [{:keys [cfg library media] :as fixture} (linked-media-fixture)
+        file (bfc/get-file th/*system* (:id library)
+                           :include-deleted? true :read-only? true :migrate? false)
+        data (update (:data file) :media dissoc (:id media))]
+    (th/db-update! :file-data {:data (blob/encode data)}
+                   {:id (:id library) :file-id (:id library)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg (linked-media-request fixture)))))))
+
+(t/deftest deleted-linked-library-denies-unrelated-or-deleted-consumer
+  (let [{:keys [cfg owner source] :as fixture} (linked-media-fixture)
+        other (th/create-file* 3 {:profile-id (:id owner)
+                                  :project-id (:default-project-id owner)})
+        request (linked-media-request fixture)]
+    (t/is (= 404 (::yres/status
+                  (assets/file-objects-handler cfg
+                                               (assoc-in request [:query-params :file-id] (str (:id other)))))))
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id source)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-linked-library-denies-revoked-membership
+  (let [{:keys [cfg owner] :as fixture} (linked-media-fixture)
+        request (linked-media-request fixture)]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (th/db-delete! :team-profile-rel {:team-id (:default-team-id owner)
+                                      :profile-id (:id owner)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-linked-library-denies-cross-team-path
+  (let [{:keys [cfg owner source library] :as fixture} (linked-media-fixture)
+        team (th/create-team* 2 {:profile-id (:id owner)})
+        project (th/create-project* 2 {:profile-id (:id owner) :team-id (:id team)})
+        bridge (th/create-file* 3 {:profile-id (:id owner) :project-id (:id project) :is-shared true})
+        request (linked-media-request fixture)]
+    (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id bridge)})
+    (th/db-insert! :file-library-rel {:file-id (:id bridge) :library-file-id (:id library)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-linked-library-allows-transitive-same-team-path
+  (let [{:keys [cfg owner source library] :as fixture} (linked-media-fixture)
+        bridge (th/create-file* 3 {:profile-id (:id owner)
+                                   :project-id (:default-project-id owner)
+                                   :is-shared true})
+        request (linked-media-request fixture)]
+    (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (th/link-file-to-library* {:file-id (:id source) :library-id (:id bridge)})
+    (th/db-insert! :file-library-rel {:file-id (:id bridge) :library-file-id (:id library)})
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-linked-library-denies-consumer-share-link
+  (let [{:keys [cfg owner source] :as fixture} (linked-media-fixture)
+        slink (:result (th/command! {::th/type :create-share-link
+                                     ::rpc/profile-id (:id owner)
+                                     :file-id (:id source)
+                                     :pages #{} :who-comment "team" :who-inspect "all"}))
+        request (-> (linked-media-request fixture)
+                    (dissoc ::session/profile-id)
+                    (assoc-in [:query-params :share-id] (str (:id slink))))]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(defn- share-linked-media-fixture
+  [allowed?]
+  (let [{:keys [owner source media] :as fixture} (linked-media-fixture)
+        file (bfc/get-file th/*system* (:id source) :read-only? true :migrate? false)
+        page-id (first (get-in file [:data :pages]))
+        other-id (uuid/next)
+        shape-id (uuid/next)
+        target-id (if allowed? page-id other-id)
+        data (-> (:data file)
+                 (assoc :pages [page-id other-id])
+                 (assoc :pages-index {page-id {:id page-id :objects {}}
+                                      other-id {:id other-id :objects {}}})
+                 (assoc-in [:pages-index target-id :objects shape-id]
+                           {:id shape-id :metadata {:id (:id media)}}))
+        _ (th/db-update! :file-data {:data (blob/encode data)}
+                         {:id (:id source) :file-id (:id source)})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id owner)
+                                    :file-id (:id source) :pages #{page-id}
+                                    :who-comment "team" :who-inspect "all"}))
+        request (-> (linked-media-request fixture)
+                    (dissoc ::session/profile-id)
+                    (assoc-in [:query-params :share-id] (str (:id link))))]
+    (assoc fixture :request request :link link)))
+
+(t/deftest share-link-allows-own-media-on-permitted-page
+  (let [{:keys [cfg request source media]} (share-linked-media-fixture true)
+        request (update request :query-params dissoc :file-id)]
+    (th/db-update! :file-media-object {:file-id (:id source)} {:id (:id media)})
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 204 (::yres/status (assets/file-thumbnails-handler cfg request))))))
+
+(t/deftest root-only-profile-deletion-denies-owned-media-and-share-link
+  (let [{:keys [cfg request source media owner]} (share-linked-media-fixture true)
+        request (update request :query-params dissoc :file-id)
+        member-request (-> request
+                           (update :query-params dissoc :share-id)
+                           (assoc ::session/profile-id (:id owner)))]
+    (th/db-update! :file-media-object {:file-id (:id source)} {:id (:id media)})
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg member-request))))
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (th/success? (th/command! {::th/type :delete-profile
+                                       ::rpc/profile-id (:id owner)}))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg member-request))))))
+
+(t/deftest root-only-profile-deletion-denies-linked-media-from-owned-consumer
+  (let [{:keys [cfg request owner]} (share-linked-media-fixture true)]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (with-redefs [cf/flags (conj cf/flags :root-only-deletion)]
+      (t/is (th/success? (th/command! {::th/type :delete-profile
+                                       ::rpc/profile-id (:id owner)}))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))))
+
+(t/deftest marked-profile-does-not-hide-owned-team-with-other-participants
+  (let [{:keys [cfg owner source media]} (share-linked-media-fixture true)
+        other (th/create-profile* 2)
+        request {:path-params {:id (str (:id media))}
+                 ::session/profile-id (:id other)}]
+    (th/db-update! :file-media-object {:file-id (:id source)} {:id (:id media)})
+    (th/create-team-role* {:team-id (:default-team-id owner)
+                           :profile-id (:id other)
+                           :role :editor})
+    ;; A deleted owner does not hide a team with another participant.
+    (db/tx-run! th/*system*
+                (fn [{:keys [::db/conn]}]
+                  (db/get* conn :profile {:id (:id owner)} {::db/for-update true})
+                  (db/update! conn :profile {:deleted-at (ct/now)} {:id (:id owner)})))
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-denies-own-media-on-excluded-page
+  (let [{:keys [cfg request source media]} (share-linked-media-fixture false)
+        request (update request :query-params dissoc :file-id)]
+    (th/db-update! :file-media-object {:file-id (:id source)} {:id (:id media)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))))
+
+(t/deftest share-link-allows-visible-linked-media-and-thumbnail
+  (let [{:keys [cfg request thumb]} (share-linked-media-fixture true)
+        response (assets/file-objects-handler cfg request)
+        thumbnail (assets/file-thumbnails-handler cfg request)]
+    (t/is (= 204 (::yres/status response)))
+    (t/is (= 204 (::yres/status thumbnail)))
+    (t/is (clojure.string/includes? (get-in thumbnail [::yres/headers "x-accel-redirect"])
+                                    (sto/object->relative-path thumb)))))
+
+(t/deftest share-link-allows-visible-media-from-live-linked-library
+  (let [{:keys [cfg request library]} (share-linked-media-fixture true)]
+    (th/db-update! :file {:deleted-at nil} {:id (:id library)})
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-allows-visible-media-for-authenticated-nonmember
+  (let [{:keys [cfg request]} (share-linked-media-fixture true)
+        visitor (th/create-profile* 2)]
+    (t/is (= 204 (::yres/status
+                  (assets/file-objects-handler cfg (assoc request ::session/profile-id (:id visitor))))))))
+
+(t/deftest share-link-denies-linked-media-on-excluded-page
+  (let [{:keys [cfg request]} (share-linked-media-fixture false)]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))))
+
+(t/deftest share-link-allows-media-in-pointer-mapped-page
+  (let [{:keys [cfg owner source media] :as fixture} (linked-media-fixture)
+        file (bfc/get-file th/*system* (:id source) :read-only? true :migrate? false)
+        page-id (first (get-in file [:data :pages]))
+        fragment-id (first (fdata/get-used-pointer-ids (:data file)))
+        fragment (th/db-get :file-data {:id fragment-id :file-id (:id source)})
+        shape-id (uuid/next)
+        page (assoc-in (blob/decode (:data fragment)) [:objects shape-id]
+                       {:id shape-id :metadata {:id (:id media)}})
+        _ (th/db-update! :file-data {:data (blob/encode page)}
+                         {:id fragment-id :file-id (:id source)})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id owner) :file-id (:id source)
+                                    :pages #{page-id} :who-comment "team" :who-inspect "all"}))
+        request (-> (linked-media-request fixture)
+                    (dissoc ::session/profile-id)
+                    (assoc-in [:query-params :share-id] (str (:id link))))]
+    (t/is (some? fragment-id))
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-linked-media-revalidates-link-and-share
+  (let [{:keys [cfg request source library link]} (share-linked-media-fixture true)]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (th/db-delete! :share-link {:id (:id link)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-linked-media-revalidates-dependency
+  (let [{:keys [cfg request source library]} (share-linked-media-fixture true)]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-linked-media-rejects-invalid-share-and-deleted-source
+  (let [{:keys [cfg request source]} (share-linked-media-fixture true)]
+    (t/is (= 404 (::yres/status
+                  (assets/file-objects-handler cfg
+                                               (assoc-in request [:query-params :share-id] (str (uuid/next)))))))
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id source)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-denies-unreferenced-media-from-linked-library
+  (let [{:keys [cfg request library]} (share-linked-media-fixture true)
+        storage (::sto/storage cfg)
+        object (create-storage-object! storage "file-media-object" "unreferenced")
+        media (th/create-file-media-object* {:file-id (:id library) :media-id (:id object)})]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg
+                                                             (assoc-in request [:path-params :id] (str (:id media)))))))))
+
+(defn- nested-share-linked-media-fixture
+  [deleted?]
+  (let [{:keys [source library media] :as fixture} (share-linked-media-fixture true)
+        source-file (bfc/get-file th/*system* (:id source) :read-only? true :migrate? false)
+        library-file (bfc/get-file th/*system* (:id library)
+                                   :include-deleted? true :read-only? true :migrate? false)
+        page-id (first (get-in source-file [:data :pages]))
+        library-page (uuid/next)
+        component-a (uuid/next)
+        component-b (uuid/next)
+        root (uuid/next)
+        nested (uuid/next)
+        image (uuid/next)
+        source-data (assoc-in (:data source-file) [:pages-index page-id :objects]
+                              {root {:id root :component-id component-a :component-file (:id library)}})
+        library-data (-> (:data library-file)
+                         (assoc :pages [library-page])
+                         (assoc :pages-index
+                                {library-page {:id library-page
+                                               :objects {root {:id root :shapes [nested]}
+                                                         nested {:id nested :component-id component-b
+                                                                 :component-file (:id library)}}}})
+                         (assoc :components
+                                {component-a {:id component-a :main-instance-id root
+                                              :main-instance-page library-page}
+                                 component-b {:id component-b :deleted deleted?
+                                              :objects {image {:id image :metadata {:id (:id media)}}}}}))]
+    (th/db-update! :file-data {:data (blob/encode source-data)}
+                   {:id (:id source) :file-id (:id source)})
+    (th/db-update! :file-data {:data (blob/encode library-data)}
+                   {:id (:id library) :file-id (:id library)})
+    fixture))
+
+(t/deftest share-link-allows-media-in-referenced-nested-component
+  (let [{:keys [cfg request]} (nested-share-linked-media-fixture false)]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-denies-media-in-deleted-nested-component
+  (let [{:keys [cfg request]} (nested-share-linked-media-fixture true)]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest share-link-scope-excludes-deleted-components-in-live-libraries
+  (let [{:keys [source library media]} (nested-share-linked-media-fixture true)
+        file (bfc/get-file th/*system* (:id source) :read-only? true :migrate? false)
+        lib (assoc (bfc/get-file th/*system* (:id library)
+                                 :include-deleted? true :read-only? true :migrate? false)
+                   :deleted-at nil)
+        scope (viewer/get-share-link-scope th/*system* file [lib]
+                                           #{(first (get-in file [:data :pages]))})]
+    (t/is (not (contains? (cfh/collect-used-media (:data (first (:libraries scope))))
+                          (:id media))))))
+
+(t/deftest share-link-linked-media-uses-one-snapshot-during-revocation
+  (let [{:keys [cfg request link]} (share-linked-media-fixture true)
+        reached (promise)
+        resume (promise)
+        get-scope viewer/get-share-link-scope]
+    (with-redefs [viewer/get-share-link-scope
+                  (fn [& args]
+                    (deliver reached true)
+                    (deref resume 10000 nil)
+                    (apply get-scope args))]
+      (let [response (future (assets/file-objects-handler cfg request))]
+        (try
+          (t/is (= true (deref reached 10000 nil)))
+          (th/db-delete! :share-link {:id (:id link)})
+          (finally (deliver resume true)))
+        (t/is (= 204 (::yres/status (deref response 10000 nil))))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest linked-media-revocation-during-read-keeps-one-snapshot
+  (let [{:keys [cfg source library] :as fixture} (linked-media-fixture)
+        request (linked-media-request fixture)
+        reached (promise)
+        resume  (promise)
+        get-dependencies bfc/get-file-library-dependencies]
+    (with-redefs [bfc/get-file-library-dependencies
+                  (fn [cfg file-id]
+                    (let [result (get-dependencies cfg file-id)]
+                      (deliver reached true)
+                      (deref resume 10000 nil)
+                      result))]
+      (let [response (future (assets/file-objects-handler cfg request))]
+        (try
+          (t/is (= true (deref reached 10000 nil)))
+          (th/db-delete! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+          (finally
+            (deliver resume true)))
+        (t/is (= 204 (::yres/status (deref response 10000 nil))))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))))
+
+(t/deftest deleted-library-own-share-link-does-not-grant-media
+  (let [{:keys [cfg owner source library media]} (linked-media-fixture)
+        _ (th/db-update! :file {:deleted-at nil} {:id (:id library)})
+        slink (:result (th/command! {::th/type :create-share-link
+                                     ::rpc/profile-id (:id owner)
+                                     :file-id (:id library)
+                                     :pages #{} :who-comment "team" :who-inspect "all"}))
+        _ (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+        request {:path-params {:id (str (:id media))}
+                 :query-params {:share-id (str (:id slink))}}]
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg
+                                                             (assoc request ::session/profile-id (:id owner))))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg
+                                                             (assoc-in request [:query-params :file-id]
+                                                                       (str (:id source)))))))))
+
+(t/deftest deleted-library-project-own-share-link-does-not-grant-media
+  (let [storage (configure-storage-backend (:app.storage/storage th/*system*))
+        cfg     (make-handler-cfg storage)
+        owner   (th/create-profile* 1)
+        team    (th/create-team* 2 {:profile-id (:id owner)})
+        project (th/create-project* 2 {:profile-id (:id owner) :team-id (:id team)})
+        library (th/create-file* 2 {:profile-id (:id owner) :project-id (:id project) :is-shared true})
+        object  (create-storage-object! storage "file-media-object" "library image")
+        media   (th/create-file-media-object* {:file-id (:id library) :media-id (:id object)})
+        file    (bfc/get-file th/*system* (:id library) :read-only? true :migrate? false)
+        page-id (first (get-in file [:data :pages]))
+        shape-id (uuid/next)
+        data    (assoc-in (:data file) [:pages-index page-id]
+                          {:id page-id :objects {shape-id {:id shape-id :metadata {:id (:id media)}}}})
+        _       (th/db-update! :file-data {:data (blob/encode data)}
+                               {:id (:id library) :file-id (:id library)})
+        slink   (:result (th/command! {::th/type :create-share-link
+                                       ::rpc/profile-id (:id owner)
+                                       :file-id (:id library)
+                                       :pages #{page-id} :who-comment "team" :who-inspect "all"}))
+        request {:path-params {:id (str (:id media))}
+                 :query-params {:share-id (str (:id slink))}}]
+    (t/is (= 204 (::yres/status (assets/file-objects-handler cfg request))))
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-thumbnails-handler cfg request))))
+    (t/is (= 404 (::yres/status (assets/file-objects-handler cfg
+                                                             (assoc request ::session/profile-id (:id owner))))))))
 
 (t/deftest file-objects-handler-anonymous-with-share-id-for-other-file-returns-404
   ;; A share-id from file A must not grant access to assets of file B.
@@ -781,8 +1220,8 @@
         response (assets/file-objects-handler cfg request)]
     (t/is (= 404 (::yres/status response)))))
 
-(t/deftest file-thumbnails-handler-anonymous-with-valid-share-id-succeeds
-  ;; Thumbnail endpoint must also honor the share-id query param.
+(t/deftest file-thumbnails-handler-share-with-no-pages-denies-media
+  ;; A valid share link with no permitted pages grants no thumbnail.
   (let [storage  (-> (:app.storage/storage th/*system*)
                      (configure-storage-backend))
         cfg      (make-handler-cfg storage)
@@ -804,8 +1243,7 @@
         request  {:path-params {:id (str (:id media-obj))}
                   :query-params {:share-id (str (:id slink))}}
         response (assets/file-thumbnails-handler cfg request)]
-    ;; Falls back to media-id since no thumbnail-id, but still serves
-    (t/is (= 204 (::yres/status response)))))
+    (t/is (= 404 (::yres/status response)))))
 
 (t/deftest objects-handler-expired-object
   ;; Expired objects should return 404 (get-object filters them out).

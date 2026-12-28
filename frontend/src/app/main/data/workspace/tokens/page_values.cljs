@@ -9,6 +9,7 @@
   main thread uses it for the pages it propagates and the drain worker for
   the pages left out of date and their thumbnails (`app.worker.tokens-drain`)."
   (:require
+   [app.common.files.changes :as ch]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.logic.tokens-propagation :as cltp]
@@ -25,7 +26,16 @@
 (defn tokens-change?
   "True when some of `changes` may change the value of a token."
   [changes]
-  (boolean (some #(contains? token-change-types (:type %)) changes)))
+  (or (boolean (ch/tokens-lib-changed? changes))
+      (boolean
+       (some (fn [{:keys [type set remove remove-nil]}]
+               (or (contains? token-change-types type)
+                   (and (= :patch-data type)
+                        (some #(or (contains? set %)
+                                   (some #{%} remove)
+                                   (some #{%} remove-nil))
+                              [:tokens-source :tokens-status :own-tokens-status :options]))))
+             changes))))
 
 (defn candidate-ids
   "Ids of the shapes of `objects` that may be out of date: the ones that

@@ -26,11 +26,18 @@
    [app.common.weak :as weak]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.deletion-model :as deletion-model]
    [app.features.fdata :as fdata]
+   [app.features.file-changes :as fchanges]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-migrations :as fmigr]
+   [app.features.file-revisions :as frev]
+   [app.features.library-purge :as libraries]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.media.svg :as svg]
+   [app.nitrate :as nitrate]
+   [app.rpc.notifications :as notifications]
    [app.storage :as sto]
    [app.util.blob :as blob]
    [app.util.pointer-map :as pmap]
@@ -366,8 +373,13 @@
      LEFT JOIN file_data AS fd ON (fd.file_id = f.id AND fd.id = f.id)
     INNER JOIN project AS p ON (p.id = f.project_id)")
 
-(def sql:get-file
+(def ^:private sql:get-file-without-migrations
   (str sql:files-with-data " WHERE f.id = ?"))
+
+(def sql:get-file
+  ;; Read the payload and migration IDs in the same statement snapshot.
+  (str "SELECT f.*, " (format fmigr/sql:applied-migrations-column "f.id")
+       " FROM (" sql:get-file-without-migrations ") AS f"))
 
 (def sql:get-file-without-data
   "SELECT f.id,
@@ -389,6 +401,20 @@
     INNER JOIN project AS p ON (p.id = f.project_id)
     WHERE f.id = ?")
 
+(defn record-transition
+  "Finish a locked autonomous write with its effective registrations.
+  The materialized step stays separate from the reattached write map."
+  [cfg {:keys [before] :as step} file written]
+  (let [row (frev/effective-row step (:migrations file))
+        row (cond-> row
+              (and (:is-shared file) (some fchanges/library-effect? (:redo-changes row)))
+              (assoc :library-change true))]
+    (frev/insert-revision cfg row)
+    (if (:replay-vern row)
+      (notifications/notify-revision cfg file row
+                                     (frev/document-attrs (frev/document-fields before) file written))
+      (notifications/notify-file-invalidated cfg file))))
+
 (defn- migrate-file
   "Apply the pending migrations to the file.
 
@@ -409,29 +435,30 @@
           ;; ones on persist.
           original            (fdata/original-pointers (:data file))
           objects-map-before? (contains? (:features file) "fdata/objects-map")
-          realized            (-> (fdata/realize cfg file)
-                                  (fmg/migrate-file libs))
+          before              (fdata/realize cfg file)
+          realized            (fmg/migrate-file before libs)
           objects-map-added?  (and (not objects-map-before?)
                                    (contains? (:features realized) "fdata/objects-map"))]
 
       (if persist-after-migration?
-        (let [file    (if objects-map-added?
-                        realized
-                        (fdata/reattach-unchanged original realized))
-              written (update-file! cfg file)]
-          ;; When the file is migrated, we break the rule of not
-          ;; performing mutations on get operations and update the file
-          ;; with all migrations applied. The reattached map is also what
-          ;; the read returns: the caller realizes it only when it asks.
-          (assoc (fmigr/resolve-applied-migrations cfg file)
-                 :storage-object-id (:storage-object-id written)))
+        (if-let [{target :file :keys [emitted-content] :as step}
+                 (frev/migration-transition before realized (fmg/get-emitted-changes realized))]
+          (let [target  (cond-> target
+                          (not objects-map-added?)
+                          (->> (fdata/reattach-after-migration original emitted-content)))
+                written (update-file! cfg target)
+                target  (fmigr/resolve-applied-migrations cfg target)]
+            (record-transition cfg step target written)
+            (assoc target :storage-object-id (:storage-object-id written)))
+          file)
         realized))))
 
 (defn- fetch-row
   "Read the file row. With `load-data?` the file data columns come along, but
   they are not resolved nor decoded (see `attach-file-data`). With
-  `load-migrations?` the applied migrations are resolved, which is what
-  `need-migration?` expects. A skip-locked read answers nil instead of raising
+  `load-migrations?` the applied migrations come from the same statement
+  as the payload. A row-only read resolves them separately, after taking
+  any requested lock. A skip-locked read answers nil instead of raising
   when the row is gone."
   [{:keys [::db/conn] :as cfg} id
    {:keys [include-deleted?
@@ -442,31 +469,28 @@
            load-migrations?
            load-data?]}]
 
-  (let [sql  (if load-data?
-               sql:get-file
-               sql:get-file-without-data)
-        sql  (cond
-               lock-for-update?
-               (str sql " FOR UPDATE of f")
-
-               lock-for-share?
-               (str sql " FOR SHARE of f")
-
-               :else
-               sql)
-
-        sql  (if (and skip-locked? (or lock-for-share? lock-for-update?))
-               (str sql " SKIP LOCKED")
-               sql)
-
-        file (db/get-with-sql conn [sql id] {::db/throw-if-not-exists false
-                                             ::db/remove-deleted (not include-deleted?)})
+  (let [lock (cond
+               lock-for-update? " FOR UPDATE of f"
+               lock-for-share?  " FOR SHARE of f")
+        lock (cond-> lock
+               (and lock skip-locked?) (str " SKIP LOCKED"))
+        opts {::db/throw-if-not-exists false
+              ::db/remove-deleted (not include-deleted?)}
+        file (if load-data?
+               ;; In READ COMMITTED a joined SELECT FOR UPDATE can return
+               ;; the latest locked file row but the old file_data row.
+               (when (or (nil? lock)
+                         (db/get-with-sql conn [(str sql:get-minimal-file lock) id] opts))
+                 (let [sql (if load-migrations? sql:get-file sql:get-file-without-migrations)]
+                   (db/get-with-sql conn [sql id] opts)))
+               (db/get-with-sql conn [(str sql:get-file-without-data lock) id] opts))
         file (some-> file
                      (d/update-when :features db/decode-pgarray #{})
                      (d/update-when :metadata fdata/decode-metadata))
-        file (if (and file load-migrations?)
-               (fmigr/resolve-applied-migrations cfg file)
-               file)]
+        file (cond
+               (or (nil? file) (not load-migrations?)) file
+               load-data? (fmigr/decode-applied-migrations file)
+               :else (fmigr/resolve-applied-migrations cfg file))]
 
     (or file
         (when-not (or skip-locked? (not throw-if-not-exists?))
@@ -475,7 +499,6 @@
                     :hint "database object not found"
                     :table :file
                     :file-id id)))))
-
 
 (defn- attach-file-data
   "Resolve the data of an already read row and decode it when `decode?`. It
@@ -511,6 +534,7 @@
                 realize?
                 decode?
                 load-data?
+                lock-for-update?
                 lock-for-share?
                 read-only?]
          :as options}
@@ -525,6 +549,9 @@
     (when (and lock-for-share? load-data?)
       (throw (IllegalArgumentException. "invalid options, `:lock-for-share?` is only allowed on row-only reads")))
 
+    (when (and load-data? lock-for-update? (.getAutoCommit ^java.sql.Connection conn))
+      (throw (IllegalArgumentException. "a locked payload read requires an active transaction")))
+
     (cond
       ;; The caller only wants the row: that read is the answer.
       (not load-data?)
@@ -533,7 +560,9 @@
       (and migrate? decode? (not read-only?))
       (when-let [file (fetch-row cfg id options)]
         (if (fmg/need-migration? file)
-          (when-let [file (fetch-file cfg id (assoc options :lock-for-update? true))]
+          (when-let [file (if lock-for-update?
+                            (attach-file-data cfg file options)
+                            (fetch-file cfg id (assoc options :lock-for-update? true)))]
             (cond-> file
               (fmg/need-migration? file)
               (as-> $ (migrate-file cfg $ options))
@@ -560,11 +589,12 @@
 
   Runs inside a transaction: it joins the caller's when the cfg already
   carries a connection and opens one otherwise, so the migration write
-  commits with the read. A read-only read (`:read-only?`) takes no lock and
-  writes nothing, so it runs on a plain connection instead of opening a
-  transaction of its own; with a cfg that already carries a connection it
-  still joins the caller's. Accepts a cfg map only: a bare pool or a
-  connection raises `IllegalArgumentException`.
+  commits with the read. `:read-only?` prevents migration writes and runs
+  on a plain connection rather than opening a transaction; it still uses
+  the caller's connection when present. A locked payload read locks the
+  file row before selecting its data in a separate statement. It requires a
+  transaction. Accepts a cfg map only: a bare pool or a connection raises
+  `IllegalArgumentException`.
 
   Useful when you have plan to apply massive or not surgical
   operations on file, because it removes the overhead of lazy fetching
@@ -580,7 +610,7 @@
   - `:load-migrations?` resolves the applied migrations on a row read
     (default true).
   - `:read-only?` applies the pending migrations in memory only and skips
-    the transaction. It does not take a lock.
+    opening a transaction. It does not implicitly lock for migrations.
   - `:lock-for-update?`, `:skip-locked?`, `:include-deleted?` and
     `:throw-if-not-exists?` are the usual read knobs. A lock needs a
     read-write transaction from the caller: PostgreSQL rejects row locks in
@@ -687,10 +717,48 @@
                     file-id profile-id
                     file-id profile-id])))
 
+(def ^:private sql:live-share-link
+  "select sl.*
+     from share_link as sl
+     join file as f on f.id = sl.file_id
+     join project as p on p.id = f.project_id
+     join team as t on t.id = p.team_id
+    where sl.id = ?
+      and sl.file_id = ?
+      and f.deleted_at is null
+      and p.deleted_at is null
+      and t.deleted_at is null")
+
+(defn- profile-root-hidden-file?
+  [conn file-id]
+  (let [row (db/exec-one! conn ["select p.team_id from file as f
+                                 join project as p on p.id = f.project_id
+                                where f.id = ?" file-id])]
+    (and row (deletion-model/profile-root-hidden-team? conn (:team-id row)))))
+
+(defn get-file-permissions-for-path
+  "Read edit grants and the expected live path in the same SQL snapshot."
+  [conn profile-id file-id project-id team-id]
+  (when-not (deletion-model/profile-root-hidden-team? conn team-id)
+    (let [sql  (str "SELECT grants.* FROM (" sql:file-permissions ") AS grants
+                      WHERE EXISTS (SELECT 1 FROM file AS f
+                                    JOIN project AS p ON p.id = f.project_id
+                                    JOIN team AS t ON t.id = p.team_id
+                                   WHERE f.id = ? AND p.id = ? AND t.id = ?
+                                     AND f.deleted_at IS NULL AND p.deleted_at IS NULL
+                                     AND t.deleted_at IS NULL)")
+          rows (db/exec! conn [sql file-id profile-id file-id profile-id
+                               file-id profile-id file-id project-id team-id])]
+      (when (seq rows)
+        (assoc (ctt/derive-role-flags rows)
+               :type :membership
+               :can-read true
+               :is-logged true)))))
+
 (defn get-file-permissions
   ([conn profile-id file-id]
    (let [rows (get-file-permissions* conn profile-id file-id)]
-     (when (seq rows)
+     (when (and (seq rows) (not (profile-root-hidden-file? conn file-id)))
        (assoc (ctt/derive-role-flags rows)
               :type :membership
               :can-read true
@@ -698,7 +766,7 @@
 
   ([conn profile-id file-id share-id]
    (let [perms  (get-file-permissions conn profile-id file-id)
-         ldata  (some-> (db/get* conn :share-link {:id share-id :file-id file-id})
+         ldata  (some-> (db/exec-one! conn [sql:live-share-link share-id file-id])
                         (dissoc :flags)
                         (update :pages db/decode-pgarray #{}))]
 
@@ -708,12 +776,13 @@
      ;; this flags to the frontend.
      (cond
        (some? perms) perms
-       (some? ldata) {:type :share-link
-                      :can-read true
-                      :pages (:pages ldata)
-                      :is-logged (some? profile-id)
-                      :who-comment (:who-comment ldata)
-                      :who-inspect (:who-inspect ldata)}))))
+       (and (some? ldata) (not (profile-root-hidden-file? conn file-id)))
+       {:type :share-link
+        :can-read true
+        :pages (:pages ldata)
+        :is-logged (some? profile-id)
+        :who-comment (:who-comment ldata)
+        :who-inspect (:who-inspect ldata)}))))
 
 
 (defn get-project
@@ -746,15 +815,56 @@
                  (let [ids (db/create-array conn "uuid" ids)]
                    (db/exec! conn [sql:get-files-rels ids])))))
 
+(def ^:private sql:get-export-rels
+  "SELECT flr.*, fls.synced_at
+     FROM file_library_rel AS flr
+     JOIN file AS f ON f.id = flr.file_id
+     JOIN project AS fp ON fp.id = f.project_id
+     JOIN file AS l ON l.id = flr.library_file_id AND l.is_shared = true
+     JOIN project AS lp ON lp.id = l.project_id AND lp.team_id = fp.team_id
+     LEFT JOIN file_library_sync AS fls
+       ON fls.file_id = flr.file_id AND fls.library_file_id = flr.library_file_id
+    WHERE flr.file_id = ANY(?) AND flr.file_id <> flr.library_file_id
+    ORDER BY flr.file_id, flr.library_file_id")
+
+(defn get-export-rels
+  "Read valid edges, including marked destinations, in the export snapshot."
+  [cfg ids]
+  (db/run! cfg (fn [{:keys [::db/conn]}]
+                 (db/exec! conn [sql:get-export-rels
+                                 (db/create-array conn "uuid" ids)]))))
+
+(defn get-export-graph
+  "Return the valid transitive file set and edges reachable from roots."
+  [cfg roots]
+  (loop [pending roots
+         visited #{}
+         rels    []]
+    (if (empty? pending)
+      {:file-ids visited :relations rels}
+      (let [edges   (get-export-rels cfg pending)
+            visited (into visited pending)
+            next    (set/difference (into #{} (map :library-file-id) edges) visited)]
+        (recur next visited (into rels edges))))))
+
 (def ^:private sql:upsert-file-library-sync
   "INSERT INTO file_library_sync (file_id, library_file_id, synced_at)
    VALUES (?::uuid, ?::uuid, ?::timestamptz)
    ON CONFLICT (file_id, library_file_id)
    DO UPDATE SET synced_at = EXCLUDED.synced_at;")
 
-(defn upsert-file-library-sync!
+(defn write-file-library-sync
+  "Store the sync date after the caller validates the dependency under the
+  team graph lock in this transaction."
   [conn {:keys [file-id library-file-id synced-at]}]
   (db/exec-one! conn [sql:upsert-file-library-sync file-id library-file-id synced-at]))
+
+(defn upsert-file-library-sync!
+  "Store the sync date only for an existing direct link."
+  [conn {:keys [file-id library-file-id] :as params}]
+  (libraries/lock-file-graphs conn [file-id library-file-id])
+  (when (db/get* conn :file-library-rel {:file-id file-id :library-file-id library-file-id})
+    (write-file-library-sync conn params)))
 
 (def ^:private sql:get-libraries
   "WITH RECURSIVE libs AS (
@@ -808,10 +918,22 @@
       AND file_id != ?")
 
 (defn update-media-references!
-  "Given a file and a coll of media-refs, check if all provided
-  references are correct or fix them in-place"
-  [{:keys [::db/conn] :as cfg} {file-id :id :as file} media-refs]
-  (let [missing-index
+  "Relink final media references at the candidate page/shape positions.
+  The collected IDs can describe transient shapes and are not used."
+  [{:keys [::db/conn]} {file-id :id :as file} media-refs]
+  (let [positions
+        (into #{} (comp (filter :page-id) (map (juxt :page-id :shape-id))) media-refs)
+
+        shapes
+        (into {} (keep (fn [[page-id shape-id :as position]]
+                         (when-let [shape (get-in file [:data :pages-index page-id :objects shape-id])]
+                           [position shape])))
+              positions)
+
+        ids
+        (into #{} (mapcat cfh/collect-shape-media-refs) (vals shapes))
+
+        missing-index
         (reduce (fn [result {:keys [id] :as fmo}]
                   (assoc result id
                          (-> fmo
@@ -820,37 +942,36 @@
                              (dissoc :created-at)
                              (dissoc :deleted-at))))
                 {}
-                (db/exec! conn [sql:get-missing-media-references
-                                (->> (into #{} xf-map-id media-refs)
-                                     (db/create-array conn "uuid"))
-                                file-id]))
+                (when (seq ids)
+                  (db/exec! conn [sql:get-missing-media-references
+                                  (db/create-array conn "uuid" ids)
+                                  file-id])))
+
+        used
+        (volatile! #{})
 
         lookup-index
         (fn [id]
-          (if-let [mobj (get missing-index id)]
+          (if-let [new-id (get-in missing-index [id :id])]
             (do
-              (l/trc :hint "lookup index"
-                     :file-id (str file-id)
-                     :id (str id)
-                     :result (str (get mobj :id)))
-              (get mobj :id))
-
+              (vswap! used conj id)
+              new-id)
             id))
 
-        update-shapes
-        (fn [data {:keys [page-id shape-id]}]
-          (d/update-in-when data [:pages-index page-id :objects shape-id] cfh/relink-refs lookup-index))
-
         file
-        (update file :data #(reduce update-shapes % media-refs))]
+        (if (seq missing-index)
+          (reduce-kv (fn [file [page-id shape-id] shape]
+                       (if (some missing-index (cfh/collect-shape-media-refs shape))
+                         (let [relinked (cfh/relink-media-refs shape lookup-index)]
+                           (cond-> file
+                             (not= shape relinked)
+                             (assoc-in [:data :pages-index page-id :objects shape-id] relinked)))
+                         file))
+                     file shapes)
+          file)]
 
-    (doseq [[old-id item] missing-index]
-      (l/dbg :hint "create missing references"
-             :file-id (str file-id)
-             :old-id (str old-id)
-             :id (str (:id item)))
-      (db/insert! conn :file-media-object item
-                  {::db/return-keys false}))
+    (doseq [id @used]
+      (db/insert! conn :file-media-object (get missing-index id) {::db/return-keys false}))
 
     file))
 
@@ -937,21 +1058,38 @@
              colors
              colors))
 
+(def ^:private sql:readable-tokens-source
+  "SELECT t.id AS team_id,
+          f.deleted_at IS NULL AND p.deleted_at IS NULL AS live,
+          EXISTS (SELECT 1 FROM team_profile_rel AS r
+                   WHERE r.team_id = t.id AND r.profile_id = ?) AS member
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id AND t.deleted_at IS NULL
+    WHERE f.id = ?")
+
 (defn absorb-unlinked-tokens-source
   "Make the file its own tokens source when its tokens source is not one
   of the given library-ids, as happens when the library was deleted. The
   tokens lib of the source is copied while the library still exists, even
-  if deleted; otherwise the tokens source is removed and the file gets back
-  the tokens status kept aside for its own tokens lib, if any."
-  [cfg data library-ids]
+  if deleted, provided the exporting profile can read its team."
+  [{:keys [::db/conn ::profile-id ::export-read-only] :as cfg} data library-ids]
   (let [source-id (cfo/get-tokens-source data)]
     (if (and (some? source-id)
              (not (contains? library-ids source-id)))
-      (if-let [library (get-file cfg source-id
-                                 :include-deleted? true
-                                 :throw-if-not-exists? false)]
-        (cfo/absorb-tokens-lib data (:data library))
-        (cfo/detach-tokens-source data))
+      (let [{:keys [team-id live member]}
+            (when profile-id
+              (db/exec-one! conn [sql:readable-tokens-source profile-id source-id]))]
+        (when-not (and (or member
+                           (and live (nitrate/organization-owner-of-team? cfg profile-id team-id)))
+                       (not (deletion-model/profile-root-hidden-team? conn team-id)))
+          (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+        (if-let [library (get-file cfg source-id
+                                   :include-deleted? true
+                                   :read-only? export-read-only
+                                   :throw-if-not-exists? false)]
+          (cfo/absorb-tokens-lib data (:data library))
+          (ex/raise :type :not-found :code :object-not-found :hint "not found")))
       data)))
 
 (defn get-tokens-source-lib
@@ -991,10 +1129,14 @@
              :base-font-size (ctf/get-base-font-size data)))))
 
 (defn embed-assets
-  [cfg data file-id]
-  (let [library-ids (get-libraries cfg [file-id])
+  [{:keys [::export-read-only] :as cfg} data file-id]
+  (let [valid-ids   (:file-ids (get-export-graph cfg #{file-id}))
+        data        (absorb-unlinked-tokens-source cfg data valid-ids)
+        library-ids (disj valid-ids file-id)
         data        (reduce (fn [data library-id]
-                              (if-let [library (get-file cfg library-id :include-deleted? true)]
+                              (if-let [library (get-file cfg library-id
+                                                         :include-deleted? true
+                                                         :read-only? export-read-only)]
                                 ;; The library is read without `:realize?`, so its
                                 ;; `:components` may be a pointer map. Bind the
                                 ;; fragment loader: the absorb walks the components
@@ -1006,7 +1148,7 @@
                                 data))
                             data
                             library-ids)]
-    (absorb-unlinked-tokens-source cfg data library-ids)))
+    data))
 
 (def transaction-idle-timeout-ms
   "Idle-in-transaction guard for the long binfile transactions: 30
@@ -1026,11 +1168,20 @@
     (db/exec-one! conn [(str "SET LOCAL idle_in_transaction_session_timeout = "
                              transaction-idle-timeout-ms)])))
 
+(defn check-import-team
+  "Reject a changed destination; older imports may not have a frozen team."
+  [expected-team-id current-team-id]
+  (when (and expected-team-id (not= expected-team-id current-team-id))
+    (ex/raise :type :validation
+              :code :import-team-changed
+              :hint "the destination project changed teams")))
+
 (defn configure-import-transaction
-  [cfg]
+  [{:keys [::project-id ::team-id] :as cfg}]
   (set-transaction-idle-timeout cfg)
-  (let [conn (db/get-connection cfg)]
-    (db/exec-one! conn ["SET CONSTRAINTS ALL DEFERRED"])))
+  (let [project (lifecycle/lock-live-project-for-update cfg project-id)]
+    (check-import-team team-id (:team-id project))
+    (db/exec-one! cfg ["SET CONSTRAINTS ALL DEFERRED"])))
 
 (defn process-file
   [cfg {:keys [id] :as file}]
@@ -1203,7 +1354,7 @@
         ;; not editable fields: they can only come from the read map. A pointer
         ;; in the params would skip the touch and leak the replaced blob; an
         ;; `:id` would retarget the UPDATE.
-        file   (merge file (dissoc params ::reset-migrations?
+        file   (merge file (dissoc params ::reset-migrations? ::preserve-project?
                                    :storage-object-id
                                    :id
                                    :file-id))]
@@ -1213,7 +1364,8 @@
       (fmigr/upsert-migrations! conn file))
 
     (let [file        (encode-file cfg file)
-          file-params (file->params (dissoc file :id))]
+          file-params (cond-> (file->params (dissoc file :id))
+                        (::preserve-project? params) (dissoc :project-id))]
 
       (db/update! conn :file file-params
                   {:id (:id file)}
@@ -1300,6 +1452,101 @@
         (map decode-row-features)
         (db/exec! conn [sql:get-file-libraries file-id file-id file-id])))
 
+(def ^:private sql:legacy-viewer-libraries
+  "WITH RECURSIVE source AS (
+     SELECT f.id, p.team_id
+       FROM file AS f
+       JOIN project AS p ON p.id = f.project_id
+      WHERE f.id = ?
+   ), reachable AS (
+     SELECT l.id
+       FROM source AS s
+       JOIN file_library_rel AS r ON r.file_id = s.id
+       JOIN file AS l ON l.id = r.library_file_id
+       JOIN project AS p ON p.id = l.project_id AND p.team_id = s.team_id
+     UNION
+     SELECT l.id
+       FROM reachable AS parent
+       CROSS JOIN source AS s
+       JOIN file_library_rel AS r ON r.file_id = parent.id
+       JOIN file AS l ON l.id = r.library_file_id
+       JOIN project AS p ON p.id = l.project_id AND p.team_id = s.team_id
+   )
+   SELECT l.id, sync.synced_at, (direct.file_id IS NULL) AS is_indirect
+     FROM reachable AS r
+     JOIN file AS l ON l.id = r.id
+     CROSS JOIN source AS s
+     LEFT JOIN file_library_rel AS direct ON direct.file_id = s.id AND direct.library_file_id = l.id
+     LEFT JOIN file_library_sync AS sync ON sync.file_id = s.id AND sync.library_file_id = l.id
+    WHERE l.deleted_at IS NULL")
+
+(defn get-legacy-viewer-libraries
+  "Read same-team viewer dependencies using legacy file-deletion filtering."
+  [conn file-id]
+  (db/exec! conn [sql:legacy-viewer-libraries file-id]))
+
+(def ^:private sql:get-library-dependencies
+  "WITH RECURSIVE source AS (
+     SELECT f.id, p.team_id
+       FROM file AS f
+       JOIN project AS p ON (p.id = f.project_id)
+       JOIN team AS t ON (t.id = p.team_id)
+      WHERE f.id = ?
+        AND t.deleted_at IS NULL
+        AND (? OR (f.deleted_at IS NULL AND p.deleted_at IS NULL))
+   ), reachable AS (
+     SELECT id, team_id FROM source
+     UNION
+     SELECT flr.library_file_id, r.team_id
+       FROM reachable AS r
+       JOIN file_library_rel AS flr ON (flr.file_id = r.id)
+       JOIN file AS l ON (l.id = flr.library_file_id)
+       JOIN project AS p ON (p.id = l.project_id AND p.team_id = r.team_id)
+   )
+   SELECT l.id, l.features, l.project_id, r.team_id, l.created_at, l.modified_at,
+          coalesce(l.deleted_at, p.deleted_at) AS deleted_at,
+          l.name, l.revn, l.vern, l.is_shared, l.version, fls.synced_at,
+          (direct.file_id IS NULL) AS is_indirect
+     FROM reachable AS r
+     CROSS JOIN source AS s
+     JOIN file AS l ON (l.id = r.id)
+     JOIN project AS p ON (p.id = l.project_id)
+     LEFT JOIN file_library_rel AS direct ON (direct.file_id = s.id AND direct.library_file_id = l.id)
+     LEFT JOIN file_library_sync AS fls ON (fls.file_id = s.id AND fls.library_file_id = l.id)
+    WHERE r.id <> s.id
+      AND (?::uuid IS NULL OR r.id = ?::uuid)
+    ORDER BY l.id")
+
+(defn- get-library-dependencies
+  [cfg file-id library-id allow-deleted-source]
+  (into []
+        (map decode-row-features)
+        (db/exec! cfg [sql:get-library-dependencies file-id allow-deleted-source
+                       library-id library-id])))
+
+(defn get-file-library-dependencies
+  "Read dependencies of an authorized live source, including marked files
+  and projects. Traverse only links within its live team; UNION visits each
+  file once even if old links form a cycle or a diamond. This is not a
+  catalog of active libraries. The caller must authorize the source."
+  [cfg file-id]
+  (get-library-dependencies cfg file-id nil false))
+
+(defn get-file-library-dependency
+  "Get one dependency of an authorized live source or answer not found."
+  [cfg file-id library-id]
+  (or (first (get-library-dependencies cfg file-id library-id false))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found")))
+
+(defn run-linked-library-read
+  "Keep permission, link traversal and data reads in the same snapshot.
+  Only use at a request boundary, before the first query of the transaction."
+  [cfg f]
+  (db/tx-run! (assoc cfg ::db/read-only true ::linked-library-read true)
+              (fn [cfg]
+                (db/exec-one! cfg ["SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"])
+                (f cfg))))
+
 (defn get-resolved-file-libraries
   "Get all file libraries including itself. Returns an instance of
   LoadableWeakValueMap that allows do not have strong references to
@@ -1312,12 +1559,22 @@
   the metadata, so it resolves itself; the consumer must have a
   fragment loader bound (`fdata/with-pointers`) while it walks the
   data."
-  [{:keys [::db/conn] :as cfg} {:keys [id] :as file}]
-  (let [library-ids (->> (get-file-libraries conn (:id file))
-                         (map :id)
-                         (cons (:id file)))
+  [{:keys [::db/conn ::linked-library-read ::legacy-viewer-read ::export-read-only] :as cfg} {:keys [id] :as file}]
+  (let [libraries   (cond
+                      linked-library-read
+                      ;; A scoped read may itself be migrating a deleted
+                      ;; dependency. Follow its links within the same team.
+                      (get-library-dependencies conn id nil true)
+                      legacy-viewer-read
+                      (get-legacy-viewer-libraries conn id)
+                      :else
+                      (get-file-libraries conn id))
+        library-ids (cons id (map :id libraries))
         load-fn     (fn [library-id]
-                      (get-file cfg library-id :migrate? false))]
+                      (get-file cfg library-id
+                                :migrate? false
+                                :read-only? (or linked-library-read export-read-only)
+                                :include-deleted? linked-library-read))]
     (weak/loadable-weak-value-map library-ids load-fn {id file})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1466,12 +1723,13 @@
 
 (defn export-cfg
   "The domain cfg of an export: the frozen set of files, how their
-  libraries are handled, the layout of the package and where it is
-  written. `:variant` defaults to `:compact`."
-  [cfg {:keys [file-ids export-type output variant]}]
+  libraries are handled, who requested them, the layout of the package
+  and where it is written. `:variant` defaults to `:compact`."
+  [cfg {:keys [file-ids export-type output profile-id variant]}]
   (-> cfg
       (assoc ::file-ids file-ids)
       (assoc ::export-type export-type)
+      (assoc ::profile-id profile-id)
       (assoc ::variant (or variant :compact))
       (assoc ::output output)))
 

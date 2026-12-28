@@ -98,4 +98,5 @@ desc: Use Penpot's libraries for reusable design elements! Learn to create, mana
 <p class="advice">If a token applied in your file is renamed or deleted in the library, the layer keeps its value but the token appears as missing. Apply the new token again.</p>
 
 <h5>Switching back to the file's own tokens</h5>
-<p>Click <strong>Set as tokens source</strong> on the <strong>File library</strong> row. The file's own tokens were kept while the library was the source, so they come back. Tokens applied from the library appear as missing unless the file has tokens with the same names. Disconnecting a library that is the tokens source also switches the file back to its own tokens.</p>
+<p>Click <strong>Set as tokens source</strong> on the <strong>File library</strong> row to switch to the file's own tokens and apply their values. Tokens applied from the library appear as missing unless the file has tokens with the same names.</p>
+<p>Disconnecting the tokens source keeps it active if the library is still linked through another library. If no link remains, the file switches back to its own tokens, but layers keep their current values. Those values can change the next time Penpot recalculates tokens, for example when you change the active theme.</p>

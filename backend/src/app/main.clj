@@ -48,13 +48,14 @@
    [app.storage :as-alias sto]
    [app.storage.fs :as-alias sto.fs]
    [app.storage.gc-deleted :as-alias sto.gc-deleted]
+   [app.storage.gc-pending :as-alias sto.gc-pending]
    [app.storage.gc-touched :as-alias sto.gc-touched]
-   [app.storage.pending-gc :as-alias sto.pending-gc]
    [app.storage.s3 :as-alias sto.s3]
    [app.system :as sys]
    [app.util.cron]
    [app.worker :as-alias wrk]
    [app.worker.executor]
+   [app.worker.runner]
    [clojure.test :as test]
    [clojure.tools.namespace.repl :as repl]
    [cuerdas.core :as str]
@@ -298,11 +299,45 @@
     ::mdef/labels ["name" "outcome"]
     ::mdef/type :counter}
 
-   :jobs-dispatched
-   {::mdef/name "penpot_jobs_dispatched_total"
-    ::mdef/help "Total number of jobs pushed to a worker queue. Counts pushes, not claims: compare with the _count of penpot_jobs_claim_wait_ms."
-    ::mdef/labels ["name"]
+   :jobs-reconciled
+   {::mdef/name "penpot_jobs_reconciled_total"
+    ::mdef/help "PostgreSQL job reconciliation outcomes by reason."
+    ::mdef/labels ["name" "reason"]
     ::mdef/type :counter}
+
+   :jobs-controller-slots
+   {::mdef/name "penpot_jobs_controller_slots"
+    ::mdef/help "Occupied slots and their stopping subset in a controlled queue."
+    ::mdef/labels ["queue" "state"]
+    ::mdef/type :gauge}
+
+   :jobs-controller-renewal-timing
+   {::mdef/name "penpot_jobs_controller_renewal_ms"
+    ::mdef/help "Time spent trying to renew a supervised lease (milliseconds)."
+    ::mdef/labels ["queue" "outcome"]
+    ::mdef/type :histogram
+    ::mdef/buckets [1 5 10 25 50 100 250 500 1000 3000]}
+
+   :jobs-controller-signal-age
+   {::mdef/name "penpot_jobs_controller_signal_age_ms"
+    ::mdef/help "Time since the last signal from a supervised handler (milliseconds)."
+    ::mdef/labels ["queue"]
+    ::mdef/type :histogram
+    ::mdef/buckets [10 50 100 500 1000 5000 10000 30000 60000 300000]}
+
+   :jobs-controller-stop-timing
+   {::mdef/name "penpot_jobs_controller_stop_ms"
+    ::mdef/help "Time between requesting a controlled attempt to stop and its exit (milliseconds)."
+    ::mdef/labels ["queue"]
+    ::mdef/type :histogram
+    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000]}
+
+   :jobs-controller-db-timing
+   {::mdef/name "penpot_jobs_controller_db_ms"
+    ::mdef/help "Connection wait, pass duration and overrun in the job controller (milliseconds)."
+    ::mdef/labels ["phase"]
+    ::mdef/type :histogram
+    ::mdef/buckets [1 5 10 25 50 100 250 500 1000 5000]}
 
    :jobs-retries
    {::mdef/name "penpot_jobs_retries_total"
@@ -317,7 +352,7 @@
 
    :jobs-claim-wait-timing
    {::mdef/name "penpot_jobs_claim_wait_ms"
-    ::mdef/help "Time from job scheduling to worker claim (milliseconds). Its _count counts claims, not pushes: compare with penpot_jobs_dispatched_total."
+    ::mdef/help "Time from job eligibility to worker claim (milliseconds)."
     ::mdef/labels ["name"]
     ::mdef/type :histogram
     ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000 300000 600000]}
@@ -335,20 +370,6 @@
     ::mdef/labels ["name" "outcome"]
     ::mdef/type :histogram
     ::mdef/buckets [10 50 100 500 1000 5000 10000 30000 60000 300000 600000 3600000]}
-
-   :jobs-dispatcher-batch-timing
-   {::mdef/name "penpot_jobs_dispatcher_batch_ms"
-    ::mdef/help "Dispatcher batch processing time (milliseconds)."
-    ::mdef/labels ["stage" "outcome"]
-    ::mdef/type :histogram
-    ::mdef/buckets [1 10 50 100 500 1000 5000 10000 30000 60000]}
-
-   :jobs-dispatcher-batch-size
-   {::mdef/name "penpot_jobs_dispatcher_batch_size"
-    ::mdef/help "Number of jobs in a dispatcher queue batch."
-    ::mdef/labels ["queue"]
-    ::mdef/type :histogram
-    ::mdef/buckets [1 5 10 25 50 100 250 500 1000]}
 
    :jobs-gc-rows
    {::mdef/name "penpot_jobs_gc_rows_total"
@@ -588,6 +609,7 @@
     ::session/manager (ig/ref ::session/manager)
     ::mbus/msgbus     (ig/ref ::mbus/msgbus)
     ::sto/storage     (ig/ref ::sto/storage)
+    :app.nitrate/client (ig/ref :app.nitrate/client)
     ::setup/props     (ig/ref ::setup/props)}
 
    ::http.ws/routes
@@ -689,22 +711,38 @@
    ::jobs/defs
    {:sendmail              (ig/ref ::email/job-def)
     :send-templated-mail   (ig/ref ::email/templated-job-def)
-    :delete-object         (ig/ref :app.tasks.delete-object/job-def)
+    :restore-deleted-team-files (ig/ref :app.tasks.restore-files/job-def)
+    :propagate-restore-file-deletions (ig/ref :app.tasks.restore-files/propagation-job-def)
     :demo-purge            (ig/ref :app.tasks.demo-purge/job-def)
     :run-webhook           (ig/ref ::webhooks/run-webhook-job-def)
     :process-webhook-event (ig/ref ::webhooks/process-webhook-event-job-def)
     :file-gc               (ig/ref :app.tasks.file-gc/job-def)
     :offload-file-data     (ig/ref :app.tasks.offload-file-data/job-def)
-    :objects-gc            (ig/ref :app.tasks.objects-gc/job-def)
+    :file-history-gc       (ig/ref :app.tasks.file-history-gc/job-def)
+    :project-modified      (ig/ref :app.tasks.project-modified/job-def)
+    :file-assets-gc        (ig/ref :app.tasks.file-assets-gc/job-def)
+    :upload-sessions-gc    (ig/ref :app.tasks.upload-sessions-gc/job-def)
+    :purge-team-font-variant-scheduler (ig/ref :app.tasks.purge-team-font-variant-scheduler/job-def)
+    :preview-file-purge    (ig/ref :app.tasks.purge-preview/job-def)
+    :purge-file            (ig/ref :app.tasks.purge-file/job-def)
+    :purge-file-scheduler (ig/ref :app.tasks.purge-file-scheduler/job-def)
     :export-binfile        (ig/ref :app.tasks.export-binfile/job-def)
     :import-binfile        (ig/ref :app.tasks.import-binfile/job-def)
     :storage-gc-deleted    (ig/ref ::sto.gc-deleted/job-def)
+    :storage-gc-pending    (ig/ref ::sto.gc-pending/job-def)
     :storage-gc-touched    (ig/ref ::sto.gc-touched/job-def)
-    :storage-pending-gc    (ig/ref ::sto.pending-gc/job-def)
+    :storage-pending-gc    (ig/ref ::sto.gc-pending/legacy-job-def)
     :jobs-gc               (ig/ref :app.jobs.gc/job-def)
     :telemetry             (ig/ref :app.tasks.telemetry/job-def)
     :session-gc            (ig/ref ::session/job-def)
     :file-gc-scheduler     (ig/ref :app.tasks.file-gc-scheduler/job-def)
+    :purge-project         (ig/ref :app.tasks.purge-project/job-def)
+    :purge-project-scheduler (ig/ref :app.tasks.purge-project-scheduler/job-def)
+    :purge-team            (ig/ref :app.tasks.purge-team/job-def)
+    :purge-team-font-variant (ig/ref :app.tasks.purge-team-font-variant/job-def)
+    :purge-team-scheduler  (ig/ref :app.tasks.purge-team-scheduler/job-def)
+    :purge-profile         (ig/ref :app.tasks.purge-profile/job-def)
+    :purge-profile-scheduler (ig/ref :app.tasks.purge-profile-scheduler/job-def)
     :audit-log-gc          (ig/ref :app.loggers.audit.gc/job-def)}
 
    ::jobs/request-pool
@@ -719,7 +757,11 @@
    {::email/sendmail (ig/ref ::email/sendmail)
     ::mtx/metrics   (ig/ref ::mtx/metrics)}
 
-   :app.tasks.delete-object/job-def
+   :app.tasks.restore-files/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.restore-files/propagation-job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
@@ -748,15 +790,74 @@
     ::sto/storage (ig/ref ::sto/storage)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
-   :app.tasks.objects-gc/job-def
+   :app.tasks.file-history-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.project-modified/job-def
+   {::db/pool (ig/ref ::db/pool)}
+
+   :app.tasks.file-assets-gc/job-def
    {::db/pool     (ig/ref ::db/pool)
     ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.upload-sessions-gc/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.purge-team-font-variant-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-preview/job-def
+   {::db/pool (ig/ref ::db/pool)}
+
+   :app.tasks.purge-file/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::sto/storage (ig/ref ::sto/storage)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-file-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-project/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-project-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-team/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.purge-team-font-variant/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.purge-team-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)}
+
+   :app.tasks.purge-profile/job-def
+   {::db/pool     (ig/ref ::db/pool)
+    ::mtx/metrics (ig/ref ::mtx/metrics)
+    ::sto/storage (ig/ref ::sto/storage)}
+
+   :app.tasks.purge-profile-scheduler/job-def
+   {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.tasks.export-binfile/job-def
    {::db/pool      (ig/ref ::db/pool)
     ::sto/storage  (ig/ref ::sto/storage)
     ::mtx/metrics  (ig/ref ::mtx/metrics)
+    :app.nitrate/client (ig/ref :app.nitrate/client)
     ;; the job belongs to a profile, so its events are published
     ::mbus/msgbus  (ig/ref ::mbus/msgbus)}
 
@@ -775,13 +876,15 @@
    {::db/pool     (ig/ref ::db/pool)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
-   :app.storage.pending-gc/job-def
-   {::db/pool     (ig/ref ::db/pool)
-    ::sto/storage (ig/ref ::sto/storage)
-    ::mtx/metrics (ig/ref ::mtx/metrics)}
+   ::sto.gc-pending/job-def
+   {::db/pool (ig/ref ::db/pool)}
+
+   ::sto.gc-pending/legacy-job-def
+   {::sto.gc-pending/job-def (ig/ref ::sto.gc-pending/job-def)}
 
    :app.jobs.gc/job-def
    {::db/pool     (ig/ref ::db/pool)
+    ::mbus/msgbus (ig/ref ::mbus/msgbus)
     ::mtx/metrics (ig/ref ::mtx/metrics)}
 
    :app.tasks.telemetry/job-def
@@ -901,16 +1004,49 @@
           :job :session-gc}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
+          :job :file-history-gc}
+
+         {:cron #penpot/cron "0 10 0 * * ?" ;; daily
+          :job :file-assets-gc}
+
+         {:cron #penpot/cron "0 15 0 * * ?" ;; daily
+          :job :upload-sessions-gc}
+
+         {:cron #penpot/cron "0 20 0 * * ?" ;; daily
+          :job :purge-team-font-variant-scheduler}
+
+         {:cron #penpot/cron "0 0 * * * ?" ;; hourly
+          :job :purge-file-scheduler
+          ::jobs/dedupe true}
+
+         {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-deleted}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-touched}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :storage-pending-gc}
+          :id :storage-pending-gc
+          :job :storage-gc-pending}
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-          :job :jobs-gc}
+          :job :jobs-gc
+          :replay-safe true}
+
+         {:cron #penpot/cron "0 0 * * * ?" ;; hourly
+          :job :purge-project-scheduler
+          ::jobs/dedupe true}
+
+         {:cron #penpot/cron "0 0 * * * ?" ;; hourly
+          :job :purge-team-scheduler
+          ::jobs/dedupe true}
+
+         {:cron #penpot/cron "0 0 * * * ?" ;; hourly
+          :job :purge-profile-scheduler
+          ::jobs/dedupe true}
+
+         {:cron #penpot/cron "0 * * * * ?" ;; every minute
+          :job :project-modified}
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}
@@ -920,58 +1056,43 @@
             :job :audit-log-gc})]))
 
 (def worker-config
-  {::wrk/cron
+  {:app.tasks.objects-gc-retirement/retirement
+   {::db/pool     (ig/ref ::db/pool)
+    ::jobs/defs   (ig/ref ::jobs/defs)
+    ::mtx/metrics (ig/ref ::mtx/metrics)
+    ::mbus/msgbus (ig/ref ::mbus/msgbus)
+    ::wrk/tenant  (cf/get :tenant)
+    ::migrations  (ig/ref :app.migrations/migrations)}
+
+   ::wrk/cron
    {::jobs/defs               (ig/ref ::jobs/defs)
     ::db/pool                 (ig/ref ::db/pool)
     ::mtx/metrics             (ig/ref ::mtx/metrics)
-    ::wrk/entries             (worker-cron-entries)}
+    ::wrk/entries             (worker-cron-entries)
+    ::objects-gc-retirement   (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
-   ::wrk/dispatcher
-   {::rds/client  (ig/ref ::rds/client)
+   ::wrk/reconciler
+   {::jobs/defs             (ig/ref ::jobs/defs)
+    ::mbus/msgbus           (ig/ref ::mbus/msgbus)
+    ::mtx/metrics           (ig/ref ::mtx/metrics)
+    ::db/pool               (ig/ref ::db/pool)
+    ::wrk/tenant            (cf/get :tenant)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
+
+   ::wrk/runners
+   {::wrk/queues {:default  (cf/get :worker-default-parallelism 1)
+                  :webhooks (cf/get :worker-webhook-parallelism 1)
+                  :binfile  (cf/get :worker-binfile-parallelism 1)
+                  :cron     (cf/get :worker-cron-parallelism 4)
+                  :restore  1}
+    ::wrk/tenant  (cf/get :tenant)
+    ::wrk/executor (ig/ref ::wrk/executor)
+    ::migrations  (ig/ref :app.migrations/migrations)
+    ::jobs/defs   (ig/ref ::jobs/defs)
     ::mtx/metrics (ig/ref ::mtx/metrics)
     ::db/pool     (ig/ref ::db/pool)
-    ::wrk/tenant  (cf/get :tenant)}
-
-   [::default ::wrk/runner]
-   {::wrk/parallelism (cf/get :worker-default-parallelism 1)
-    ::wrk/queue       :default
-    ::wrk/tenant      (cf/get :tenant)
-    ::rds/client      (ig/ref ::rds/client)
-    ::jobs/defs       (ig/ref ::jobs/defs)
-    ::mtx/metrics     (ig/ref ::mtx/metrics)
-    ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
-
-   [::webhook ::wrk/runner]
-   {::wrk/parallelism (cf/get :worker-webhook-parallelism 1)
-    ::wrk/queue       :webhooks
-    ::wrk/tenant      (cf/get :tenant)
-    ::rds/client      (ig/ref ::rds/client)
-    ::jobs/defs       (ig/ref ::jobs/defs)
-    ::mtx/metrics     (ig/ref ::mtx/metrics)
-    ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
-
-   ;; the heavy work of a user job does not share the default runner
-   [::binfile ::wrk/runner]
-   {::wrk/parallelism (cf/get :worker-binfile-parallelism 1)
-    ::wrk/queue       :binfile
-    ::wrk/tenant      (cf/get :tenant)
-    ::rds/client      (ig/ref ::rds/client)
-    ::jobs/defs       (ig/ref ::jobs/defs)
-    ::mtx/metrics     (ig/ref ::mtx/metrics)
-    ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
-
-   [::cron ::wrk/runner]
-   {::wrk/parallelism (cf/get :worker-cron-parallelism 2)
-    ::wrk/queue       :cron
-    ::wrk/tenant      (cf/get :tenant)
-    ::rds/client      (ig/ref ::rds/client)
-    ::jobs/defs       (ig/ref ::jobs/defs)
-    ::mtx/metrics     (ig/ref ::mtx/metrics)
-    ::db/pool         (ig/ref ::db/pool)
-    ::mbus/msgbus     (ig/ref ::mbus/msgbus)}
+    ::mbus/msgbus (ig/ref ::mbus/msgbus)
+    ::objects-gc-retirement (ig/ref :app.tasks.objects-gc-retirement/retirement)}
 
    ;; The audit-log consumers are loops, not jobs: each one starts a
    ;; thread that takes its tick lock, drains up to the frontier of the
@@ -992,7 +1113,6 @@
     ::http.client/client (ig/ref ::http.client/client)
     ::setup/props        (ig/ref ::setup/props)
     ::mtx/metrics        (ig/ref ::mtx/metrics)}})
-
 
 (defn start
   []

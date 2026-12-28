@@ -11,6 +11,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as v3]
    [app.common.exceptions :as ex]
+   [app.db :as db]
    [app.jobs :as jobs]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -45,11 +46,7 @@
 (defn- run-export
   "Run the export handler of a job, as the runner does."
   [job-id params]
-  (jobs/invoke (-> th/*system*
-                   (assoc ::jobs/name :export-binfile)
-                   (assoc ::jobs/params params)
-                   (assoc ::jobs/context
-                          (jobs/make-context (jobs/get-job th/*system* job-id))))))
+  (th/run-claimed-handler th/*system* job-id params))
 
 (defn- count-storage-objects
   []
@@ -194,7 +191,7 @@
         (t/is (= [file-id] (mapv :id (:files manifest))))))
 
     (t/testing "the completion of the job associates the artifact"
-      (jobs/complete th/*system*
+      (jobs/complete (th/get-attempt-cfg th/*system* job-id)
                      :job-id job-id
                      :result (:result result)
                      :resource-id (:resource-id result))
@@ -260,3 +257,25 @@
 
     (t/testing "and the temporary file of the export was cleaned up"
       (t/is (empty? (temp-files))))))
+
+(t/deftest a-rejected-export-checkpoint-rolls-back-writes-made-while-reading-a-file
+  (let [profile  (th/create-profile* 1)
+        file-id  (first (:file-ids (import-fixture! profile)))
+        job-id   (th/create-job* :export-binfile {:profile-id (:id profile)})
+        original (:name (th/db-get :file {:id file-id}))
+        stopped  (volatile! false)
+        get-file bfc/get-file]
+    (with-redefs [bfc/get-file (fn [cfg id & options]
+                                 (let [file (apply get-file cfg id options)]
+                                   (when (and (= id file-id) (not @stopped))
+                                     (db/update! cfg :file {:name "uncommitted migration"} {:id file-id})
+                                     (t/is (= 1 (jobs/cancel th/*system* job-id)))
+                                     ;; Deliver the local stop before the next checkpoint.
+                                     (vreset! stopped true))
+                                   file))]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"no longer active"
+                              (th/run-claimed-handler th/*system* job-id
+                                                      {:file-ids #{file-id} :export-type :detach-libraries}
+                                                      (fn [_] (not @stopped))))))
+    (t/is (= original (:name (th/db-get :file {:id file-id}))))
+    (t/is (= "cancelled" (:status (jobs/get-job th/*system* job-id))))))

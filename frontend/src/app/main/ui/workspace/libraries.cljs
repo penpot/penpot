@@ -476,19 +476,14 @@
 
         unlink-library
         (mf/use-fn
-         (mf/deps file-id local-library)
+         (mf/deps file-id)
          (fn [event]
            (let [library-id (some-> (dom/get-current-target event)
                                     (dom/get-data "library-id")
                                     (uuid/parse))]
              (when (= library-id @selected)
                (reset! selected :file))
-             (st/emit! (dwl/unlink-file-from-library file-id library-id)
-                       (dwl/sync-file file-id library-id))
-             ;; When the unlinked library is the current tokens source,
-             ;; we must reset it to the local library.
-             (when (cfo/effective-tokens-source? local-library library-id)
-               (st/emit! (dwtl/set-tokens-source (:id local-library)))))))
+             (st/emit! (dwl/unlink-file-from-library file-id library-id)))))
 
         import-tokens
         (mf/use-fn
@@ -817,19 +812,14 @@
 
         unlink-library
         (mf/use-fn
-         (mf/deps file-id local-library)
+         (mf/deps file-id)
          (fn [event]
            (let [library-id (some-> (dom/get-current-target event)
                                     (dom/get-data "library-id")
                                     (uuid/parse))]
              (when (= library-id @selected)
                (reset! selected :file))
-             (st/emit! (dwl/unlink-file-from-library file-id library-id)
-                       (dwl/sync-file file-id library-id))
-             ;; When the unlinked library is the current tokens source,
-             ;; we must reset it to the local library.
-             (when (cfo/effective-tokens-source? local-library library-id)
-               (st/emit! (dwtl/set-tokens-source (:id local-library)))))))
+             (st/emit! (dwl/unlink-file-from-library file-id library-id)))))
 
         import-tokens
         (mf/use-fn

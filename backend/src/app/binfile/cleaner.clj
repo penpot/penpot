@@ -10,6 +10,8 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.files.change-patches :as patches]
+   [app.common.files.changes-builder :as pcb]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -423,3 +425,31 @@
                 (d/update-when :pages-index d/update-vals fix-container)
                 (d/update-when :components d/update-vals fix-container)
                 (d/without-nils)))))
+
+(defn- derive-container-changes
+  [section container-id before after]
+  (let [target      (if (= section :pages-index)
+                      {:page-id container-id}
+                      {:component-id container-id})
+        normalized? (fn [k before after]
+                      (and (= k :shadow) (patches/vectorized? before after)))]
+    (patches/derive-objects target before after normalized?)))
+
+(defn- emit-section-changes
+  [changes section containers]
+  (reduce-kv (fn [changes id container]
+               (let [before (:objects container)
+                     after  (:objects (fix-container container))]
+                 (into changes (derive-container-changes section id before after))))
+             changes
+             containers))
+
+(defn emit-clean-file-changes
+  "Return the exact cleaning redo of a materialized file without writing it.
+   Replay it using the shared Change applier on the same base."
+  [{:keys [data]}]
+  (let [nil-keys (into [] (comp (filter (comp nil? val)) (map key)) data)]
+    (cond-> (-> []
+                (emit-section-changes :pages-index (:pages-index data))
+                (emit-section-changes :components (:components data)))
+      (seq nil-keys) (conj (pcb/patch-data {:remove-nil nil-keys})))))
