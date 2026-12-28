@@ -30,6 +30,8 @@
     [::sm/one-of #{:none :close :inline-actions :bottom-actions}]]
    [:tag {:optional true}
     [:or :string :keyword]]
+   ;; What the event that shows the notification needs to update it later
+   [:data {:optional true} :map]
    [:timeout {:optional true}
     [:maybe :int]]
    [:accept {:optional true}
@@ -133,11 +135,12 @@
           :timeout timeout})))
 
 (defn dialog
-  [& {:keys [content accept cancel tag links]}]
+  [& {:keys [content accept cancel tag links data]}]
   (show (d/without-nils
          {:content content
           :type :inline
           :accept accept
           :cancel cancel
           :links links
-          :tag tag})))
+          :tag tag
+          :data data})))
