@@ -42,5 +42,5 @@
   margin: var(--sp-l);
   place-self: start end;
   pointer-events: none;
-  z-index: var(--z-index-panels);
+  z-index: 0;
 }
