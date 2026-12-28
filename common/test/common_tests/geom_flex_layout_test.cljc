@@ -269,6 +269,34 @@
   (t/is (= (column :column-reverse 0)
            (stack-params [[0 0 100 40] [0 40 100 40]]))))
 
+;; The render engine works with 32-bit floats, so a size typed as 40 can be
+;; stored as 40.00000059604645.
+
+(t/deftest calculate-params-touching-boxes-with-float-noise-are-a-column
+  (let [params (stack-params [[0 0 300 40.00000059604645] [0 40 50 40]])]
+    (t/is (= :column-reverse (:direction params)))
+    (t/is (mth/close? 0 (:row-gap params)))))
+
+(t/deftest calculate-params-touching-boxes-with-float-noise-are-a-row
+  (let [params (stack-params [[0 0 40.00000059604645 300] [40 0 40 50]])]
+    (t/is (= :row-reverse (:direction params)))
+    (t/is (mth/close? 0 (:column-gap params)))))
+
+(t/deftest calculate-params-touching-boxes-far-from-the-origin-are-a-column
+  ;; 32-bit floats are 0.002 apart at this distance
+  (t/is (= :column-reverse
+           (:direction (stack-params [[0 20000 300 40.002] [0 20040 50 40]])))))
+
+(t/deftest calculate-params-out-of-line-stack-with-float-noise-is-a-column
+  (t/is (= :column
+           (:direction (stack-params [[200 40 100 40]
+                                      [50 80 200 40]
+                                      [0 0 100 40.00000059604645]])))))
+
+(t/deftest calculate-params-flat-lines-side-by-side-are-a-row
+  (t/is (= (row :row-reverse 20)
+           (stack-params [[0 0 100 0.01] [120 0 100 0.01]]))))
+
 (t/deftest calculate-params-without-a-clear-axis-follows-the-centres
   ;; A grid is laid out along both axes, a diagonal pair and boxes that
   ;; cover each other along neither: the vector between the centres

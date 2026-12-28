@@ -31,10 +31,15 @@
       (mth/close? tmin t3) :row-reverse
       (mth/close? tmin t4) :column)))
 
+;; Covers the noise of 32-bit float coordinates, below the 0.01 minimum size of a flat shape.
+(def ^:private overlap-tolerance 0.005)
+
 (defn- overlaps?
-  "Whether the ranges [a1 a2] and [b1 b2] share more than a point."
+  "Whether the ranges [a1 a2] and [b1 b2] share more than a point, float
+  noise aside."
   [[a1 a2] [b1 b2]]
-  (and (< a1 b2) (< b1 a2)))
+  (and (< (+ a1 overlap-tolerance) b2)
+       (< (+ b1 overlap-tolerance) a2)))
 
 (defn- axis-range
   [selrect k1 k2]
@@ -72,9 +77,9 @@
 
 (defn- fits-along?
   "Whether `selrects` fit one after another along the axis given by `k1`
-  `k2` and `size-key` without overlapping."
+  `k2` and `size-key` without overlapping, float noise aside."
   [selrects k1 k2 size-key]
-  (not (neg? (spread-gap selrects k1 k2 size-key))))
+  (>= (spread-gap selrects k1 k2 size-key) (- overlap-tolerance)))
 
 (defn- selrects-axis
   "The axis all of `selrects` are laid out along: :column when they form
