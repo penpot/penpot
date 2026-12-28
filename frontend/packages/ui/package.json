@@ -26,8 +26,8 @@
   "devDependencies": {
     "@babel/core": "^8.1.9",
     "@babel/preset-react": "^8.1.5",
-    "@storybook/react": "10.6.7",
-    "@storybook/react-vite": "10.6.7",
+    "@storybook/react": "11.1.2",
+    "@storybook/react-vite": "11.1.2",
     "@testing-library/dom": "10.4.2",
     "@testing-library/react": "16.3.3",
     "@types/react": "^19.3.4",
@@ -35,7 +35,7 @@
     "@vitejs/plugin-react": "^6.4.0",
     "babel-plugin-react-compiler": "^1.0.0",
     "react-compiler-runtime": "^1.0.0",
-    "storybook": "10.6.7",
+    "storybook": "11.1.2",
     "vite-plugin-dts": "^5.1.2"
   },
   "dependencies": {
