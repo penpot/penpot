@@ -173,6 +173,6 @@
         (set! (.-_set_shape_selrect module) (fn [& _] js/undefined))
         (set! (.-_set_shape_transform module) (fn [& _] js/undefined))
         (with-redefs [refs/workspace-page-objects (atom objects)
-                      api/set-shape-text-path     #(vswap! sent conj (:id %))]
+                      api/set-shape-text-path     #(do (vswap! sent conj (:id %)) nil)]
           (shape/process-shape-changes! objects {id-a [:selrect :transform]}))
         (t/is (= [id-a id-a] @sent))))))
