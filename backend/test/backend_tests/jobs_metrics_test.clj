@@ -10,6 +10,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
+   [app.jobs.gc :as gc]
    [app.jobs.metrics :as jobs-metrics]
    [app.main :as main]
    [app.metrics :as mtx]
@@ -116,6 +117,23 @@
     (t/is (not (contains? main/default-metrics :jobs-submitted)))
     (t/is (not (contains? main/default-metrics :jobs-skipped)))
     (t/is (not (contains? main/default-metrics :jobs-orphaned)))))
+
+(t/deftest gc-pass-timing-measures-each-delete-phase-alone
+  (let [metrics (make-metrics)
+        clock   (atom 0)]
+    (with-redefs-fn
+      {#'ct/tpoint (fn []
+                     (let [started @clock]
+                       #(ct/duration (- @clock started))))
+       #'gc/delete-jobs (fn [_cfg kind & _args]
+                          (swap! clock + (case kind :expired 100 :retained 200))
+                          [0 0])
+       #'gc/close-abandoned-legacy (fn [_cfg _tenant] (swap! clock + 5000))}
+      #(gc/execute-jobs-gc (metrics-cfg metrics) {}))
+    (t/is (= 1.0 (sample-value metrics :jobs-gc-pass-timing "_count" ["expired"])))
+    (t/is (= 1.0 (sample-value metrics :jobs-gc-pass-timing "_count" ["retained"])))
+    (t/is (= 100.0 (sample-value metrics :jobs-gc-pass-timing "_sum" ["expired"])))
+    (t/is (= 200.0 (sample-value metrics :jobs-gc-pass-timing "_sum" ["retained"])))))
 
 (t/deftest submit-metric-is-not-recorded-when-the-outer-transaction-rolls-back
   (let [metrics (make-metrics)

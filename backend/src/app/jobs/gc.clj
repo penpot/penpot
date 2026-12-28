@@ -168,16 +168,22 @@
         [deleted-expired touched-expired]
         (delete-jobs cfg :expired sql:delete-expired-jobs)
 
+        expired-ms
+        (inst-ms (expired-tpoint))
+
         retained-tpoint
         (ct/tpoint)
 
         [deleted-retained touched-retained]
         (delete-jobs cfg :retained sql:delete-retained-jobs
-                     (db/interval min-age))]
+                     (db/interval min-age))
+
+        retained-ms
+        (inst-ms (retained-tpoint))]
 
     (close-abandoned-legacy cfg (cf/get :tenant))
-    (metrics/record-gc-duration cfg :expired (inst-ms (expired-tpoint)))
-    (metrics/record-gc-duration cfg :retained (inst-ms (retained-tpoint)))
+    (metrics/record-gc-duration cfg :expired expired-ms)
+    (metrics/record-gc-duration cfg :retained retained-ms)
     (l/dbg :hint "finished"
            :deleted-expired deleted-expired
            :touched-expired touched-expired

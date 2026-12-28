@@ -28,6 +28,7 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.import-binfile :as import]
+   [app.worker :as-alias wrk]
    [backend-tests.helpers :as th]
    [backend-tests.runbook :as runbook]
    [clojure.java.io :as jio]
@@ -1432,7 +1433,7 @@
                 :id             job-id}))
 
 (defn- claim-job
-  "Claim the pending export and return the cfg for its attempt."
+  "Claim the pending binfile job and return the cfg for its attempt."
   [job-id]
   (let [claim (jobs/claim th/*system* {:tenant (cf/get :tenant) :queue :binfile})]
     (t/is (= job-id (:id claim)))
@@ -1455,6 +1456,25 @@
       (t/testing "a job that has not finished has nothing to report yet"
         (t/is (not (contains? result :result)))
         (t/is (not (contains? result :error)))))))
+
+(t/deftest get-job-hides-the-error-of-a-suspended-attempt
+  (let [profile (th/create-profile* 1)
+        job-id  (submit-import-on-upload profile (upload-chunked! profile))
+        cfg     (claim-job job-id)
+        error   {:type ::wrk/retry :code :job-owner-busy :hint "job owner is busy"}]
+    (t/is (= 1 (jobs/retry-job cfg job-id 0 (ct/in-future "1h") error :noop)))
+    (let [result (:result (get-job! (:id profile) job-id))
+          stored (jobs/get-job th/*system* job-id)]
+      (t/is (= "pending" (:status result)))
+      (t/is (not (contains? result :error)))
+      (t/is (= :job-owner-busy (:code (jobs/decode-job-error (:error stored))))))
+    (th/db-exec! ["UPDATE job SET scheduled_at = clock_timestamp() WHERE id = ?" job-id])
+    (claim-job job-id)
+    (let [result (:result (get-job! (:id profile) job-id))
+          stored (jobs/get-job th/*system* job-id)]
+      (t/is (= "running" (:status result)))
+      (t/is (not (contains? result :error)))
+      (t/is (= :job-owner-busy (:code (jobs/decode-job-error (:error stored))))))))
 
 (t/deftest get-job-answers-with-the-result-of-a-finished-job
   (let [profile (th/create-profile* 1)
@@ -1492,6 +1512,17 @@
         (t/is (= {:type :internal :code :boom :hint "boom"} (:error result))))
       (t/testing "and it carries no result"
         (t/is (not (contains? result :result)))))))
+
+(t/deftest get-job-answers-with-the-error-of-an-aborted-job
+  (let [profile (th/create-profile* 1)
+        job-id  (submit-import-on-upload profile (upload-chunked! profile))]
+    (claim-job job-id)
+    (th/db-exec! ["UPDATE job SET lease_until = now() - interval '1 second' WHERE id = ?" job-id])
+    (jobs/reconcile-expired th/*system* (cf/get :tenant))
+    (let [result (:result (get-job! (:id profile) job-id))]
+      (t/is (= "aborted" (:status (jobs/get-job th/*system* job-id))))
+      (t/is (= "failed" (:status result)))
+      (t/is (= :attempt-result-unknown (get-in result [:error :code]))))))
 
 (t/deftest get-job-hides-a-job-of-another-profile
   (let [owner   (th/create-profile* 1)
@@ -1535,7 +1566,10 @@
         (t/is (= job-id (:id (:result out))))
         (t/is (= "cancelled" (:status (:result out)))))
       (t/testing "and the row is cancelled"
-        (t/is (= "cancelled" (:status (jobs/get-job th/*system* job-id))))))))
+        (t/is (= "cancelled" (:status (jobs/get-job th/*system* job-id)))))
+      (let [job (:result (get-job! (:id profile) job-id))]
+        (t/is (= "failed" (:status job)))
+        (t/is (not (contains? job :error)))))))
 
 (t/deftest cancel-job-hides-a-job-of-another-profile
   (let [owner   (th/create-profile* 1)

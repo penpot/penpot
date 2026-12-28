@@ -259,16 +259,17 @@
                 :code :job-not-found
                 :hint "the job does not exist or belongs to another profile"
                 :job-id job-id))
-    (cond-> {:id         (:id job)
-             :status     (jobs/get-user-status (:status job))
-             :name       (:name job)
-             :created-at (:created-at job)
-             :expires-at (:expires-at job)}
-      (some? (:result job))
-      (assoc :result (:result job))
+    (let [status (jobs/get-user-status (:status job))]
+      (cond-> {:id         (:id job)
+               :status     status
+               :name       (:name job)
+               :created-at (:created-at job)
+               :expires-at (:expires-at job)}
+        (some? (:result job))
+        (assoc :result (:result job))
 
-      (some? (:error job))
-      (assoc :error (jobs/decode-job-error (:error job))))))
+        (and (= "failed" status) (some? (:error job)))
+        (assoc :error (jobs/decode-job-error (:error job)))))))
 
 (sv/defmethod ::get-job
   "Read a job the caller created: its state and, once it is over, what it

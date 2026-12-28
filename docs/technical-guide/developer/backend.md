@@ -87,6 +87,8 @@ During an upgrade from a version that delivers durable jobs through Valkey, the 
 
 Use `penpot_jobs_claim_wait_ms` to measure time from eligibility to claim, and `penpot_jobs_reconciled_total` to distinguish lease recovery, missed deadlines and attempts with an unknown result. Both metrics have a `name` label. When inspecting backlog in SQL, filter by tenant and physical queue (`postgres/` followed by the logical queue name). To inspect a purge job on the shared queue, also filter by job name, for example `queue = 'postgres/cron' AND name = 'purge-file'`. Separate ready rows from future rows by `scheduled_at` and exclude expired `start_before` deadlines from ready counts.
 
+`penpot_jobs_gc_pass_ms` measures each deletion pass of `:jobs-gc` separately: `expired` deletes terminal jobs past `expires_at`; `retained` deletes terminal internal jobs past their retention period. Neither measurement includes time spent closing abandoned Valkey jobs.
+
 ### Internal queues
 
 | Queue | Work | Default slots per worker instance |
