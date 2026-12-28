@@ -281,6 +281,17 @@
               (get-candidate params position nil order (get-shift position anchor))))
           [[start-x end-y] [end-x end-y] [start-x start-y] [end-x start-y]])))
 
+(defn- get-best
+  "The candidate of lowest `:rank`; the first one wins a tie"
+  [candidates]
+  (reduce (fn [best candidate]
+            (if (or (nil? best)
+                    (neg? (compare (:rank candidate) (:rank best))))
+              candidate
+              best))
+          nil
+          candidates))
+
 (defn place-card
   "Position of the card beside its anchor: at the preferred side, or at the
   first one that covers nothing the reader needs, or in a corner of the
@@ -297,21 +308,50 @@
                                      (get-side-candidates params side order))
                                    (d/enumerate sides))
                            (get-corner-candidates params (count sides)))
-        best       (reduce (fn [best candidate]
-                             (if (or (nil? best)
-                                     (neg? (compare (:rank candidate) (:rank best))))
-                               candidate
-                               best))
-                           nil
-                           candidates)]
+        best       (get-best candidates)]
     (if (some? best)
       (dissoc best :rank)
       (corner-card params))))
 
-(defn get-position
-  "Position of the card for a measured geometry: under the finished work,
-  beside the anchor, in the corner while the anchor of the step is not in
-  sight, or centred when the step has none"
+(defn- get-dialog-geometry
+  "The geometry as it counts while a dialog is open. Its backdrop puts the
+  rest of the window out of reach, so the card may stand on any part of it,
+  and only the dialog is in the way"
+  [{:keys [dialog window in-modal] :as geometry}]
+  (cond-> (assoc geometry :canvas window :obstacles [dialog] :boards [])
+    (not in-modal)
+    (dissoc :anchor)))
+
+(defn- clear-dialog
+  "Nearest place to `position` that leaves the dialog uncovered. With no room
+  at any side, one of the corners of the window covers the least of it"
+  [{:keys [x y] :as position} {:keys [anchor dialog card window] :as params}]
+  (let [end-x    (- (:width window) (:width card))
+        end-y    (- (:height window) (:height card))
+        to-place (fn [[x y]]
+                   (let [place     (clamp-position x y card window)
+                         rect      (get-card-rect place card)
+                         cost      (get-cost rect params)
+                         on-anchor (and (some? anchor)
+                                        (>= (get-overlap-area rect anchor) 1))]
+                     (assoc place
+                            :cost cost
+                            :rank [(if on-anchor 1 0) cost (get-shift place position)])))]
+    (-> (map to-place [[x y]
+                       [(get-beside :left dialog card) y]
+                       [(get-beside :right dialog card) y]
+                       [x (get-beside :top dialog card)]
+                       [x (get-beside :bottom dialog card)]
+                       [0 0]
+                       [end-x 0]
+                       [0 end-y]
+                       [end-x end-y]])
+        (get-best)
+        (dissoc :rank))))
+
+(defn- get-usual-position
+  "Under the finished work, beside the anchor, in the corner while the anchor
+  of the step is not in sight, or centred when the step has none"
   [geometry]
   (cond
     (some? (:work geometry))   (below-card geometry)
@@ -319,10 +359,25 @@
     (:has-anchor geometry)     (corner-card geometry)
     :else                      (center-card geometry)))
 
+(defn get-position
+  "Position of the card for a measured geometry: its usual one, or the
+  nearest that does not cover the open `:dialog`"
+  [{:keys [dialog in-modal] :as geometry}]
+  (if (some? dialog)
+    (let [params (get-dialog-geometry geometry)]
+      (-> (get-usual-position (if in-modal params geometry))
+          (clear-dialog params)))
+    (get-usual-position geometry)))
+
 (defn fits?
   "True when a card that grew or shrank in `position` can stay there"
-  [position {:keys [anchor card window] :as geometry}]
-  (let [{:keys [x y]} (clamp-position (:x position) (:y position) card window)
+  [position geometry]
+  (let [{:keys [anchor card window] :as geometry}
+        (cond-> geometry
+          (some? (:dialog geometry))
+          (get-dialog-geometry))
+
+        {:keys [x y]} (clamp-position (:x position) (:y position) card window)
         rect          (get-card-rect position card)]
     (and (= x (:x position))
          (= y (:y position))
@@ -394,6 +449,7 @@
        (some? b)
        (= (:step-key a) (:step-key b))
        (= (:in-modal a) (:in-modal b))
+       (near-rects? (:dialog a) (:dialog b))
        (near-rects? (:anchor a) (:anchor b))
        (near-rects? (:host a) (:host b))
        (near-rects? (:work a) (:work b))
@@ -455,19 +511,59 @@
       (.scrollBy scroller #js {:top (- (:y1 node-rect) (:y1 scroller-rect) (/ free 3))
                                :behavior "instant"}))))
 
-(defn- get-modal-rects
-  "Rects of the floating modals, such as the colour picker or a token form.
-  One that fills the window is a backdrop: no place is free of it"
+(defn- get-overlays
+  "What may float over the workspace, in painting order: the contents of the
+  modal container, and what React Aria (`data-rac`) mounts in the body. It
+  walks the few children of the body, not the whole document"
+  []
+  (into []
+        (comp (mapcat (fn [^js node]
+                        (cond
+                          (= (.-id node) "portal-container-modal")
+                          (array-seq (dom/query-all node ":scope > * > *"))
+
+                          (.hasAttribute node "data-rac")
+                          [node])))
+              (filter rendered?))
+        (array-seq (.-children ^js (dom/get-body)))))
+
+(defn- fills-window?
+  "Allows for the fractions of a pixel that a zoomed page measures"
+  [rect window]
+  (and (> (:width rect) (dec (:width window)))
+       (> (:height rect) (dec (:height window)))))
+
+(defn- get-box-rect
+  "Visible part of the dialog box that a backdrop holds"
+  [^js backdrop window]
+  (or (some-> (into []
+                    (comp (filter rendered?)
+                          (map get-rect))
+                    (array-seq (.-children backdrop)))
+              (grc/join-rects)
+              (intersect-rects window))
+      window))
+
+(defn- measure-modals
+  "The rects of the `:floating` modals, such as the colour picker or a token
+  form, and the topmost `:dialog` with a backdrop, as `{:rect :node}`. A
+  backdrop is what fills the window"
   [window]
-  (when-let [container (dom/get-element "portal-container-modal")]
-    (->> (dom/query-all container ":scope > * > *")
-         (array-seq)
-         (filter rendered?)
-         (map get-rect)
-         (remove (fn [rect]
-                   (and (>= (:width rect) (:width window))
-                        (>= (:height rect) (:height window)))))
-         (vec))))
+  (let [body (dom/get-body)]
+    (reduce (fn [modals ^js node]
+              (let [rect (get-rect node)]
+                (cond
+                  (fills-window? rect window)
+                  (assoc modals :dialog {:rect (get-box-rect node window) :node node})
+
+                  ;; A popover of React Aria, not a modal
+                  (identical? body (.-parentElement node))
+                  modals
+
+                  :else
+                  (update modals :floating conj rect))))
+            {:floating []}
+            (get-overlays))))
 
 (defn- find-toolbar
   "Box of the top toolbar, around its list of tools"
@@ -541,16 +637,24 @@
                         (to-window (or (grc/points->rect (:points shape))
                                        (:selrect shape)))))
 
-        modals      (get-modal-rects window)
+        {:keys [floating dialog]} (measure-modals window)
+
         toolbar     (find-toolbar)
+
+        ;; Under an open dialog, a floating modal is behind the backdrop
         in-modal    (and (some? element)
-                         (dom/is-child? (dom/get-element "portal-container-modal")
+                         (dom/is-child? (if (some? dialog)
+                                          (:node dialog)
+                                          (dom/get-element "portal-container-modal"))
                                         (:node element)))
 
         ;; The floating box that holds the anchor
         holder      (cond
+                      (and in-modal (some? dialog))
+                      (:rect dialog)
+
                       in-modal
-                      (d/seek #(some? (intersect-rects rect %)) modals)
+                      (d/seek #(some? (intersect-rects rect %)) floating)
 
                       (and (some? element)
                            (dom/is-child? toolbar (:node element)))
@@ -577,8 +681,9 @@
      :host       (when (some? rect)
                    (get-host rect canvas holder))
      :in-modal   in-modal
+     :dialog     (:rect dialog)
      :obstacles  (when (some? rect)
-                   (-> (d/nilv modals [])
+                   (-> floating
                        (cond-> (some? toolbar) (conj (get-rect toolbar)))
                        (into (comp (keep to-window)
                                    (filter not-anchor?))

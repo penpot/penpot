@@ -443,12 +443,16 @@
         geometry     (anchor/use-geometry card-ref (when running step) finished roles step-key)
         measured-key (:step-key geometry)
         still        (:still geometry)
+        in-modal     (:in-modal geometry)
+        has-dialog   (some? (:dialog geometry))
 
         ;; Position the reader dragged the card to. It holds until the next
-        ;; step has a place for the card
+        ;; step has a place for the card, or a dialog opens or closes
         dragged*     (mf/use-state nil)
         dragged      (deref dragged*)
-        outdated     (and still (not= measured-key (:step-key dragged)))
+        outdated     (and still
+                          (or (not= measured-key (:step-key dragged))
+                              (not= has-dialog (:has-dialog dragged))))
         dragged      (when-not outdated dragged)
         grip-ref     (mf/use-ref nil)
 
@@ -478,10 +482,11 @@
 
         on-pointer-move
         (mf/use-fn
-         (mf/deps step-key)
+         (mf/deps step-key has-dialog)
          (fn [^js event]
            (when-let [^js grip (mf/ref-val grip-ref)]
              (reset! dragged* {:step-key step-key
+                               :has-dialog has-dialog
                                :x (- (.-clientX event) (.-x grip))
                                :y (- (.-clientY event) (.-y grip))}))))
 
@@ -520,20 +525,27 @@
        (when (and (some? (:anchor geometry))
                   (= measured-key step-key))
          [:> marker* {:rect (:anchor geometry)
-                      :card (when (and still (some? position))
+                      ;; No line to an anchor behind the backdrop: it would
+                      ;; run under the dialog
+                      :card (when (and still
+                                       (some? position)
+                                       (or in-modal (not has-dialog)))
                               (grc/make-rect x y
                                              (-> geometry :card :width)
                                              (-> geometry :card :height)))
                       :is-complete is-complete
                       :step-key step-key
                       :position-key position-key
-                      :over-modal (:in-modal geometry)}])
+                      :over-modal in-modal}])
 
+       ;; The portal container is a top layer for React Aria, so an open
+       ;; dialog leaves the card interactive.
        ;; `keyup` goes through: the workspace must hear the release of a
        ;; modifier that was pressed out of the card
        [:div {:ref card-ref
               :class (stl/css-case :card true
                                    :card-placed (some? position)
+                                   :card-over-dialog has-dialog
                                    :card-complete is-complete)
               :style #js {:transform (when (some? position)
                                        (dm/str "translate(" x "px, " y "px)"))}

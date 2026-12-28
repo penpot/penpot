@@ -8,6 +8,12 @@
   "The engine of the guided tours: lays the scene in the practice file,
   walks the steps, and ticks their tasks by looking at the file itself.
 
+  A definition whose tasks depend on anything else in the app state
+  carries `:observe`, a function of that state whose result is the
+  `:observed` of the world. It runs on every change of the state, so it
+  must be pure, total, and cheap, and return a small map of plain values,
+  which are compared by value.
+
   Besides the keys the UI reads, the `:tour` map in the state holds:
   - `:visit`: id of the current visit to a step. Deferred work carries it
     and does nothing once the reader has moved on.
@@ -63,6 +69,11 @@
 (defn- get-definition
   [state]
   (get definitions (dm/get-in state [:tour :id])))
+
+(defn- get-world
+  "The world as the running tour observes it."
+  [state]
+  (world/get-world state (:observe (get-definition state))))
 
 (defn- clamp-step
   [definition index]
@@ -150,7 +161,7 @@
     (if (and (= :running (:status tour))
              (:entered tour))
       (let [step (get-step (get-definition state) tour)]
-        (cond-> (evaluate-step step (world/get-world state))
+        (cond-> (evaluate-step step (get-world state))
           (solution-replaced? state)
           (withdraw-solution)))
       tour)))
@@ -245,7 +256,7 @@
           (let [enter (:enter (get-step (get-definition state) tour))]
             (rx/concat
              (when (some? enter)
-               (from-events (enter (world/get-world state))))
+               (from-events (enter (get-world state))))
              (->> (rx/of (step-entered visit))
                   (rx/observe-on :async)))))))))
 
@@ -315,7 +326,7 @@
   "True when the workspace shows every task of the step done."
   [state]
   (let [step (get-step (get-definition state) (:tour state))]
-    (tasks-done? step (evaluate-step step (world/get-world state)))))
+    (tasks-done? step (evaluate-step step (get-world state)))))
 
 (defn- solution-settled
   "Notes where the history stands after the solution. A solution that did
@@ -371,7 +382,7 @@
              (rx/of (solution-started)
                     (tour-event "show-tour-solution" tour)
                     (dwu/start-undo-transaction undo-id))
-             (from-events (solve (world/get-world state)))
+             (from-events (solve (get-world state)))
              (->> (wait-until #(or (not= visit (dm/get-in % [:tour :visit]))
                                    (and (settled? %) (solution-holds? %)))
                               poll-ms
@@ -473,7 +484,7 @@
 
 (defn- get-watched
   [state]
-  {:world (world/get-world state)
+  {:world (get-world state)
    :mark  (get-history-mark state)})
 
 (defn- same-watched?
@@ -489,6 +500,8 @@
          (identical? (:tokens-lib world-a) (:tokens-lib world-b))
          (= (:tokens-status world-a) (:tokens-status world-b))
          (= (:layout world-a) (:layout world-b))
+         (= (:modal world-a) (:modal world-b))
+         (= (:observed world-a) (:observed world-b))
          (= (get-tour world-a) (get-tour world-b)))))
 
 (def ^:private ref:watched
@@ -525,7 +538,7 @@
   (ptk/reify ::run-setup
     ptk/WatchEvent
     (watch [_ state _]
-      (from-events (setup (world/get-world state))))))
+      (from-events (setup (get-world state))))))
 
 (defn- scene-settled
   [visit]
@@ -691,7 +704,7 @@
         (when (= :running (:status tour))
           (rx/concat
            (when (some? enter)
-             (from-events (enter (world/get-world state))))
+             (from-events (enter (get-world state))))
            (rx/of (tour-finished (:file-id tour))
                   (tour-event "finish-tour" tour)
                   (dtr/mark-completed (:id tour)))))))))

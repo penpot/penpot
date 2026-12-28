@@ -13,6 +13,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.helpers :as dsh]
+   [app.main.data.modal :as modal]
    [app.main.data.tours :as dtr]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.selection :as dws]
@@ -68,6 +69,41 @@
            {:id :end}]
    :recap {:body  (fn [] "Well done")
            :enter (fn [_] [(dws/select-shapes (d/ordered-set))])}})
+
+;; The observed values each function of the definition received.
+(def ^:private observed-by (atom {}))
+
+(defn- set-level
+  "Changes a part of the state that only `:observe` reads."
+  [level]
+  (fn [state] (assoc state ::level level)))
+
+(defn- note-observed
+  [k]
+  (fn [world]
+    (swap! observed-by assoc k (:observed world))
+    nil))
+
+(defn- high-level?
+  [world]
+  (< 4 (get-in world [:observed :level])))
+
+(def ^:private observing-tour
+  {:id      :tiny
+   :observe (fn [state] {:level (::level state 0)})
+   :scene   (:scene tiny-tour)
+   :setup   (note-observed :setup)
+   :steps   [{:id    :level
+              :enter (note-observed :enter)
+              :tasks [{:id :live :done? high-level?}
+                      {:id :latched :latch true :done? high-level?}]
+              :solve (fn [world]
+                       ((note-observed :solve) world)
+                       [(set-level (+ 4 (get-in world [:observed :level])))])}
+             {:id    :dialog
+              :tasks [{:id :opened :done? #(world/modal-open? % ::dialog)}]}]
+   :recap   {:body  (fn [] "Well done")
+             :enter (note-observed :recap)}})
 
 (defn- open-practice-file
   "Opens an empty file as the workspace leaves it once it is ready, with the
@@ -130,11 +166,24 @@
     (t/is (nil? (world/get-shape world :unknown)))
     (t/is (nil? (world/get-shape {} :card)))
 
+    (t/is (world/modal-open? {:modal ::dialog} ::dialog))
+    (t/is (not (world/modal-open? {:modal ::other} ::dialog)))
+    (t/is (not (world/modal-open? {} ::dialog)))
+
     (t/is (world/selected? world :card))
     (t/is (not (world/selected? world :gone)))
     (t/is (not (world/selected? {} :card)))
     (t/is (not (world/selected? (update world :selected conj (uuid/next)) :card))
           "one of several selected shapes is not the selected shape")))
+
+(t/deftest world-carries-the-dialog-and-the-observed-values
+  (let [state {::level 3 ::modal/modal {:type ::dialog}}]
+    (t/is (= {:modal ::dialog :observed {:level 3}}
+             (select-keys (world/get-world state (:observe observing-tour))
+                          [:modal :observed])))
+    (t/is (nil? (:observed (world/get-world state))))
+    (t/is (= {:modal nil :observed nil}
+             (select-keys (world/get-world {}) [:modal :observed])))))
 
 (t/deftest side-widths-follow-the-first-visible-stroke
   (let [none {:top 0 :right 0 :bottom 0 :left 0}]
@@ -270,6 +319,65 @@
      (t/is (= 0.7 (:opacity (get-card))))
      (t/is (= 2 (count (get-history))))
      (t/is (false? (:shown @tours/ref:current-step)))
+     (close-workspace))))
+
+(defn- ^:async wait-done
+  [done msg]
+  (await (async/wait-for-store st/state
+                               #(= done (:done @tours/ref:current-step))
+                               msg)))
+
+(t/deftest ^:async an-observed-value-ticks-and-unticks
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny observing-tour}}
+     (st/emit! (set-level 1))
+     (await (start-running))
+     (t/is (= #{} (:done @tours/ref:current-step)))
+
+     (st/emit! (set-level 5))
+     (await (wait-done #{:live :latched} "the observed value ticks the tasks"))
+
+     (st/emit! (set-level 1))
+     (await (wait-done #{:latched} "only the latched task keeps its tick"))
+     (close-workspace))))
+
+(t/deftest ^:async an-open-dialog-ticks
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny observing-tour}}
+     (await (start-running))
+     (st/emit! tours/next-step)
+     (await (wait-entered))
+     (st/emit! (modal/show ::other {}))
+     (await (async/settle))
+     (t/is (= #{} (:done @tours/ref:current-step)) "another dialog does not count")
+
+     (st/emit! (modal/show ::dialog {}))
+     (await (wait-done #{:opened} "the open dialog ticks the task"))
+
+     (st/emit! (modal/hide))
+     (await (wait-done #{} "closing the dialog unticks the task"))
+     (close-workspace))))
+
+(t/deftest ^:async the-functions-of-a-definition-receive-the-observed-values
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny observing-tour}
+      rp/cmd!           (mock/stub (fn [_ _] (rx/empty)))}
+     (reset! observed-by {})
+     (st/emit! (set-level 1))
+     (await (start-running))
+     (st/emit! tours/show-solution)
+     (await (async/wait-for-store st/state
+                                  #(:can-undo-solution @tours/ref:current-step)
+                                  "the solution holds"))
+     (st/emit! tours/finish-tour)
+     (t/is (= {:setup {:level 1}
+               :enter {:level 1}
+               :solve {:level 1}
+               :recap {:level 5}}
+              @observed-by))
      (close-workspace))))
 
 (t/deftest ^:async a-tour-resumes-from-the-browser-storage

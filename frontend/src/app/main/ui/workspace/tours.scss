@@ -10,7 +10,8 @@
 @use "ds/typography.scss" as t;
 
 // Every piece shares one level: above the panels, below modals and
-// dropdowns. Inside it, the document order puts the card on top.
+// dropdowns. Inside it, the document order puts the card on top. An open
+// dialog raises the card, and the marker too when it holds the anchor.
 
 // MARKER
 
@@ -141,6 +142,11 @@
 
 .card-placed {
   visibility: visible;
+}
+
+// The backdrop of a dialog would cover the card and take its clicks
+.card-over-dialog {
+  z-index: var(--z-index-dropdown);
 }
 
 .card-complete {

@@ -11,24 +11,31 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.types.stroke :as cts]
-   [app.main.data.helpers :as dsh]))
+   [app.main.data.helpers :as dsh]
+   [app.main.data.modal :as-alias modal]))
 
 (defn get-world
   "The parts of `state` a tour looks at. The objects are those of the
-  tour's own page, so its ticks survive a visit to another page."
-  [state]
-  (let [tour    (:tour state)
-        local   (:workspace-local state)
-        file-id (or (:file-id tour) (:current-file-id state))
-        page-id (or (:page-id tour) (:current-page-id state))]
-    {:tour          tour
-     :roles         (:roles tour)
-     :objects       (dsh/lookup-page-objects state file-id page-id)
-     :selected      (:selected local)
-     :layout        (:workspace-layout state)
-     :local         local
-     :tokens-lib    (dsh/lookup-tokens-lib state)
-     :tokens-status (dsh/lookup-tokens-status state)}))
+  tour's own page, so its ticks survive a visit to another page.
+  `observe`, the `:observe` of the tour or nil, reads whatever else the
+  tour needs."
+  ([state]
+   (get-world state nil))
+  ([state observe]
+   (let [tour    (:tour state)
+         local   (:workspace-local state)
+         file-id (or (:file-id tour) (:current-file-id state))
+         page-id (or (:page-id tour) (:current-page-id state))]
+     {:tour          tour
+      :roles         (:roles tour)
+      :objects       (dsh/lookup-page-objects state file-id page-id)
+      :selected      (:selected local)
+      :layout        (:workspace-layout state)
+      :local         local
+      :modal         (dm/get-in state [::modal/modal :type])
+      :observed      (when (some? observe) (observe state))
+      :tokens-lib    (dsh/lookup-tokens-lib state)
+      :tokens-status (dsh/lookup-tokens-status state)})))
 
 (defn get-shape
   "The shape that plays `role`, or nil when it is gone."
@@ -44,6 +51,11 @@
     (and (some? id)
          (= 1 (count selected))
          (contains? selected id))))
+
+(defn modal-open?
+  "True when the open modal dialog is the one of `type`."
+  [world type]
+  (= type (:modal world)))
 
 (defn side-widths
   "The width of each side of the first visible stroke, zeros without one."

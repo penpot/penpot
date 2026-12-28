@@ -180,6 +180,82 @@
       (t/is (= {:x 640 :y 330}
                (anchor/get-position (assoc geometry :has-anchor false)))))))
 
+(t/deftest card-does-not-cover-an-open-dialog
+  (let [dialog   (grc/make-rect 544 250 512 400)
+        geometry {:card card :canvas canvas :window window :dialog dialog}
+        get-xy   #(select-keys (anchor/get-position %) [:x :y])]
+    (t/testing "the step has no anchor"
+      (t/is (= {:x (- 544 anchor/anchor-gap 320) :y 330} (get-xy geometry))))
+    (t/testing "the anchor is not in sight"
+      (t/is (= {:x (- 544 anchor/anchor-gap 320) :y 628}
+               (get-xy (assoc geometry :has-anchor true)))))
+    (t/testing "the anchor is behind the backdrop"
+      (let [control  (grc/make-rect 1500 300 30 30)
+            position (anchor/get-position
+                      (assoc geometry
+                             :has-anchor true
+                             :placement :left
+                             :anchor control
+                             :host (anchor/get-host control canvas nil)
+                             :obstacles []))]
+        (t/is (not (covers? position dialog)))
+        (t/is (in-window? position))))
+    (t/testing "the tour is over"
+      (let [position (anchor/get-position
+                      (assoc geometry :work (grc/make-rect 400 200 800 200)))]
+        (t/is (not (covers? position dialog)))
+        (t/is (in-window? position))))
+    (t/testing "a card already clear of it stays in its usual place"
+      (t/is (= {:x 332 :y 628}
+               (get-xy (assoc geometry
+                              :has-anchor true
+                              :dialog (grc/make-rect 544 200 512 300))))))
+    (t/testing "a card that grows beside it stays in place"
+      (t/is (anchor/fits? (anchor/get-position geometry)
+                          (assoc geometry :card (grc/make-rect 0 0 320 400)))))
+    (t/testing "once it closes, the card returns to its usual place"
+      (t/is (= {:x 640 :y 330} (get-xy (dissoc geometry :dialog))))
+      (t/is (= {:x 332 :y 628}
+               (get-xy (-> geometry (dissoc :dialog) (assoc :has-anchor true))))))))
+
+(t/deftest card-stands-beside-the-dialog-that-holds-the-anchor
+  (let [get-position (fn [dialog field]
+                       (anchor/get-position {:has-anchor true
+                                             :in-modal true
+                                             :placement :right
+                                             :anchor field
+                                             :host (anchor/get-host field canvas dialog)
+                                             :dialog dialog
+                                             :card card
+                                             :canvas canvas
+                                             :window window
+                                             :obstacles []}))]
+    (t/testing "at the preferred side, aligned with the anchor"
+      (let [position (get-position (grc/make-rect 544 250 512 400)
+                                   (grc/make-rect 564 300 472 32))]
+        (t/is (= {:x (+ 1056 anchor/anchor-gap) :y 196}
+                 (select-keys position [:x :y])))))
+    (t/testing "closer to it when the whole gap does not fit"
+      (let [dialog   (grc/make-rect 345 40 910 820)
+            position (get-position dialog (grc/make-rect 400 300 300 32))]
+        (t/is (not (covers? position dialog)))
+        (t/is (in-window? position))))
+    (t/testing "over a dialog as large as the window, but not over the anchor"
+      (let [field    (grc/make-rect 400 300 300 32)
+            position (get-position window field)]
+        (t/is (in-window? position))
+        (t/is (not (covers? position field)))))))
+
+(t/deftest card-stays-in-the-window-with-no-room-beside-a-dialog
+  (let [geometry {:card card :canvas canvas :window window :dialog window}]
+    (t/is (in-window? (anchor/get-position geometry)))
+    (t/is (in-window? (anchor/get-position (assoc geometry :has-anchor true))))
+    (t/testing "and covers as little of the dialog as it can"
+      (t/is (= {:x 12 :y 12}
+               (-> (assoc geometry :dialog (grc/make-rect 200 100 1200 800))
+                   (anchor/get-position)
+                   (select-keys [:x :y])))))))
+
 (t/deftest final-card-stands-under-the-work
   (let [geometry {:card card :canvas canvas :window window}]
     (t/is (= {:x 640 :y 428}
@@ -230,4 +306,5 @@
     (t/is (not (anchor/same-geometry? geometry (moved 10.5))))
     (t/is (not (anchor/same-geometry? geometry (dissoc geometry :anchor))))
     (t/is (not (anchor/same-geometry? geometry (assoc geometry :step-key "b"))))
+    (t/is (not (anchor/same-geometry? geometry (assoc geometry :dialog window))))
     (t/is (not (anchor/same-geometry? nil geometry)))))
