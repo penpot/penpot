@@ -6484,6 +6484,16 @@ msgstr "Step %s of %s: %s."
 msgid "tours.card.announce-task"
 msgstr "Done: %s."
 
+#: src/app/main/ui/workspace/tours.cljs:55
+msgid "tours.card.away"
+msgstr "This step happens in another file."
+
+#: src/app/main/ui/workspace/tours.cljs:56
+msgid "tours.card.away-unreachable"
+msgstr ""
+"This step happens in another file: go back to the earlier step that leads "
+"there."
+
 #: src/app/main/ui/workspace/tours.cljs:203
 msgid "tours.card.back"
 msgstr "Back"
@@ -6494,7 +6504,9 @@ msgstr "Leave the tour"
 
 #: src/app/main/ui/workspace/tours.cljs:348
 msgid "tours.card.delete-file"
-msgstr "Delete the practice file"
+msgid_plural "tours.card.delete-file"
+msgstr[0] "Delete the practice file"
+msgstr[1] "Delete the practice files"
 
 #: src/app/main/ui/workspace/tours.cljs:216
 msgid "tours.card.finish"
@@ -6503,6 +6515,10 @@ msgstr "Finish"
 #: src/app/main/ui/workspace/tours.cljs:559
 msgid "tours.card.finished"
 msgstr "Tour complete"
+
+#: src/app/main/ui/workspace/tours.cljs:233
+msgid "tours.card.go-to-file"
+msgstr "Take me there"
 
 #: src/app/main/ui/workspace/tours.cljs:174
 msgid "tours.card.hint"

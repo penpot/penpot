@@ -13,6 +13,7 @@
    [app.common.data.macros :as dm]
    [app.common.features :as cfeat]
    [app.common.files.helpers :as cfh]
+   [app.common.transit :as t]
    [app.config :as cf]
    [app.main.data.dashboard :as dd]
    [app.main.data.event :as ev]
@@ -22,6 +23,7 @@
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
+   [app.util.globals :as ug]
    [app.util.i18n :refer [tr]]
    [app.util.storage :as storage]
    [beicon.v2.core :as rx]
@@ -66,29 +68,91 @@
 
 ;; --- BROWSER STORAGE
 ;;
-;; One running tour per browser. A reload, or a later visit to its
-;; practice file, resumes it. Writes skip the storage debounce: a reload
-;; right after a step must find that step.
+;; One running tour per browser. A reload, or a later visit to one of its
+;; places, resumes it. Writes skip the storage debounce: a reload right
+;; after a step must find that step.
+;;
+;; `storage/user` reads localStorage once, when the page loads, and tabs
+;; share the tour: a place may open in another one. So every read here
+;; takes what localStorage holds now.
 
 (def ^:private persistent-keys
-  [:id :file-id :page-id :status :step :roles :done :complete :hint])
+  [:id :places :status :step :roles :done :complete :hint])
+
+(defn get-place
+  "Key of the place of `tour` that the file `file-id` is, or nil. Ask only
+  here: a place may come to need more than a file id to be told apart."
+  [tour file-id]
+  (some (fn [[key place]]
+          (when (= file-id (:file-id place))
+            key))
+        (:places tour)))
+
+(defn get-home-id
+  "Id of the practice file, which tells one run of a tour from another."
+  [tour]
+  (dm/get-in tour [:places :home :file-id]))
+
+(defn same-tour?
+  [a b]
+  (let [home-id (get-home-id a)]
+    (and (some? home-id)
+         (= home-id (get-home-id b)))))
+
+;; The name that `storage/user` gives to `::tour` in localStorage.
+(def ^:private storage-item
+  "penpot-user:app.main.data.tours/tour")
+
+(defn- refresh-stored-tour
+  "Brings `storage/user` up to date with what other tabs stored. The tour
+  stays in `storage/user` because closing the session empties it."
+  []
+  (when (some? storage/local-storage)
+    (let [tour (some-> (storage/get-item storage/local-storage storage-item)
+                       (t/decode-str))]
+      (when (not= tour (get storage/user ::tour))
+        (binding [storage/*sync* true]
+          (if (some? tour)
+            (swap! storage/user assoc ::tour tour)
+            (swap! storage/user dissoc ::tour)))))))
+
+(defn watch-stored-tour
+  "Emits when another tab changes the stored tour. The browser does not
+  tell the tab that made the change."
+  []
+  (->> (rx/from-event ug/window "storage")
+       ;; Without a key, the whole storage was emptied.
+       (rx/filter (fn [event]
+                    (let [item (.-key ^js event)]
+                      (or (nil? item)
+                          (= storage-item item)))))))
+
+(defn get-stored-tour
+  "The stored tour; with `file-id`, only when that file is one of its
+  places."
+  ([]
+   (refresh-stored-tour)
+   (get storage/user ::tour))
+  ([file-id]
+   (let [tour (get-stored-tour)]
+     (when (some? (get-place tour file-id))
+       tour))))
 
 (defn store-tour
   [tour]
   (let [tour (select-keys tour persistent-keys)]
-    (when (not= tour (get storage/user ::tour))
+    (when (not= tour (get-stored-tour))
       (binding [storage/*sync* true]
         (swap! storage/user assoc ::tour tour)))))
 
-(defn get-stored-tour
-  "The stored tour, when it runs in `file-id`."
-  [file-id]
-  (let [tour (get storage/user ::tour)]
-    (when (= file-id (:file-id tour))
-      tour)))
+(defn store-progress
+  "Stores `tour`, unless another tab has ended or replaced it since."
+  [tour]
+  (when (same-tour? tour (get-stored-tour))
+    (store-tour tour)))
 
 (defn clear-stored-tour
-  "Forgets the stored tour, unless it runs in a file other than `file-id`."
+  "Forgets the stored tour, unless `file-id` is none of its places."
   [file-id]
   (when (some? (get-stored-tour file-id))
     (binding [storage/*sync* true]
@@ -97,10 +161,12 @@
 ;; --- EVENTS
 
 (defn- tour-created
-  [id file]
+  [id team-id file]
   (let [tour {:id       id
-              :file-id  (:id file)
-              :page-id  (-> file :data :pages first)
+              :places   {:home {:team-id team-id
+                                :file-id (:id file)
+                                :page-id (-> file :data :pages first)}}
+              :place    :home
               :status   :pending
               :step     0
               :roles    {}
@@ -162,7 +228,7 @@
                  (rx/mapcat
                   (fn [file]
                     (rx/of (dd/file-created file)
-                           (tour-created id file)
+                           (tour-created id team-id file)
                            (ev/event {::ev/name "start-tour"
                                       ::ev/origin origin
                                       :tour (d/name id)

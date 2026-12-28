@@ -14,6 +14,22 @@
   must be pure, total, and cheap, and return a small map of plain values,
   which are compared by value.
 
+  A tour runs in places, each one a file. `:home` is the practice file. A
+  definition names the others under `:places`, each with:
+
+  - `:found?`: whether the open file plays the place, from the state and the
+    tour. Pure, total, and cheap: it runs on every change of the state while
+    an unknown file is open.
+  - `:open`: from the world, the events that reach a place not known yet.
+    Optional.
+  - `:disposable`: the file was made for the tour, so it is deleted with the
+    practice file. Any other file may be the reader's own. So the `:found?`
+    of such a place must tie the open file to the files of the tour it
+    receives, and once known the place is never given to another file.
+
+  A step happens in its `:place`, and a task is asked in its own `:place`,
+  by default the one of the step.
+
   Besides the keys the UI reads, the `:tour` map in the state holds:
   - `:visit`: id of the current visit to a step. Deferred work carries it
     and does nothing once the reader has moved on.
@@ -75,6 +91,14 @@
   [state]
   (world/get-world state (:observe (get-definition state))))
 
+(defn- tour-open?
+  "True when the open file is the place the tour is at."
+  [state]
+  (let [tour  (:tour state)
+        place (dtr/get-place tour (:current-file-id state))]
+    (and (some? place)
+         (= place (:place tour)))))
+
 (defn- clamp-step
   [definition index]
   (-> index (max 0) (min (dec (count (:steps definition))))))
@@ -82,6 +106,20 @@
 (defn- get-step
   [definition tour]
   (nth (:steps definition) (:step tour)))
+
+(defn- get-step-place
+  [step]
+  (:place step :home))
+
+(defn- asked-in?
+  "True when `task` of `step` is asked in `place`."
+  [step place task]
+  (= place (:place task (get-step-place step))))
+
+(defn- in-step-place?
+  "True when the tour is where its current step happens."
+  [definition tour]
+  (= (:place tour) (get-step-place (get-step definition tour))))
 
 (defn visit-step
   "`tour` at the step `index`, or at the nearest one, with nothing done in
@@ -105,15 +143,19 @@
 
 (defn evaluate-step
   "The tour of `world` with the tasks of `step` ticked as the world stands.
-  A latched task keeps its tick. The step is complete once all of its tasks
-  hold at the same time, and stays so."
+  A latched task keeps its tick, and so does a task asked in another place.
+  The step is complete once all of its tasks hold at the same time, and
+  stays so."
   [step world]
   (let [tour  (:tour world)
         tasks (:tasks step)
+        place (:place world :home)
         done  (into #{}
-                    (comp (filter (fn [{:keys [id done? latch]}]
-                                    (or (and latch (contains? (:done tour) id))
-                                        (done? world))))
+                    (comp (filter (fn [{:keys [id done? latch] :as task}]
+                                    (let [ticked (contains? (:done tour) id)]
+                                      (if (asked-in? step place task)
+                                        (or (and latch ticked) (done? world))
+                                        ticked))))
                           (map :id))
                     tasks)]
     (cond-> (assoc tour :done done)
@@ -121,14 +163,29 @@
       (update :complete (fnil conj #{}) (:id step)))))
 
 (defn- tasks-done?
-  "True when every task of `step` holds now."
+  "True when every task of `step` that is asked in the open place holds now.
+  A solution cannot answer for the others."
   [step tour]
-  (= (count (:done tour)) (count (:tasks step))))
+  (every? (fn [task]
+            (or (not (asked-in? step (:place tour) task))
+                (contains? (:done tour) (:id task))))
+          (:tasks step)))
 
 (defn- step-complete?
   [step tour]
   (or (empty? (:tasks step))
       (contains? (:complete tour) (:id step))))
+
+(defn- away?
+  "True when the reader has nothing left to do for the current step in the
+  open place, and the step happens in another one."
+  [definition tour]
+  (let [step  (get-step definition tour)
+        tasks (:tasks step)]
+    (and (= :running (:status tour))
+         (not (in-step-place? definition tour))
+         (not (and (seq tasks) (step-complete? step tour)))
+         (tasks-done? step tour))))
 
 (defn- get-history-mark
   "Identifies the point of the undo history the file is at."
@@ -155,40 +212,44 @@
       (dissoc :solution)))
 
 (defn- get-progress
-  "The tour of `state` brought up to date with the rest of the state."
-  [state]
+  "The tour of `state` with its tasks ticked as `world` stands."
+  [state world]
   (let [tour (:tour state)]
     (if (and (= :running (:status tour))
              (:entered tour))
-      (let [step (get-step (get-definition state) tour)]
-        (cond-> (evaluate-step step (get-world state))
-          (solution-replaced? state)
-          (withdraw-solution)))
+      (evaluate-step (get-step (get-definition state) tour)
+                     (assoc world :tour tour))
       tour)))
 
 (defn- needs-scene?
   "True for a new practice file, and for one closed before its scene was
   saved."
   [state]
-  (let [{:keys [status file-id page-id]} (:tour state)]
-    (or (= :pending status)
-        (and (= :running status)
-             (<= (count (dsh/lookup-page-objects state file-id page-id)) 1)))))
+  (let [{:keys [status place places]} (:tour state)
+        {:keys [file-id page-id]}     (:home places)]
+    (and (= :home place)
+         (or (= :pending status)
+             (and (= :running status)
+                  (<= (count (dsh/lookup-page-objects state file-id page-id)) 1))))))
 
 (defn- workspace-ready?
-  "True when the page of the tour is open and can be edited, measured, and
-  zoomed."
+  "True when the page of the open place can be edited, measured, and
+  zoomed. Away from the place of the step nothing is prepared, so there it
+  is enough that the file is loaded."
   [state]
-  (let [{:keys [file-id page-id]} (:tour state)]
-    (and (= file-id (:current-file-id state))
+  (let [{:keys [place places] :as tour} (:tour state)
+        {:keys [file-id page-id]}       (get places place)]
+    (and (tour-open? state)
          (= file-id (:workspace-ready state))
-         (= page-id (:current-page-id state))
-         (contains? (dsh/lookup-page-objects state) uuid/zero)
-         (some? (dm/get-in state [:workspace-local :vbox]))
-         (true? (dm/get-in state [:permissions :can-edit]))
-         (or (not (features/active-feature? state "render-wasm/v1"))
-             (and (wasm.api/initialized?)
-                  (not @wasm.api/shapes-loading?))))))
+         (or (not (or (needs-scene? state)
+                      (in-step-place? (get-definition state) tour)))
+             (and (= page-id (:current-page-id state))
+                  (contains? (dsh/lookup-page-objects state) uuid/zero)
+                  (some? (dm/get-in state [:workspace-local :vbox]))
+                  (true? (dm/get-in state [:permissions :can-edit]))
+                  (or (not (features/active-feature? state "render-wasm/v1"))
+                      (and (wasm.api/initialized?)
+                           (not @wasm.api/shapes-loading?))))))))
 
 (defn- settled?
   "True when no layout, text, or token work is in flight."
@@ -246,19 +307,33 @@
         (assoc-in [:tour :entered] true)))))
 
 (defn- enter-step
-  "Prepares the workspace for the step of `visit`."
+  "Prepares the workspace for the step of `visit`. In another place there is
+  nothing to prepare, but the step counts as entered, so that the tasks
+  asked there can tick."
   [visit]
   (ptk/reify ::enter-step
     ptk/WatchEvent
     (watch [_ state _]
       (let [tour (:tour state)]
         (when (= visit (:visit tour))
-          (let [enter (:enter (get-step (get-definition state) tour))]
+          (let [definition (get-definition state)
+                enter      (when (in-step-place? definition tour)
+                             (:enter (get-step definition tour)))]
             (rx/concat
              (when (some? enter)
                (from-events (enter (get-world state))))
              (->> (rx/of (step-entered visit))
                   (rx/observe-on :async)))))))))
+
+(defn- enter-once-settled
+  "Enters the step of `visit`. A solution of the step left behind may still
+  be landing."
+  [visit]
+  (->> (wait-until #(and (settled? %)
+                         (nil? (dm/get-in % [:workspace-undo :transaction])))
+                   0
+                   settle-limit-ms)
+       (rx/map (fn [_] (enter-step visit)))))
 
 (defn go-to-step
   [n]
@@ -275,12 +350,7 @@
       ptk/WatchEvent
       (watch [_ _ _]
         (when-let [visit @visit]
-          ;; A solution of the step left behind may still be landing.
-          (->> (wait-until #(and (settled? %)
-                                 (nil? (dm/get-in % [:workspace-undo :transaction])))
-                           0
-                           settle-limit-ms)
-               (rx/map (fn [_] (enter-step visit)))))))))
+          (enter-once-settled visit))))))
 
 (def next-step
   (ptk/reify ::next-step
@@ -299,6 +369,27 @@
         (let [target (dec (dm/get-in state [:tour :step]))]
           (when (nat-int? target)
             (rx/of (go-to-step target))))))))
+
+(def go-to-place
+  "Opens the place of the current step."
+  (ptk/reify ::go-to-place
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [tour       (:tour state)
+            definition (get-definition state)]
+        (when (and (= :running (:status tour))
+                   (not (in-step-place? definition tour)))
+          (let [key   (get-step-place (get-step definition tour))
+                place (get (:places tour) key)
+                open  (dm/get-in definition [:places key :open])]
+            (cond
+              (some? place)
+              (rx/of (dcm/go-to-workspace :team-id (:team-id place)
+                                          :file-id (:file-id place)
+                                          :page-id (:page-id place)))
+
+              (some? open)
+              (from-events (open (get-world state))))))))))
 
 (def toggle-hint
   (ptk/reify ::toggle-hint
@@ -323,7 +414,7 @@
                          :route-layout (:layout (rt/get-params state))}))))
 
 (defn- solution-holds?
-  "True when the workspace shows every task of the step done."
+  "True when the workspace shows every task that it is asked for done."
   [state]
   (let [step (get-step (get-definition state) (:tour state))]
     (tasks-done? step (evaluate-step step (get-world state)))))
@@ -360,13 +451,15 @@
 (def show-solution
   (ptk/reify ::show-solution
     ptk/WatchEvent
-    (watch [it state _]
-      (let [tour  (:tour state)
-            visit (:visit tour)
-            solve (when (and (= :running (:status tour))
-                             (:entered tour)
-                             (not (:shown tour)))
-                    (:solve (get-step (get-definition state) tour)))]
+    (watch [it state stream]
+      (let [tour       (:tour state)
+            definition (get-definition state)
+            visit      (:visit tour)
+            solve      (when (and (= :running (:status tour))
+                                  (:entered tour)
+                                  (not (:shown tour))
+                                  (in-step-place? definition tour))
+                         (:solve (get-step definition tour)))]
         (cond
           (nil? solve)
           nil
@@ -378,18 +471,22 @@
           (let [undo-id (js/Symbol)]
             ;; The open transaction gathers the late commits too: a token
             ;; is applied only once its value is resolved.
-            (rx/concat
-             (rx/of (solution-started)
-                    (tour-event "show-tour-solution" tour)
-                    (dwu/start-undo-transaction undo-id))
-             (from-events (solve (get-world state)))
-             (->> (wait-until #(or (not= visit (dm/get-in % [:tour :visit]))
-                                   (and (settled? %) (solution-holds? %)))
-                              poll-ms
-                              settle-limit-ms)
-                  (rx/mapcat (fn [_]
-                               (rx/of (dwu/commit-undo-transaction undo-id)
-                                      (solution-settled visit))))))))))))
+            (->> (rx/concat
+                  (rx/of (solution-started)
+                         (tour-event "show-tour-solution" tour)
+                         (dwu/start-undo-transaction undo-id))
+                  (from-events (solve (get-world state)))
+                  (->> (wait-until #(or (not= visit (dm/get-in % [:tour :visit]))
+                                        (and (settled? %) (solution-holds? %)))
+                                   poll-ms
+                                   settle-limit-ms)
+                       (rx/mapcat (fn [_]
+                                    (rx/of (dwu/commit-undo-transaction undo-id)
+                                           (solution-settled visit))))))
+                 ;; The undo history goes with the file. What is left of a
+                 ;; solution that moves the reader must not reach the next one.
+                 (rx/take-until
+                  (rx/filter (ptk/type? ::dw/finalize-workspace) stream)))))))))
 
 ;; These follow the window and the reader, not the solution.
 (def ^:private viewport-keys
@@ -405,6 +502,16 @@
                                (filter #(contains? objects %))
                                (:selected local))))))
 
+(defn- keep-ticks-from-elsewhere
+  "`tour` without the ticks of the open place."
+  [definition {:keys [place done] :as tour}]
+  (let [step (get-step definition tour)]
+    (assoc tour :done (into #{}
+                            (comp (remove #(asked-in? step place %))
+                                  (map :id)
+                                  (filter #(contains? done %)))
+                            (:tasks step)))))
+
 (defn- solution-undone
   "Gives the step back to the reader. When the history refused to move, the
   solution is still there and stays on offer."
@@ -418,9 +525,9 @@
               (assoc :workspace-local (restore-local state local))
               (assoc :workspace-layout layout)
               (update :tour withdraw-solution)
+              (update :tour #(keep-ticks-from-elsewhere (get-definition state) %))
               ;; The new visit makes the watcher look again.
               (update :tour assoc
-                      :done #{}
                       :complete complete
                       :visit (uuid/next)))
           state)))))
@@ -447,7 +554,9 @@
           (->> stream
                (rx/filter (ptk/type? ::solution-settled))
                (rx/take 1)
-               (rx/map (constantly it)))
+               (rx/map (constantly it))
+               (rx/take-until
+                (rx/filter (ptk/type? ::dw/finalize-workspace) stream)))
 
           (editing? state)
           (stop-editing-first it)
@@ -483,17 +592,23 @@
         (rx/of (tour-event "complete-tour-step" tour))))))
 
 (defn- get-watched
+  "What the ticks depend on, or nil while no page of the open place is on
+  screen: closing a page drops its selection, which is not the reader's
+  doing."
   [state]
-  {:world (get-world state)
-   :mark  (get-history-mark state)})
+  (when (and (tour-open? state)
+             (some? (:current-page-id state)))
+    {:world (get-world state)
+     :mark  (get-history-mark state)}))
 
 (defn- same-watched?
   "Whether a second look would tick the same tasks. The ticks themselves do
-  not count, or each look would ask for another."
+  not count, or each look would ask for another, and two tabs on one file
+  would correct each other for ever."
   [a b]
   (let [world-a  (:world a)
         world-b  (:world b)
-        get-tour #(dissoc (:tour %) :done :complete :hint :shown)]
+        get-tour #(dissoc (:tour %) :places :done :complete :hint :shown)]
     (and (= (:mark a) (:mark b))
          (identical? (:objects world-a) (:objects world-b))
          (identical? (:local world-a) (:local world-b))
@@ -514,11 +629,14 @@
        ;; notifications then reads the same state.
        (rx/observe-on :async)
        (rx/map (fn [_] (get-watched @st/state)))
+       (rx/filter some?)
        (rx/pipe (rxo/distinct-contiguous same-watched?))
-       (rx/map (fn [_]
+       (rx/map (fn [{:keys [world]}]
                  (let [state @st/state
                        prev  (:tour state)
-                       tour  (get-progress state)]
+                       tour  (cond-> (get-progress state world)
+                               (solution-replaced? state)
+                               (withdraw-solution))]
                    (when (not= prev tour)
                      (progress-updated prev tour)))))
        (rx/filter some?)))
@@ -526,9 +644,9 @@
 (defn- watch-storage
   [file-id]
   (->> (rx/from-atom dtr/ref:tour {:emit-current-value? true})
-       (rx/filter #(and (= file-id (:file-id %))
+       (rx/filter #(and (some? (dtr/get-place % file-id))
                         (not= :finished (:status %))))
-       (rx/tap dtr/store-tour)
+       (rx/tap dtr/store-progress)
        (rx/ignore)))
 
 ;; --- SCENE
@@ -579,13 +697,14 @@
       ptk/WatchEvent
       (watch [it state _]
         (when-let [shapes @scene]
-          (let [{:keys [page-id visit]} (:tour state)
-                setup                   (:setup (get-definition state))
-                board-ids               (into [] (comp (filter ctl/any-layout?) (map :id)) shapes)
-                changes                 (-> (pcb/empty-changes it page-id)
-                                            (pcb/with-objects (dsh/lookup-page-objects state))
-                                            (pcb/add-objects shapes)
-                                            (pcb/set-save-undo? false))]
+          (let [{:keys [places visit]} (:tour state)
+                page-id                (dm/get-in places [:home :page-id])
+                setup                  (:setup (get-definition state))
+                board-ids              (into [] (comp (filter ctl/any-layout?) (map :id)) shapes)
+                changes                (-> (pcb/empty-changes it page-id)
+                                           (pcb/with-objects (dsh/lookup-page-objects state))
+                                           (pcb/add-objects shapes)
+                                           (pcb/set-save-undo? false))]
             (rx/concat
              (rx/of (dch/commit-changes changes))
              (when (seq board-ids)
@@ -607,62 +726,197 @@
         (rx/of (enter-step (dm/get-in state [:tour :visit])))))))
 
 (defn- suspend-tour
-  "Takes the tour off the screen. The browser storage keeps it for the next
-  visit to `file-id`."
+  "Takes the tour off the screen, unless it is one just created for another
+  file. The browser storage keeps it for the next visit to its places."
   [file-id]
   (ptk/reify ::suspend-tour
     ptk/UpdateEvent
     (update [_ state]
       (cond-> state
-        (= file-id (dm/get-in state [:tour :file-id]))
+        (some? (dtr/get-place (:tour state) file-id))
         (dissoc :tour)))))
 
+(defn- watch-leaving
+  "Suspends the tour when the file closes. Progress is looked at once a
+  burst of events is over, so the last look is still due: it uses the last
+  world seen, because the file has left the state by then."
+  [file-id stream]
+  (->> stream
+       (rx/filter (ptk/type? ::dw/finalize-workspace))
+       (rx/with-latest-from
+         (->> (rx/from-atom ref:watched {:emit-current-value? true})
+              (rx/scan (fn [previous watched] (or watched previous)))))
+       (rx/take 1)
+       (rx/mapcat (fn [[_ watched]]
+                    (let [state @st/state
+                          prev  (:tour state)
+                          tour  (if (and (some? watched)
+                                         (some? (dtr/get-place prev file-id)))
+                                  (get-progress state (:world watched))
+                                  prev)]
+                      (rx/of (when (not= prev tour)
+                               (progress-updated prev tour))
+                             (suspend-tour file-id)))))
+       (rx/take-until (rx/filter (ptk/type? ::resume-tour) stream))))
+
+;; Not the closing of the file: what `watch-leaving` ticks then has to
+;; reach the storage first.
 (def ^:private tour-stopper-types
-  #{::dw/finalize-workspace
+  #{::suspend-tour
     ::dtr/tour-created
     ::resume-tour
     ::tour-closed
     ::tour-finished})
 
+(declare resume-tour)
+(declare tour-closed)
+
+(defn- tour-adopted
+  "Takes over `stored`, the same tour as another tab left it. Every stored
+  key is taken, so there is nothing to write back. New ticks alone do not
+  start a new visit: the reader may be in the middle of the step."
+  [stored]
+  (let [visit (volatile! nil)]
+    (ptk/reify ::tour-adopted
+      ptk/UpdateEvent
+      (update [_ state]
+        (let [current (:tour state)
+              tour    (merge current stored)]
+          (if (= (:step current) (:step stored))
+            (assoc state :tour tour)
+            (let [tour (resume-visit (get-definition state) tour)]
+              (vreset! visit (:visit tour))
+              (assoc state :tour tour)))))
+
+      ptk/WatchEvent
+      (watch [_ _ _]
+        (when-let [visit @visit]
+          (enter-once-settled visit))))))
+
+(defn- follow-stored-tour
+  "Brings the tour of `file-id` in line with what another tab stored."
+  [file-id]
+  (ptk/reify ::follow-stored-tour
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [tour   (:tour state)
+            stored (dtr/get-stored-tour)]
+        (rx/of
+         (cond
+           (not (dtr/same-tour? tour stored))
+           (tour-closed (dtr/get-home-id tour))
+
+           ;; The other tab gave this place to its own file. Looking for a
+           ;; place again would take it back, and so on.
+           (nil? (dtr/get-place stored file-id))
+           (suspend-tour file-id)
+
+           :else
+           (tour-adopted stored)))))))
+
+(defn- place-found
+  "Records the open file as the place `key` of `tour`, which runs from
+  there."
+  [file-id tour key]
+  (ptk/reify ::place-found
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc state :tour (assoc-in tour [:places key]
+                                   {:team-id (:current-team-id state)
+                                    :file-id file-id
+                                    :page-id (:current-page-id state)})))
+
+    ptk/WatchEvent
+    (watch [_ _ _]
+      (rx/of (resume-tour file-id)))))
+
+(defn- find-place
+  "Key of the place that the open file plays, once its page is loaded. A
+  known disposable place is taken: another file in it would be deleted, and
+  the one made for the tour would not."
+  [state places tour]
+  (when (some? (dsh/lookup-page state))
+    (some (fn [[key {:keys [found? disposable]}]]
+            (when (and (not (and disposable (contains? (:places tour) key)))
+                       (found? state tour))
+              key))
+          places)))
+
+(def ^:private search-stopper-types
+  #{::dw/finalize-workspace
+    ::dtr/tour-created
+    ::resume-tour})
+
+(defn- watch-unknown-file
+  "Waits for the open file to prove a place of the stored tour. What proves
+  it may load well after the file. Nil when no running tour has places to
+  look for."
+  [file-id stream]
+  (let [tour   (dtr/get-stored-tour)
+        places (:places (get definitions (:id tour)))]
+    (when (and (some? places)
+               (some? (:places tour))
+               (= :running (:status tour)))
+      (->> (rx/merge
+            (->> (dtr/watch-stored-tour)
+                 (rx/map (fn [_] (resume-tour file-id))))
+            (->> (rx/from-atom (l/derived #(find-place % places tour) st/state)
+                               {:emit-current-value? true})
+                 (rx/filter some?)
+                 ;; Let the event that brought the proof finish first.
+                 (rx/observe-on :async)
+                 (rx/map (fn [_]
+                           ;; Another tab may have ended the tour since.
+                           (let [stored (dtr/get-stored-tour)]
+                             (when (dtr/same-tour? tour stored)
+                               (when-let [key (find-place @st/state places stored)]
+                                 (place-found file-id stored key))))))
+                 (rx/filter some?)
+                 (rx/take 1)))
+           (rx/take-until
+            (rx/filter #(contains? search-stopper-types (ptk/type %)) stream))))))
+
 (defn resume-tour
-  "Runs the tour of the practice file `file-id`, from the state after
-  `start-tour` or from the browser storage after a reload. Does nothing in
-  any other file."
+  "Runs the tour that has `file-id` among its places, from the state after
+  `start-tour` or from the browser storage after a reload. In any other
+  file, waits for the file to prove a place of the stored tour."
   [file-id]
   (ptk/reify ::resume-tour
     ptk/UpdateEvent
     (update [_ state]
       (let [current    (:tour state)
-            tour       (if (= file-id (:file-id current))
+            tour       (if (some? (dtr/get-place current file-id))
                          current
                          (dtr/get-stored-tour file-id))
             definition (get definitions (:id tour))]
         (if (or (nil? definition)
                 (= :finished (:status tour)))
           state
-          (assoc state :tour (resume-visit definition tour)))))
+          (assoc state :tour (-> (resume-visit definition tour)
+                                 (assoc :place (dtr/get-place tour file-id)))))))
 
     ptk/WatchEvent
     (watch [_ state stream]
       (let [tour (:tour state)]
-        (when (= file-id (:file-id tour))
+        (if (nil? (dtr/get-place tour file-id))
+          (watch-unknown-file file-id stream)
           (rx/merge
-           (->> stream
-                (rx/filter (ptk/type? ::dw/finalize-workspace))
-                (rx/take 1)
-                (rx/map (fn [_] (suspend-tour file-id)))
-                (rx/take-until (rx/filter (ptk/type? ::resume-tour) stream)))
+           (watch-leaving file-id stream)
 
            (when (not= :finished (:status tour))
              (->> (rx/merge
                    (->> (wait-until workspace-ready? 0 nil)
                         (rx/map (fn [_] (begin-tour))))
                    (watch-progress)
-                   (watch-storage file-id))
+                   (watch-storage file-id)
+                   (->> (dtr/watch-stored-tour)
+                        (rx/map (fn [_] (follow-stored-tour file-id)))))
                   (rx/take-until
                    (rx/filter #(contains? tour-stopper-types (ptk/type %)) stream))))))))))
 
 (defn- tour-closed
+  "Ends the tour whose practice file is `file-id`. The storage keeps a tour
+  that another tab has started since."
   [file-id]
   (ptk/reify ::tour-closed
     ptk/UpdateEvent
@@ -680,7 +934,7 @@
       (when-let [tour (:tour state)]
         (rx/of (when (not= :finished (:status tour))
                  (tour-event "leave-tour" tour))
-               (tour-closed (:file-id tour)))))))
+               (tour-closed (dtr/get-home-id tour)))))))
 
 (defn- tour-finished
   [file-id]
@@ -699,50 +953,80 @@
   (ptk/reify ::finish-tour
     ptk/WatchEvent
     (watch [_ state _]
-      (let [tour  (:tour state)
-            enter (dm/get-in (get-definition state) [:recap :enter])]
+      (let [tour       (:tour state)
+            definition (get-definition state)
+            enter      (dm/get-in definition [:recap :enter])]
         (when (= :running (:status tour))
           (rx/concat
-           (when (some? enter)
+           ;; The recap follows the last step, so it is laid out where that
+           ;; step happens and nowhere else.
+           (when (and (some? enter)
+                      (in-step-place? definition tour))
              (from-events (enter (get-world state))))
-           (rx/of (tour-finished (:file-id tour))
+           (rx/of (tour-finished (dtr/get-home-id tour))
                   (tour-event "finish-tour" tour)
                   (dtr/mark-completed (:id tour)))))))))
 
-(defn- forget-file
-  [file-id]
-  (ptk/reify ::forget-file
+(defn- forget-files
+  [file-ids]
+  (ptk/reify ::forget-files
     ptk/UpdateEvent
     (update [_ state]
-      (-> state
-          (d/update-when :files dissoc file-id)
-          (d/update-when :recent-files dissoc file-id)))))
+      (let [forget #(reduce dissoc % file-ids)]
+        (-> state
+            (d/update-when :files forget)
+            (d/update-when :recent-files forget))))))
+
+(defn- get-practice-files
+  "Ids of the files made for the tour: its `:home` and its known disposable
+  places."
+  [definition tour]
+  (into #{}
+        (comp (filter (fn [[key _]]
+                        (or (= :home key)
+                            (dm/get-in definition [:places key :disposable]))))
+              (map (fn [[_ place]] (:file-id place))))
+        (:places tour)))
+
+(defn- delete-file
+  "Moves a file to the trash. The reader may have deleted it already."
+  [file-id project-id]
+  (->> (rp/cmd! :delete-file {:id file-id})
+       (rx/map (fn [_] (dd/file-deleted project-id)))
+       (rx/catch (fn [cause]
+                   (if (= :not-found (:type (ex-data cause)))
+                     (rx/empty)
+                     (rx/throw cause))))))
 
 (defn delete-practice-file
-  "Moves the practice file to the trash, then goes back to the dashboard."
+  "Moves the files made for the tour to the trash, then goes back to the
+  dashboard."
   []
   (ptk/reify ::delete-practice-file
     ptk/WatchEvent
     (watch [_ state stream]
-      (when-let [file-id (dm/get-in state [:tour :file-id])]
-        (let [project-id (or (dm/get-in state [:files file-id :project-id])
-                             (dm/get-in state [:profile :default-project-id]))]
+      (when-let [tour (:tour state)]
+        (let [file-ids       (get-practice-files (get-definition state) tour)
+              open-id        (:current-file-id state)
+              get-project-id #(or (dm/get-in state [:files % :project-id])
+                                  (dm/get-in state [:profile :default-project-id]))]
           (rx/concat
            (rx/of leave-tour)
            ;; A save that reaches a deleted file fails.
-           (dps/force-persist-files-and-wait #{file-id} save-limit-ms)
+           (dps/force-persist-files-and-wait file-ids save-limit-ms)
            (rx/merge
             ;; The open workspace needs the file until it closes.
             (->> stream
                  (rx/filter (ptk/type? ::dw/finalize-workspace))
                  (rx/take 1)
-                 (rx/map (fn [_] (forget-file file-id))))
+                 (rx/map (fn [_] (forget-files file-ids))))
             ;; The dashboard lists its files when it opens, so open it once
-            ;; the file is gone.
-            (->> (rp/cmd! :delete-file {:id file-id})
-                 (rx/mapcat (fn [_]
-                              (rx/of (dd/file-deleted project-id)
-                                     (dcm/go-to-dashboard-recent :team-id :default))))))))))))
+            ;; the files are gone. Deleting the open file leaves it, so that
+            ;; one goes last.
+            (rx/concat
+             (->> (rx/from (sort-by #(= open-id %) file-ids))
+                  (rx/mapcat #(delete-file % (get-project-id %))))
+             (rx/of (dcm/go-to-dashboard-recent :team-id :default))))))))))
 
 ;; --- REFS
 
@@ -752,13 +1036,24 @@
      (let [tour       (:tour state)
            definition (get definitions (:id tour))]
        (when (and (some? definition)
-                  (= (:file-id tour) (:current-file-id state)))
+                  (tour-open? state))
          (let [step     (get-step definition tour)
+               key      (get-step-place step)
+               here     (in-step-place? definition tour)
+               away     (away? definition tour)
                solution (:solution tour)]
            {:tour-id           (:id tour)
             :index             (:step tour)
             :total             (count (:steps definition))
-            :step              step
+            ;; The same control exists in every file, so an anchor would
+            ;; point at it in the wrong one, and a solution would act there.
+            :step              (cond-> step
+                                 (not here)
+                                 (dissoc :anchor :solve))
+            :away?             away
+            :can-travel?       (and away
+                                    (or (contains? (:places tour) key)
+                                        (some? (dm/get-in definition [:places key :open]))))
             :done              (:done tour)
             :complete?         (step-complete? step tour)
             :hint              (:hint tour)
@@ -769,6 +1064,7 @@
             :status            (:status tour)
             :recap             (when (= :finished (:status tour))
                                  (:recap definition))
-            :roles             (:roles tour)}))))
+            :roles             (:roles tour)
+            :files             (count (get-practice-files definition tour))}))))
    st/state
    =))

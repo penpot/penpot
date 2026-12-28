@@ -26,7 +26,7 @@
    [app.main.ui.hooks :as hooks]
    [app.main.ui.workspace.tours.anchor :as anchor]
    [app.util.dom :as dom]
-   [app.util.i18n :refer [tr]]
+   [app.util.i18n :refer [c tr]]
    [app.util.keyboard :as kbd]
    [cuerdas.core :as str]
    [goog.events :as events]
@@ -36,6 +36,7 @@
 (defn- on-next [] (st/emit! dwtr/next-step))
 (defn- on-finish [] (st/emit! dwtr/finish-tour))
 (defn- on-toggle-hint [] (st/emit! dwtr/toggle-hint))
+(defn- on-travel [] (st/emit! dwtr/go-to-place))
 (defn- on-show [] (st/emit! dwtr/show-solution))
 (defn- on-undo [] (st/emit! dwtr/undo-solution))
 (defn- on-leave [] (st/emit! dwtr/leave-tour))
@@ -47,6 +48,12 @@
     0 (tr "tours.card.praise-1")
     1 (tr "tours.card.praise-2")
     (tr "tours.card.praise-3")))
+
+(defn- get-away-notice
+  [can-travel]
+  (if can-travel
+    (tr "tours.card.away")
+    (tr "tours.card.away-unreachable")))
 
 (mf/defc marked-text*
   "Text whose only markup is `**name**`, the name of a control"
@@ -195,7 +202,8 @@
   {::mf/private true
    ::mf/wrap [mf/memo]}
   [{:keys [current]}]
-  (let [{:keys [step index total can-undo-solution] complete :complete?} current
+  (let [{:keys [step index total can-undo-solution]
+         complete :complete? away :away? can-travel :can-travel?} current
         is-last (= index (dec total))]
     [:div {:class (stl/css :footer)}
      (when (pos? index)
@@ -203,6 +211,10 @@
         (tr "tours.card.back")])
      [:div {:class (stl/css :footer-forward)}
       (cond
+        ;; Both buttons below act on the file of the step
+        away
+        nil
+
         can-undo-solution
         [:> button* {:variant "secondary" :on-click on-undo}
          (tr "tours.card.undo-solution")]
@@ -210,18 +222,22 @@
         (and (some? (:solve step)) (not complete))
         [:> button* {:variant "secondary" :on-click on-show}
          (tr "tours.card.show-solution")])
-      [:> button* {:variant (if complete "primary" "ghost")
+      [:> button* {:variant (if (and complete (not away)) "primary" "ghost")
                    :on-click (if is-last on-finish on-next)}
        (cond
          is-last        (tr "tours.card.finish")
          (not complete) (tr "tours.card.skip")
-         :else          (tr "tours.card.next"))]]]))
+         :else          (tr "tours.card.next"))]
+      (when (and away can-travel)
+        [:> button* {:variant "primary" :on-click on-travel}
+         (tr "tours.card.go-to-file")])]]))
 
 (mf/defc step-content*
   {::mf/private true
    ::mf/wrap [mf/memo]}
   [{:keys [current title-id]}]
-  (let [{:keys [step index total done hint] complete :complete?} current
+  (let [{:keys [step index total done hint]
+         complete :complete? away :away? can-travel :can-travel?} current
         {:keys [title body tasks]} step
         has-tasks (d/not-empty? tasks)
         content   (:hint step)]
@@ -240,7 +256,9 @@
                      :typography t/title-medium
                      :class (stl/css :title)}
         (title)]
-       [:> marked-text* {:content (body)
+       [:> marked-text* {:content (if away
+                                    (get-away-notice can-travel)
+                                    (body))
                          :class (stl/css :text)}]]
 
       (when has-tasks
@@ -254,7 +272,7 @@
                    :class (stl/css :praise)}
          (get-praise index)]
 
-        (some? content)
+        (and (some? content) (not away))
         [:> hint* {:content (content)
                    :is-open hint}])]]))
 
@@ -311,7 +329,7 @@
 (mf/defc finished-content*
   {::mf/private true}
   [{:keys [current title title-id]}]
-  (let [{:keys [tour-id recap]} current
+  (let [{:keys [tour-id recap files]} current
         profile      (mf/deref refs/profile)
         next-tour    (mf/with-memo [profile tour-id]
                        (get-next-tour profile tour-id))
@@ -345,19 +363,24 @@
       [:> button* {:variant "ghost"
                    :class (stl/css :finished-action)
                    :on-click on-delete-file}
-       (tr "tours.card.delete-file")]]]))
+       (tr "tours.card.delete-file" (c files))]]]))
 
 ;; --- Overlay
 
+;; What the live region last took into account. It outlives the card, which
+;; mounts again in every file, so that a step is not announced twice
+(defonce ^:private last-announced (atom nil))
+
 (defn- use-announcement
-  "Text for the live region: the new step, the tasks that turn true, and the
-  completion of the step"
-  [{:keys [status step index total done] complete :complete?}]
-  (let [message* (mf/use-state "")
-        previous (mf/use-ref nil)]
-    (mf/with-effect [status step index total done complete]
-      (let [before    (mf/ref-val previous)
-            same-step (and (= index (:index before))
+  "Text for the live region: the new step, the notice that it happens in
+  another file, the tasks that turn true, and the completion of the step"
+  [{:keys [tour-id status step index total done]
+    complete :complete? away :away? can-travel :can-travel?}]
+  (let [message* (mf/use-state "")]
+    (mf/with-effect [tour-id status step index total done complete away can-travel]
+      (let [before    (deref last-announced)
+            same-step (and (= tour-id (:tour-id before))
+                           (= index (:index before))
                            (= status (:status before)))
             ticked    (when same-step
                         (->> (:tasks step)
@@ -372,9 +395,20 @@
                         [(tr "tours.card.announce-complete" (get-praise index))])
             entered   (when (and (= status :running) (not same-step))
                         [(tr "tours.card.announce-step" (inc index) total ((:title step)))])
-            messages  (concat entered ticked completed)]
-        (mf/set-ref-val! previous {:status status :index index :done done :complete complete})
-        (when (seq messages)
+            left      (when (and (= status :running)
+                                 away
+                                 (not (and same-step (:away before))))
+                        [(get-away-notice can-travel)])
+            messages  (concat entered left ticked completed)]
+        (reset! last-announced {:tour-id tour-id
+                                :status status
+                                :index index
+                                :done done
+                                :complete complete
+                                :away away})
+        ;; Back in the file of the step, the notice is no longer true
+        (when (or (seq messages)
+                  (and (:away before) (not away)))
           (reset! message* (str/join " " messages)))))
     (deref message*)))
 
@@ -599,8 +633,8 @@
      container)))
 
 (mf/defc tour*
-  "Resumes the guided tour that runs in the practice file `file-id`, and
-  shows it. Renders nothing in any other file"
+  "Resumes the guided tour that runs in the file `file-id`, and shows it.
+  Renders nothing in a file that is not part of the tour"
   [{:keys [file-id]}]
   (let [current (mf/deref dwtr/ref:current-step)]
     (mf/with-effect [file-id]

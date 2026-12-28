@@ -22,6 +22,7 @@
    [app.main.data.workspace.tours.world :as world]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.util.storage :as storage]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.composable-tests.interpreter :as ftm]
@@ -105,14 +106,61 @@
    :recap   {:body  (fn [] "Well done")
              :enter (note-observed :recap)}})
 
+;; Where each `:enter` of the tour with places ran.
+(def ^:private entered-places (atom []))
+
+(defn- note-place
+  [world]
+  (swap! entered-places conj (:place world))
+  nil)
+
+(defn- plays?
+  "A `:found?` that reads the id of the file from the key `k` of the state."
+  [k]
+  (fn [state _tour]
+    (= (get state k) (:current-file-id state))))
+
+(def ^:private places-tour
+  {:id      :tiny
+   :observe (:observe observing-tour)
+   :scene   (:scene tiny-tour)
+   :places  {:library {:found?     (plays? ::library)
+                       :disposable true}
+             :sample  {:found? (plays? ::sample)
+                       :open   (fn [world]
+                                 [(fn [state] (assoc state ::opened-from (:place world)))])}
+             :outside {:found? (plays? ::outside)}}
+   :steps   [{:id    :both
+              :enter note-place
+              :tasks [{:id :faded :done? #(= 0.5 (:opacity (world/get-shape % :card)))}
+                      {:id :raised :place :library :done? high-level?}]
+              :solve (fn [world]
+                       [(fade (:id (world/get-shape world :card)) 0.5)
+                        (ptk/data-event ::travel)])}
+             {:id     :library
+              :place  :library
+              :anchor "#library"
+              :enter  note-place
+              :tasks  [{:id :never :done? (constantly false)}]
+              :solve  (fn [_] [(set-level 9)])}
+             {:id    :sample
+              :place :sample
+              :tasks [{:id :never :done? (constantly false)}]}
+             {:id    :outside
+              :place :outside
+              :tasks [{:id :never :done? (constantly false)}]}
+             {:id    :reading
+              :place :library}]})
+
 (defn- open-practice-file
   "Opens an empty file as the workspace leaves it once it is ready, with the
   tour as `start-tour` leaves it. Returns the id of the file."
   []
   (let [file (cthf/sample-file :file)
         tour {:id       :tiny
-              :file-id  (:id file)
-              :page-id  (cthf/current-page-id file)
+              :places   {:home {:file-id (:id file)
+                                :page-id (cthf/current-page-id file)}}
+              :place    :home
               :status   :pending
               :step     0
               :roles    {}
@@ -121,6 +169,7 @@
               :hint     false
               :shown    false}]
     (reset! entered-with-card [])
+    (dtr/store-tour tour)
     (ftm/install-situation (tm/make-situation file))
     (st/emit! (fn [state]
                 (assoc state
@@ -149,6 +198,60 @@
 (defn- close-workspace
   []
   (st/emit! (ptk/data-event ::dw/finalize-workspace)))
+
+(defn- ^:async start-with-places
+  "Starts the tour with places in its practice file. Returns the id of the
+  file."
+  []
+  (reset! entered-places [])
+  (st/emit! (fn [state]
+              (-> state
+                  (assoc ::level 0)
+                  (dissoc ::library ::sample ::outside ::opened-from))))
+  (await (start-running)))
+
+(defn- leave-file
+  "What the workspace does to the state when it closes a file."
+  []
+  (ptk/reify ::dw/finalize-workspace
+    ptk/UpdateEvent
+    (update [_ state]
+      (-> state
+          (dissoc :current-file-id
+                  :current-page-id
+                  :workspace-ready
+                  :workspace-local
+                  :workspace-undo)
+          (update :files update-vals #(dissoc % :data))))))
+
+(defn- open-file
+  "Opens `file` as the workspace leaves it once it is loaded."
+  [file]
+  (st/emit! (fn [state]
+              (-> state
+                  (assoc-in [:files (:id file)] file)
+                  (assoc :current-file-id (:id file)
+                         :current-page-id (-> file :data :pages first)
+                         :workspace-ready (:id file)
+                         :workspace-undo {}
+                         :workspace-local {:zoom 1
+                                           :vbox {:x 0 :y 0 :width 1000 :height 1000}
+                                           :selected (d/ordered-set)})))
+            (tours/resume-tour (:id file))))
+
+(defn- switch-file
+  [file]
+  (st/emit! (leave-file))
+  (open-file file))
+
+(defn- get-file
+  [file-id]
+  (get-in @st/state [:files file-id]))
+
+(defn- mark-file
+  "Makes `file-id` the file that the place read from the key `k` asks for."
+  [k file-id]
+  (fn [state] (assoc state k file-id)))
 
 (defn- get-history
   []
@@ -425,6 +528,482 @@
        (t/is (nil? (dtr/get-stored-tour file-id)) "a reload does not start it again")
        (close-workspace)))))
 
+;; --- PLACES
+
+(t/deftest ^:async a-tour-resumes-in-a-known-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           roles   {:card (:id (get-card))}
+           library (cthf/sample-file :library)]
+       (st/emit! (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-entered))
+
+       ;; Once recorded, the place needs no proof.
+       (st/emit! (mark-file ::library nil))
+       (switch-file library)
+       (await (wait-entered))
+       (t/is (= :library (get-in @st/state [:tour :place])))
+       (t/is (= {:file-id (:id library)
+                 :page-id (cthf/current-page-id library)}
+                (select-keys (get-in @st/state [:tour :places :library]) [:file-id :page-id])))
+       (t/is (= {:tour-id :tiny :index 0 :status :running :roles roles :files 2}
+                (select-keys @tours/ref:current-step [:tour-id :index :status :roles :files])))
+       (t/is (= 1 (count (dsh/lookup-page-objects @st/state))) "the scene is laid only at home")
+
+       (st/emit! tours/leave-tour)
+       (t/is (nil? (:tour @st/state)))
+       (t/is (nil? (dtr/get-stored-tour home-id)) "the tour can be left from any place")
+       (close-workspace)))))
+
+(t/deftest ^:async a-place-is-found-after-its-file-opened
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (await (start-with-places))
+     (let [library (cthf/sample-file :library)]
+       (switch-file library)
+       (await (async/settle))
+       (t/is (nil? @tours/ref:current-step))
+
+       (st/emit! (mark-file ::library (:id library)))
+       (await (wait-entered))
+       (t/is (= :library (get-in @st/state [:tour :place])))
+       (t/is (= :tiny (:id (dtr/get-stored-tour (:id library)))))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async a-later-file-replaces-only-a-place-that-is-not-disposable
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           library (cthf/sample-file :library)
+           outside (cthf/sample-file :outside)
+           later   (cthf/sample-file :later)
+           get-id  #(get-in (dtr/get-stored-tour home-id) [:places % :file-id])]
+       (st/emit! (mark-file ::library (:id library))
+                 (mark-file ::outside (:id outside)))
+       (switch-file library)
+       (await (wait-entered))
+       (switch-file outside)
+       (await (wait-entered))
+
+       (st/emit! (mark-file ::library (:id later)))
+       (switch-file later)
+       (await (async/settle))
+       (await (async/settle))
+       (t/is (nil? (:tour @st/state)))
+       (t/is (= (:id library) (get-id :library)))
+
+       (st/emit! (mark-file ::outside (:id later)))
+       (await (wait-entered))
+       (t/is (= (:id later) (get-id :outside)))
+       (t/is (= (:id library) (get-id :library)))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async an-unrelated-file-shows-no-tour
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           stored  (dtr/get-stored-tour home-id)]
+       (switch-file (cthf/sample-file :other))
+       (st/emit! (set-level 5))
+       (await (async/settle))
+       (t/is (nil? (:tour @st/state)))
+       (t/is (nil? @tours/ref:current-step))
+       (t/is (= stored (dtr/get-stored-tour home-id)))
+
+       (st/emit! (leave-file))
+       (dtr/clear-stored-tour home-id)))))
+
+(t/deftest ^:async a-task-asked-in-another-place-completes-a-step-of-home
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           page-id (:current-page-id @st/state)
+           card-id (:id (get-card))
+           ;; The same shapes with other values, as in a copy of the file.
+           library (-> (get-file home-id)
+                       (assoc :id (uuid/next)))]
+       (st/emit! (set-level 5)
+                 (fade card-id 0.5))
+       (await (wait-done #{:faded} "a task of the other place is not asked at home"))
+       (t/is (false? (:complete? @tours/ref:current-step)))
+
+       (st/emit! (set-level 0)
+                 (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-entered))
+       (await (async/settle))
+       (t/is (= 1 (get-in (dsh/lookup-page-objects @st/state (:id library) page-id)
+                          [card-id :opacity])))
+       (t/is (= #{:faded} (:done @tours/ref:current-step)) "the tick of home survives")
+       (t/is (false? (:away? @tours/ref:current-step)) "a task is still open here")
+
+       (st/emit! (set-level 5))
+       (await (wait-done #{:faded :raised} "the task ticks in its place"))
+       (t/is (true? (:complete? @tours/ref:current-step)))
+       (t/is (false? (:away? @tours/ref:current-step)) "a complete step asks for no travel")
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async leaving-a-file-stores-the-last-progress
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))]
+       ;; Emitted together: the file closes before the task is looked at.
+       (st/emit! (fade (:id (get-card)) 0.5)
+                 (leave-file))
+       (t/is (nil? (:tour @st/state)))
+       (t/is (= #{:faded} (:done (dtr/get-stored-tour home-id))))
+       (dtr/clear-stored-tour home-id)))))
+
+(t/deftest ^:async leaving-a-file-keeps-the-tour-created-for-another
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           created {:id     :tiny
+                    :places {:home {:file-id (uuid/next) :page-id (uuid/next)}}
+                    :place  :home
+                    :status :pending
+                    :step   0}]
+       (st/emit! (fn [state] (assoc state :tour created))
+                 (leave-file))
+       (t/is (= created (:tour @st/state)))
+       (st/emit! (fn [state] (dissoc state :tour)))
+       (dtr/clear-stored-tour home-id)))))
+
+(t/deftest ^:async a-step-is-entered-and-solved-only-in-its-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (await (start-with-places))
+     (let [library (cthf/sample-file :library)]
+       (t/is (= [:home] @entered-places))
+       (st/emit! tours/next-step)
+       (await (wait-entered))
+       (t/is (= [:home] @entered-places) "the step of the library is not entered at home")
+       (t/is (= {:away? true :can-travel? false}
+                (select-keys @tours/ref:current-step [:away? :can-travel?])))
+       (t/is (not-any? #(contains? (:step @tours/ref:current-step) %) [:anchor :solve]))
+
+       (st/emit! tours/show-solution)
+       (t/is (= 0 (::level @st/state)))
+       (t/is (false? (:shown @tours/ref:current-step)))
+
+       (st/emit! (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-entered))
+       (t/is (= [:home :library] @entered-places) "the step is entered on arrival")
+       (t/is (= {:away? false :can-travel? false}
+                (select-keys @tours/ref:current-step [:away? :can-travel?])))
+       (t/is (= "#library" (get-in @tours/ref:current-step [:step :anchor])))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async a-step-is-away-once-nothing-is-left-to-do-in-the-open-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (await (start-with-places))
+     (let [library (cthf/sample-file :library)]
+       (t/is (false? (:away? @tours/ref:current-step)) "never away in its own place")
+       (st/emit! (tours/go-to-step 4))
+       (t/is (true? (:away? @tours/ref:current-step)) "a step without tasks")
+
+       (st/emit! (tours/go-to-step 0)
+                 (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-entered))
+       (t/is (false? (:away? @tours/ref:current-step)) "its open task is asked here")
+
+       (st/emit! (set-level 5))
+       (await (wait-done #{:raised} "the task asked here is done"))
+       (t/is (= {:away? true :can-travel? true :complete? false}
+                (select-keys @tours/ref:current-step [:away? :can-travel? :complete?])))
+
+       (st/emit! (tours/go-to-step 4))
+       (t/is (false? (:away? @tours/ref:current-step)))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async a-solution-answers-only-for-the-open-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (await (start-with-places))
+     (st/emit! tours/show-solution)
+     (await (async/wait-for-store st/state
+                                  #(nil? (get-in @st/state [:tour :solution :pending]))
+                                  "the solution is settled"))
+     (t/is (= {:done #{:faded} :complete? false :shown true :can-undo-solution true}
+              (select-keys @tours/ref:current-step [:done :complete? :shown :can-undo-solution])))
+
+     (st/emit! tours/leave-tour)
+     (close-workspace))))
+
+(t/deftest ^:async undoing-the-solution-keeps-the-ticks-of-other-places
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           home    (get-file home-id)
+           library (cthf/sample-file :library)]
+       (st/emit! (set-level 5)
+                 (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-done #{:raised} "the task of the library is done"))
+       (switch-file home)
+       (await (wait-entered))
+
+       (st/emit! tours/show-solution)
+       (await (async/wait-for-store st/state
+                                    #(:can-undo-solution @tours/ref:current-step)
+                                    "the solution can be undone"))
+       (t/is (= #{:faded :raised} (:done @tours/ref:current-step)))
+
+       (st/emit! tours/undo-solution)
+       (await (async/wait-for-store st/state
+                                    #(false? (:shown @tours/ref:current-step))
+                                    "the solution is undone"))
+       (await (async/settle))
+       (t/is (= {:done #{:raised} :complete? false}
+                (select-keys @tours/ref:current-step [:done :complete?])))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async the-reader-travels-to-a-known-or-an-openable-place
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (let [home-id (await (start-with-places))
+           home    (get-file home-id)
+           library (cthf/sample-file :library)
+           travel  #(select-keys @tours/ref:current-step [:away? :can-travel?])
+           targets (atom [])]
+       (st/emit! (mark-file ::library (:id library)))
+       (switch-file library)
+       (await (wait-entered))
+       (switch-file home)
+       (await (wait-entered))
+
+       (st/emit! (tours/go-to-step 1))
+       (t/is (= {:away? true :can-travel? true} (travel)) "a known place")
+       ;; Watched by hand: the navigation needs a browser
+       (await (async/observe (->> (ptk/watch tours/go-to-place @st/state nil)
+                                  (rx/mapcat #(ptk/watch % @st/state nil)))
+                             :on-next #(swap! targets conj (:params @%))))
+       (t/is (= [{:file-id (:id library)
+                  :page-id (cthf/current-page-id library)}]
+                (map #(select-keys % [:file-id :page-id]) @targets)))
+
+       (st/emit! (tours/go-to-step 2))
+       (t/is (= {:away? true :can-travel? true} (travel)) "a place that can be opened")
+       (t/is (nil? (::opened-from @st/state)) "nothing moves the reader unasked")
+       (st/emit! tours/go-to-place)
+       (t/is (= :home (::opened-from @st/state)))
+
+       (st/emit! (tours/go-to-step 3))
+       (t/is (= {:away? true :can-travel? false} (travel)) "a place out of reach")
+       (t/is (nil? (ptk/watch tours/go-to-place @st/state nil)))
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async a-solution-that-leaves-the-file-is-not-offered-back
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny places-tour}}
+     (await (start-with-places))
+     (let [library (cthf/sample-file :library)
+           sub     (->> st/stream
+                        (rx/filter (ptk/type? ::travel))
+                        (rx/subs! (fn [_] (switch-file library))))]
+       (st/emit! (set-level 5)
+                 (mark-file ::library (:id library))
+                 tours/show-solution)
+       (rx/dispose! sub)
+       (await (async/wait-for-store st/state
+                                    #(true? (:complete? @tours/ref:current-step))
+                                    "the step completes on arrival"))
+       (t/is (= {:done #{:faded :raised} :shown false :can-undo-solution false}
+                (select-keys @tours/ref:current-step [:done :shown :can-undo-solution])))
+       (t/is (nil? (get-in @st/state [:tour :solution])))
+       ;; Longer than the engine takes to look at the solution again
+       (await (js/Promise. (fn [resolve] (js/setTimeout resolve 200))))
+       (t/is (= {} (:workspace-undo @st/state)) "no transaction reaches the new file")
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+;; --- OTHER TABS
+
+;; `dtr/store-tour` and `dtr/clear-stored-tour` stand for what the other tab
+;; does to the storage, and the subject for the notice of the browser.
+
+(t/deftest ^:async a-tour-follows-the-changes-of-another-tab
+  (let [changes (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions     {:tiny places-tour}
+        dtr/watch-stored-tour (fn [] changes)}
+       (let [home-id (await (start-with-places))
+             visit   (get-in @st/state [:tour :visit])
+             ticked  (-> (dtr/get-stored-tour home-id)
+                         (assoc-in [:places :library] {:file-id (uuid/next)
+                                                       :page-id (uuid/next)})
+                         ;; Not what this tab sees: it must not correct it
+                         (assoc :done #{:faded}))
+             moved   (assoc ticked :step 1 :done #{} :complete #{:both})]
+         ;; The look at the step just entered is still due
+         (await (async/settle))
+         (dtr/store-tour ticked)
+         (rx/push! changes nil)
+         (await (async/settle))
+         (await (async/settle))
+         (t/is (= #{:faded} (:done @tours/ref:current-step)))
+         (t/is (= (:places ticked) (get-in @st/state [:tour :places])))
+         (t/is (= visit (get-in @st/state [:tour :visit])) "the reader is not interrupted")
+         (t/is (= ticked (dtr/get-stored-tour home-id)) "nothing is written back")
+
+         (dtr/store-tour moved)
+         (rx/push! changes nil)
+         (await (wait-entered))
+         (await (async/settle))
+         (t/is (= {:index 1 :done #{} :away? true :can-travel? true}
+                  (select-keys @tours/ref:current-step [:index :done :away? :can-travel?])))
+         (t/is (= #{:both} (get-in @st/state [:tour :complete])))
+         (t/is (= moved (dtr/get-stored-tour home-id)) "nothing is written back")
+
+         (st/emit! tours/leave-tour)
+         (close-workspace))))))
+
+(t/deftest ^:async a-tour-ended-in-another-tab-ends-here
+  (let [changes (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions     {:tiny places-tour}
+        dtr/watch-stored-tour (fn [] changes)}
+       (let [home-id (await (start-with-places))
+             library (cthf/sample-file :library)]
+         (dtr/clear-stored-tour home-id)
+         (st/emit! tours/toggle-hint)
+         (t/is (nil? (dtr/get-stored-tour)) "progress does not revive the tour")
+         (rx/push! changes nil)
+         (t/is (nil? (:tour @st/state)))
+         (close-workspace)
+
+         ;; The tour ends while this tab looks for a place of it.
+         (let [home-id (await (start-with-places))]
+           (switch-file library)
+           (dtr/clear-stored-tour home-id)
+           (st/emit! (mark-file ::library (:id library)))
+           (await (async/settle))
+           (await (async/settle))
+           (t/is (nil? (:tour @st/state)))
+           (t/is (nil? (dtr/get-stored-tour)))
+           (st/emit! (leave-file))))))))
+
+(t/deftest ^:async a-tour-replaced-in-another-tab-ends-here
+  (let [changes (rx/subject)
+        other   {:id       :tiny
+                 :places   {:home {:file-id (uuid/next) :page-id (uuid/next)}}
+                 :status   :pending
+                 :step     0
+                 :roles    {}
+                 :done     #{}
+                 :complete #{}
+                 :hint     false}]
+    (await
+     (mock/with-mocks*
+       {tours/definitions     {:tiny places-tour}
+        dtr/watch-stored-tour (fn [] changes)}
+       (await (start-with-places))
+       (dtr/store-tour other)
+       (rx/push! changes nil)
+       (t/is (nil? (:tour @st/state)))
+       (t/is (= other (dtr/get-stored-tour)))
+       (close-workspace)
+
+       ;; Left before the notice arrives
+       (await (start-with-places))
+       (dtr/store-tour other)
+       (st/emit! tours/leave-tour)
+       (t/is (nil? (:tour @st/state)))
+       (t/is (= other (dtr/get-stored-tour)))
+       (dtr/clear-stored-tour (dtr/get-home-id other))
+       (close-workspace)))))
+
+(t/deftest ^:async the-stored-tour-is-read-from-the-browser-every-time
+  (let [items   (js/Map.)
+        backend #js {:length     0
+                     :getItem    (fn [k] (or (.get items k) nil))
+                     :setItem    (fn [k v] (.set items k v))
+                     :removeItem (fn [k] (.delete items k))}
+        ;; The storage of another tab over the same browser storage
+        other   (storage/create-storage backend "penpot-user")
+        home-id (uuid/next)
+        tour    {:id     :tiny
+                 :places {:home {:file-id home-id :page-id (uuid/next)}}
+                 :done   #{:faded}}]
+    (await
+     (mock/with-mocks*
+       {storage/local-storage backend}
+       (binding [storage/*sync* true]
+         (swap! other assoc ::dtr/tour tour))
+       (t/is (= tour (dtr/get-stored-tour home-id)))
+
+       (binding [storage/*sync* true]
+         (swap! other dissoc ::dtr/tour))
+       (t/is (nil? (dtr/get-stored-tour home-id)))))))
+
+(t/deftest ^:async deleting-covers-home-and-the-disposable-places
+  (let [deleted (atom #{})
+        types   (atom #{})]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny places-tour}
+        rp/cmd!           (mock/stub
+                           (fn [cmd {:keys [id]}]
+                             (if (= :delete-file cmd)
+                               (do (swap! deleted conj id)
+                                   (if (= id (::library @st/state))
+                                     (rx/throw (ex-info "gone" {:type :not-found}))
+                                     (rx/of nil)))
+                               (rx/empty))))}
+       (let [home-id (await (start-with-places))
+             library (cthf/sample-file :library)
+             outside (cthf/sample-file :outside)]
+         (st/emit! (mark-file ::library (:id library))
+                   (mark-file ::outside (:id outside)))
+         (switch-file library)
+         (await (wait-entered))
+         (switch-file outside)
+         (await (wait-entered))
+
+         ;; Watched by hand: going to the dashboard needs a browser
+         (await (async/observe (ptk/watch (tours/delete-practice-file) @st/state (rx/empty))
+                               :on-next #(swap! types conj (ptk/type %))))
+         (t/is (= #{home-id (:id library)} @deleted))
+         (t/is (contains? @types :app.main.data.common/go-to-dashboard-recent))
+
+         (st/emit! tours/leave-tour)
+         (close-workspace))))))
+
 ;; --- CATALOG
 
 (t/deftest ^:async a-tour-needs-its-flag-and-its-features
@@ -485,8 +1064,12 @@
     (t/is (= 1 (count @created)))
     (t/is (= project-id (:project-id (first @created))))
     (t/is (not= title (:name (first @created))))
-    (t/is (= {:id :stroke-per-side :file-id file-id :page-id page-id :status :pending :step 0}
-             (select-keys (:tour @state) [:id :file-id :page-id :status :step])))
+    (t/is (= {:id :stroke-per-side :place :home :status :pending :step 0}
+             (select-keys (:tour @state) [:id :place :status :step])))
+    (t/is (= {:home {:team-id (get-in @state [:profile :default-team-id])
+                     :file-id file-id
+                     :page-id page-id}}
+             (get-in @state [:tour :places])))
     (t/is (contains? @types :app.main.router/navigate))
-    (t/is (= file-id (:file-id (dtr/get-stored-tour file-id))))
+    (t/is (= :home (dtr/get-place (dtr/get-stored-tour file-id) file-id)))
     (dtr/clear-stored-tour file-id)))

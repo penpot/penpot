@@ -6557,6 +6557,16 @@ msgstr "Paso %s de %s: %s."
 msgid "tours.card.announce-task"
 msgstr "Hecho: %s."
 
+#: src/app/main/ui/workspace/tours.cljs:55
+msgid "tours.card.away"
+msgstr "Este paso ocurre en otro archivo."
+
+#: src/app/main/ui/workspace/tours.cljs:56
+msgid "tours.card.away-unreachable"
+msgstr ""
+"Este paso ocurre en otro archivo: vuelve al paso anterior que lleva hasta "
+"él."
+
 #: src/app/main/ui/workspace/tours.cljs:203
 msgid "tours.card.back"
 msgstr "Atrás"
@@ -6567,7 +6577,9 @@ msgstr "Salir de la visita"
 
 #: src/app/main/ui/workspace/tours.cljs:348
 msgid "tours.card.delete-file"
-msgstr "Eliminar el archivo de prácticas"
+msgid_plural "tours.card.delete-file"
+msgstr[0] "Eliminar el archivo de prácticas"
+msgstr[1] "Eliminar los archivos de prácticas"
 
 #: src/app/main/ui/workspace/tours.cljs:216
 msgid "tours.card.finish"
@@ -6576,6 +6588,10 @@ msgstr "Terminar"
 #: src/app/main/ui/workspace/tours.cljs:559
 msgid "tours.card.finished"
 msgstr "Visita completada"
+
+#: src/app/main/ui/workspace/tours.cljs:233
+msgid "tours.card.go-to-file"
+msgstr "Llévame allí"
 
 #: src/app/main/ui/workspace/tours.cljs:174
 msgid "tours.card.hint"

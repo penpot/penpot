@@ -15,8 +15,8 @@
    [app.main.data.modal :as-alias modal]))
 
 (defn get-world
-  "The parts of `state` a tour looks at. The objects are those of the
-  tour's own page, so its ticks survive a visit to another page.
+  "The parts of `state` a tour looks at. The objects are those of the page
+  of the open place, so its ticks survive a visit to another page.
   `observe`, the `:observe` of the tour or nil, reads whatever else the
   tour needs."
   ([state]
@@ -24,9 +24,11 @@
   ([state observe]
    (let [tour    (:tour state)
          local   (:workspace-local state)
-         file-id (or (:file-id tour) (:current-file-id state))
-         page-id (or (:page-id tour) (:current-page-id state))]
+         place   (get (:places tour) (:place tour))
+         file-id (or (:file-id place) (:current-file-id state))
+         page-id (or (:page-id place) (:current-page-id state))]
      {:tour          tour
+      :place         (:place tour)
       :roles         (:roles tour)
       :objects       (dsh/lookup-page-objects state file-id page-id)
       :selected      (:selected local)

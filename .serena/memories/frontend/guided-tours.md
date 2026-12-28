@@ -1,6 +1,6 @@
 # Guided tours
 
-A guided tour is a card beside a real control of the workspace that asks for a small result and ticks it by reading the file, or the rest of the app state. It runs in a practice file in the user's Drafts, is offered from the menus and from release slides, and never starts unasked. Flag: `:guided-tours`.
+A guided tour is a card beside a real control of the workspace that asks for a small result and ticks it by reading the file, or the rest of the app state. It runs in a practice file in the user's Drafts, and may go on in other files. It is offered from the menus and from release slides, and never starts unasked. Flag: `:guided-tours`.
 
 ## Layers
 
@@ -8,6 +8,17 @@ A guided tour is a card beside a real control of the workspace that asks for a s
 - `app.main.data.workspace.tours` is the engine. `tours.world` holds what a check may read, `tours.camera` moves the view.
 - One namespace per tour under `app.main.data.workspace.tours`. A definition requires `world`, `camera` and workspace events, never the engine.
 - `app.main.ui.workspace.tours` draws the card and the marker; `app.main.ui.tours` is the catalogue modal.
+
+## Several files
+
+A tour runs in *places*, each one a file. `:home` is the practice file; a definition names the others under `:places`. The docstring of the engine gives the keys.
+
+- A step happens in its `:place`, and a task is asked in its own `:place`, both `:home` unless said otherwise. A step that sends the reader to another file is a step of the first file with a task asked in the second.
+- The tour follows the reader and never moves them unasked. In the wrong file, the card says so and offers to go to the right one.
+- `:found?` recognises an open file from the state, which may prove it only after more data loads. The `:found?` of a `:disposable` place must tie the file to the tour's own files, because "delete the practice file" deletes it too.
+- `app.main.data.tours/get-place` alone decides which place an open file is. If a file id stops being enough to name what is open, change it, and what builds a place: `tour-created`, `place-found`, and the navigation of `go-to-place`.
+- One tour runs per browser, and its tabs follow each other through localStorage.
+- A step cannot be entered in a file that the reader may not edit. "Show me" offers its undo through the undo history alone, so a solution that acts on the server, such as creating a file, cannot be undone. A known place whose file is gone is still offered.
 
 ## Adding a tour
 
