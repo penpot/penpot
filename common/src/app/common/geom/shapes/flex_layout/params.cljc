@@ -184,3 +184,22 @@
                 :layout-gap (layout-gap selrects direction)}
          (some? parent)
          (assoc :layout-padding (layout-padding selrects (:selrect parent))))))))
+
+(defn layout-order
+  "The ids of `shapes`, given from the bottom layer up, in the order that
+  keeps them where they are in a layout of `parent` along its direction.
+  Shapes that start at the same point keep their order. Nil when the
+  shapes are not laid out along that direction."
+  [shapes {:keys [layout-flex-dir] :as parent}]
+  (let [rects      (mapv #(layout-rect % parent) shapes)
+        column?    (contains? #{:column :column-reverse} layout-flex-dir)
+        ;; the top layer goes first, so only a reversed layout starts at the bottom one
+        ascending? (contains? #{:column-reverse :row-reverse} layout-flex-dir)
+        start      (if column? :y1 :x1)
+        position   (fn [[_ rect]]
+                     (cond-> (mth/precision (start rect) 2)
+                       (not ascending?) (-)))]
+    (when (= (selrects-axis rects) (if column? :column :row))
+      (->> (map vector shapes rects)
+           (sort-by position)
+           (mapv (comp :id first))))))

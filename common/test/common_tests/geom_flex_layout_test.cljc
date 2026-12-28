@@ -13,10 +13,12 @@
    [app.common.geom.shapes.flex-layout.layout-data :as fld]
    [app.common.geom.shapes.flex-layout.params :as flparams]
    [app.common.geom.shapes.flex-layout.positions :as flp]
+   [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 ;; ---- helpers ----
@@ -450,3 +452,79 @@
   (let [parent (board 0 0 1000 1000)]
     (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :hidden true)
                                    (rect-shape parent [0 60 100 40] :hidden true)])))))
+
+;; ---- layout-initializer, order of the children ----
+
+(defn- board-with
+  "The objects of a board with a rectangle per entry of `rects`, bottom
+  layer first: its name, [x y width height] and optional attributes."
+  [board-attrs rects]
+  (let [board  (cts/setup-shape (merge {:type :frame :x 0 :y 0 :width 1000 :height 1000} board-attrs))
+        shapes (mapv (fn [[shape-name [x y width height] attrs]]
+                       (cts/setup-shape (merge {:type :rect :name shape-name
+                                                :parent-id (:id board) :frame-id (:id board)
+                                                :x x :y y :width width :height height}
+                                               attrs)))
+                     rects)
+        board  (assoc board :shapes (mapv :id shapes))]
+    {:board board
+     :objects (into {(:id board) board} (map (juxt :id identity)) shapes)}))
+
+(defn- add-flex-layout
+  "The direction of the board and the names of its children, bottom layer
+  first, once it gets a flex layout."
+  [{:keys [board objects]}]
+  (let [board ((cls/layout-initializer :flex true true) board objects)]
+    [(:layout-flex-dir board)
+     (mapv #(:name (get objects %)) (:shapes board))]))
+
+(t/deftest flex-layout-orders-a-shuffled-column-as-it-looks
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["bottom" [0 120 100 40]]
+                                            ["top"    [0 0 300 40]]])))))
+
+(t/deftest flex-layout-orders-a-shuffled-row-as-it-looks
+  (t/is (= [:row ["right" "centre" "left"]]
+           (add-flex-layout (board-with {} [["centre" [60 0 40 200]]
+                                            ["right"  [120 0 40 100]]
+                                            ["left"   [0 0 40 300]]])))))
+
+(t/deftest flex-layout-orders-a-shuffled-reversed-column-as-it-looks
+  (t/is (= [:column-reverse ["top" "middle" "bottom"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["top"    [0 0 300 40]]
+                                            ["bottom" [0 150 100 40]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-already-in-order
+  (t/is (= [:column-reverse ["top" "bottom"]]
+           (add-flex-layout (board-with {} [["top"    [0 0 300 40]]
+                                            ["bottom" [0 60 50 40]]])))))
+
+(t/deftest flex-layout-keeps-hidden-children-at-their-index
+  (t/is (= [:column ["bottom" "hidden" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["hidden" [0 500 10 10] {:hidden true}]
+                                            ["bottom" [0 120 100 40]]
+                                            ["top"    [0 0 300 40]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-without-a-clear-axis
+  (t/is (= [:row-reverse ["c" "a" "d" "b"]]
+           (add-flex-layout (board-with {} [["c" [120 60 100 40]]
+                                            ["a" [0 0 100 40]]
+                                            ["d" [0 60 100 40]]
+                                            ["b" [120 0 100 40]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-side-by-side-in-a-column
+  ;; "left" and "right" start at the same height, one of them with float noise
+  (t/is (= [:column-reverse ["header" "left" "right"]]
+           (add-flex-layout (board-with {} [["header" [0 0 300 20]]
+                                            ["left"   [0 100.00000059604645 100 20]]
+                                            ["right"  [200 100 100 20]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-the-children-of-a-copy
+  (t/is (= [:column ["middle" "bottom" "top"]]
+           (add-flex-layout (board-with {:shape-ref (uuid/next)}
+                                        [["middle" [0 60 200 40]]
+                                         ["bottom" [0 120 100 40]]
+                                         ["top"    [0 0 300 40]]])))))
