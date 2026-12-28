@@ -1,8 +1,8 @@
 msgid ""
 msgstr ""
 "PO-Revision-Date: 2026-12-28 08:56+0000\n"
-"Last-Translator: Danial Shirali "
-"<danialshirali16@users.noreply.hosted.weblate.org>\n"
+"Last-Translator: Ahmad HosseinBor <ahmadhb@users.noreply.hosted.weblate.org>"
+"\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
 "fa/>\n"
 "Language: fa\n"
@@ -551,7 +551,7 @@ msgstr ""
 
 #: src/app/main/ui/exports/assets.cljs:175
 msgid "dashboard.export-shapes.how-to-link"
-msgstr "اطلاعات نحوه تنظیم اکسپورت در پنپات."
+msgstr "اطلاعات نحوه تنظیم اکسپورت در Penpot."
 
 #: src/app/main/ui/exports/assets.cljs:170
 msgid "dashboard.export-shapes.no-elements"
@@ -2839,7 +2839,7 @@ msgstr "خانواده فونت"
 
 #: src/app/main/ui/dashboard/fonts.cljs:502
 msgid "labels.font-variants"
-msgstr "استایل‌ها"
+msgstr "سبک‌ها"
 
 #: src/app/main/ui/dashboard/fonts.cljs:82, src/app/main/ui/dashboard/sidebar.cljs:367
 msgid "labels.fonts"
@@ -2851,7 +2851,7 @@ msgstr "مخزن Github"
 
 #: src/app/main/ui/dashboard/sidebar.cljs:440, src/app/main/ui/workspace/main_menu.cljs:231
 msgid "labels.give-feedback"
-msgstr "بازخورد بده"
+msgstr "ارسال بازخورد"
 
 #: src/app/main/ui/auth/login_modal.cljs:140, src/app/main/ui/auth/recovery_request.cljs:103, src/app/main/ui/auth/register.cljs:365, src/app/main/ui/static.cljs:213
 msgid "labels.go-back"
@@ -3187,7 +3187,7 @@ msgstr "بازیابی"
 
 #: src/app/main/ui/components/progress.cljs:80, src/app/main/ui/static.cljs:338, src/app/main/ui/static.cljs:347, src/app/main/ui/static.cljs:445
 msgid "labels.retry"
-msgstr "امتحان دوباره"
+msgstr "تلاش مجدد"
 
 #: src/app/main/ui/dashboard/team.cljs:615, src/app/main/ui/dashboard/team.cljs:1221
 msgid "labels.role"
@@ -6031,7 +6031,7 @@ msgstr "توزیع فاصله عمودی (%s)"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/align.cljs:91
 msgid "workspace.align.vtop"
-msgstr "تراز کردن بالا (%s)"
+msgstr "تراز کردن در بالا (%s)"
 
 #: src/app/main/ui/workspace/sidebar/assets.cljs:210
 msgid "workspace.assets.add-library"
@@ -7169,7 +7169,7 @@ msgstr "استفاده از پیش‌فرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:294
 msgid "workspace.options.grid.params.width"
-msgstr "پهنا"
+msgstr "عرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:208
 msgid "workspace.options.grid.row"
@@ -7205,7 +7205,7 @@ msgstr "تغییر وضعیت راهنما"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:581, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:600
 msgid "workspace.options.height"
-msgstr "بلندی"
+msgstr "ارتفاع"
 
 #: src/app/main/ui/workspace/sidebar/options.cljs:244
 msgid "workspace.options.inspect"
@@ -7229,7 +7229,7 @@ msgstr "حل کردن"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:378
 msgid "workspace.options.interaction-animation-none"
-msgstr "هیچ‌یک"
+msgstr "هیچ‌کدام"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:385
 msgid "workspace.options.interaction-animation-push"
@@ -7537,7 +7537,7 @@ msgstr "پروتوتایپ"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:178, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:290
 msgid "workspace.options.radius"
-msgstr "گردی"
+msgstr "شعاع"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:254, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:330
 msgid "workspace.options.radius-bottom-left"
@@ -8344,7 +8344,7 @@ msgstr "حذف گروه"
 
 #: src/app/main/ui/workspace/context_menu.cljs:533, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:82
 msgid "workspace.shape.menu.union"
-msgstr "متحد"
+msgstr "اتحاد"
 
 #: src/app/main/ui/workspace/context_menu.cljs:579, src/app/main/ui/workspace/sidebar/layer_item.cljs:200, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:279, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:331
 msgid "workspace.shape.menu.unlock"
@@ -9075,7 +9075,7 @@ msgstr "%s حذف شد"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:153
 msgid "workspace.undo.entry.modify"
-msgstr "اصلاح شد %s"
+msgstr "%s اصلاح شده"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:155
 msgid "workspace.undo.entry.move"
