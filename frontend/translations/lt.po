@@ -12,11 +12,11 @@ msgstr ""
 "(n%100<10 || n%100>=20) ? 1 : 2);\n"
 "X-Generator: Weblate 2026.12.1.dev0\n"
 
-#: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
+#: src/app/main/ui/auth/login_modal.cljs:126, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:208
 msgid "auth.already-have-account"
 msgstr "Jau turite paskyrą?"
 
-#: src/app/main/ui/auth/recovery.cljs:83
+#: src/app/main/ui/auth/recovery.cljs:86
 msgid "auth.confirm-password"
 msgstr "Slaptažodžio patvirtinimas"
 
@@ -30,7 +30,7 @@ msgstr ""
 "Tai yra DEMONSTRACINĖ versija, NEKURKITE tikrų darbų, nes projektai "
 "periodiškai - šalinami."
 
-#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:109
+#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:110
 msgid "auth.forgot-password"
 msgstr "Pamiršote slaptažodį?"
 
@@ -38,7 +38,7 @@ msgstr "Pamiršote slaptažodį?"
 msgid "auth.fullname"
 msgstr "Vardas ir Pavardė"
 
-#: src/app/main/ui/auth/login_modal.cljs:130, src/app/main/ui/auth/register.cljs:231, src/app/main/ui/static.cljs:199
+#: src/app/main/ui/auth/login_modal.cljs:131, src/app/main/ui/auth/register.cljs:231, src/app/main/ui/static.cljs:214
 msgid "auth.login-here"
 msgstr "Prisijungimas čia"
 
@@ -62,11 +62,11 @@ msgstr "LDAP"
 msgid "auth.login-with-oidc-submit"
 msgstr "OpenID"
 
-#: src/app/main/ui/auth/recovery.cljs:76
+#: src/app/main/ui/auth/recovery.cljs:79
 msgid "auth.new-password"
 msgstr "Įveskite naują slaptažodį"
 
-#: src/app/main/ui/auth/recovery.cljs:52
+#: src/app/main/ui/auth/recovery.cljs:55
 msgid "auth.notifications.password-changed-successfully"
 msgstr "Slaptažodis sėkmingai pakeistas"
 
@@ -98,23 +98,23 @@ msgstr "Privatumo politika"
 msgid "auth.recovery-request-submit"
 msgstr "Atkurti slaptažodį"
 
-#: src/app/main/ui/auth/recovery.cljs:95, src/app/main/ui/auth/recovery_request.cljs:94
+#: src/app/main/ui/auth/recovery.cljs:106, src/app/main/ui/auth/recovery_request.cljs:94
 msgid "auth.recovery-request-subtitle"
 msgstr "Atsiųsime jums el. laišką su instrukcijomis"
 
-#: src/app/main/ui/auth/recovery.cljs:94, src/app/main/ui/auth/recovery_request.cljs:93
+#: src/app/main/ui/auth/recovery.cljs:105, src/app/main/ui/auth/recovery_request.cljs:93
 msgid "auth.recovery-request-title"
 msgstr "Pamiršote slaptažodį?"
 
-#: src/app/main/ui/auth/recovery.cljs:86
+#: src/app/main/ui/auth/recovery.cljs:89
 msgid "auth.recovery-submit"
 msgstr "Slaptažodžio keitimas"
 
-#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:113, src/app/main/ui/static.cljs:177
+#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:114, src/app/main/ui/static.cljs:192
 msgid "auth.register"
 msgstr "Dar neturite paskyros?"
 
-#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:118, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:183
+#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:119, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:198
 msgid "auth.register-submit"
 msgstr "Sukurti paskyrą"
 
@@ -122,114 +122,114 @@ msgstr "Sukurti paskyrą"
 msgid "auth.register-title"
 msgstr "Sukurti paskyrą"
 
-#: src/app/main/ui/auth/register.cljs:264, src/app/main/ui/dashboard/sidebar.cljs:535, src/app/main/ui/workspace/main_menu.cljs:211
+#: src/app/main/ui/auth/register.cljs:264, src/app/main/ui/dashboard/sidebar.cljs:541, src/app/main/ui/workspace/main_menu.cljs:213
 msgid "auth.terms-of-service"
 msgstr "Paslaugų teikimo sąlygos"
 
-#: src/app/main/ui/workspace/libraries.cljs:489, src/app/main/ui/workspace/libraries.cljs:860
+#: src/app/main/ui/workspace/libraries.cljs:568, src/app/main/ui/workspace/libraries.cljs:939
 msgid "common.publish"
 msgstr "Paskelbti"
 
-#: src/app/main/ui/viewer/share_link.cljs:309, src/app/main/ui/viewer/share_link.cljs:319
+#: src/app/main/ui/viewer/share_link.cljs:161
 msgid "common.share-link.all-users"
 msgstr "Visi Penpot vartotojai"
 
-#: src/app/main/ui/viewer/share_link.cljs:202
+#: src/app/main/ui/viewer/share_link.cljs:210
 msgid "common.share-link.confirm-deletion-link-description"
 msgstr ""
 "Ar tikrai norite pašalinti šią nuorodą? Jei tai padarysite, ji niekam "
 "nebebus pasiekiama"
 
-#: src/app/main/ui/viewer/share_link.cljs:264, src/app/main/ui/viewer/share_link.cljs:294
+#: src/app/main/ui/viewer/share_link.cljs:125, src/app/main/ui/viewer/share_link.cljs:151
 msgid "common.share-link.current-tag"
 msgstr "(dabartinis)"
 
-#: src/app/main/ui/viewer/share_link.cljs:211, src/app/main/ui/viewer/share_link.cljs:217
+#: src/app/main/ui/viewer/share_link.cljs:220, src/app/main/ui/viewer/share_link.cljs:326
 msgid "common.share-link.destroy-link"
 msgstr "Naikinti nuorodą"
 
-#: src/app/main/ui/viewer/share_link.cljs:223
+#: src/app/main/ui/viewer/share_link.cljs:330
 msgid "common.share-link.get-link"
 msgstr "Gauti nuorodą"
 
-#: src/app/main/ui/viewer/share_link.cljs:140
+#: src/app/main/ui/viewer/share_link.cljs:59
 msgid "common.share-link.link-copied-success"
 msgstr "Nuoroda sėkmingai nukopijuota"
 
-#: src/app/main/ui/viewer/share_link.cljs:236
+#: src/app/main/ui/viewer/share_link.cljs:164
 msgid "common.share-link.manage-ops"
 msgstr "Valdyti leidimus"
 
-#: src/app/main/ui/viewer/share_link.cljs:282
+#: src/app/main/ui/viewer/share_link.cljs:135
 msgid "common.share-link.page-shared"
 msgid_plural "common.share-link.page-shared"
 msgstr[0] "Bendrinamas 1 puslapis"
 msgstr[1] "Bendrinami % puslapiai"
 msgstr[2] "Bendrinama % puslapių"
 
-#: src/app/main/ui/viewer/share_link.cljs:303
+#: src/app/main/ui/viewer/share_link.cljs:172
 msgid "common.share-link.permissions-can-comment"
 msgstr "Gali komentuoti"
 
-#: src/app/main/ui/viewer/share_link.cljs:313
+#: src/app/main/ui/viewer/share_link.cljs:177
 msgid "common.share-link.permissions-can-inspect"
 msgstr "Gali apžiūrėti kodą"
 
-#: src/app/main/ui/viewer/share_link.cljs:197
+#: src/app/main/ui/viewer/share_link.cljs:320
 msgid "common.share-link.permissions-hint"
 msgstr "Kiekvienas, turintis nuorodą, turės prieigą"
 
-#: src/app/main/ui/viewer/share_link.cljs:246
+#: src/app/main/ui/viewer/share_link.cljs:115
 msgid "common.share-link.permissions-pages"
 msgstr "Bendrinti puslapiai"
 
-#: src/app/main/ui/viewer/share_link.cljs:187
+#: src/app/main/ui/viewer/share_link.cljs:310, src/app/main/ui/viewer/share_link.cljs:311
 msgid "common.share-link.placeholder"
 msgstr "Bendrinama nuoroda bus rodoma čia"
 
-#: src/app/main/ui/viewer/share_link.cljs:308, src/app/main/ui/viewer/share_link.cljs:318
+#: src/app/main/ui/viewer/share_link.cljs:160
 msgid "common.share-link.team-members"
 msgstr "Tik komandos nariams"
 
-#: src/app/main/ui/viewer/share_link.cljs:174
+#: src/app/main/ui/viewer/share_link.cljs:404
 msgid "common.share-link.title"
 msgstr "Dalinkitės prototipais"
 
-#: src/app/main/ui/viewer/share_link.cljs:274
+#: src/app/main/ui/viewer/share_link.cljs:131
 msgid "common.share-link.view-all"
 msgstr "Rinktis viską"
 
-#: src/app/main/ui/workspace/libraries.cljs:484, src/app/main/ui/workspace/libraries.cljs:855
+#: src/app/main/ui/workspace/libraries.cljs:563, src/app/main/ui/workspace/libraries.cljs:934
 msgid "common.unpublish"
 msgstr "Atšaukti paskelbimą"
 
-#: src/app/main/ui/dashboard/projects.cljs:98
+#: src/app/main/ui/dashboard/projects.cljs:109
 msgid "dasboard.team-hero.management"
 msgstr "Komandos valdymas"
 
-#: src/app/main/ui/dashboard/projects.cljs:97
+#: src/app/main/ui/dashboard/projects.cljs:106
 msgid "dasboard.team-hero.text"
 msgstr ""
 "Penpot yra skirtas komandoms. Pakvieskite narius bendram darbui su "
 "projektais ir failais"
 
-#: src/app/main/ui/dashboard/projects.cljs:95
+#: src/app/main/ui/dashboard/projects.cljs:104
 msgid "dasboard.team-hero.title"
 msgstr "Suburkite komandą!"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:324, src/app/main/ui/workspace/main_menu.cljs:701
+#: src/app/main/ui/dashboard/file_menu.cljs:350, src/app/main/ui/workspace/main_menu.cljs:703
 msgid "dashboard.add-shared"
 msgstr "Pridėti kaip bendrinamą biblioteką"
 
-#: src/app/main/ui/settings/profile.cljs:79
+#: src/app/main/ui/settings/profile.cljs:80
 msgid "dashboard.change-email"
 msgstr "Keisti el. paštą"
 
-#: src/app/main/data/dashboard.cljs:317, src/app/main/data/dashboard.cljs:553, src/app/main/data/workspace/pages.cljs:206
+#: src/app/main/data/dashboard.cljs:323, src/app/main/data/dashboard.cljs:596, src/app/main/data/workspace/pages.cljs:255
 msgid "dashboard.copy-suffix"
 msgstr "(kopija)"
 
-#: src/app/main/ui/dashboard/organization_team_switch.cljs:393
+#: src/app/main/ui/dashboard/organization_team_switch.cljs:392
 msgid "dashboard.create-new-team"
 msgstr "Sukurti naują komandą"
 
@@ -237,72 +237,72 @@ msgstr "Sukurti naują komandą"
 msgid "dashboard.default-team-name"
 msgstr "Jūsų Penpot"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:227, src/app/main/ui/dashboard/team_form.cljs:157
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:229, src/app/main/ui/dashboard/team_form.cljs:156
 msgid "dashboard.delete-team"
 msgstr "Naikinti komandą"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:302, src/app/main/ui/dashboard/project_menu.cljs:94
+#: src/app/main/ui/dashboard/file_menu.cljs:325, src/app/main/ui/dashboard/project_menu.cljs:101
 msgid "dashboard.duplicate"
 msgstr "Dublikatas"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:269
+#: src/app/main/ui/dashboard/file_menu.cljs:288
 msgid "dashboard.duplicate-multi"
 msgstr "Dubliuoti %s failus"
 
-#: src/app/main/ui/workspace/main_menu.cljs:746
+#: src/app/main/ui/workspace/main_menu.cljs:748
 msgid "dashboard.export-frames"
 msgstr "Eksportuokite darbalaukius į PDF"
 
-#: src/app/main/ui/exports/assets.cljs:194
+#: src/app/main/ui/exports/assets.cljs:188
 msgid "dashboard.export-frames.title"
 msgstr "Eksportuoti į PDF"
 
-#: src/app/main/ui/exports/assets.cljs:103
+#: src/app/main/ui/exports/assets.cljs:98
 msgid "dashboard.export-multiple.selected"
 msgstr "Pasirinkta %s iš %s elementų"
 
-#: src/app/main/ui/workspace/main_menu.cljs:729
+#: src/app/main/ui/workspace/main_menu.cljs:731
 msgid "dashboard.export-shapes"
 msgstr "Eksportuoti"
 
-#: src/app/main/ui/exports/assets.cljs:171
+#: src/app/main/ui/exports/assets.cljs:165
 msgid "dashboard.export-shapes.how-to"
 msgstr ""
 "Galite pridėti eksportavimo nustatymus prie elementų iš dizaino ypatybių "
 "(dešinės šoninės juostos apačioje)."
 
-#: src/app/main/ui/exports/assets.cljs:175
+#: src/app/main/ui/exports/assets.cljs:169
 msgid "dashboard.export-shapes.how-to-link"
 msgstr "Informacija, kaip nustatyti eksportą \"Penpot\"."
 
-#: src/app/main/ui/exports/assets.cljs:170
+#: src/app/main/ui/exports/assets.cljs:164
 msgid "dashboard.export-shapes.no-elements"
 msgstr "Nėra elementų su eksporto nustatymais."
 
-#: src/app/main/ui/exports/assets.cljs:181
+#: src/app/main/ui/exports/assets.cljs:175
 msgid "dashboard.export-shapes.title"
 msgstr "Eksportuoti pažymėtą sritį"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:652
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:666
 msgid "dashboard.fonts.deleted-placeholder"
 msgstr "Šriftas ištrintas"
 
-#: src/app/main/ui/dashboard/fonts.cljs:251
+#: src/app/main/ui/dashboard/fonts.cljs:275
 msgid "dashboard.fonts.dismiss-all"
 msgstr "Atmesti visus"
 
-#: src/app/main/ui/dashboard/fonts.cljs:528
+#: src/app/main/ui/dashboard/fonts.cljs:552
 msgid "dashboard.fonts.empty-placeholder"
 msgstr "Vis dar neįdiegėte tinkintų šriftų."
 
-#: src/app/main/ui/dashboard/fonts.cljs:237
+#: src/app/main/ui/dashboard/fonts.cljs:261
 msgid "dashboard.fonts.fonts-added"
 msgid_plural "dashboard.fonts.fonts-added"
 msgstr[0] "Pridėtas 1 šriftas"
 msgstr[1] "Pridėti %s šriftai"
 msgstr[2] "Šriftas(-ai) pridėti"
 
-#: src/app/main/ui/dashboard/fonts.cljs:210
+#: src/app/main/ui/dashboard/fonts.cljs:233
 #, markdown
 msgid "dashboard.fonts.hero-text1"
 msgstr ""
@@ -312,49 +312,48 @@ msgstr ""
 "šriftų šeima**. Galite įkelti šių formatų šriftus: **TTF, OTF ir WOFF** "
 "(reikės tik vieno)."
 
-#: src/app/main/ui/dashboard/fonts.cljs:225
+#: src/app/main/ui/dashboard/fonts.cljs:249
 #, markdown
 msgid "dashboard.fonts.hero-text2"
 msgstr ""
-"Turėtumėte įkelti tik tuos šriftus, kurie jums priklauso arba kuriuos "
-"turite licenciją naudoti \"Penpot\". Daugiau informacijos rasite "
-"[Penpot'paslaugų teikimo sąlygų](%s) skyriuje \"Turinio teisės\". Taip pat "
-"galite paskaityti apie [šriftų "
-"licencijavimą](https://www.typography.com/faq)."
+"Turėtumėte įkelti tik tuos šriftus, kurie jums priklauso arba kuriuos turite "
+"licenciją naudoti \"Penpot\". Daugiau informacijos rasite [Penpot'paslaugų "
+"teikimo sąlygų](%s) skyriuje \"Turinio teisės\". Taip pat galite paskaityti "
+"apie [šriftų licencijavimą](https://www.typography.com/faq)."
 
-#: src/app/main/ui/dashboard/fonts.cljs:245
+#: src/app/main/ui/dashboard/fonts.cljs:269
 msgid "dashboard.fonts.upload-all"
 msgstr "Įkelti viską"
 
-#: src/app/main/ui/dashboard/project_menu.cljs:110
+#: src/app/main/ui/dashboard/project_menu.cljs:126
 msgid "dashboard.import"
 msgstr "Importuokite Penpot failus"
 
-#: src/app/main/data/imports.cljs:272, src/app/main/data/imports.cljs:275, src/app/main/ui/dashboard/import.cljs:343
+#: src/app/main/data/imports.cljs:407, src/app/main/data/imports.cljs:410, src/app/main/ui/dashboard/import.cljs:360
 msgid "dashboard.import.analyze-error"
 msgstr "Oi! Nepavyko importuoti šio failo"
 
-#: src/app/main/ui/dashboard/import.cljs:688
+#: src/app/main/ui/dashboard/import.cljs:729
 msgid "dashboard.import.import-warning"
 msgstr "Kai kuriuose failuose buvo netinkamų objektų, kurie buvo pašalinti."
 
-#: src/app/main/data/dashboard.cljs:524, src/app/main/data/dashboard.cljs:636
+#: src/app/main/data/dashboard.cljs:553, src/app/main/data/dashboard.cljs:729
 msgid "dashboard.new-file-prefix"
 msgstr "Naujas failas"
 
-#: src/app/main/ui/dashboard/projects.cljs:67
+#: src/app/main/ui/dashboard/projects.cljs:69
 msgid "dashboard.new-project"
 msgstr "+ Naujas projektas"
 
-#: src/app/main/data/dashboard.cljs:269, src/app/main/data/dashboard.cljs:639
+#: src/app/main/data/dashboard.cljs:275, src/app/main/data/dashboard.cljs:732
 msgid "dashboard.new-project-prefix"
 msgstr "Naujas projektas"
 
-#: src/app/main/ui/dashboard/search.cljs:90
+#: src/app/main/ui/dashboard/search.cljs:92
 msgid "dashboard.no-matches-for"
 msgstr "Nerasta jokių atitikmenų pagal \"%s\""
 
-#: src/app/main/ui/dashboard/sidebar.cljs:393
+#: src/app/main/ui/dashboard/sidebar.cljs:399
 msgid "dashboard.no-projects-placeholder"
 msgstr "Prisegti projektai bus rodomi čia"
 
@@ -366,43 +365,42 @@ msgstr "Jūsų el. pašto adresas sėkmingai atnaujintas"
 msgid "dashboard.notifications.email-verified-successfully"
 msgstr "Jūsų el. pašto adresas buvo sėkmingai patvirtintas"
 
-#: src/app/main/ui/settings/password.cljs:52
+#: src/app/main/ui/settings/password.cljs:54
 msgid "dashboard.notifications.password-saved"
 msgstr "Slaptažodis sėkmingai išsaugotas!"
 
-#: src/app/main/ui/dashboard/team.cljs:1740
+#: src/app/main/ui/dashboard/team.cljs:1811
 msgid "dashboard.num-of-members"
 msgstr "%s nariai"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:294
-#, fuzzy
+#: src/app/main/ui/dashboard/file_menu.cljs:317
 msgid "dashboard.open-in-new-tab"
 msgstr "Atidarykite failą naujame skirtuke"
 
-#: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
+#: src/app/main/ui/dashboard/deleted.cljs:172, src/app/main/ui/dashboard/files.cljs:157, src/app/main/ui/dashboard/grid.cljs:503, src/app/main/ui/dashboard/grid.cljs:514, src/app/main/ui/dashboard/grid.cljs:557, src/app/main/ui/dashboard/projects.cljs:237, src/app/main/ui/dashboard/projects.cljs:296, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
 msgstr "Nustatymai"
 
-#: src/app/main/ui/settings/password.cljs:112, src/app/main/ui/settings/password.cljs:126
+#: src/app/main/ui/settings/password.cljs:114, src/app/main/ui/settings/password.cljs:132
 msgid "dashboard.password-change"
 msgstr "Keisti slaptažodį"
 
-#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/project_menu.cljs:98, src/app/main/ui/dashboard/projects.cljs:260
+#: src/app/main/ui/dashboard/files.cljs:134, src/app/main/ui/dashboard/projects.cljs:271
 msgid "dashboard.pin-unpin"
 msgstr "Prisegti/Atsegti"
 
-#: src/app/main/ui/dashboard/deleted.cljs:69, src/app/main/ui/dashboard/projects.cljs:58
+#: src/app/main/ui/dashboard/deleted.cljs:71, src/app/main/ui/dashboard/projects.cljs:60
 msgid "dashboard.projects-title"
 msgstr "Projektai"
 
-#: src/app/main/ui/settings/profile.cljs:92
+#: src/app/main/ui/settings/profile.cljs:93
 msgid "dashboard.remove-account"
 msgstr "Norite pašalinti paskyrą?"
 
-#: src/app/main/ui/settings/options.cljs:77
+#: src/app/main/ui/settings/options.cljs:78
 msgid "dashboard.theme-change"
 msgstr "Vartotojo sąsajos tema"
 
-#: src/app/main/ui/auth/recovery.cljs:47
+#: src/app/main/ui/auth/recovery.cljs:50
 msgid "errors.invalid-recovery-token"
 msgstr "Atkūrimo prieigos raktas neteisingas."

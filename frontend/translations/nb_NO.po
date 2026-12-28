@@ -11,11 +11,11 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
 "X-Generator: Weblate 2026.12.1.dev0\n"
 
-#: src/app/main/ui/auth/recovery.cljs:83
+#: src/app/main/ui/auth/recovery.cljs:86
 msgid "auth.confirm-password"
 msgstr "Bekreft passord"
 
-#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:109
+#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:110
 msgid "auth.forgot-password"
 msgstr "Glemt passordet?"
 
@@ -23,7 +23,7 @@ msgstr "Glemt passordet?"
 msgid "auth.fullname"
 msgstr "Fullt navn"
 
-#: src/app/main/ui/auth/recovery.cljs:76
+#: src/app/main/ui/auth/recovery.cljs:79
 msgid "auth.new-password"
 msgstr "Skriv inn et nytt passord"
 
@@ -35,15 +35,15 @@ msgstr "Passord"
 msgid "auth.recovery-request-submit"
 msgstr "Gjenopprett passord"
 
-#: src/app/main/ui/auth/recovery.cljs:86
+#: src/app/main/ui/auth/recovery.cljs:89
 msgid "auth.recovery-submit"
 msgstr "Endre passordet ditt"
 
-#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:113, src/app/main/ui/static.cljs:177
+#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:114, src/app/main/ui/static.cljs:192
 msgid "auth.register"
 msgstr "Ingen konto enda?"
 
-#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:118, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:183
+#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:119, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:198
 msgid "auth.register-submit"
 msgstr "Opprett konto"
 
@@ -51,11 +51,11 @@ msgstr "Opprett konto"
 msgid "auth.register-title"
 msgstr "Opprett konto"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:324, src/app/main/ui/workspace/main_menu.cljs:701
+#: src/app/main/ui/dashboard/file_menu.cljs:350, src/app/main/ui/workspace/main_menu.cljs:703
 msgid "dashboard.add-shared"
 msgstr "Legg til som delt bibliotek"
 
-#: src/app/main/data/dashboard.cljs:317, src/app/main/data/dashboard.cljs:553, src/app/main/data/workspace/pages.cljs:206
+#: src/app/main/data/dashboard.cljs:323, src/app/main/data/dashboard.cljs:596, src/app/main/data/workspace/pages.cljs:255
 msgid "dashboard.copy-suffix"
 msgstr "(kopi)"
 
@@ -63,15 +63,15 @@ msgstr "(kopi)"
 msgid "dashboard.default-team-name"
 msgstr "Din Penpot"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:227, src/app/main/ui/dashboard/team_form.cljs:157
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:229, src/app/main/ui/dashboard/team_form.cljs:156
 msgid "dashboard.delete-team"
 msgstr "Slett lag"
 
-#: src/app/main/ui/dashboard/team.cljs:133, src/app/main/ui/dashboard/team.cljs:855
+#: src/app/main/ui/dashboard/team.cljs:159, src/app/main/ui/dashboard/team.cljs:907
 msgid "dashboard.invite-profile"
 msgstr "Inviter til team"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:210, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:216, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:221, src/app/main/ui/dashboard/team.cljs:455
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:212, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:218, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:223, src/app/main/ui/dashboard/team.cljs:490
 msgid "dashboard.leave-team"
 msgstr "Forlat team"
 
@@ -79,84 +79,83 @@ msgstr "Forlat team"
 msgid "dashboard.libraries-title"
 msgstr "Delte biblioteker"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:308, src/app/main/ui/dashboard/project_menu.cljs:101
+#: src/app/main/ui/dashboard/file_menu.cljs:331, src/app/main/ui/dashboard/project_menu.cljs:112
 msgid "dashboard.move-to"
 msgstr "Flytt til"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:272
+#: src/app/main/ui/dashboard/file_menu.cljs:291
 msgid "dashboard.move-to-multi"
 msgstr "Flytt %s filer til"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:73
+#: src/app/main/ui/dashboard/file_menu.cljs:75
 msgid "dashboard.move-to-other-team"
 msgstr "Flytt til annet team"
 
-#: src/app/main/ui/dashboard/files.cljs:127, src/app/main/ui/dashboard/projects.cljs:268
+#: src/app/main/ui/dashboard/files.cljs:129, src/app/main/ui/dashboard/projects.cljs:279
 msgid "dashboard.new-file"
 msgstr "+ Ny fil"
 
-#: src/app/main/ui/dashboard/projects.cljs:67
+#: src/app/main/ui/dashboard/projects.cljs:69
 msgid "dashboard.new-project"
 msgstr "+ Nytt prosjekt"
 
-#: src/app/main/ui/dashboard/team.cljs:1740
+#: src/app/main/ui/dashboard/team.cljs:1811
 msgid "dashboard.num-of-members"
 msgstr "%s medlemmer"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:294
-#, fuzzy
+#: src/app/main/ui/dashboard/file_menu.cljs:317
 msgid "dashboard.open-in-new-tab"
 msgstr "Åpne fil i ny fane"
 
-#: src/app/main/ui/settings/password.cljs:112, src/app/main/ui/settings/password.cljs:126
+#: src/app/main/ui/settings/password.cljs:114, src/app/main/ui/settings/password.cljs:132
 msgid "dashboard.password-change"
 msgstr "Endre passord"
 
-#: src/app/main/ui/dashboard/files.cljs:132, src/app/main/ui/dashboard/project_menu.cljs:98, src/app/main/ui/dashboard/projects.cljs:260
+#: src/app/main/ui/dashboard/files.cljs:134, src/app/main/ui/dashboard/projects.cljs:271
 msgid "dashboard.pin-unpin"
 msgstr "Fest/løsne"
 
-#: src/app/main/ui/dashboard/deleted.cljs:69, src/app/main/ui/dashboard/projects.cljs:58
+#: src/app/main/ui/dashboard/deleted.cljs:71, src/app/main/ui/dashboard/projects.cljs:60
 msgid "dashboard.projects-title"
 msgstr "Prosjekter"
 
-#: src/app/main/ui/settings/profile.cljs:92
+#: src/app/main/ui/settings/profile.cljs:93
 msgid "dashboard.remove-account"
 msgstr "Ønsker du å fjerne kontoen din?"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:215, src/app/main/ui/dashboard/sidebar.cljs:216, src/app/main/ui/ds/controls/shared/searchable_options_dropdown.cljs:140
+#: src/app/main/ui/dashboard/sidebar.cljs:219, src/app/main/ui/dashboard/sidebar.cljs:220, src/app/main/ui/ds/controls/shared/searchable_options_dropdown.cljs:140
 msgid "dashboard.search-placeholder"
 msgstr "Søk …"
 
-#: src/app/main/ui/dashboard/search.cljs:82
+#: src/app/main/ui/dashboard/search.cljs:84
 msgid "dashboard.searching-for"
 msgstr "Şøker etter «%s» …"
 
-#: src/app/main/ui/settings/options.cljs:69
+#: src/app/main/ui/settings/options.cljs:70
 msgid "dashboard.select-ui-language"
 msgstr "Velg grensesnittsspråk"
 
-#: src/app/main/ui/settings/options.cljs:79
+#: src/app/main/ui/settings/options.cljs:80
 msgid "dashboard.select-ui-theme"
 msgstr "Velg drakt"
 
-#: src/app/main/ui/dashboard/projects.cljs:297
+#: src/app/main/ui/dashboard/projects.cljs:310
 msgid "dashboard.show-all-files"
 msgstr "Vis alle filer"
 
-#: src/app/main/ui/dashboard/team.cljs:1682
+#: src/app/main/ui/dashboard/team.cljs:1750
 msgid "dashboard.team-info"
 msgstr "Teaminfo"
 
-#: src/app/main/ui/dashboard/team.cljs:1728
+#: src/app/main/ui/dashboard/team.cljs:1799
 msgid "dashboard.team-members"
 msgstr "Teammedlemmer"
 
-#: src/app/main/ui/dashboard/team.cljs:1744
+#: src/app/main/ui/dashboard/team.cljs:1815
 msgid "dashboard.team-projects"
 msgstr "Lagprosjekter"
 
-#: src/app/main/ui/settings/options.cljs:77
+#: src/app/main/ui/settings/options.cljs:78
 msgid "dashboard.theme-change"
 msgstr "Utseende"
 
@@ -164,19 +163,19 @@ msgstr "Utseende"
 msgid "dashboard.your-account-title"
 msgstr "Din konto"
 
-#: src/app/main/ui/settings/profile.cljs:64
+#: src/app/main/ui/settings/profile.cljs:65
 msgid "dashboard.your-name"
 msgstr "Ditt navn"
 
-#: src/app/main/ui/comments.cljs:719, src/app/main/ui/confirm.cljs:43, src/app/main/ui/settings/subscription.cljs:331, src/app/main/ui/settings/subscription.cljs:364, src/app/main/ui/settings/subscription.cljs:869, src/app/main/ui/settings/subscription.cljs:920, src/app/main/ui/settings/subscription.cljs:930, src/app/main/ui/workspace/plugins.cljs:438, src/app/main/ui/workspace/plugins.cljs:503
+#: src/app/main/ui/comments.cljs:719, src/app/main/ui/confirm.cljs:40, src/app/main/ui/settings/subscription.cljs:334, src/app/main/ui/settings/subscription.cljs:365, src/app/main/ui/settings/subscription.cljs:858, src/app/main/ui/settings/subscription.cljs:916, src/app/main/ui/workspace/plugins.cljs:440, src/app/main/ui/workspace/plugins.cljs:501
 msgid "ds.confirm-cancel"
 msgstr "Avbryt"
 
-#: src/app/main/ui/confirm.cljs:44, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:156, src/app/main/ui/workspace/sidebar/options/menus/variants_help_modal.cljs:102
+#: src/app/main/ui/confirm.cljs:41, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:157, src/app/main/ui/workspace/sidebar/options/menus/variants_help_modal.cljs:86
 msgid "ds.confirm-ok"
 msgstr "OK"
 
-#: src/app/main/ui/confirm.cljs:42, src/app/main/ui/confirm.cljs:46
+#: src/app/main/ui/confirm.cljs:39, src/app/main/ui/confirm.cljs:43
 msgid "ds.confirm-title"
 msgstr "Er du sikker?"
 
@@ -184,7 +183,7 @@ msgstr "Er du sikker?"
 msgid "errors.invalid-color"
 msgstr "Ugyldig farge"
 
-#: src/app/main/ui/auth/recovery.cljs:47
+#: src/app/main/ui/auth/recovery.cljs:50
 msgid "errors.invalid-recovery-token"
 msgstr "Gjenopprettelsessymbolet er ugyldig."
 
@@ -192,7 +191,7 @@ msgstr "Gjenopprettelsessymbolet er ugyldig."
 msgid "errors.unexpected-token"
 msgstr "Ukjent symbol"
 
-#: src/app/main/ui/settings/feedback.cljs:121
+#: src/app/main/ui/settings/feedback.cljs:122
 msgid "feedback.description"
 msgstr "Beskrivelse"
 
@@ -200,7 +199,7 @@ msgstr "Beskrivelse"
 msgid "feedback.subject"
 msgstr "Emne"
 
-#: src/app/main/ui/inspect/attributes/common.cljs:78, src/app/main/ui/inspect/styles/rows/color_properties_row.cljs:129
+#: src/app/main/ui/inspect/attributes/common.cljs:91, src/app/main/ui/inspect/styles/rows/color_properties_row.cljs:147
 msgid "inspect.attributes.image.download"
 msgstr "Last ned kildebilde"
 
@@ -208,19 +207,19 @@ msgstr "Last ned kildebilde"
 msgid "inspect.attributes.shadow"
 msgstr "Skygge"
 
-#: src/app/main/ui/inspect/attributes/text.cljs:53, src/app/main/ui/inspect/attributes/text.cljs:158
+#: src/app/main/ui/inspect/attributes/text.cljs:53, src/app/main/ui/inspect/attributes/text.cljs:166
 msgid "inspect.attributes.typography"
 msgstr "Typografi"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:632
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:646
 msgid "inspect.attributes.typography.font-family"
 msgstr "Skriftfamilie"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:656, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:662
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:670, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:676
 msgid "inspect.attributes.typography.font-size"
 msgstr "Skriftstørrelse"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:673
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:687
 msgid "inspect.attributes.typography.font-style"
 msgstr "Skriftstil"
 
@@ -248,11 +247,11 @@ msgstr "SVG"
 msgid "inspect.tabs.code.selected.text"
 msgstr "Tekst"
 
-#: src/app/main/data/common.cljs:92, src/app/main/data/team.cljs:193, src/app/main/data/team.cljs:650, src/app/main/ui/dashboard/import.cljs:776, src/app/main/ui/dashboard/import.cljs:782
+#: src/app/main/data/common.cljs:94, src/app/main/data/team.cljs:256, src/app/main/data/team.cljs:751, src/app/main/ui/dashboard/import.cljs:828, src/app/main/ui/dashboard/import.cljs:835
 msgid "labels.accept"
 msgstr "Godta"
 
-#: src/app/main/data/common.cljs:121, src/app/main/data/nitrate.cljs:530, src/app/main/data/nitrate.cljs:615, src/app/main/ui/dashboard/change_owner.cljs:73, src/app/main/ui/dashboard/change_owner.cljs:180, src/app/main/ui/dashboard/fonts.cljs:459, src/app/main/ui/dashboard/import.cljs:757, src/app/main/ui/dashboard/import.cljs:771, src/app/main/ui/dashboard/team.cljs:900, src/app/main/ui/dashboard/team.cljs:1415, src/app/main/ui/delete_shared.cljs:38, src/app/main/ui/exports/assets.cljs:158, src/app/main/ui/exports/files.cljs:447, src/app/main/ui/mcp_authorize.cljs:160, src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:166, src/app/main/ui/settings/integrations.cljs:220, src/app/main/ui/settings/restore_shortcuts_modal.cljs:165, src/app/main/ui/shortcuts.cljs:783, src/app/main/ui/viewer/share_link.cljs:207, src/app/main/ui/workspace/sidebar/assets/groups.cljs:181, src/app/main/ui/workspace/tokens/export/modal.cljs:43, src/app/main/ui/workspace/tokens/import/modal.cljs:268, src/app/main/ui/workspace/tokens/import_from_library.cljs:88, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:360, src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:73, src/app/main/ui/workspace/tokens/settings/menu.cljs:104, src/app/main/ui/workspace/tokens/themes/create_modal.cljs:243
+#: src/app/main/data/common.cljs:123, src/app/main/data/nitrate.cljs:547, src/app/main/data/nitrate.cljs:635, src/app/main/ui/dashboard/change_owner.cljs:88, src/app/main/ui/dashboard/change_owner.cljs:183, src/app/main/ui/dashboard/fonts.cljs:483, src/app/main/ui/dashboard/import.cljs:808, src/app/main/ui/dashboard/import.cljs:823, src/app/main/ui/dashboard/team.cljs:949, src/app/main/ui/dashboard/team.cljs:1483, src/app/main/ui/delete_shared.cljs:43, src/app/main/ui/exports/assets.cljs:152, src/app/main/ui/exports/files.cljs:519, src/app/main/ui/mcp_authorize.cljs:160, src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:157, src/app/main/ui/settings/integrations.cljs:224, src/app/main/ui/settings/restore_shortcuts_modal.cljs:151, src/app/main/ui/shortcuts.cljs:789, src/app/main/ui/viewer/share_link.cljs:216, src/app/main/ui/workspace/sidebar/assets/groups.cljs:186, src/app/main/ui/workspace/tokens/export/modal.cljs:43, src/app/main/ui/workspace/tokens/import/modal.cljs:268, src/app/main/ui/workspace/tokens/import_from_library.cljs:88, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:383, src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:87, src/app/main/ui/workspace/tokens/settings/menu.cljs:104, src/app/main/ui/workspace/tokens/themes/create_modal.cljs:243
 msgid "labels.cancel"
 msgstr "Avbryt"
 
@@ -260,19 +259,19 @@ msgstr "Avbryt"
 msgid "labels.code"
 msgstr "Kode"
 
-#: src/app/main/ui/settings/password.cljs:109
+#: src/app/main/ui/settings/password.cljs:111
 msgid "labels.confirm-password"
 msgstr "Bekreft passord"
 
-#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:187, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:206
+#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:192, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:207
 msgid "labels.create"
 msgstr "Opprett"
 
-#: src/app/main/ui/dashboard/team_form.cljs:120, src/app/main/ui/dashboard/team_form.cljs:143, src/app/main/ui/dashboard/team_form.cljs:155
+#: src/app/main/data/team.cljs:161, src/app/main/ui/dashboard/team_form.cljs:122, src/app/main/ui/dashboard/team_form.cljs:140, src/app/main/ui/dashboard/team_form.cljs:154
 msgid "labels.create-team"
 msgstr "Opprett nytt lag"
 
-#: src/app/main/ui/dashboard/team_form.cljs:135
+#: src/app/main/ui/dashboard/team_form.cljs:131
 msgid "labels.create-team.placeholder"
 msgstr "Skriv inn nytt lagnavn"
 
@@ -280,7 +279,7 @@ msgstr "Skriv inn nytt lagnavn"
 msgid "labels.dashboard"
 msgstr "Oversikt"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:335, src/app/main/ui/dashboard/fonts.cljs:303, src/app/main/ui/dashboard/fonts.cljs:380, src/app/main/ui/dashboard/fonts.cljs:414, src/app/main/ui/dashboard/import.cljs:319, src/app/main/ui/dashboard/project_menu.cljs:116, src/app/main/ui/dashboard/team.cljs:1454, src/app/main/ui/settings/integrations.cljs:376, src/app/main/ui/settings/profile.cljs:123, src/app/main/ui/settings/profile.cljs:137, src/app/main/ui/settings/profile.cljs:138, src/app/main/ui/workspace/sidebar/assets/common.cljs:231, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:228, src/app/main/ui/workspace/sidebar/versions.cljs:257, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:353, src/app/main/ui/workspace/tokens/management/node_context_menu.cljs:111, src/app/main/ui/workspace/tokens/sets/context_menu.cljs:66, src/app/main/ui/workspace/tokens/themes/create_modal.cljs:394
+#: src/app/main/ui/dashboard/file_menu.cljs:361, src/app/main/ui/dashboard/fonts.cljs:327, src/app/main/ui/dashboard/fonts.cljs:404, src/app/main/ui/dashboard/fonts.cljs:438, src/app/main/ui/dashboard/import.cljs:336, src/app/main/ui/dashboard/project_menu.cljs:132, src/app/main/ui/dashboard/team.cljs:1523, src/app/main/ui/settings/integrations.cljs:368, src/app/main/ui/settings/profile.cljs:124, src/app/main/ui/settings/profile.cljs:136, src/app/main/ui/settings/profile.cljs:140, src/app/main/ui/workspace/sidebar/assets/common.cljs:238, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:229, src/app/main/ui/workspace/sidebar/versions.cljs:297, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:376, src/app/main/ui/workspace/tokens/management/node_context_menu.cljs:111, src/app/main/ui/workspace/tokens/sets/context_menu.cljs:66, src/app/main/ui/workspace/tokens/themes/create_modal.cljs:392
 msgid "labels.delete"
 msgstr "Slett"
 
@@ -292,23 +291,23 @@ msgstr "Slett kommentar"
 msgid "labels.delete-comment-thread"
 msgstr "Slett tråd"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:289
+#: src/app/main/ui/dashboard/file_menu.cljs:312
 msgid "labels.delete-multi-files"
 msgstr "Slett %s filer"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:28, src/app/main/ui/dashboard/files.cljs:92, src/app/main/ui/dashboard/files.cljs:217, src/app/main/ui/dashboard/projects.cljs:234, src/app/main/ui/dashboard/projects.cljs:237, src/app/main/ui/dashboard/sidebar.cljs:355
+#: src/app/main/ui/dashboard/file_menu.cljs:30, src/app/main/ui/dashboard/files.cljs:94, src/app/main/ui/dashboard/files.cljs:222, src/app/main/ui/dashboard/projects.cljs:246, src/app/main/ui/dashboard/sidebar.cljs:359
 msgid "labels.drafts"
 msgstr "Kladder"
 
-#: src/app/main/ui/comments.cljs:1043, src/app/main/ui/dashboard/fonts.cljs:297, src/app/main/ui/dashboard/import.cljs:313, src/app/main/ui/dashboard/team.cljs:1452, src/app/main/ui/viewer/header.cljs:201, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:222, src/app/main/ui/workspace/tokens/themes.cljs:55
+#: src/app/main/ui/comments.cljs:1043, src/app/main/ui/dashboard/fonts.cljs:321, src/app/main/ui/dashboard/import.cljs:330, src/app/main/ui/dashboard/team.cljs:1521, src/app/main/ui/viewer/header.cljs:254, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:223, src/app/main/ui/workspace/tokens/themes.cljs:55
 msgid "labels.edit"
 msgstr "Rediger"
 
-#: src/app/main/ui/dashboard/fonts.cljs:501
+#: src/app/main/ui/dashboard/fonts.cljs:525
 msgid "labels.font-family"
 msgstr "Skriftfamilie"
 
-#: src/app/main/ui/dashboard/fonts.cljs:82, src/app/main/ui/dashboard/sidebar.cljs:367
+#: src/app/main/ui/dashboard/fonts.cljs:109, src/app/main/ui/dashboard/sidebar.cljs:371
 msgid "labels.fonts"
 msgstr "Skrifter"
 
@@ -316,31 +315,31 @@ msgstr "Skrifter"
 msgid "labels.info"
 msgstr "Info"
 
-#: src/app/main/ui/dashboard/fonts.cljs:499
+#: src/app/main/ui/dashboard/fonts.cljs:523
 msgid "labels.installed-fonts"
 msgstr "Installerte skrifter"
 
-#: src/app/main/ui/settings/options.cljs:64
+#: src/app/main/ui/settings/options.cljs:65
 msgid "labels.language"
 msgstr "Språk"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:742
+#: src/app/main/ui/dashboard/sidebar.cljs:748
 msgid "labels.logout"
 msgstr "Logg ut"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:181, src/app/main/ui/dashboard/team.cljs:101, src/app/main/ui/dashboard/team.cljs:111
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:181, src/app/main/ui/dashboard/team.cljs:116, src/app/main/ui/dashboard/team.cljs:128
 msgid "labels.members"
 msgstr "Medlemmer"
 
-#: src/app/main/ui/settings/password.cljs:102
+#: src/app/main/ui/settings/password.cljs:104
 msgid "labels.new-password"
 msgstr "Nytt passord"
 
-#: src/app/main/ui/settings/password.cljs:95
+#: src/app/main/ui/settings/password.cljs:97
 msgid "labels.old-password"
 msgstr "Gammelt passord"
 
-#: src/app/main/ui/dashboard/team.cljs:390, src/app/main/ui/dashboard/team.cljs:425, src/app/main/ui/dashboard/team.cljs:666, src/app/main/ui/dashboard/team.cljs:886, src/app/main/ui/dashboard/team.cljs:1734
+#: src/app/main/ui/dashboard/team.cljs:425, src/app/main/ui/dashboard/team.cljs:460, src/app/main/ui/dashboard/team.cljs:703, src/app/main/ui/dashboard/team.cljs:937, src/app/main/ui/dashboard/team.cljs:1805
 msgid "labels.owner"
 msgstr "Eier"
 
@@ -348,51 +347,51 @@ msgstr "Eier"
 msgid "labels.password"
 msgstr "Passord"
 
-#: src/app/main/ui/settings/profile.cljs:162, src/app/main/ui/settings/sidebar.cljs:92
+#: src/app/main/ui/settings/profile.cljs:164, src/app/main/ui/settings/sidebar.cljs:92
 msgid "labels.profile"
 msgstr "Profil"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:348
+#: src/app/main/ui/dashboard/sidebar.cljs:352
 msgid "labels.projects"
 msgstr "Prosjekter"
 
-#: src/app/main/ui/dashboard/fonts.cljs:288, src/app/main/ui/forms.cljs:191, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:167, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:402
+#: src/app/main/ui/dashboard/fonts.cljs:312, src/app/main/ui/forms.cljs:191, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:168, src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:435
 msgid "labels.remove"
 msgstr "Fjern"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:298, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:204, src/app/main/ui/dashboard/project_menu.cljs:90, src/app/main/ui/workspace/sidebar/assets/groups.cljs:187, src/app/main/ui/workspace/sidebar/versions.cljs:228, src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:76, src/app/main/ui/workspace/tokens/management/node_context_menu.cljs:101, src/app/main/ui/workspace/tokens/sets/context_menu.cljs:63
+#: src/app/main/ui/dashboard/file_menu.cljs:321, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:206, src/app/main/ui/dashboard/project_menu.cljs:97, src/app/main/ui/workspace/sidebar/assets/groups.cljs:192, src/app/main/ui/workspace/sidebar/versions.cljs:287, src/app/main/ui/workspace/tokens/management/forms/rename_node_modal.cljs:90, src/app/main/ui/workspace/tokens/management/node_context_menu.cljs:101, src/app/main/ui/workspace/tokens/sets/context_menu.cljs:63
 msgid "labels.rename"
 msgstr "Gi nytt navn"
 
-#: src/app/main/ui/components/progress.cljs:80, src/app/main/ui/static.cljs:338, src/app/main/ui/static.cljs:347, src/app/main/ui/static.cljs:445
+#: src/app/main/data/persistence.cljs:911, src/app/main/ui/components/progress.cljs:71, src/app/main/ui/exports/preview.cljs:99, src/app/main/ui/static.cljs:354, src/app/main/ui/static.cljs:363, src/app/main/ui/static.cljs:471
 msgid "labels.retry"
 msgstr "Prøv igjen"
 
-#: src/app/main/ui/dashboard/team.cljs:615, src/app/main/ui/dashboard/team.cljs:1221
+#: src/app/main/ui/dashboard/team.cljs:652, src/app/main/ui/dashboard/team.cljs:1293
 msgid "labels.role"
 msgstr "Rolle"
 
-#: src/app/main/ui/dashboard/fonts.cljs:457, src/app/main/ui/shortcuts.cljs:788, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:207, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:364, src/app/main/ui/workspace/tokens/settings/menu.cljs:109
+#: src/app/main/ui/dashboard/fonts.cljs:481, src/app/main/ui/shortcuts.cljs:794, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:208, src/app/main/ui/workspace/tokens/management/forms/generic_form.cljs:387, src/app/main/ui/workspace/tokens/settings/menu.cljs:109
 msgid "labels.save"
 msgstr "Lagre"
 
-#: src/app/main/ui/dashboard/fonts.cljs:505
+#: src/app/main/ui/dashboard/fonts.cljs:529
 msgid "labels.search-font"
 msgstr "Søk etter skrift"
 
-#: src/app/main/ui/settings/feedback.cljs:140
+#: src/app/main/ui/settings/feedback.cljs:141
 msgid "labels.send"
 msgstr "Send"
 
-#: src/app/main/ui/settings/feedback.cljs:140
+#: src/app/main/ui/settings/feedback.cljs:141
 msgid "labels.sending"
 msgstr "Sender …"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:196, src/app/main/ui/dashboard/team.cljs:102, src/app/main/ui/dashboard/team.cljs:124, src/app/main/ui/settings/options.cljs:139, src/app/main/ui/settings/sidebar.cljs:87, src/app/main/ui/settings/sidebar.cljs:114
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:198, src/app/main/ui/dashboard/team.cljs:117, src/app/main/ui/dashboard/team.cljs:148, src/app/main/ui/settings/options.cljs:140, src/app/main/ui/settings/sidebar.cljs:87, src/app/main/ui/settings/sidebar.cljs:114
 msgid "labels.settings"
 msgstr "Innstillinger"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:374
+#: src/app/main/ui/dashboard/sidebar.cljs:378
 msgid "labels.shared-libraries"
 msgstr "Delte bibliotek"
 
@@ -400,15 +399,15 @@ msgstr "Delte bibliotek"
 msgid "labels.show-all-comments"
 msgstr "Vis alle kommentarer"
 
-#: src/app/main/ui/dashboard/fonts.cljs:286
+#: src/app/main/ui/dashboard/fonts.cljs:310
 msgid "labels.upload"
 msgstr "Last opp"
 
-#: src/app/main/ui/dashboard/fonts.cljs:209
+#: src/app/main/ui/dashboard/fonts.cljs:232
 msgid "labels.upload-custom-fonts"
 msgstr "Last opp egendefinerte skrifter"
 
-#: src/app/main/ui/dashboard/fonts.cljs:285
+#: src/app/main/ui/dashboard/fonts.cljs:309
 msgid "labels.uploading"
 msgstr "Laster opp …"
 
@@ -416,19 +415,19 @@ msgstr "Laster opp …"
 msgid "labels.write-new-comment"
 msgstr "Skriv ny kommentar"
 
-#: src/app/main/data/media.cljs:51, src/app/main/data/workspace/media.cljs:261, src/app/main/data/workspace/media.cljs:473
+#: src/app/main/data/media.cljs:51, src/app/main/data/workspace/media.cljs:264, src/app/main/data/workspace/media.cljs:478
 msgid "media.loading"
 msgstr "Laster inn bilde …"
 
-#: src/app/main/data/common.cljs:122
+#: src/app/main/data/common.cljs:124
 msgid "modals.add-shared-confirm.accept"
 msgstr "Legg til som delt bibliotek"
 
-#: src/app/main/ui/settings/change_email.cljs:113
+#: src/app/main/ui/settings/change_email.cljs:109
 msgid "modals.change-email.confirm-email"
 msgstr "Bekreft ny e-postadresse"
 
-#: src/app/main/ui/settings/delete_account.cljs:115
+#: src/app/main/ui/settings/delete_account.cljs:107
 msgid "modals.delete-account.confirm"
 msgstr "Ja, slett kontoen min"
 
@@ -440,107 +439,107 @@ msgstr "Slett samtale"
 msgid "modals.delete-comment-thread.title"
 msgstr "Slett samtale"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:155
+#: src/app/main/ui/dashboard/file_menu.cljs:170
 msgid "modals.delete-file-confirm.accept"
 msgstr "Slett fil"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:149
+#: src/app/main/ui/dashboard/file_menu.cljs:164
 msgid "modals.delete-file-multi-confirm.accept"
 msgstr "Slett filer"
 
-#: src/app/main/ui/workspace/context_menu.cljs:815, src/app/main/ui/workspace/sidebar/sitemap.cljs:124, src/app/main/ui/workspace/sidebar/sitemap.cljs:242
+#: src/app/main/ui/workspace/context_menu.cljs:879, src/app/main/ui/workspace/sidebar/sitemap.cljs:126, src/app/main/ui/workspace/sidebar/sitemap.cljs:244
 msgid "modals.delete-page.title"
 msgstr "Slett side"
 
-#: src/app/main/ui/dashboard/project_menu.cljs:84
+#: src/app/main/ui/dashboard/project_menu.cljs:91
 msgid "modals.delete-project-confirm.accept"
 msgstr "Slett prosjekt"
 
-#: src/app/main/ui/dashboard/team.cljs:564
+#: src/app/main/ui/dashboard/team.cljs:599
 msgid "modals.delete-team-member-confirm.accept"
 msgstr "Slett medlem"
 
-#: src/app/main/ui/dashboard/team.cljs:562
+#: src/app/main/ui/dashboard/team.cljs:597
 msgid "modals.delete-team-member-confirm.title"
 msgstr "Slett teammedlem"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:124, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:149, src/app/main/ui/dashboard/team.cljs:531, src/app/main/ui/dashboard/team.cljs:553
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:124, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:149, src/app/main/ui/dashboard/team.cljs:566, src/app/main/ui/dashboard/team.cljs:588
 msgid "modals.leave-confirm.accept"
 msgstr "Forlat team"
 
-#: src/app/main/ui/workspace/sidebar/assets/common.cljs:493
+#: src/app/main/ui/workspace/sidebar/assets/common.cljs:560
 msgid "modals.update-remote-component.cancel"
 msgstr "Avbryt"
 
-#: src/app/main/ui/dashboard/team.cljs:197, src/app/main/ui/dashboard/team.cljs:1138
+#: src/app/main/ui/dashboard/team.cljs:223, src/app/main/ui/dashboard/team.cljs:1205
 msgid "notifications.invitation-email-sent"
 msgstr "Invitasjon sendt"
 
-#: src/app/main/ui/settings/options.cljs:36, src/app/main/ui/settings/profile.cljs:36
+#: src/app/main/ui/settings/options.cljs:37, src/app/main/ui/settings/profile.cljs:37
 msgid "notifications.profile-saved"
 msgstr "Profil lagret"
 
-#: src/app/main/ui/settings/options.cljs:129
+#: src/app/main/ui/settings/options.cljs:130
 msgid "title.settings.options"
 msgstr "Innstillinger - Penpot"
 
-#: src/app/main/ui/settings/password.cljs:121
+#: src/app/main/ui/settings/password.cljs:123
 msgid "title.settings.password"
 msgstr "Passord - Penpot"
 
-#: src/app/main/ui/settings/profile.cljs:153
+#: src/app/main/ui/settings/profile.cljs:155
 msgid "title.settings.profile"
 msgstr "Profil - Penpot"
 
-#: src/app/main/ui/dashboard/team.cljs:1653
+#: src/app/main/ui/dashboard/team.cljs:1721
 msgid "title.team-settings"
 msgstr "Innstillinger - %s - Penpot"
 
-#: src/app/main/ui/workspace.cljs:240
+#: src/app/main/ui/workspace.cljs:247
 msgid "title.workspace"
 msgstr "%s - Penpot"
 
-#: src/app/main/ui/dashboard/grid.cljs:157, src/app/main/ui/dashboard/grid.cljs:190, src/app/main/ui/workspace/colorpicker/libraries.cljs:360, src/app/main/ui/workspace/colorpicker/libraries.cljs:377, src/app/main/ui/workspace/colorpicker/libraries.cljs:391, src/app/main/ui/workspace/sidebar/assets/colors.cljs:512, src/app/main/ui/workspace/sidebar/assets.cljs:186
+#: src/app/main/ui/dashboard/grid.cljs:228, src/app/main/ui/dashboard/grid.cljs:242, src/app/main/ui/workspace/colorpicker/libraries.cljs:360, src/app/main/ui/workspace/colorpicker/libraries.cljs:377, src/app/main/ui/workspace/colorpicker/libraries.cljs:391, src/app/main/ui/workspace/sidebar/assets/colors.cljs:543, src/app/main/ui/workspace/sidebar/assets.cljs:187
 msgid "workspace.assets.colors"
 msgstr "Farger"
 
-#: src/app/main/ui/dashboard/grid.cljs:153, src/app/main/ui/dashboard/grid.cljs:168, src/app/main/ui/workspace/sidebar/assets/components.cljs:588, src/app/main/ui/workspace/sidebar/assets.cljs:183
+#: src/app/main/ui/dashboard/grid.cljs:179, src/app/main/ui/dashboard/grid.cljs:224, src/app/main/ui/workspace/sidebar/assets/components.cljs:611, src/app/main/ui/workspace/sidebar/assets.cljs:184
 msgid "workspace.assets.components"
 msgstr "Komponenter"
 
-#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:160
+#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:165
 msgid "workspace.assets.create-group"
 msgstr "Opprett en gruppe"
 
-#: src/app/main/ui/workspace/context_menu.cljs:836, src/app/main/ui/workspace/sidebar/assets/colors.cljs:265, src/app/main/ui/workspace/sidebar/assets/components.cljs:670, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:529, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:865
+#: src/app/main/ui/workspace/context_menu.cljs:900, src/app/main/ui/workspace/sidebar/assets/colors.cljs:297, src/app/main/ui/workspace/sidebar/assets/components.cljs:686, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:525, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:864
 msgid "workspace.assets.delete"
 msgstr "Slett"
 
-#: src/app/main/ui/workspace/sidebar/assets/colors.cljs:258, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:520
+#: src/app/main/ui/workspace/sidebar/assets/colors.cljs:290, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:516
 msgid "workspace.assets.edit"
 msgstr "Rediger"
 
-#: src/app/main/ui/workspace/sidebar/assets/colors.cljs:269, src/app/main/ui/workspace/sidebar/assets/components.cljs:654, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:534
+#: src/app/main/ui/workspace/sidebar/assets/colors.cljs:301, src/app/main/ui/workspace/sidebar/assets/components.cljs:670, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:530
 msgid "workspace.assets.group"
 msgstr "Gruppe"
 
-#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:173
+#: src/app/main/ui/workspace/sidebar/assets/groups.cljs:178
 msgid "workspace.assets.group-name"
 msgstr "Gruppenavn"
 
-#: src/app/main/ui/workspace/context_menu.cljs:839, src/app/main/ui/workspace/sidebar/assets/colors.cljs:254, src/app/main/ui/workspace/sidebar/assets/components.cljs:645, src/app/main/ui/workspace/sidebar/assets/groups.cljs:66, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:515
+#: src/app/main/ui/workspace/context_menu.cljs:903, src/app/main/ui/workspace/sidebar/assets/colors.cljs:286, src/app/main/ui/workspace/sidebar/assets/components.cljs:661, src/app/main/ui/workspace/sidebar/assets/groups.cljs:71, src/app/main/ui/workspace/sidebar/assets/typographies.cljs:511
 msgid "workspace.assets.rename"
 msgstr "Gi nytt navn"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:899
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:898
 msgid "workspace.assets.typography.font-size"
 msgstr "Størrelse"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:895
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:894
 msgid "workspace.assets.typography.font-style"
 msgstr "Skriftstil"
 
-#: src/app/main/ui/workspace/main_menu.cljs:389
+#: src/app/main/ui/workspace/main_menu.cljs:391
 msgid "workspace.header.menu.show-rules"
 msgstr "Vis regler"
 
@@ -556,46 +555,46 @@ msgstr "Nylige farger"
 msgid "workspace.libraries.colors.save-color"
 msgstr "Lagre fargestil"
 
-#: src/app/main/ui/workspace/libraries.cljs:476, src/app/main/ui/workspace/libraries.cljs:828
+#: src/app/main/ui/workspace/libraries.cljs:555, src/app/main/ui/workspace/libraries.cljs:907
 msgid "workspace.libraries.file-library"
 msgstr "Filbibliotek"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1034, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1040, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1293
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1070, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1076, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:1328
 msgid "workspace.options.component"
 msgstr "Komponent"
 
-#: src/app/main/ui/workspace/sidebar/options.cljs:240
+#: src/app/main/ui/workspace/sidebar/options.cljs:248
 msgid "workspace.options.design"
 msgstr "Design"
 
-#: src/app/main/ui/exports/assets.cljs:164, src/app/main/ui/exports/assets.cljs:266, src/app/main/ui/inspect/exports.cljs:220, src/app/main/ui/workspace/sidebar/options/menus/exports.cljs:276
+#: src/app/main/ui/exports/assets.cljs:158, src/app/main/ui/exports/assets.cljs:260, src/app/main/ui/inspect/exports.cljs:211, src/app/main/ui/workspace/sidebar/options/menus/exports.cljs:266
 msgid "workspace.options.exporting-object"
 msgstr "Eksporterer …"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:293
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:310
 msgid "workspace.options.grid.params.height"
 msgstr "Høyde"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:78
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:79
 msgid "workspace.options.grid.params.set-default"
 msgstr "Sett som forvalg"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:72
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:73
 msgid "workspace.options.grid.params.use-default"
 msgstr "Bruk forvalg"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:294
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:311
 msgid "workspace.options.grid.params.width"
 msgstr "Bredde"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:208
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:92
 msgid "workspace.options.grid.row"
 msgstr "Rader"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:194
+#: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:172
 msgid "workspace.options.layer-options.blend-mode.lighten"
 msgstr "Lysne"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:195
+#: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:173
 msgid "workspace.options.layer-options.blend-mode.screen"
 msgstr "Skjerm"
