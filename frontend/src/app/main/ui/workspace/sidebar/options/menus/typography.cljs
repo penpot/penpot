@@ -515,19 +515,20 @@
        (when (empty? fonts)
          [:p {:class (stl/css :fonts-list-empty)}
           (tr "workspace.options.no-font-results")])
-       [:> rvas/AutoSizer {}
-        (fn [props]
-          (let [width  (unchecked-get props "width")
-                height (unchecked-get props "height")
-                render #(row-renderer fonts (:id initial-font) (:id focused) on-select-and-close %)]
-            (mf/html
-             (when (and width height)
-               [:> rvt/List #js {:height height
-                                 :ref flist
-                                 :width width
-                                 :rowCount (count fonts)
-                                 :rowHeight 36
-                                 :rowRenderer render}]))))]]]]))
+       [:> rvas/AutoSizer
+        #js {:renderProp
+             (fn [props]
+               (let [width  (unchecked-get props "width")
+                     height (unchecked-get props "height")
+                     render #(row-renderer fonts (:id initial-font) (:id focused) on-select-and-close %)]
+                 (mf/html
+                  (when (and width height)
+                    [:> rvt/List #js {:height height
+                                      :ref flist
+                                      :width width
+                                      :rowCount (count fonts)
+                                      :rowHeight 36
+                                      :rowRenderer render}]))))}]]]]))
 
 (defn row-renderer
   [fonts current-id focused-id on-select props]
