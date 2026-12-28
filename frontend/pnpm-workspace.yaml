@@ -26,7 +26,6 @@ overrides:
   lodash@<=4.17.23: ^4.17.24
   lodash@>=4.0.0 <=4.17.23: ^4.17.24
   minimatch@>=10.0.0 <10.2.1: ^10.2.1
-  minimatch@>=10.0.0 <10.2.3: ^10.2.3
   minimatch@>=9.0.0 <9.0.6: ^9.0.6
   minimatch@>=9.0.0 <9.0.7: ^9.0.7
   postcss@<7.0.36: ^7.0.36
@@ -38,6 +37,6 @@ overrides:
   postcss@<=8.5.22: ^8.5.23
   shell-quote@>=1.8.4 <1.11.0: ^1.11.0
   glob@>=9.0.0 <=14.0.1: ^14.0.2
-  minimatch@>=7.0.0 <11.0.1: ^11.0.1
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
   "vite>sass:peer": '*'
   "vite>sass-embedded:peer": '*'

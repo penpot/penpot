@@ -106,7 +106,6 @@
     "p-limit": "^7.3.3",
     "playwright": "1.66.1",
     "postcss": "^8.5.35",
-    "postcss-clean": "^1.2.2",
     "postcss-modules": "^9.1.4",
     "postcss-scss": "^4.0.9",
     "prettier": "3.10.3",
