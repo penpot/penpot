@@ -1,6 +1,6 @@
 # Guided tours
 
-A guided tour is a card beside a real control of the workspace that asks for a small result and ticks it by reading the file, or the rest of the app state. It runs in a practice file in the user's Drafts, and may go on in other files. It is offered from the menus and from release slides, and never starts unasked. Flag: `:guided-tours`.
+A guided tour is a card beside a real control that asks for a small result and ticks it by reading the file, or the rest of the app state. It runs in a practice file in the user's Drafts, and may go on in other files and on the dashboard. It is offered from the menus and from release slides, and never starts unasked. Flag: `:guided-tours`.
 
 ## Layers
 
@@ -8,6 +8,11 @@ A guided tour is a card beside a real control of the workspace that asks for a s
 - `app.main.data.workspace.tours` is the engine. `tours.world` holds what a check may read, `tours.camera` moves the view.
 - One namespace per tour under `app.main.data.workspace.tours`. A definition requires `world`, `camera` and workspace events, never the engine.
 - `app.main.ui.workspace.tours` draws the card and the marker; `app.main.ui.tours` is the catalogue modal.
+- `app.main.ui.dashboard.tours` loads the card, with the engine, from the workspace module, and only when a tour has something to show on the dashboard. It must not require either of them.
+
+## Hiding a tour
+
+`:requires` in the catalog names features: without them the catalogue shows the tour as unavailable. `:flags` names configuration flags: without them the tour is hidden, and one left half done is not resumed.
 
 ## Several files
 
@@ -17,9 +22,19 @@ A tour runs in *places*, each one a file. `:home` is the practice file; a defini
 - The tour follows the reader and never moves them unasked. In the wrong file, the card says so and offers to go to the right one.
 - The engine makes a place that has `:name` and `:scene`: it creates the file when the reader first goes there, lays the scene on arrival, and deletes the file with the practice file. Use `:found?` and `:open` for a file that the reader makes or already has.
 - `:found?` recognises an open file from the state, which may prove it only after more data loads. The `:found?` of a `:disposable` place must tie the file to the tour's own files, because "delete the practice file" deletes it too.
-- `app.main.data.tours/get-place` alone decides which place an open file is. If a file id stops being enough to name what is open, change it, and what builds a place: `app.main.data.tours/get-file-place`, `place-found`, and the navigation of `go-to-file`.
-- One tour runs per browser, and its tabs follow each other through localStorage. A tab claims a file there before it lays a scene or makes a need in it (`claim-file`), because another tab with the same file open would do it too.
+- `app.main.data.tours/get-place` alone decides which place is open, from the id of a file or from `get-dashboard-id`. If a file id stops being enough to name what is open, change it, and what builds a place: `app.main.data.tours/get-file-place`, `place-found`, and the navigation of `go-to-file`.
+- One tour runs per browser, and its tabs follow each other through localStorage. The storage holds the tour and the state a copy, so `resume-tour` reads the storage. What must survive a resume is stored first, as `place-found` does. Only a finished tour lives in the state alone. A tab claims a file there before it lays a scene or makes a need in it (`claim-file`), because another tab with the same file open would do it too.
 - A step cannot be entered in a file that the reader may not edit. A known place whose file is gone is still offered.
+
+## The dashboard
+
+- `:dashboard` is a place of every tour, with no file, no scene, no needs, and no undo history. It is the dashboard of the team that holds the practice file; the card stays away from those of other teams. A definition does not declare it: a step or a task names it in its `:place`.
+- The stored tour carries `:on-dashboard`, because the dashboard cannot read the definition. The engine sets it on entering a step and on resuming, in `note-dashboard`. A reader who goes on from a step on the dashboard keeps the card there; one who comes from a file in the middle of the tour does not see it.
+- The visit ends with `app.main.data.dashboard/finalize`, as it ends with `finalize-workspace` in a file. Work that must stop when the reader leaves uses `watch-leave` or `watch-closing`, never one of the two events. Changing the team closes one dashboard and opens another, so the tour is resumed when the reader comes back to its team.
+- `:current-file-id` says nothing on the dashboard: the viewer leaves its last file there. Ask `on-dashboard?` in the engine.
+- Deleting the practice file from the dashboard ends the tour. Every such path emits `app.main.data.dashboard/delete-file`, and `app.main.data.tours/watch-practice-file` listens to it without the engine. Deleting a project that the reader moved the file to does not end the tour.
+- The anchor `{:file :home}` points at the card of that file, which carries `data-tour="file-<id>"`.
+- A tour whose first step is on the dashboard has `:starts-at :dashboard` in the catalog; a test compares it with the definition. The scene is laid at the first visit to the practice file and keeps the current step.
 
 ## Adding a tour
 

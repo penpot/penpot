@@ -35,6 +35,7 @@
    [app.main.ui.dashboard.sidebar :refer [sidebar*]]
    [app.main.ui.dashboard.team :refer [team-settings-page* team-members-page* team-invitations-page* webhooks-page*]]
    [app.main.ui.dashboard.templates :refer [templates-section*]]
+   [app.main.ui.dashboard.tours :refer [dashboard-tour*]]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.modal :refer [modal-container*]]
    [app.main.ui.workspace.plugins]
@@ -357,6 +358,11 @@
 
     [:& (mf/provider ctx/current-project-id) {:value project-id}
      [:> modal-container*]
+     (when (contains? cf/flags :guided-tours)
+       ;; The tour is suspended when the dashboard of a team closes, so the
+       ;; next one has to resume it
+       [:> dashboard-tour* {:key (dm/str "tour-" team-id)
+                            :team-id team-id}])
      ;; NOTE: dashboard events and other related functions assumes
      ;; that the team is a implicit context variable that is
      ;; available using react context or accessing

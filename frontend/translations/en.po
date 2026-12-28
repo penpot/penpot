@@ -6489,6 +6489,14 @@ msgid "tours.card.away"
 msgstr "This step happens in another file."
 
 #: src/app/main/ui/workspace/tours.cljs:56
+msgid "tours.card.away-dashboard"
+msgstr "This step happens on the dashboard, where your files are."
+
+#: src/app/main/ui/workspace/tours.cljs:58
+msgid "tours.card.away-in-file"
+msgstr "This step happens inside a file."
+
+#: src/app/main/ui/workspace/tours.cljs:56
 msgid "tours.card.away-unreachable"
 msgstr ""
 "This step happens in another file: go back to the earlier step that leads "
@@ -6625,6 +6633,219 @@ msgstr "Take it again"
 #: src/app/main/ui/tours.cljs:149
 msgid "tours.catalogue.unavailable"
 msgstr "This tour is not available here."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:660
+msgid "tours.component-swap.change.body"
+msgstr ""
+"The contents are in place, and now the design changes. Select the main card, "
+"beside the phone. Give it another **Fill** color, other corners, or both, and "
+"watch the phone."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:661
+msgid "tours.component-swap.change.hint"
+msgstr ""
+"Click the main card beside its heading. In the right sidebar, under **Fill**, "
+"write a color such as fbd87f. The corner radius is higher up, with the size."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:672
+msgid "tours.component-swap.change.task-copies"
+msgstr "The three copies follow and keep their contents"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:669
+msgid "tours.component-swap.change.task-main"
+msgstr "Change the fill or the corners of the main card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:659
+msgid "tours.component-swap.change.title"
+msgstr "Now change the main card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:643
+msgid "tours.component-swap.fill.body"
+msgstr ""
+"Give the second and the third card any content you like. The main card stays "
+"as it is."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:644
+msgid "tours.component-swap.fill.hint"
+msgstr ""
+"Double-click the placeholder, click its name in the right sidebar, and choose "
+"from the list."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:650
+msgid "tours.component-swap.fill.task-second"
+msgstr "Swap the placeholder of the second card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:653
+msgid "tours.component-swap.fill.task-third"
+msgstr "Swap the placeholder of the third card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:642
+msgid "tours.component-swap.fill.title"
+msgstr "Fill the other two"
+
+#: src/app/main/data/tours.cljs:66
+msgid "tours.component-swap.gloss"
+msgstr ""
+"Put different contents in the copies of a card, then change the card itself."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:608
+msgid "tours.component-swap.look.body"
+msgstr ""
+"These are the pieces of a city guide. The phone shows three copies of the "
+"**Main card**. Each copy still holds a gray placeholder. On the left are the "
+"contents that can take its place: a photo, a map, and the opening hours."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:607
+msgid "tours.component-swap.look.title"
+msgstr "One card, used three times"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:596
+msgid "tours.component-swap.open.body"
+msgstr ""
+"This tour has made a practice file for you. It is here, in your drafts, with "
+"the name of the tour. Double-click it."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:597
+msgid "tours.component-swap.open.hint"
+msgstr ""
+"If several files have that name, yours is the one with the highest number."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:602
+msgid "tours.component-swap.open.task"
+msgstr "Open the practice file"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:595
+msgid "tours.component-swap.open.title"
+msgstr "Open the practice file"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:690
+msgid "tours.component-swap.recap.body"
+msgstr ""
+"Use this for cards, dialogs, or list rows that share a frame and differ "
+"inside. Swap what each copy holds, and go on designing the main one. The "
+"copies take its changes and keep what you swapped."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:679
+msgid "tours.component-swap.reset.body"
+msgstr ""
+"One of these places has nothing to show yet. Put the placeholder back in one "
+"card with **Reset overrides**, and leave the other two as they are."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:680
+msgid "tours.component-swap.reset.hint"
+msgstr ""
+"Double-click the content to select it. In the right sidebar, open the menu "
+"beside its name and choose **Reset overrides**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:685
+msgid "tours.component-swap.reset.task"
+msgstr "One card has the placeholder again, and two keep their contents"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:678
+msgid "tours.component-swap.reset.title"
+msgstr "Take one content back"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:236, src/app/main/data/workspace/tours/component_swap.cljs:299
+msgid "tours.component-swap.scene.card"
+msgstr "Place card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:148
+msgid "tours.component-swap.scene.contents"
+msgstr "Contents"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:241, src/app/main/data/workspace/tours/component_swap.cljs:242
+msgid "tours.component-swap.scene.heading"
+msgstr "Near you"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:217, src/app/main/data/workspace/tours/component_swap.cljs:263
+msgid "tours.component-swap.scene.hours"
+msgstr "Opening hours"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:225
+msgid "tours.component-swap.scene.hours-text"
+msgstr "10:00 to 20:00"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:222
+msgid "tours.component-swap.scene.hours-title"
+msgstr "Open today"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:265, src/app/main/data/workspace/tours/component_swap.cljs:270
+msgid "tours.component-swap.scene.kit"
+msgstr "City guide"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:273
+msgid "tours.component-swap.scene.main-card"
+msgstr "Main card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:276
+msgid "tours.component-swap.scene.main-note"
+msgstr "The cards in the phone are copies of this one."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:196, src/app/main/data/workspace/tours/component_swap.cljs:262
+msgid "tours.component-swap.scene.map"
+msgstr "Map"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:286, src/app/main/data/workspace/tours/component_swap.cljs:291
+msgid "tours.component-swap.scene.phone"
+msgstr "My city"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:170, src/app/main/data/workspace/tours/component_swap.cljs:261
+msgid "tours.component-swap.scene.photo"
+msgstr "Photo"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:157, src/app/main/data/workspace/tours/component_swap.cljs:245, src/app/main/data/workspace/tours/component_swap.cljs:260
+msgid "tours.component-swap.scene.placeholder"
+msgstr "Placeholder"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:163
+msgid "tours.component-swap.scene.placeholder-text"
+msgstr "Content goes here"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:284
+msgid "tours.component-swap.scene.tabs"
+msgstr "Tabs"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:616
+msgid "tours.component-swap.select.body"
+msgstr ""
+"In the first card of the phone, double-click the gray placeholder. A single "
+"click selects the whole card, and a double click goes one level in."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:617
+msgid "tours.component-swap.select.hint"
+msgstr "Hold **Ctrl** or **Cmd** and one click is enough."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:622
+msgid "tours.component-swap.select.task"
+msgstr "Select the placeholder of the first card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:615
+msgid "tours.component-swap.select.title"
+msgstr "Reach inside a copy"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:629
+msgid "tours.component-swap.swap.body"
+msgstr ""
+"In the right sidebar, under **Component**, click the name **Placeholder**. A "
+"list of components opens. Choose **Photo**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:630
+msgid "tours.component-swap.swap.hint"
+msgstr ""
+"If the sidebar names the whole card, double-click the placeholder again. The "
+"list shows the components of the same group, here **Contents**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:636
+msgid "tours.component-swap.swap.task"
+msgstr "Put the photo in the first card"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:628
+msgid "tours.component-swap.swap.title"
+msgstr "Swap it for a photo"
+
+#: src/app/main/data/tours.cljs:65
+msgid "tours.component-swap.title"
+msgstr "One card, many contents"
 
 #: src/app/main/data/workspace/tours/design_tokens.cljs:383
 msgid "tours.design-tokens.apply.body"

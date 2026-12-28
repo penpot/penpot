@@ -428,6 +428,9 @@
 (defn delete-file
   [{:keys [id project-id] :as params}]
   (ptk/reify ::delete-file
+    IDeref
+    (-deref [_] {:file-id id})
+
     ptk/UpdateEvent
     (update [_ state]
       (-> state

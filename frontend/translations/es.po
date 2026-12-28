@@ -6562,6 +6562,14 @@ msgid "tours.card.away"
 msgstr "Este paso ocurre en otro archivo."
 
 #: src/app/main/ui/workspace/tours.cljs:56
+msgid "tours.card.away-dashboard"
+msgstr "Este paso ocurre en el panel, donde están tus archivos."
+
+#: src/app/main/ui/workspace/tours.cljs:58
+msgid "tours.card.away-in-file"
+msgstr "Este paso ocurre dentro de un archivo."
+
+#: src/app/main/ui/workspace/tours.cljs:56
 msgid "tours.card.away-unreachable"
 msgstr ""
 "Este paso ocurre en otro archivo: vuelve al paso anterior que lleva hasta "
@@ -6698,6 +6706,226 @@ msgstr "Repetir"
 #: src/app/main/ui/tours.cljs:149
 msgid "tours.catalogue.unavailable"
 msgstr "Esta visita no está disponible aquí."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:660
+msgid "tours.component-swap.change.body"
+msgstr ""
+"Los contenidos están en su sitio, y ahora cambia el diseño. Selecciona la "
+"tarjeta principal, al lado del móvil. Dale otro color de **Relleno**, otras "
+"esquinas o ambas cosas, y mira el móvil."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:661
+msgid "tours.component-swap.change.hint"
+msgstr ""
+"Haz clic en la tarjeta principal, al lado de su encabezado. En la barra "
+"lateral derecha, en **Relleno**, escribe un color, por ejemplo fbd87f. El "
+"radio de las esquinas está más arriba, con el tamaño."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:672
+msgid "tours.component-swap.change.task-copies"
+msgstr "Las tres copias la siguen y conservan su contenido"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:669
+msgid "tours.component-swap.change.task-main"
+msgstr "Cambia el relleno o las esquinas de la tarjeta principal"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:659
+msgid "tours.component-swap.change.title"
+msgstr "Ahora cambia la tarjeta principal"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:643
+msgid "tours.component-swap.fill.body"
+msgstr ""
+"Pon en la segunda y la tercera tarjeta el contenido que quieras. La tarjeta "
+"principal se queda como está."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:644
+msgid "tours.component-swap.fill.hint"
+msgstr ""
+"Haz doble clic en el contenido gris, haz clic en su nombre en la barra "
+"lateral derecha y elige en la lista."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:650
+msgid "tours.component-swap.fill.task-second"
+msgstr "Cambia el contenido provisional de la segunda tarjeta"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:653
+msgid "tours.component-swap.fill.task-third"
+msgstr "Cambia el contenido provisional de la tercera tarjeta"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:642
+msgid "tours.component-swap.fill.title"
+msgstr "Completa las otras dos"
+
+#: src/app/main/data/tours.cljs:66
+msgid "tours.component-swap.gloss"
+msgstr ""
+"Pon contenidos distintos en las copias de una tarjeta y luego cambia la "
+"propia tarjeta."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:608
+msgid "tours.component-swap.look.body"
+msgstr ""
+"Son las piezas de una guía de ciudad. El móvil muestra tres copias de la "
+"**Tarjeta principal**. Cada copia tiene todavía un contenido provisional, en "
+"gris. A la izquierda están los que pueden ocupar su lugar: una foto, un mapa "
+"y el horario."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:607
+msgid "tours.component-swap.look.title"
+msgstr "Una tarjeta, usada tres veces"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:596
+msgid "tours.component-swap.open.body"
+msgstr ""
+"Esta visita te ha creado un archivo de prácticas. Está aquí, en tus "
+"borradores, con el nombre de la visita. Haz doble clic en él."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:597
+msgid "tours.component-swap.open.hint"
+msgstr ""
+"Si varios archivos tienen ese nombre, el tuyo es el del número más alto."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:602
+msgid "tours.component-swap.open.task"
+msgstr "Abre el archivo de prácticas"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:595
+msgid "tours.component-swap.open.title"
+msgstr "Abre el archivo de prácticas"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:690
+msgid "tours.component-swap.recap.body"
+msgstr ""
+"Úsalo en tarjetas, diálogos o filas de una lista que comparten el marco y "
+"cambian por dentro. Cambia lo que contiene cada copia y sigue diseñando la "
+"principal. Las copias reciben sus cambios y conservan lo que cambiaste."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:679
+msgid "tours.component-swap.reset.body"
+msgstr ""
+"Uno de estos lugares aún no tiene nada que mostrar. Devuelve el contenido "
+"provisional a una tarjeta con **Deshacer modificaciones** y deja las otras "
+"dos como están."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:680
+msgid "tours.component-swap.reset.hint"
+msgstr ""
+"Haz doble clic en el contenido para seleccionarlo. En la barra lateral "
+"derecha, abre el menú que hay junto a su nombre y elige **Deshacer "
+"modificaciones**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:685
+msgid "tours.component-swap.reset.task"
+msgstr ""
+"Una tarjeta vuelve a tener el contenido provisional y dos conservan el suyo"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:678
+msgid "tours.component-swap.reset.title"
+msgstr "Quita uno de los contenidos"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:236, src/app/main/data/workspace/tours/component_swap.cljs:299
+msgid "tours.component-swap.scene.card"
+msgstr "Tarjeta de lugar"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:148
+msgid "tours.component-swap.scene.contents"
+msgstr "Contenidos"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:241, src/app/main/data/workspace/tours/component_swap.cljs:242
+msgid "tours.component-swap.scene.heading"
+msgstr "Cerca de ti"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:217, src/app/main/data/workspace/tours/component_swap.cljs:263
+msgid "tours.component-swap.scene.hours"
+msgstr "Horario"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:225
+msgid "tours.component-swap.scene.hours-text"
+msgstr "De 10:00 a 20:00"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:222
+msgid "tours.component-swap.scene.hours-title"
+msgstr "Hoy abierto"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:265, src/app/main/data/workspace/tours/component_swap.cljs:270
+msgid "tours.component-swap.scene.kit"
+msgstr "Guía de la ciudad"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:273
+msgid "tours.component-swap.scene.main-card"
+msgstr "Tarjeta principal"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:276
+msgid "tours.component-swap.scene.main-note"
+msgstr "Las tarjetas del móvil son copias de esta."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:196, src/app/main/data/workspace/tours/component_swap.cljs:262
+msgid "tours.component-swap.scene.map"
+msgstr "Mapa"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:286, src/app/main/data/workspace/tours/component_swap.cljs:291
+msgid "tours.component-swap.scene.phone"
+msgstr "Mi ciudad"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:170, src/app/main/data/workspace/tours/component_swap.cljs:261
+msgid "tours.component-swap.scene.photo"
+msgstr "Foto"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:157, src/app/main/data/workspace/tours/component_swap.cljs:245, src/app/main/data/workspace/tours/component_swap.cljs:260
+msgid "tours.component-swap.scene.placeholder"
+msgstr "Provisional"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:163
+msgid "tours.component-swap.scene.placeholder-text"
+msgstr "Aquí va el contenido"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:284
+msgid "tours.component-swap.scene.tabs"
+msgstr "Pestañas"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:616
+msgid "tours.component-swap.select.body"
+msgstr ""
+"En la primera tarjeta del móvil, haz doble clic en el contenido gris. Un solo "
+"clic selecciona la tarjeta entera, y un doble clic entra un nivel."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:617
+msgid "tours.component-swap.select.hint"
+msgstr "Si mantienes pulsado **Ctrl** o **Cmd**, basta con un clic."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:622
+msgid "tours.component-swap.select.task"
+msgstr "Selecciona el contenido provisional de la primera tarjeta"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:615
+msgid "tours.component-swap.select.title"
+msgstr "Llega al interior de una copia"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:629
+msgid "tours.component-swap.swap.body"
+msgstr ""
+"En la barra lateral derecha, en **Componente**, haz clic en el nombre "
+"**Provisional**. Se abre una lista de componentes. Elige **Foto**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:630
+msgid "tours.component-swap.swap.hint"
+msgstr ""
+"Si la barra lateral nombra la tarjeta entera, vuelve a hacer doble clic en el "
+"contenido gris. La lista muestra los componentes del mismo grupo, aquí "
+"**Contenidos**."
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:636
+msgid "tours.component-swap.swap.task"
+msgstr "Pon la foto en la primera tarjeta"
+
+#: src/app/main/data/workspace/tours/component_swap.cljs:628
+msgid "tours.component-swap.swap.title"
+msgstr "Cámbialo por una foto"
+
+#: src/app/main/data/tours.cljs:65
+msgid "tours.component-swap.title"
+msgstr "Una tarjeta, muchos contenidos"
 
 #: src/app/main/data/workspace/tours/design_tokens.cljs:383
 msgid "tours.design-tokens.apply.body"

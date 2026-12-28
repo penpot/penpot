@@ -33,6 +33,14 @@
    [potok.v2.core :as ptk]))
 
 ;; --- CATALOG
+;;
+;; Besides what the catalogue shows, a tour may carry:
+;;
+;; - `:requires`: the features it needs. Without them the catalogue shows it
+;;   as unavailable.
+;; - `:flags`: the configuration flags it needs. Without them it is hidden.
+;; - `:starts-at`: `:dashboard` when its first step happens there. The
+;;   definition says so too, but it is workspace code.
 
 (def catalog
   [{:id       :stroke-per-side
@@ -58,12 +66,25 @@
   [id]
   (d/seek #(= id (:id %)) catalog))
 
+(defn hidden?
+  "True when a configuration flag that the tour needs is off. Nothing then
+  names the tour, and one left half done is not resumed."
+  [id]
+  (not (every? #(contains? cf/flags %) (:flags (get-tour-info id)))))
+
+(defn get-listed-tours
+  "The tours that the catalogue shows, also those it shows as unavailable."
+  []
+  (remove #(hidden? (:id %)) catalog))
+
 (defn available?
-  "True when tours are enabled and every feature the tour needs is active."
+  "True when tours are enabled, this one is not hidden, and every feature it
+  needs is active."
   [state id]
   (let [info (get-tour-info id)]
     (and (contains? cf/flags :guided-tours)
          (some? info)
+         (not (hidden? id))
          (every? #(features/active-feature? state %) (:requires info)))))
 
 (defn completed?
@@ -82,18 +103,34 @@
 ;; `storage/user` reads localStorage once, when the page loads, and tabs
 ;; share the tour: a place may open in another one. So every read here
 ;; takes what localStorage holds now.
+;;
+;; `:on-dashboard` says that the tour has something to show on the
+;; dashboard, which cannot read the definition: its module has no workspace
+;; code. The engine keeps it up to date.
 
 (def ^:private persistent-keys
-  [:id :places :status :step :roles :done :complete :hint])
+  [:id :places :status :step :roles :done :complete :hint :on-dashboard])
+
+(defn get-dashboard-id
+  "The dashboard of a team, as `get-place` takes it."
+  [team-id]
+  [:dashboard team-id])
 
 (defn get-place
-  "Key of the place of `tour` that the file `file-id` is, or nil. Ask only
-  here: a place may come to need more than a file id to be told apart."
-  [tour file-id]
-  (some (fn [[key place]]
-          (when (= file-id (:file-id place))
-            key))
-        (:places tour)))
+  "Key of the place of `tour` that `open-id` is, or nil. `open-id` names what
+  is open: the id of a file, or what `get-dashboard-id` gives. The place
+  `:dashboard` is the dashboard of the team that holds the practice file, and
+  only while the tour has something to show there. Ask only here: a place may
+  come to need more than an id to be told apart."
+  [tour open-id]
+  (if (vector? open-id)
+    (when (and (:on-dashboard tour)
+               (= open-id (get-dashboard-id (dm/get-in tour [:places :home :team-id]))))
+      :dashboard)
+    (some (fn [[key place]]
+            (when (= open-id (:file-id place))
+              key))
+          (:places tour))))
 
 (defn get-home-id
   "Id of the practice file, which tells one run of a tour from another."
@@ -135,14 +172,16 @@
                           (= storage-item item)))))))
 
 (defn get-stored-tour
-  "The stored tour; with `file-id`, only when that file is one of its
-  places."
+  "The stored tour, unless it is hidden; with `open-id`, only when that is
+  one of its places."
   ([]
    (refresh-stored-tour)
-   (get storage/user ::tour))
-  ([file-id]
+   (let [tour (get storage/user ::tour)]
+     (when-not (hidden? (:id tour))
+       tour)))
+  ([open-id]
    (let [tour (get-stored-tour)]
-     (when (some? (get-place tour file-id))
+     (when (some? (get-place tour open-id))
        tour))))
 
 (defn store-tour
@@ -220,6 +259,12 @@
 
 ;; --- FILES
 
+(defn get-file-mark
+  "The `data-tour` of the card of a file on the dashboard, where an anchor
+  finds it."
+  [file-id]
+  (dm/str "file-" file-id))
+
 (defn get-file-place
   "The place that a file just created becomes."
   [team-id file]
@@ -248,16 +293,17 @@
 
 (defn- tour-created
   [id team-id file]
-  (let [tour {:id       id
-              :places   {:home (get-file-place team-id file)}
-              :place    :home
-              :status   :pending
-              :step     0
-              :roles    {}
-              :done     #{}
-              :complete #{}
-              :hint     false
-              :shown    false}]
+  (let [tour {:id           id
+              :places       {:home (get-file-place team-id file)}
+              :place        :home
+              :status       :pending
+              :step         0
+              :roles        {}
+              :done         #{}
+              :complete     #{}
+              :hint         false
+              :shown        false
+              :on-dashboard (= :dashboard (:starts-at (get-tour-info id)))}]
     (ptk/reify ::tour-created
       ptk/UpdateEvent
       (update [_ state]
@@ -276,10 +322,41 @@
     (update [_ state]
       (dissoc state ::starting))))
 
+(defn tour-closed
+  "Ends the tour whose practice file is `file-id`. The storage keeps a tour
+  that another tab has started since."
+  [file-id]
+  (ptk/reify ::tour-closed
+    ptk/UpdateEvent
+    (update [_ state]
+      (cond-> state
+        (= file-id (get-home-id (:tour state)))
+        (dissoc :tour)))
+
+    ptk/EffectEvent
+    (effect [_ _ _]
+      (clear-stored-tour file-id))))
+
+(defn watch-practice-file
+  "Ends the tour when the reader deletes its practice file from the open
+  dashboard, also a tour that does not show there. It lives here because the
+  engine may not be loaded."
+  []
+  (ptk/reify ::watch-practice-file
+    ptk/WatchEvent
+    (watch [_ _ stream]
+      (->> stream
+           (rx/filter (ptk/type? ::dd/delete-file))
+           (rx/map (comp :file-id deref))
+           (rx/filter #(or (= % (get-home-id (:tour @st/state)))
+                           (= % (get-home-id (get-stored-tour)))))
+           (rx/map tour-closed)
+           (rx/take-until (rx/filter (ptk/type? ::dd/finalize) stream))))))
+
 (defn start-tour
-  "Creates the practice file of a tour in the profile's drafts and opens
-  it. The workspace runs the tour from there. A second call while the
-  file is being created does nothing."
+  "Creates the practice file of a tour in the profile's drafts and opens it,
+  or opens the drafts when the tour starts at the dashboard. The tour runs
+  from there. A second call while the file is being created does nothing."
   [{:keys [id origin]}]
   (let [accepted (volatile! false)]
     (ptk/reify ::start-tour
@@ -294,7 +371,8 @@
           (let [profile    (:profile state)
                 team-id    (:default-team-id profile)
                 project-id (:default-project-id profile)
-                title      ((:title (get-tour-info id)))
+                info       (get-tour-info id)
+                title      ((:title info))
                 ;; The renderer can be chosen in the URL. The rest of the
                 ;; current params belong to the screen that is left.
                 params     (select-keys (rt/get-params state) [:wasm])]
@@ -310,11 +388,16 @@
                                       :tour (d/name id)
                                       :step 0})
                            (modal/hide)
-                           (rt/nav :workspace
-                                   (assoc params
-                                          :team-id team-id
-                                          :file-id (:id file)
-                                          :page-id (-> file :data :pages first))))))
+                           (if (= :dashboard (:starts-at info))
+                             (rt/nav :dashboard-files
+                                     (assoc params
+                                            :team-id team-id
+                                            :project-id project-id))
+                             (rt/nav :workspace
+                                     (assoc params
+                                            :team-id team-id
+                                            :file-id (:id file)
+                                            :page-id (-> file :data :pages first)))))))
                  (rx/catch
                   (fn [cause]
                     (rx/concat

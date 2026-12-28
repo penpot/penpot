@@ -12,6 +12,7 @@
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.dashboard :as dd]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.tours :as dtr]
@@ -153,13 +154,18 @@
              {:id    :reading
               :place :library}]})
 
+(def ^:private home-team-id (uuid/next))
+
+(def ^:private home-dashboard (dtr/get-dashboard-id home-team-id))
+
 (defn- open-practice-file
   "Opens an empty file as the workspace leaves it once it is ready, with the
   tour as `start-tour` leaves it. Returns the id of the file."
   []
   (let [file (cthf/sample-file :file)
         tour {:id       :tiny
-              :places   {:home {:file-id (:id file)
+              :places   {:home {:team-id home-team-id
+                                :file-id (:id file)
                                 :page-id (cthf/current-page-id file)}}
               :place    :home
               :status   :pending
@@ -288,6 +294,20 @@
     (t/is (nil? (:observed (world/get-world state))))
     (t/is (= {:modal nil :observed nil}
              (select-keys (world/get-world {}) [:modal :observed])))))
+
+(t/deftest the-world-of-the-dashboard-holds-no-file
+  (let [file  (cthf/sample-file :file)
+        ;; The viewer leaves its file in the state
+        state {:tour            {:place  :dashboard
+                                 :places {:home {:file-id (:id file)}}}
+               :files           {(:id file) file}
+               :current-file-id (:id file)
+               :current-page-id (cthf/current-page-id file)}]
+    (t/is (= {:place   :dashboard
+              :places  {:home (:id file)}
+              :file    {}
+              :objects {}}
+             (select-keys (world/get-world state) [:place :places :file :objects])))))
 
 (t/deftest side-widths-follow-the-first-visible-stroke
   (let [none {:top 0 :right 0 :bottom 0 :left 0}]
@@ -1230,7 +1250,369 @@
        (st/emit! tours/leave-tour)
        (close-workspace)))))
 
+;; --- DASHBOARD
+
+(def ^:private dashboard-tour
+  {:id      :tiny
+   :observe (:observe observing-tour)
+   :scene   (:scene tiny-tour)
+   :steps   [{:id     :open
+              :place  :dashboard
+              :anchor {:file :home}
+              :enter  note-place
+              :tasks  [{:id :opened :place :home :done? #(= :home (:place %))}]}
+             {:id     :work
+              :enter  note-place
+              :tasks  [{:id :faded :done? #(= 0.5 (:opacity (world/get-shape % :card)))}]}
+             {:id     :raise
+              :place  :dashboard
+              :tasks  [{:id :raised :done? high-level?}]
+              :solve  (fn [_] [(set-level 9)])}
+             {:id     :raise-again
+              :place  :dashboard
+              :tasks  [{:id :raised :done? high-level?}]
+              :solve  (fn [_] [(set-level 9)])
+              :undo   (fn [_ _] [(set-level 0)])}]})
+
+(defn- ^:async start-on-dashboard
+  "Starts the tour on the dashboard, as `start-tour` leaves it. Returns the
+  practice file, which is still empty."
+  []
+  (let [file (cthf/sample-file :file)
+        tour {:id           :tiny
+              :places       {:home {:team-id home-team-id
+                                    :file-id (:id file)
+                                    :page-id (cthf/current-page-id file)}}
+              :place        :home
+              :status       :pending
+              :step         0
+              :roles        {}
+              :done         #{}
+              :complete     #{}
+              :hint         false
+              :shown        false
+              :on-dashboard true}]
+    (reset! entered-places [])
+    (ftm/install-situation (tm/make-situation file))
+    (st/emit! (leave-file))
+    (dtr/store-tour tour)
+    (st/emit! (fn [state] (assoc state :tour tour ::level 0))
+              (tours/resume-tour home-dashboard))
+    (await (wait-entered))
+    file))
+
+(defn- close-dashboard
+  []
+  (st/emit! (dd/finalize (uuid/next))))
+
+(t/deftest ^:async a-tour-starts-on-the-dashboard
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (let [file      (await (start-on-dashboard))
+           suspended (atom 0)
+           sub       (->> st/stream
+                          (rx/filter (ptk/type? ::tours/suspend-tour))
+                          (rx/subs! (fn [_] (swap! suspended inc))))]
+       (t/is (= [:dashboard] @entered-places))
+       (t/is (= {:index 0 :status :running :done #{} :away? false}
+                (select-keys @tours/ref:current-step [:index :status :done :away?])))
+       (t/is (= {:file :home} (get-in @tours/ref:current-step [:step :anchor])))
+       (t/is (empty? (get-in @st/state [:tour :roles])) "the scene waits for the file")
+
+       (close-dashboard)
+       (close-dashboard)
+       (t/is (= 1 @suspended))
+       (rx/dispose! sub)
+       (t/is (nil? (:tour @st/state)))
+
+       (open-file file)
+       (await (wait-done #{:opened} "the task ticks on arrival"))
+       (t/is (= {:index 0 :complete? true :away? false}
+                (select-keys @tours/ref:current-step [:index :complete? :away?])))
+       (t/is (= "Card" (:name (get-card))) "the scene is laid on arrival")
+       (t/is (empty? (get-history)))
+
+       (t/is (some? (dtr/get-stored-tour home-dashboard)))
+       (st/emit! tours/next-step)
+       (t/is (nil? (dtr/get-stored-tour home-dashboard))
+             "the reader is not followed to the dashboard")
+
+       (st/emit! tours/leave-tour)
+       (close-workspace)))))
+
+(t/deftest ^:async a-step-ticks-and-resumes-on-the-dashboard
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (await (start-on-dashboard))
+     (st/emit! (tours/go-to-step 2))
+     (await (wait-entered))
+     (t/is (= #{} (:done @tours/ref:current-step)))
+     (st/emit! (set-level 5))
+     (await (wait-done #{:raised} "the task ticks without a file"))
+     (t/is (true? (:complete? @tours/ref:current-step)))
+
+     (close-dashboard)
+     (t/is (nil? (:tour @st/state)))
+     ;; As after a reload
+     (st/emit! (tours/resume-tour home-dashboard))
+     (await (wait-entered))
+     (t/is (= {:index 2 :done #{:raised} :complete? true :away? false}
+              (select-keys @tours/ref:current-step [:index :done :complete? :away?])))
+     (st/emit! (set-level 1))
+     (await (wait-done #{} "the resumed step still looks at the state"))
+
+     (st/emit! tours/leave-tour)
+     (close-dashboard))))
+
+(t/deftest ^:async a-half-done-tour-stays-away-from-the-dashboard
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny tiny-tour}}
+     (let [home-id (await (start-running))]
+       (st/emit! (leave-file)
+                 (tours/resume-tour home-dashboard))
+       (await (async/settle))
+       (t/is (nil? (:tour @st/state)))
+       (t/is (nil? @tours/ref:current-step))
+       (t/is (some? (dtr/get-stored-tour home-id)) "it waits in its file")
+       (dtr/clear-stored-tour home-id))))
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (let [file (await (start-on-dashboard))]
+       (close-dashboard)
+       (open-file file)
+       (await (wait-entered))
+       (st/emit! (tours/go-to-step 1))
+       (await (wait-entered))
+       (st/emit! (leave-file)
+                 (tours/resume-tour home-dashboard))
+       (await (async/settle))
+       (t/is (nil? (:tour @st/state)) "nor at a step that happens in a file")
+       (t/is (= 1 (:step (dtr/get-stored-tour (:id file)))))
+       (dtr/clear-stored-tour (:id file))))))
+
+(t/deftest ^:async a-step-reached-on-the-dashboard-goes-on-in-its-file
+  (let [visited (atom [])]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny dashboard-tour}
+        rt/nav            (make-nav visited)}
+       (let [file (await (start-on-dashboard))]
+         (st/emit! tours/next-step)
+         (await (wait-entered))
+         (t/is (= {:away? true :can-travel? true :traveling? false} (get-travel)))
+         (t/is (some? (dtr/get-stored-tour home-dashboard)) "a reload finds it")
+         (st/emit! tours/go-to-place)
+         (t/is (= [(:id file)] @visited))
+
+         (close-dashboard)
+         (open-file file)
+         (await (wait-entered))
+         (t/is (= 1 (:index @tours/ref:current-step)) "laying the scene keeps the step")
+         (t/is (= "Card" (:name (get-card))))
+         (t/is (= [:dashboard :home] @entered-places))
+         (t/is (nil? (dtr/get-stored-tour home-dashboard)))
+
+         (st/emit! tours/leave-tour)
+         (close-workspace))))))
+
+(t/deftest ^:async a-file-offers-the-way-to-the-drafts
+  (let [visited    (atom [])
+        project-id (uuid/next)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny dashboard-tour}
+        rt/nav            (mock/stub (fn [route params & _]
+                                       (swap! visited conj [route (:project-id params)])
+                                       (ptk/data-event ::gone)))}
+       (let [file (await (start-on-dashboard))]
+         (st/emit! (fn [state]
+                     (assoc-in state [:profile :default-project-id] project-id)))
+         (close-dashboard)
+         (open-file file)
+         (await (wait-entered))
+         (st/emit! (tours/go-to-step 2))
+         (t/is (= {:away? true :can-travel? true :traveling? false} (get-travel)))
+         (t/is (= :dashboard (:step-place @tours/ref:current-step)))
+         (st/emit! tours/go-to-place)
+         (t/is (= [[:dashboard-files project-id]] @visited))
+
+         (st/emit! tours/leave-tour)
+         (close-workspace))))))
+
+(t/deftest ^:async a-solution-on-the-dashboard-leaves-no-history
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (await (start-on-dashboard))
+     (st/emit! (tours/go-to-step 2))
+     (await (wait-entered))
+     (st/emit! tours/show-solution)
+     (await (async/wait-for-store st/state
+                                  #(nil? (get-in @st/state [:tour :solution :pending]))
+                                  "the solution is settled"))
+     (t/is (= {:shown true :can-undo-solution false}
+              (select-keys @tours/ref:current-step [:shown :can-undo-solution])))
+     (t/is (nil? (:workspace-undo @st/state)))
+
+     (st/emit! (set-level 0)
+               (tours/go-to-step 3))
+     (await (wait-entered))
+     (st/emit! tours/show-solution)
+     (await (async/wait-for-store st/state
+                                  #(:can-undo-solution @tours/ref:current-step)
+                                  "a step with `:undo` can be undone"))
+     (st/emit! tours/undo-solution)
+     (await (async/wait-for-store st/state
+                                  #(false? (:shown @tours/ref:current-step))
+                                  "the solution is undone"))
+     (t/is (= 0 (::level @st/state)))
+     (t/is (nil? (:workspace-local @st/state)) "no trace of a workspace")
+
+     (st/emit! tours/leave-tour)
+     (close-dashboard))))
+
+(t/deftest ^:async another-tab-takes-the-tour-off-the-dashboard
+  (let [changes (rx/subject)]
+    (await
+     (mock/with-mocks*
+       {tours/definitions     {:tiny dashboard-tour}
+        dtr/watch-stored-tour (fn [] changes)}
+       (await (start-on-dashboard))
+       (let [stored (dtr/get-stored-tour)
+             opened (assoc stored :done #{:opened} :complete #{:open})
+             moved  (assoc opened :step 1 :done #{} :on-dashboard false)]
+         (dtr/store-tour opened)
+         (rx/push! changes nil)
+         (t/is (true? (:complete? @tours/ref:current-step)) "the arrival in the file ticks here")
+
+         (dtr/store-tour moved)
+         (rx/push! changes nil)
+         (t/is (nil? (:tour @st/state)))
+         (t/is (= moved (dtr/get-stored-tour)) "the tour goes on in the other tab")
+
+         (dtr/clear-stored-tour (dtr/get-home-id stored))
+         (close-dashboard))))))
+
+(t/deftest ^:async deleting-from-the-dashboard-stays-there
+  (let [deleted (atom [])
+        types   (atom #{})]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny dashboard-tour}
+        rp/cmd!           (mock/stub
+                           (fn [cmd {:keys [id]}]
+                             (if (= :delete-file cmd)
+                               (do (swap! deleted conj id)
+                                   (rx/of nil))
+                               (rx/empty))))}
+       (let [file (await (start-on-dashboard))]
+         (await (async/observe (ptk/watch (tours/delete-practice-file) @st/state (rx/empty))
+                               :on-next #(swap! types conj (ptk/type %))))
+         (t/is (= [(:id file)] @deleted))
+         (t/is (contains? @types ::tours/forget-files))
+         (t/is (not (contains? @types :app.main.data.common/go-to-dashboard-recent)))
+
+         (st/emit! tours/leave-tour)
+         (close-dashboard))))))
+
+(t/deftest ^:async the-dashboard-of-another-team-shows-no-tour
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (await (start-on-dashboard))
+     (let [other (dtr/get-dashboard-id (uuid/next))]
+       (close-dashboard)
+       ;; The dashboard loads the card only for a tour that it finds here
+       (t/is (nil? (dtr/get-stored-tour other)))
+       (st/emit! (tours/resume-tour other))
+       (t/is (nil? (:tour @st/state)))
+       (close-dashboard)
+
+       (st/emit! (tours/resume-tour home-dashboard))
+       (await (wait-entered))
+       (t/is (= {:index 0 :status :running}
+                (select-keys @tours/ref:current-step [:index :status])))
+
+       (st/emit! tours/leave-tour)
+       (close-dashboard)))))
+
+(t/deftest ^:async deleting-the-practice-file-by-hand-ends-the-tour
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}
+      rp/cmd!           (mock/stub (fn [_ _] (rx/empty)))}
+     (let [delete-file #(st/emit! (dd/delete-file {:id % :project-id (uuid/next)}))
+           file        (await (start-on-dashboard))]
+       (st/emit! (dtr/watch-practice-file))
+       (delete-file (uuid/next))
+       (t/is (some? @tours/ref:current-step) "another file does not count")
+
+       (delete-file (:id file))
+       (t/is (nil? (:tour @st/state)))
+       (t/is (nil? (dtr/get-stored-tour)) "a reload does not bring it back")
+       (close-dashboard))
+
+     ;; The card is not loaded: the state holds no tour
+     (let [file (await (start-on-dashboard))]
+       (close-dashboard)
+       (t/is (some? (dtr/get-stored-tour home-dashboard)))
+       (st/emit! (dtr/watch-practice-file)
+                 (dd/delete-file {:id (:id file) :project-id (uuid/next)}))
+       (t/is (nil? (dtr/get-stored-tour)))
+       (close-dashboard)))))
+
 ;; --- OTHER TABS
+
+(t/deftest ^:async the-storage-wins-over-an-old-copy-of-the-tour
+  (await
+   (mock/with-mocks*
+     {tours/definitions {:tiny dashboard-tour}}
+     (let [file  (await (start-on-dashboard))
+           old   (:tour @st/state)
+           moved (assoc (dtr/get-stored-tour)
+                        :step 2
+                        :roles {:card (uuid/next)}
+                        :complete #{:open})
+           ;; As the state is while the card loads
+           resume-old
+           (fn [stored]
+             (close-dashboard)
+             (if (some? stored)
+               (dtr/store-tour stored)
+               (dtr/clear-stored-tour (:id file)))
+             (st/emit! (fn [state] (assoc state :tour old))
+                       (tours/resume-tour home-dashboard)))]
+       (resume-old moved)
+       (await (wait-entered))
+       (await (async/settle))
+       (t/is (= 2 (:index @tours/ref:current-step)))
+       (t/is (= (:roles moved) (get-in @st/state [:tour :roles])))
+       (t/is (= moved (dtr/get-stored-tour)) "nothing older is written back")
+
+       (resume-old nil)
+       (t/is (nil? (:tour @st/state)) "a tour that ended does not come back")
+       (t/is (nil? (dtr/get-stored-tour)))
+
+       (let [other (-> moved
+                       (assoc-in [:places :home :file-id] (uuid/next))
+                       (assoc :on-dashboard false))]
+         (resume-old other)
+         (t/is (nil? (:tour @st/state)) "nor one that another tour replaced")
+         (t/is (= other (dtr/get-stored-tour)))
+         (dtr/clear-stored-tour (dtr/get-home-id other))
+         (close-dashboard))
+
+       ;; The storage has already forgotten a finished tour
+       (close-dashboard)
+       (st/emit! (fn [state] (assoc state :tour (assoc old :status :finished)))
+                 (tours/resume-tour home-dashboard))
+       (t/is (= :finished (:status @tours/ref:current-step)))
+       (st/emit! tours/leave-tour)
+       (close-dashboard)))))
 
 ;; `dtr/store-tour` and `dtr/clear-stored-tour` stand for what the other tab
 ;; does to the storage, and the subject for the notice of the browser.
@@ -1403,6 +1785,76 @@
      (mock/with-mocks*
        {cf/flags #{}}
        (t/is (false? (dtr/available? state :stroke-per-side)))))))
+
+(t/deftest ^:async a-tour-is-hidden-without-its-configuration-flags
+  (let [get-listed #(mapv :id (dtr/get-listed-tours))
+        catalog    [{:id :tiny :requires #{} :flags #{:some-flag}}
+                    {:id :needy :requires #{"some/feature"}}]]
+    (await
+     (mock/with-mocks*
+       {tours/definitions {:tiny dashboard-tour}
+        dtr/catalog       catalog
+        cf/flags          (conj cf/flags :guided-tours :some-flag)}
+       (t/is (= [:tiny :needy] (get-listed)))
+       (t/is (true? (dtr/available? {} :tiny)))
+       (let [file (await (start-on-dashboard))]
+         (close-dashboard)
+
+         (await
+          (mock/with-mocks*
+            {cf/flags (disj cf/flags :some-flag)}
+            (t/is (= [:needy] (get-listed)) "a missing feature does not hide a tour")
+            (t/is (false? (dtr/available? {} :tiny)))
+            (st/emit! (tours/resume-tour home-dashboard))
+            (t/is (nil? (:tour @st/state)))
+            (open-file file)
+            (t/is (nil? (:tour @st/state)))
+            (st/emit! (leave-file))))
+
+         ;; With the flag back, the same stored tour runs again
+         (st/emit! (tours/resume-tour home-dashboard))
+         (t/is (= :tiny (get-in @st/state [:tour :id])))
+         (st/emit! tours/leave-tour)
+         (close-dashboard))))))
+
+(t/deftest the-catalog-says-where-each-tour-starts
+  (t/is (= (set (map :id dtr/catalog)) (set (keys tours/definitions))))
+  (doseq [{:keys [id starts-at]} dtr/catalog]
+    (let [step (first (get-in tours/definitions [id :steps]))]
+      (t/is (= (= :dashboard (:place step))
+               (= :dashboard starts-at))
+            (name id)))))
+
+(t/deftest ^:async a-tour-that-starts-at-the-dashboard-opens-the-drafts
+  (let [file-id    (uuid/next)
+        project-id (uuid/next)
+        visited    (atom [])
+        state      (atom {:profile {:default-team-id    (uuid/next)
+                                    :default-project-id project-id}})
+        start      (dtr/start-tour {:id :tiny :origin "test"})]
+    (await
+     (mock/with-mocks*
+       {dtr/catalog [{:id :tiny :title (fn [] "Tiny") :starts-at :dashboard}]
+        rt/nav      (mock/stub (fn [route params & _]
+                                 (swap! visited conj [route (:project-id params)])
+                                 (ptk/data-event ::gone)))
+        rp/cmd!     (mock/stub (fn [cmd params]
+                                 (case cmd
+                                   :get-project-files (rx/of [])
+                                   :create-file       (rx/of {:id         file-id
+                                                              :name       (:name params)
+                                                              :project-id project-id
+                                                              :data       {:pages [(uuid/next)]}}))))}
+       (swap! state #(ptk/update start %))
+       (await (async/observe (ptk/watch start @state nil)
+                             :on-next (fn [event]
+                                        (when (ptk/update? event)
+                                          (swap! state #(ptk/update event %))))))
+       (t/is (= [[:dashboard-files project-id]] @visited))
+       (t/is (= :dashboard
+                (dtr/get-place (:tour @state)
+                               (dtr/get-dashboard-id
+                                (get-in @state [:profile :default-team-id])))))))))
 
 (t/deftest ^:async completing-a-tour-keeps-the-ones-completed-before
   (let [state  {:profile {:props {:completed-tours #{:design-tokens}}}}

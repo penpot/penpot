@@ -5,8 +5,9 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.main.ui.workspace.tours
-  "The guided tour over the workspace: a card beside the real control, and a
-  marker around it. Only the card takes pointer events"
+  "The guided tour over the workspace, and over the dashboard, which loads it
+  from here: a card beside the real control, and a marker around it. Only the
+  card takes pointer events"
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data :as d]
@@ -50,10 +51,12 @@
     (tr "tours.card.praise-3")))
 
 (defn- get-away-notice
-  [can-travel]
-  (if can-travel
-    (tr "tours.card.away")
-    (tr "tours.card.away-unreachable")))
+  [{:keys [place step-place] can-travel :can-travel?}]
+  (cond
+    (= :dashboard step-place) (tr "tours.card.away-dashboard")
+    (not can-travel)          (tr "tours.card.away-unreachable")
+    (= :dashboard place)      (tr "tours.card.away-in-file")
+    :else                     (tr "tours.card.away")))
 
 (mf/defc marked-text*
   "Text whose only markup is `**name**`, the name of a control"
@@ -265,8 +268,7 @@
    ::mf/wrap [mf/memo]}
   [{:keys [current title-id]}]
   (let [{:keys [step index total done hint]
-         complete :complete? away :away? can-travel :can-travel?
-         preparing :preparing?} current
+         complete :complete? away :away? preparing :preparing?} current
         {:keys [title body tasks]} step
         has-tasks (d/not-empty? tasks)
         content   (:hint step)]
@@ -286,7 +288,7 @@
                      :class (stl/css :title)}
         (title)]
        [:> marked-text* {:content (if away
-                                    (get-away-notice can-travel)
+                                    (get-away-notice current)
                                     (body))
                          :class (stl/css :text)}]]
 
@@ -408,11 +410,12 @@
 
 (defn- use-announcement
   "Text for the live region: the new step, the notice that it happens in
-  another file, the tasks that turn true, and the completion of the step"
+  another place, the tasks that turn true, and the completion of the step"
   [{:keys [tour-id status step index total done]
-    complete :complete? away :away? can-travel :can-travel?}]
-  (let [message* (mf/use-state "")]
-    (mf/with-effect [tour-id status step index total done complete away can-travel]
+    complete :complete? away :away? :as current}]
+  (let [message* (mf/use-state "")
+        notice   (when away (get-away-notice current))]
+    (mf/with-effect [tour-id status step index total done complete away notice]
       (let [before    (deref last-announced)
             same-step (and (= tour-id (:tour-id before))
                            (= index (:index before))
@@ -433,7 +436,7 @@
             left      (when (and (= status :running)
                                  away
                                  (not (and same-step (:away before))))
-                        [(get-away-notice can-travel)])
+                        [notice])
             messages  (concat entered left ticked completed)]
         (reset! last-announced {:tour-id tour-id
                                 :status status
@@ -441,7 +444,7 @@
                                 :done done
                                 :complete complete
                                 :away away})
-        ;; Back in the file of the step, the notice is no longer true
+        ;; Back in the place of the step, the notice is no longer true
         (when (or (seq messages)
                   (and (:away before) (not away)))
           (reset! message* (str/join " " messages)))))
@@ -667,13 +670,27 @@
          announcement]]])
      container)))
 
+(mf/defc open-tour*
+  {::mf/private true}
+  [{:keys [open-id]}]
+  (let [current (mf/deref dwtr/ref:current-step)]
+    (mf/with-effect [open-id]
+      (st/emit! (dwtr/resume-tour open-id)))
+
+    (when (some? current)
+      [:> overlay* {:current current}])))
+
 (mf/defc tour*
   "Resumes the guided tour that runs in the file `file-id`, and shows it.
   Renders nothing in a file that is not part of the tour"
   [{:keys [file-id]}]
-  (let [current (mf/deref dwtr/ref:current-step)]
-    (mf/with-effect [file-id]
-      (st/emit! (dwtr/resume-tour file-id)))
+  [:> open-tour* {:open-id file-id}])
 
-    (when (some? current)
-      [:> overlay* {:current current}])))
+(mf/defc dashboard-card*
+  "Resumes the guided tour on the dashboard of the team, and shows it. The
+  dashboard loads it by name"
+  {::mf/lazy-load true}
+  [{:keys [team-id]}]
+  (let [open-id (mf/with-memo [team-id]
+                  (dt/get-dashboard-id team-id))]
+    [:> open-tour* {:open-id open-id}]))

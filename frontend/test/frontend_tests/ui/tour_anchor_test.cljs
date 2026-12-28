@@ -7,6 +7,8 @@
 (ns frontend-tests.ui.tour-anchor-test
   (:require
    [app.common.geom.rect :as grc]
+   [app.common.uuid :as uuid]
+   [app.main.data.tours :as dt]
    [app.main.ui.workspace.tours.anchor :as anchor]
    [cljs.test :as t :include-macros true]))
 
@@ -38,6 +40,22 @@
 (defn- in-window?
   [position]
   (grc/contains-rect? window (get-card-rect position)))
+
+(t/deftest a-file-anchor-names-the-card-of-that-file
+  (let [home-id   (uuid/next)
+        design-id (uuid/next)
+        places    {:home   {:file-id home-id}
+                   :design {:file-id design-id}}]
+    (t/is (= (dt/get-file-mark home-id)
+             (anchor/get-element-name {:file :home} places)))
+    (t/is (= (dt/get-file-mark design-id)
+             (anchor/get-element-name {:file :design} places)))
+    (t/is (not= (dt/get-file-mark home-id) (dt/get-file-mark design-id)))
+    (t/is (nil? (anchor/get-element-name {:file :unknown} places))
+          "a place not known yet has no card")
+    (t/is (= "stroke-section" (anchor/get-element-name {:element "stroke-section"} places)))
+    (t/is (nil? (anchor/get-element-name {:shape :card} places)))
+    (t/is (nil? (anchor/get-element-name nil places)))))
 
 (t/deftest card-without-its-anchor-takes-the-corner-that-covers-the-least
   (let [canvas   (grc/make-rect 300 0 800 900)

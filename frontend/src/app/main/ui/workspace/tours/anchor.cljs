@@ -14,6 +14,7 @@
    [app.common.geom.rect :as grc]
    [app.common.math :as mth]
    [app.main.data.helpers :as dsh]
+   [app.main.data.tours :as dt]
    [app.main.store :as st]
    [app.main.ui.workspace.viewport.viewport-ref :as uwvv]
    [app.util.dom :as dom]
@@ -501,6 +502,14 @@
          (and (pos? (.-width brect))
               (pos? (.-height brect))))))
 
+(defn get-element-name
+  "The `data-tour` of the element that `anchor` names. `:file` is the key of
+  a place, whose card the dashboard marks with the id of its file"
+  [{:keys [element file]} places]
+  (or element
+      (when-let [file-id (dm/get-in places [file :file-id])]
+        (dt/get-file-mark file-id))))
+
 (defn- find-element
   [name]
   (->> (dom/query-all (dm/str "[data-tour=\"" name "\"]"))
@@ -646,7 +655,7 @@
                         (-> (canvas-rect->window rect vbox vport)
                             (intersect-rects canvas))))
 
-        element     (when-let [name (:element anchor)]
+        element     (when-let [name (get-element-name anchor (dm/get-in state [:tour :places]))]
                       (measure-element name window tracker))
 
         rect        (if (some? element)

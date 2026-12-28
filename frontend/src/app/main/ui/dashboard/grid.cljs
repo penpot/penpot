@@ -18,6 +18,7 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.project :as dpj]
    [app.main.data.team :as dtm]
+   [app.main.data.tours :as dt]
    [app.main.data.workspace.tokens.previews :as dwtpv]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
@@ -517,6 +518,7 @@
                            [:div
                             {:class (stl/css-case :list-item-row true
                                                   :is-selected selected?)
+                             :data-tour (dt/get-file-mark file-id)
                              :ref node-ref
                              :role "button"
                              :title (:name file)
@@ -559,6 +561,7 @@
                           (mf/html
                            [:div {:class (stl/css-case :is-selected selected?
                                                        :grid-item-button true)
+                                  :data-tour (dt/get-file-mark file-id)
                                   :ref node-ref
                                   :role "button"
                                   :title (:name file)

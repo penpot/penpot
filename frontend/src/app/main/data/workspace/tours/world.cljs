@@ -16,16 +16,19 @@
 
 (defn get-world
   "The parts of `state` a tour looks at. The objects are those of the page
-  of the open place, so its ticks survive a visit to another page.
-  `observe`, the `:observe` of the tour or nil, reads whatever else the
-  tour needs."
+  of the open place, so its ticks survive a visit to another page. The
+  dashboard has none, nor any file: what the state still holds of the last
+  one does not count. `observe`, the `:observe` of the tour or nil, reads
+  whatever else the tour needs."
   ([state]
    (get-world state nil))
   ([state observe]
    (let [tour    (:tour state)
+         in-file (not= :dashboard (:place tour))
          local   (:workspace-local state)
          place   (get (:places tour) (:place tour))
-         file-id (or (:file-id place) (:current-file-id state))
+         file-id (when in-file
+                   (or (:file-id place) (:current-file-id state)))
          page-id (or (:page-id place) (:current-page-id state))]
      {:tour          tour
       :place         (:place tour)
@@ -35,14 +38,16 @@
       :file          (select-keys (dsh/lookup-file state file-id)
                                   [:id :name :is-shared])
       :roles         (:roles tour)
-      :objects       (dsh/lookup-page-objects state file-id page-id)
+      :objects       (if in-file
+                       (dsh/lookup-page-objects state file-id page-id)
+                       {})
       :selected      (:selected local)
       :layout        (:workspace-layout state)
       :local         local
       :modal         (dm/get-in state [::modal/modal :type])
       :observed      (when (some? observe) (observe state))
-      :tokens-lib    (dsh/lookup-tokens-lib state)
-      :tokens-status (dsh/lookup-tokens-status state)})))
+      :tokens-lib    (when in-file (dsh/lookup-tokens-lib state))
+      :tokens-status (when in-file (dsh/lookup-tokens-status state))})))
 
 (defn get-shape
   "The shape that plays `role`, or nil when it is gone."
