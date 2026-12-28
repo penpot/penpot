@@ -1,7 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-23 08:51+0000\n"
-"Last-Translator: Surfoo <surfoo@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-28 09:15+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
 "fr/>\n"
 "Language: fr\n"
@@ -3859,6 +3859,7 @@ msgstr[0] "Activé dans aucun fichier."
 msgstr[1] "Activés dans aucun fichier."
 
 #: src/app/main/ui/delete_shared.cljs:60
+#, fuzzy
 msgid "modals.delete-shared-confirm.activated.scd-message"
 msgid_plural "modals.delete-shared-confirm.activated.scd-message"
 msgstr[0] "Cette bibliothèque est active ici : "
