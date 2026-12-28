@@ -31,8 +31,7 @@
    [app.storage :as sto]
    [app.worker :as-alias wrk]
    [datoteka.fs :as fs]
-   [integrant.core :as ig])
-  (:import java.sql.SQLException))
+   [integrant.core :as ig]))
 
 (def schema:params
   "Business params of an import: where the package goes, its name, the
@@ -116,23 +115,14 @@
                :type :validation
                :code :invalid-result))
 
-(defn- lock-job-owner
-  [{:keys [::db/conn]} {:keys [id profile-id]}]
-  (when-not (uuid? profile-id)
+(defn- check-job-owner
+  [cfg {:keys [id profile-id]}]
+  ;; The foreign key guarantees the profile exists while it is associated.
+  (when-not (and (uuid? profile-id)
+                 (= profile-id
+                    (:profile-id (db/exec-one! cfg ["SELECT profile_id FROM job WHERE id = ?" id]))))
     (ex/raise :type :not-found :code :job-owner-unavailable
-              ::wrk/non-retryable true))
-  (let [profile (try
-                  (db/exec-one! conn ["SELECT id FROM profile WHERE id = ? FOR KEY SHARE NOWAIT" profile-id])
-                  (catch SQLException cause
-                    (if (= "55P03" (.getSQLState cause))
-                      (throw (ex-info "job owner is busy"
-                                      {:type ::wrk/retry :strategy ::wrk/noop :code :job-owner-busy}
-                                      cause))
-                      (throw cause))))
-        job     (db/exec-one! conn ["SELECT profile_id FROM job WHERE id = ?" id])]
-    (when-not (and profile (= profile-id (:profile-id job)))
-      (ex/raise :type :not-found :code :job-owner-unavailable
-                ::wrk/non-retryable true))))
+              ::wrk/non-retryable true)))
 
 (defn- touch-project
   "Mark the destination project as modified.
@@ -337,9 +327,8 @@
 
   A current attempt releases its legacy resource after the run. An upload
   session is consumed in a separate transaction before parsing; its chunks
-  remain eligible for normal upload GC. Owner lock contention before either
-  input is loaded leaves it available for retry. Both paths delete the local
-  copy."
+  remain eligible for normal upload GC. Neither path locks the owner across
+  preparation and import. Both paths delete the local copy."
   [cfg context params]
   (let [input (volatile! nil)]
     (try
@@ -348,7 +337,7 @@
                         (fn [tx-cfg]
                           (bfc/set-transaction-idle-timeout tx-cfg)
                           (when (:id context)
-                            (lock-job-owner tx-cfg context))
+                            (check-job-owner tx-cfg context))
                           (let [[path params] (if (:upload-id params)
                                                 (prepare-upload (db/own-transaction cfg) context params)
                                                 [(js/load-input cfg context) params])]

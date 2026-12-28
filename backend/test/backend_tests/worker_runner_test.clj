@@ -334,7 +334,7 @@
         (deliver release true)
         (await-value old-pass)))))
 
-(t/deftest runner-suspends-a-binfile-job-before-work-without-retry-budget
+(t/deftest runner-suspends-a-binfile-export-before-work-without-retry-budget
   (let [calls   (atom 0)
         handler (fn [_ _]
                   (if (= 1 (swap! calls inc))
@@ -342,9 +342,9 @@
                                     {:type ::wrk/retry :strategy ::wrk/noop :code :job-owner-busy}))
                     {:ok true}))
         cfg     (let [cfg (make-cfg handler)]
-                  (assoc-in cfg [::jobs/defs :import-binfile]
-                            (assoc (get-in cfg [::jobs/defs :echo]) ::jobs/name :import-binfile)))
-        id      (submit cfg {::jobs/name :import-binfile ::jobs/max-retries 0})]
+                  (assoc-in cfg [::jobs/defs :export-binfile]
+                            (assoc (get-in cfg [::jobs/defs :echo]) ::jobs/name :export-binfile)))
+        id      (submit cfg {::jobs/name :export-binfile ::jobs/max-retries 0})]
     (run-one cfg)
     (let [row (jobs/get-job cfg id)]
       (t/is (= "retry" (:status row)))
@@ -359,7 +359,7 @@
       (t/is (= 2 (:attempt-no row)))
       (t/is (= ["start" "retry" "start" "end"] (get-events id))))))
 
-(t/deftest runner-does-not-suspend-a-non-binfile-job-on-owner-contention
+(t/deftest runner-does-not-suspend-a-non-export-job-on-owner-contention
   (let [handler (fn [_ _]
                   (throw (ex-info "job owner is busy"
                                   {:type ::wrk/retry :strategy ::wrk/noop :code :job-owner-busy})))
@@ -521,7 +521,7 @@
   (let [cfg (assoc (make-cfg nil) ::jobs/defs (jobs/get-defs th/*system*))
         id  (:id (th/db-insert! :job {:name "delete-object"
                                       :tenant (cf/get :tenant)
-                                      :queue "postgres/runner-test"
+                                      :queue "runner-test"
                                       :delivery-mode "postgres"
                                       :params (db/json {:object "file" :id (uuid/next)})}))]
     (t/is (not (contains? (jobs/get-defs cfg) :delete-object)))
@@ -910,7 +910,7 @@
     (db/exec-one! cfg
                   ["INSERT INTO job (name, tenant, queue, delivery_mode, params,
                                      scheduled_at, created_at, modified_at)
-                    SELECT 'echo', ?, 'postgres/runner-test', 'postgres', ?,
+                    SELECT 'echo', ?, 'runner-test', 'postgres', ?,
                            now() - interval '2 days', now() - interval '2 days',
                            now() - interval '2 days'
                       FROM generate_series(1, 20000)"
@@ -918,7 +918,7 @@
     (db/exec-one! cfg
                   ["INSERT INTO job (name, tenant, queue, delivery_mode, params,
                                      scheduled_at, priority)
-                    SELECT 'echo', ?, 'postgres/runner-test', 'postgres', ?,
+                    SELECT 'echo', ?, 'runner-test', 'postgres', ?,
                            now() + interval '2 days', 1000
                       FROM generate_series(1, 2000)"
                    tenant params])

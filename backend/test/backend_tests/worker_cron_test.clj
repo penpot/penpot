@@ -181,7 +181,7 @@
       (let [row (get-job cfg job-id)]
         (t/is (some? row))
         (t/is (= "session-gc" (:name row)))
-        (t/is (= "postgres/cron" (:queue row)))
+        (t/is (= "maintenance" (:queue row)))
         (t/is (= (cf/get :tenant) (:tenant row)))
         (t/is (= "session-gc-no-props" (:label row)))
         (t/is (nil? (:profile-id row)))
@@ -273,7 +273,7 @@
           row    (get-job cfg job-id)]
 
       ;; the queue column is bare; the tenant lives in its own column
-      (t/is (= "postgres/cron" (:queue row)))
+      (t/is (= "maintenance" (:queue row)))
       (t/is (= (cf/get :tenant) (:tenant row)))
 
       ;; Verify profile_id is NULL (system job)
@@ -340,7 +340,7 @@
 
     (t/testing "the tick still submits its own job on the cron queue"
       (t/is (= 1 (count-jobs cfg :name "session-gc"
-                             :queue "postgres/cron"
+                             :queue "maintenance"
                              :label "session-gc-other-queue"))))
     (t/testing "and the row on the other queue is untouched"
       (t/is (= "running" (:status (th/db-get :job {:name  "session-gc"
@@ -359,5 +359,5 @@
 
       (t/testing "no second row was inserted"
         (t/is (= 1 (count-jobs cfg :name "session-gc"
-                               :queue "postgres/cron"
+                               :queue "maintenance"
                                :label "session-gc-no-props")))))))

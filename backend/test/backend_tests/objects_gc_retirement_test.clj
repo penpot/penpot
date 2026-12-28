@@ -202,7 +202,7 @@
 
 (t/deftest a-retired-running-scan-cannot-be-retried
   (let [cfg     (get-cfg)
-        job     (insert-job {:queue "postgres/cron" :delivery-mode "postgres" :replay-safe true})
+        job     (insert-job {:queue "maintenance" :delivery-mode "postgres" :replay-safe true})
         attempt (th/claim-job cfg (:id job))]
     (t/is (= (:id job) (:id attempt)))
     (start-retirement cfg)

@@ -63,7 +63,7 @@
   (loop [remaining 20]
     (when-let [job (th/db-exec-one! ["SELECT * FROM job
                                      WHERE tenant = ? AND status IN ('new', 'retry')
-                                       AND queue = 'postgres/cron' AND params->'reason'->'root'->>'id' = ?
+                                       AND queue = 'maintenance' AND params->'reason'->'root'->>'id' = ?
                                      ORDER BY scheduled_at, id LIMIT 1" (cf/get :tenant) (str team-id)])]
       (t/is (pos? remaining) "Team purge must finish")
       (when (pos? remaining)

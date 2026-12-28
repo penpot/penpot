@@ -53,14 +53,9 @@
 
 (defn- execute-reason-purge
   [{:keys [::db/conn] :as cfg} {:keys [file-id reason] :as params}]
-  (if-let [{:keys [team-id project-id project-due team-due]}
+  (if-let [{:keys [team-id project-id] :as path}
            (authorization/get-locked-authorization conn :file params)]
     (let [{root-type :type root-id :id} (:root reason)
-          [object id] (case root-type
-                        :file [:file file-id]
-                        :project [:project root-id]
-                        :team [:team root-id]
-                        :profile [:file file-id])
           blocked (if (= root-type :profile)
                     (or
                      (not (default-project-authorized? conn root-id team-id project-id))
@@ -78,8 +73,7 @@
                                                WHERE r.id <> ? AND p.team_id = ?
                                             ) AS referenced"
                                             root-id team-id root-id team-id]))))
-                    (and (or (some? project-due) (some? team-due))
-                         (not (contains? (profile-purge/get-unblocked-ids cfg object [id] (:root reason)) id))))]
+                    (profile-purge/blocked-locked-path? conn root-type path))]
       (when blocked
         (ex/raise :type :conflict
                   :code :file-purge-blocked

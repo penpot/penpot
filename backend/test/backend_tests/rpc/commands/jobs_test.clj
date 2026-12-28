@@ -1459,7 +1459,8 @@
 
 (t/deftest get-job-hides-the-error-of-a-suspended-attempt
   (let [profile (th/create-profile* 1)
-        job-id  (submit-import-on-upload profile (upload-chunked! profile))
+        file-id (first (:file-ids (import-fixture! profile)))
+        job-id  (:id (:result (create-export-binfile-job (:id profile) #{file-id})))
         cfg     (claim-job job-id)
         error   {:type ::wrk/retry :code :job-owner-busy :hint "job owner is busy"}]
     (t/is (= 1 (jobs/retry-job cfg job-id 0 (ct/in-future "1h") error :noop)))

@@ -23,7 +23,7 @@
 (def ^:private schema:params reason/schema:font-variant-params)
 
 (defn- individual-visible?
-  [{:keys [::db/conn] :as cfg} team-id team-due]
+  [conn {:keys [team-id team-due] :as path}]
   ;; The team lock prevents new members. Owner locks serialize profile marks
   ;; and restores with the visibility check, including on shared teams.
   (lifecycle/lock-rows db/exec! conn
@@ -38,13 +38,7 @@
       ;; Prevent a new default-project reference while checking legacy guards.
       (lifecycle/lock-rows db/exec! conn
                            ["SELECT id FROM project WHERE team_id = ? ORDER BY id FOR UPDATE NOWAIT" team-id])
-      (and (not (:claimed
-                 (db/exec-one! conn ["SELECT EXISTS (
-                                        SELECT 1 FROM team_profile_rel r
-                                        JOIN profile p ON p.id = r.profile_id
-                                        WHERE r.team_id = ? AND r.is_owner AND p.deleted_at IS NOT NULL
-                                      ) AS claimed" team-id])))
-           (contains? (profile-purge/get-unblocked-ids cfg :team [team-id]) team-id)))))
+      (not (profile-purge/blocked-locked-path? conn :team path)))))
 
 (defn- profile-references-block?
   [conn team-id profile-id]
@@ -62,14 +56,14 @@
 (defn- execute-reason-purge
   [{:keys [::db/conn] :as cfg} {:keys [team-id font-variant-id reason] :as params}]
   (let [{root-type :type root-id :id} (:root reason)]
-    (if-let [{:keys [team-due]} (authorization/get-locked-authorization conn :font-variant params)]
+    (if-let [path (authorization/get-locked-authorization conn :font-variant params)]
       (if (if (= root-type :font-variant)
-            (individual-visible? cfg team-id team-due)
+            (individual-visible? conn path)
             true)
         (do
           (when (case root-type
                   :profile (profile-references-block? conn team-id root-id)
-                  :team (not (contains? (profile-purge/get-unblocked-ids cfg :team [team-id] (:root reason)) team-id))
+                  :team (profile-purge/blocked-locked-path? conn :team path)
                   false)
             (ex/raise :type :conflict :code :team-font-purge-blocked
                       :hint "team font deletion is waiting for its account or a lock"))

@@ -79,10 +79,33 @@
        EXISTS (SELECT 1 FROM profile AS r WHERE r.default_project_id = p.id)
    )")
 
-(defn- get-locked-ids
+(defn- get-ids
   [conn sql ids]
   (when (seq ids)
     (into #{} (map :id) (db/exec! conn [sql (db/create-array conn "uuid" ids)]))))
+
+(defn- get-blocked-ids
+  [conn team-ids project-ids]
+  (let [teams    (get-ids conn sql:get-blocked-teams team-ids)
+        projects (get-ids conn sql:get-blocked-projects project-ids)]
+    (when (or (seq teams) (seq projects))
+      (l/wrn :hint "deferring purge with blocked profile references"
+             :teams (count teams) :team-id (first teams)
+             :projects (count projects) :project-id (first projects)))
+    [teams projects]))
+
+(defn blocked-locked-path?
+  "Check profile blockers on a path already locked by purge authorization in
+   this transaction. A team scope checks only the team; project and file
+   scopes also check the project. Non-nil due flags denote deletion marks,
+   including future ones."
+  [conn scope {:keys [team-id team-due project-id project-due]}]
+  (let [team-ids         (when (some? team-due) [team-id])
+        project-ids      (case scope
+                           (:file :project) (when (some? project-due) [project-id])
+                           :team nil)
+        [teams projects] (get-blocked-ids conn team-ids project-ids)]
+    (boolean (or (seq teams) (seq projects)))))
 
 (defn- get-current-paths
   [conn object ids]
@@ -103,19 +126,14 @@
    (get-unblocked-ids cfg object ids nil))
   ([{:keys [::db/conn]} object ids _root]
    (when (seq ids)
-     (let [paths     (get-current-paths conn object ids)
-           current   (get-current-paths conn object (mapv :id paths))
-           paths     (filter paths current)
-           teams     (into #{} (keep #(when (:team-deleted-at %) (:team-id %))) paths)
-           projects  (into #{} (keep #(when (:project-deleted-at %) (:project-id %))) paths)
-           locked-t  (get-locked-ids conn sql:lock-marked-teams teams)
-           locked-p  (get-locked-ids conn sql:lock-marked-projects projects)
-           blocked-t (get-locked-ids conn sql:get-blocked-teams locked-t)
-           blocked-p (get-locked-ids conn sql:get-blocked-projects locked-p)]
-       (when (or (seq blocked-t) (seq blocked-p))
-         (l/wrn :hint "deferring purge with blocked profile references"
-                :teams (count blocked-t) :team-id (first blocked-t)
-                :projects (count blocked-p) :project-id (first blocked-p)))
+     (let [paths                 (get-current-paths conn object ids)
+           current               (get-current-paths conn object (mapv :id paths))
+           paths                 (filter paths current)
+           teams                 (into #{} (keep #(when (:team-deleted-at %) (:team-id %))) paths)
+           projects              (into #{} (keep #(when (:project-deleted-at %) (:project-id %))) paths)
+           locked-t              (get-ids conn sql:lock-marked-teams teams)
+           locked-p              (get-ids conn sql:lock-marked-projects projects)
+           [blocked-t blocked-p] (get-blocked-ids conn locked-t locked-p)]
        (into #{}
              (comp (filter (fn [{:keys [project-id project-deleted-at team-id team-deleted-at]}]
                              (and (or (nil? project-deleted-at)

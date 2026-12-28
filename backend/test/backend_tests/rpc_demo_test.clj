@@ -63,7 +63,7 @@
   (binding [cf/flags (conj cf/flags :demo-users)]
     (t/is (th/success? (th/command! {::th/type :create-demo-profile})))
     (let [[job] (th/db-query :job {:name "demo-purge"})]
-      (t/is (= "postgres/cron" (:queue job)))
+      (t/is (= "maintenance" (:queue job)))
       (t/is (true? (:replay-safe job))))))
 
 (t/deftest create-demo-profile-keeps-onboarding-by-default

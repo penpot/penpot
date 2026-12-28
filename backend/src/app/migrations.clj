@@ -597,7 +597,9 @@
    {:name "0178-consolidate-maintenance-job-queues"
     :fn (mg/resource "app/migrations/sql/0178-consolidate-maintenance-job-queues.sql")}
    {:name "0179-add-storage-object-deleting-status"
-    :fn (mg/resource "app/migrations/sql/0179-add-storage-object-deleting-status.sql")}])
+    :fn (mg/resource "app/migrations/sql/0179-add-storage-object-deleting-status.sql")}
+   {:name "0180-rename-postgres-job-queues"
+    :fn (mg/resource "app/migrations/sql/0180-rename-postgres-job-queues.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

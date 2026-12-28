@@ -29,15 +29,15 @@
     (if-not path
       {:deleted false}
       (do
-        (when-not (if (= root-type :profile)
-                    (not (:referenced (db/exec-one! conn ["SELECT EXISTS (
-                                                            SELECT 1 FROM profile WHERE id <> ? AND default_team_id = ?
-                                                            UNION ALL
-                                                            SELECT 1 FROM profile r JOIN project p ON p.id = r.default_project_id
-                                                             WHERE r.id <> ? AND p.team_id = ?
-                                                          ) AS referenced"
-                                                          root-id team-id root-id team-id])))
-                    (contains? (profile-purge/get-unblocked-ids cfg :team [team-id] (:root reason)) team-id))
+        (when (if (= root-type :profile)
+                (:referenced (db/exec-one! conn ["SELECT EXISTS (
+                                                    SELECT 1 FROM profile WHERE id <> ? AND default_team_id = ?
+                                                    UNION ALL
+                                                    SELECT 1 FROM profile r JOIN project p ON p.id = r.default_project_id
+                                                     WHERE r.id <> ? AND p.team_id = ?
+                                                  ) AS referenced"
+                                                 root-id team-id root-id team-id]))
+                (profile-purge/blocked-locked-path? conn :team path))
           (ex/raise :type :conflict :code :team-purge-blocked
                     :hint "team deletion is waiting for its account or a lock"))
         (let [{:keys [has-projects has-fonts photo-id]}

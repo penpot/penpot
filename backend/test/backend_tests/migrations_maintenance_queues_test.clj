@@ -34,6 +34,13 @@
                 ((mg/resource "app/migrations/sql/0178-consolidate-maintenance-job-queues.sql")
                  (::db/conn cfg)))))
 
+(defn- rename-queues
+  []
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                ((mg/resource "app/migrations/sql/0180-rename-postgres-job-queues.sql")
+                 (::db/conn cfg)))))
+
 (defn- get-queue
   [id]
   (:queue (th/db-get :job {:id id})))
@@ -65,6 +72,9 @@
       (migrate)
       (t/is (= before (mapv get-job-and-history ids)))
       (t/is (every? #(= "postgres/cron" (get-queue %)) ids))
+      (rename-queues)
+      (t/is (= before (mapv get-job-and-history ids)))
+      (t/is (every? #(= "maintenance" (get-queue %)) ids))
       (t/is (nil? (claim :purge)))
       (t/is (nil? (claim :project-modified)))
       (t/is (nil? (claim :default)))
@@ -118,3 +128,48 @@
 
 (t/deftest conflicting-dedupe-jobs-block-the-whole-migration
   (check-collision {:dedupe true :label "file:fixture"} #"job__new_dedupe__uniq"))
+
+(t/deftest postgres-queue-rename-preserves-job-and-claim-identity
+  (let [application (insert-job "sendmail" "postgres/default" {})
+        webhooks    (insert-job "run-webhook" "postgres/webhooks" {})
+        binfile     (insert-job "import-binfile" "postgres/binfile" {})
+        maintenance (insert-job "jobs-gc" "postgres/cron" {:status "retry" :attempt-no 1})
+        restore     (insert-job "restore-deleted-team-files" "postgres/restore" {})
+        renderer    (insert-job "export-assets" "postgres/exporter" {})
+        other       (insert-job "sendmail" "postgres/other" {})
+        terminal    (insert-job "preview-file-purge" "postgres/cron" {:status "completed"})
+        valkey      (insert-job "jobs-gc" "cron" {:delivery-mode nil :status "scheduled"})
+        ids         [application webhooks binfile maintenance restore renderer other terminal valkey]]
+    (th/db-insert! :job-event {:job-id maintenance :kind "start"})
+    (let [before (mapv get-job-and-history ids)]
+      (rename-queues)
+      (t/is (= before (mapv get-job-and-history ids)))
+      (t/is (= ["application" "webhook-delivery" "binfile-processing" "maintenance"
+                "restore" "render-exports" "other" "postgres/cron" "cron"]
+               (mapv get-queue ids)))
+      (t/is (= "cron" (:queue (jobs/get-job th/*system* terminal))))
+      (t/is (= application (claim :default)))
+      (t/is (= webhooks (claim :webhooks)))
+      (t/is (= binfile (claim :binfile)))
+      (t/is (= maintenance (claim :cron)))
+      (t/is (= restore (claim :restore)))
+      (t/is (= renderer (claim :exporter)))
+      (t/is (= other (claim :other)))
+      (t/is (nil? (claim :cron))))))
+
+(t/deftest postgres-queue-rename-rejects-a-live-attempt
+  (let [ready  (insert-job "jobs-gc" "postgres/cron" {})
+        active (insert-job "export-assets" "postgres/exporter"
+                           {:status "running" :attempt-no 1 :attempt-token (uuid/next)
+                            :lease-until (ct/in-future "1h")})]
+    (t/is (thrown-with-msg? SQLException #"postgres_queue_rename_requires_settled_attempts" (rename-queues)))
+    (t/is (= "postgres/cron" (get-queue ready)))
+    (t/is (= "postgres/exporter" (get-queue active)))))
+
+(t/deftest postgres-queue-rename-rejects-an-exclusive-conflict
+  (let [options {:exclusive true :label "cron"}
+        old     (insert-job "jobs-gc" "postgres/cron" options)
+        new     (insert-job "jobs-gc" "maintenance" options)]
+    (t/is (thrown-with-msg? SQLException #"job__live_exclusive__uniq" (rename-queues)))
+    (t/is (= "postgres/cron" (get-queue old)))
+    (t/is (= "maintenance" (get-queue new)))))

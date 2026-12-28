@@ -206,6 +206,17 @@
       (t/is (= {:deleted true} (:result (execute (submit (params path :team))))))
       (t/is (nil? (font font-variant-id))))))
 
+(t/deftest team-reason-defers-a-font-under-a-marked-owner-even-in-a-shared-team
+  (let [{:keys [profile-id team-id font-variant-id] :as path} (make-branch)
+        other                                               (th/create-profile* 2)]
+    (th/db-insert! :team-profile-rel {:team-id team-id :profile-id (:id other)})
+    (th/db-update! :profile {:deleted-at (ct/in-future "1h")} {:id profile-id})
+    (mark-root :team team-id)
+    (let [{:keys [status error]} (execute (submit (params path :team)))]
+      (t/is (= "retry" status))
+      (t/is (= :team-font-purge-blocked (:code error)))
+      (t/is (some? (font font-variant-id))))))
+
 (defn- make-profile-root
   []
   (let [profile (th/create-profile* 1)

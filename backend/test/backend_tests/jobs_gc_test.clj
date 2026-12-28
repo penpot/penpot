@@ -61,7 +61,7 @@
     (th/db-insert! :job {:id            id
                          :name          "test-job"
                          :tenant        (cf/get :tenant)
-                         :queue         (if (= "postgres" delivery-mode) "postgres/default" "default")
+                         :queue         (if (= "postgres" delivery-mode) "application" "default")
                          :delivery-mode delivery-mode
                          :params        (db/json {})
                          :priority      100

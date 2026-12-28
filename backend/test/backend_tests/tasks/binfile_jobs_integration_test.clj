@@ -449,65 +449,26 @@
       (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload-id}
                                            {::db/remove-deleted false})))))))
 
-(t/deftest locked-owner-retries-without-consuming-upload
-  (let [profile (th/create-profile* 1)
-        upload  (upload-chunked! profile)
-        job-id  (submit-upload-import profile upload)
-        row     (job-row job-id)
-        session (th/db-get :upload-session {:id upload})
-        chunks  (th/db-query :upload-session-chunk {:session-id upload})
-        retry   (db/tx-run! th/*system*
-                            (fn [cfg]
-                              (db/exec-one! cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" (:id profile)])
-                              (th/execute-job th/*system* row)))]
-    (t/is (= "retry" (:status retry)))
-    (t/is (= 1 (:attempt-no retry)))
-    (t/is (= :job-owner-busy (get-in retry [:error :code])))
-    (t/is (= 0 (:retry-num retry)))
-    (t/is (= session (th/db-get :upload-session {:id upload})))
-    (t/is (= chunks (th/db-query :upload-session-chunk {:session-id upload})))
-    (t/is (empty? (project-files (:default-project-id profile))))
-    ;; Make the scheduled retry eligible without changing its lifecycle state.
-    (th/db-exec! ["UPDATE job SET scheduled_at = clock_timestamp() WHERE id = ?" job-id])
-    (let [completed (th/execute-job th/*system* retry)]
-      (t/is (= "completed" (:status completed)))
-      (t/is (= 2 (:attempt-no completed)))
-      (t/is (= 0 (:retry-num completed)))
-      (t/is (= 1 (count (project-files (:default-project-id profile)))))
-      (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload}
-                                           {::db/remove-deleted false})))))))
-
-(t/deftest upload-preparation-holds-owner-lock-through-import
+(t/deftest upload-preparation-and-import-do-not-hold-the-owner-lock
   (let [profile    (th/create-profile* 1)
+        profile-id (:id profile)
         upload     (upload-chunked! profile)
         job-id     (submit-upload-import profile upload)
         manifest   v3/get-manifest
         import     v3/import-files!
-        lock-errors (atom [])
-        check-lock (fn []
-                     (swap! lock-errors conj
-                            (try
-                              (db/tx-run! th/*system*
-                                          (fn [tx-cfg]
-                                            (db/exec-one! tx-cfg
-                                                          ["SELECT id FROM profile WHERE id = ? FOR UPDATE NOWAIT"
-                                                           (:id profile)])))
-                              nil
-                              (catch java.sql.SQLException cause cause))))
-        consumed   (atom false)]
+        lock-owner (fn []
+                     (:id (th/db-exec-one! ["SELECT id FROM profile WHERE id = ? FOR UPDATE NOWAIT"
+                                            profile-id])))]
     (with-redefs [v3/get-manifest
                   (fn [cfg path]
-                    (reset! consumed
-                            (some? (:deleted-at (th/db-get :upload-session {:id upload}
-                                                           {::db/remove-deleted false}))))
-                    (check-lock)
+                    (t/is (some? (:deleted-at (th/db-get :upload-session {:id upload}
+                                                         {::db/remove-deleted false}))))
+                    (t/is (= profile-id (lock-owner)))
                     (manifest cfg path))
                   v3/import-files! (fn [cfg]
-                                     (check-lock)
+                                     (t/is (= profile-id (lock-owner)))
                                      (import cfg))]
-      (run-jobs job-id))
-    (t/is @consumed)
-    (t/is (= ["55P03" "55P03"] (mapv #(some-> ^java.sql.SQLException % .getSQLState) @lock-errors)))
+      (run-claimed job-id))
     (t/is (= "completed" (:status (job-row job-id))))
     (t/is (seq (project-files (:default-project-id profile))))))
 

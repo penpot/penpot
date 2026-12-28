@@ -46,7 +46,7 @@
         other   (assoc params :team-id team-id :reason {:version 1 :root {:type :team :id team-id}})]
     (t/is (= {:admitted 1} (schedule :project :file params)))
     (let [job (first (th/db-query :job {:name "purge-file"}))]
-      (t/is (= "postgres/cron" (:queue job)))
+      (t/is (= "maintenance" (:queue job)))
       (t/is (= {:admitted 0} (schedule :project :file other)))
       (t/is (= (assoc params :file-id file-id)
                (get-child-params (th/db-get :job {:id (:id job)}))))
@@ -64,7 +64,7 @@
                                         (fn [cfg]
                                           (queue/schedule-reason-children cfg :project :file params)
                                           (throw (ex-info "rollback" {}))))))
-    (t/is (empty? (th/db-query :job {:queue "postgres/cron" :name "purge-file"})))))
+    (t/is (empty? (th/db-query :job {:queue "maintenance" :name "purge-file"})))))
 
 (t/deftest one-pass-admits-all-children-without-using-a-cursor
   (let [profile  (th/create-profile* 1)

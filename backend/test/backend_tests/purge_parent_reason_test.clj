@@ -166,13 +166,45 @@
       (t/is (nil? (th/db-get :file {:id file-id} {::db/remove-deleted false}))))))
 
 (t/deftest expired-team-still-defers-project-referenced-by-another-profile
-  (let [{:keys [team-id project-id] :as path} (make-branch)
-        other (:id (th/create-profile* 2))]
+  (let [{:keys [team-id project-id file-id] :as path} (make-branch)
+        other                                       (:id (th/create-profile* 2))]
     (th/db-update! :team {:deleted-at (ct/in-past "1h")} {:id team-id})
     (th/db-update! :profile {:default-project-id project-id} {:id other})
     (with-redefs [cf/flags (flags)]
-      (t/is (= "retry" (:status (execute (submit :purge-project (params path :team :project))))))
-      (t/is (some? (th/db-get :project {:id project-id} {::db/remove-deleted false}))))))
+      (let [{:keys [status error]} (execute (submit :purge-project (params path :team :project)))]
+        (t/is (= "retry" status))
+        (t/is (= :project-purge-blocked (:code error)))
+        (t/is (some? (th/db-get :project {:id project-id} {::db/remove-deleted false})))
+        (t/is (nil? (get-new-job :file file-id)))))))
+
+(t/deftest project-root-defers-a-default-project-in-a-live-team
+  (let [{:keys [project-id file-id] :as path} (make-branch)
+        other                               (:id (th/create-profile* 2))]
+    (mark :project project-id)
+    (th/db-update! :profile {:default-project-id project-id} {:id other})
+    (let [{:keys [status error]} (execute (submit :purge-project (params path :project :project)))]
+      (t/is (= "retry" status))
+      (t/is (= :project-purge-blocked (:code error)))
+      (t/is (some? (th/db-get :project {:id project-id} {::db/remove-deleted false})))
+      (t/is (nil? (get-new-job :file file-id))))))
+
+(t/deftest project-child-locks-its-hierarchy-once-per-attempt
+  (let [{:keys [team-id project-id file-id] :as path} (make-branch)
+        locks                                       (atom [])
+        observe                                     (fn [execute-sql]
+                                                      (fn [conn [sql :as query] & [opts]]
+                                                        (when (re-find #"(?is)\b(?:FROM|JOIN)\s+(?:project|team)\b.*\bFOR\s+(?:UPDATE|SHARE|NO KEY UPDATE|KEY SHARE)\b" sql)
+                                                          (swap! locks conj sql))
+                                                        (execute-sql conn query opts)))]
+    (mark :team team-id)
+    (th/db-update! :project {:deleted-at (ct/in-future "1h")} {:id project-id})
+    (let [job (submit :purge-project (params path :team :project))]
+      ;; Count SQL round trips without substituting any database result.
+      (with-redefs [db/exec! (observe db/exec!)
+                    db/exec-one! (observe db/exec-one!)]
+        (t/is (waiting? (execute job)))))
+    (t/is (some? (get-new-job :file file-id)))
+    (t/is (= 1 (count @locks)) (pr-str @locks))))
 
 (t/deftest expired-project-can-schedule-under-future-team
   (let [{:keys [team-id project-id] :as path} (make-branch)]

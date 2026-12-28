@@ -28,14 +28,13 @@
     (if-not path
       {:deleted false}
       (do
-        (when-not (if (= root-type :profile)
-                    (not (:referenced (db/exec-one! conn ["SELECT EXISTS (
-                                                            SELECT 1 FROM profile WHERE id <> ?
-                                                              AND (default_project_id = ? OR default_team_id = ?)
-                                                          ) AS referenced"
-                                                          root-id project-id (:team-id path)])))
-                    (and (contains? (profile-purge/get-unblocked-ids cfg root-type [root-id] (:root reason)) root-id)
-                         (contains? (profile-purge/get-unblocked-ids cfg :project [project-id] (:root reason)) project-id)))
+        (when (if (= root-type :profile)
+                (:referenced (db/exec-one! conn ["SELECT EXISTS (
+                                                    SELECT 1 FROM profile WHERE id <> ?
+                                                      AND (default_project_id = ? OR default_team_id = ?)
+                                                  ) AS referenced"
+                                                 root-id project-id (:team-id path)]))
+                (profile-purge/blocked-locked-path? conn :project path))
           (ex/raise :type :conflict :code :project-purge-blocked
                     :hint "project deletion is waiting for its account or a lock"))
         (if (:has-files (db/exec-one! conn ["SELECT EXISTS (SELECT 1 FROM file WHERE project_id = ?) AS has_files"

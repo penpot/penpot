@@ -383,7 +383,7 @@
 
         (th/db-update! :file {:deleted-at (ct/in-past "1h")} {:id (:id file)})
         (t/is (= {:admitted 1} (th/run-task! :purge-file-scheduler {})))
-        (let [row (first (th/db-query :job {:status "new" :queue "postgres/cron" :name "purge-file"}))]
+        (let [row (first (th/db-query :job {:status "new" :queue "maintenance" :name "purge-file"}))]
           (t/is (= "completed" (:status (th/execute-job th/*system* row)))))
         (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))
         (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))

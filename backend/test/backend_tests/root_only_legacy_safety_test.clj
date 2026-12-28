@@ -138,7 +138,7 @@
                                          :project-id (:default-project-id profile)}))]
     (mark-object :file file-id (ct/in-future "48h"))
     (let [job-id (submit-restore profile file-id)]
-      (t/is (= "postgres/restore" (:queue (get-row :job job-id)))))))
+      (t/is (= "restore" (:queue (get-row :job job-id)))))))
 
 (t/deftest restore-payload-accepts-older-marker-identities
   (let [job-def (jobs/get-job-def (jobs/get-defs th/*system*) :restore-deleted-team-files)

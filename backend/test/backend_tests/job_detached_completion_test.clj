@@ -32,7 +32,7 @@
    (:id (th/db-insert! :job (merge {:id (uuid/next)
                                     :name "detached-test"
                                     :tenant (cf/get :tenant)
-                                    :queue "postgres/default"
+                                    :queue "application"
                                     :delivery-mode "postgres"
                                     :params (db/json {:legacy true})
                                     :profile-id profile-id}

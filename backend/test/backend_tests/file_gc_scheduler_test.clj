@@ -43,7 +43,7 @@
                        {:id (:id file)})))
     (let [result (fgc.scheduler/execute-file-gc-scheduler th/*system* {:min-age "1h"})]
       (t/is (= 3 (:processed result)))
-      (t/is (= ["postgres/cron" "postgres/cron" "postgres/cron"]
+      (t/is (= ["maintenance" "maintenance" "maintenance"]
                (mapv :queue (th/db-query :job {:name "file-gc"})))))))
 
 (t/deftest queued-scheduler-does-not-submit-file-gc-jobs-while-paused
@@ -78,5 +78,5 @@
     (binding [cf/flags (conj cf/flags :tiered-file-data-storage)]
       (t/is (true? (fgc/execute-file-gc th/*system* {:file-id (:id file) :revn (:revn file)}))))
     (let [[job] (th/db-query :job {:name "offload-file-data"})]
-      (t/is (= "postgres/cron" (:queue job)))
+      (t/is (= "maintenance" (:queue job)))
       (t/is (= 10 (:priority job))))))

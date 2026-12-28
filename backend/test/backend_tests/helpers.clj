@@ -363,7 +363,7 @@
     (db/insert! *pool* :job {:id           id
                              :name         (name job-name)
                              :tenant       (cf/get :tenant)
-                             :queue        "postgres/binfile"
+                             :queue        "binfile-processing"
                              :delivery-mode "postgres"
                              :attempt-no   1
                              :attempt-token (uuid/random)
@@ -834,7 +834,7 @@
                                          AND delivery_mode = 'postgres' AND status IN ('new', 'retry')
                                        FOR UPDATE SKIP LOCKED" tenant queue name job-id])
                     (let [job (jobs/claim cfg {:tenant tenant
-                                               :queue (subs queue (count "postgres/"))
+                                               :queue queue
                                                :names [name]})]
                       (assert (or (nil? job) (= job-id (:id job))) "expected to claim the selected job")
                       job))))))

@@ -148,39 +148,31 @@
           (t/is (= {:deleted true} (:result (resume profile-job)))))
         (t/is (nil? (get-profile id)))))))
 
-(t/deftest profile-delete-retries-while-import-holds-owner-lock
+(t/deftest profile-delete-during-import-prevents-result-publication
   (let [{:keys [id]} (th/create-profile* 1)
-        owner   (th/create-profile* 2)
-        team-id (:default-team-id owner)
-        project-id (:default-project-id owner)
-        job-id  (th/create-job* :import-binfile {:profile-id id})
-        import-params {:project-id project-id :team-id team-id :name "package" :version 3}
-        entered (promise)
-        release (promise)]
+        owner        (th/create-profile* 2)
+        team-id      (:default-team-id owner)
+        job-id       (jobs/submit th/*system* {::jobs/name :import-binfile
+                                               ::jobs/queue :binfile
+                                               ::jobs/profile-id id
+                                               ::jobs/params {:project-id (:default-project-id owner)
+                                                              :team-id team-id
+                                                              :name "package"
+                                                              :version 3}})]
     (th/db-update! :profile {:default-team-id nil :default-project-id nil} {:id id})
     (db/delete! th/*system* :team-profile-rel {:profile-id id})
     (th/db-insert! :team-profile-rel {:team-id team-id :profile-id id :can-edit true})
-    (th/db-update! :job {:params (db/json import-params)} {:id job-id})
     (with-redefs [cf/flags (flags)
                   job-storage/load-input (fn [& _] (tmp/tempfile*))
-                  job-storage/release-input (fn [& _] nil)
                   v3/import-files! (fn [_]
-                                     (deliver entered true)
-                                     (when-not (= true (deref release 10000 ::timeout))
-                                       (throw (ex-info "import release timed out" {})))
+                                     (mark-profile id)
+                                     (t/is (= {:deleted true} (:result (execute (params id)))))
+                                     (t/is (nil? (get-profile id)))
                                      {:file-ids []})]
-      (let [worker (future (th/run-claimed-handler th/*system* job-id import-params))]
-        (try
-          (t/is (= true (deref entered 10000 ::timeout)))
-          (mark-profile id)
-          (t/is (= "retry" (:status (execute (params id)))))
-          (t/is (some? (get-profile id)))
-          (finally (deliver release true)))
-        (t/is (map? (deref worker 10000 ::timeout)))
-        ;; The direct handler does not perform the runner's completion.
-        (t/is (= "running" (:status (jobs/get-job th/*system* job-id))))
-        (t/is (= {:deleted true} (:result (execute (params id)))))
-        (t/is (nil? (:profile-id (jobs/get-job th/*system* job-id))))))))
+      (let [{:keys [status profile-id result]} (th/execute-job th/*system* {:id job-id})]
+        (t/is (= "cancelled" status))
+        (t/is (nil? profile-id))
+        (t/is (nil? result))))))
 
 (t/deftest profile-delete-during-export-upload-prevents-adoption
   (let [{:keys [id]} (th/create-profile* 1)

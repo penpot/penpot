@@ -144,7 +144,7 @@
 
 (t/deftest project-modified-cron-tick-uses-the-maintenance-queue
   (let [id (cron/submit-cron-job th/*system* (get-project-modified-entry))]
-    (t/is (= "postgres/cron" (:queue (th/db-get :job {:id id}))))))
+    (t/is (= "maintenance" (:queue (th/db-get :job {:id id}))))))
 
 (defn- await-value
   [p]

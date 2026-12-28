@@ -248,7 +248,7 @@
               (await-value occupied :occupied)
               (let [parent-id (await-value held :parent-yielded)
                     parent    (th/db-get :job {:id parent-id})
-                    child     (th/db-get :job {:queue "postgres/cron" :name "purge-file"
+                    child     (th/db-get :job {:queue "maintenance" :name "purge-file"
                                                :label (str "file:" file-id)})]
                 (t/is (= parent-id (await-value observed :parent-observed)))
                 (t/is (= "retry" (:status parent)))

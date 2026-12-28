@@ -28,12 +28,12 @@
 
 (defn- get-project-jobs
   []
-  (th/db-query :job {:name "purge-project" :queue "postgres/cron"}))
+  (th/db-query :job {:name "purge-project" :queue "maintenance"}))
 
 (t/deftest one-pass-admits-all-projects-despite-an-existing-backlog
   (let [ids (create-due-projects 40)]
     (dotimes [_ 33]
-      (th/db-update! :job {:queue "postgres/cron"} {:id (th/create-job* :purge-team {})}))
+      (th/db-update! :job {:queue "maintenance"} {:id (th/create-job* :purge-team {})}))
     (t/is (= {:admitted 40} (th/run-task! :purge-project-scheduler)))
     (t/is (= (into #{} (map #(str "project:" %)) ids)
              (into #{} (map :label) (get-project-jobs))))

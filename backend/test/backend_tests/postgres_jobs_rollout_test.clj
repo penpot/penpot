@@ -60,14 +60,14 @@
     (:id (th/db-exec-one!
           [(str sql:legacy-insert " " (get sql:legacy-conflict mode))
            (uuid/next) "jobs-gc" (cf/get :tenant) (db/json params)
-           "rollout" label 100 3 nil nil nil now now scheduled-at
+           "cron" label 100 3 nil nil nil now now scheduled-at
            (= :skip-if-active mode) (contains? #{:dedupe :debounce} mode)]))))
 
 (defn- submit-postgres
   [label params options]
   (jobs/submit th/*system*
                (merge {::jobs/name   :jobs-gc
-                       ::jobs/queue  :rollout
+                       ::jobs/queue  :cron
                        ::jobs/label  label
                        ::jobs/params params}
                       options)))
@@ -79,10 +79,10 @@
     (t/is (uuid? postgres-id))
     (t/is (not= legacy-id postgres-id))
     (t/is (= 2 (count rows)))
-    (t/is (= {"rollout"          [legacy-id nil]
-              "postgres/rollout" [postgres-id "postgres"]}
+    (t/is (= {"cron"        [legacy-id nil]
+              "maintenance" [postgres-id "postgres"]}
              (into {} (map (juxt :queue (juxt :id :delivery-mode))) rows)))
-    (t/is (= "rollout" (:queue (jobs/get-job th/*system* postgres-id))))))
+    (t/is (= "cron" (:queue (jobs/get-job th/*system* postgres-id))))))
 
 (defn- get-debounce-state
   [id]
@@ -159,7 +159,7 @@
           row    (th/db-get :job {:id job-id})]
       (t/is (= "jobs-gc" (:name row)))
       (t/is (= "jobs-gc" (:label row)))
-      (t/is (= "postgres/cron" (:queue row)))
+      (t/is (= "maintenance" (:queue row)))
       (t/is (= "postgres" (:delivery-mode row)))
       (t/is (true? (:replay-safe row))))))
 
@@ -187,14 +187,14 @@
       (t/is (= [["end" {:outcome "aborted"}]]
                (mapv (fn [{:keys [kind payload]}] [kind (db/decode-json-pgobject payload)]) events))))
     (t/is (= "scheduled" (:status (jobs/get-job th/*system* legacy-id))))
-    (t/is (nil? (jobs/claim th/*system* {:tenant tenant :queue :rollout})))))
+    (t/is (nil? (jobs/claim th/*system* {:tenant tenant :queue :cron})))))
 
 (t/deftest previous-binary-terminal-transition-keeps-postgres-result-retention
   (let [tenant  (cf/get :tenant)
         ttl     (ct/duration "1h")
         id      (submit-postgres "terminal-overlap" {:min-age 1000}
                                  {::jobs/result-ttl ttl})
-        attempt (jobs/claim th/*system* {:tenant tenant :queue :rollout})
+        attempt (jobs/claim th/*system* {:tenant tenant :queue :cron})
         at      (ct/truncate (ct/now) :millisecond)]
     (t/is (= id (:id attempt)))
     (db/tx-run! th/*system*

@@ -14,7 +14,6 @@
    [app.rpc.commands.media :as media]
    [app.storage :as sto]
    [app.tasks.profile-purge-data :as profile-data]
-   [app.worker :as wrk]
    [backend-tests.helpers :as th]
    [backend-tests.job-attempt-fixture :as attempt]
    [clojure.test :as t]))
@@ -97,11 +96,10 @@
 (t/deftest an-old-upload-is-kept-while-its-import-waits-for-retry
   (let [profile (th/create-profile* 1)
         upload  (create-session (:id profile) (ct/in-past "61m") nil)
-        job-id  (submit-import profile (:session-id upload))
-        claim   (th/claim-job th/*system* job-id)
-        cfg     (assoc th/*system* ::jobs/attempt-token (:attempt-token claim))
-        error   {:type ::wrk/retry :code :job-owner-busy :hint "job owner is busy"}]
-    (t/is (= 1 (jobs/retry-job cfg job-id 0 (ct/in-future "1m") error :noop)))
+        job-id  (submit-import profile (:session-id upload))]
+    ;; An older worker could leave an import waiting for an owner lock.
+    (th/db-update! :job {:status "retry" :attempt-no 1 :scheduled-at (ct/in-future "1m")}
+                   {:id job-id})
     (assert-upload-kept upload)))
 
 (t/deftest an-old-upload-is-kept-for-a-legacy-scheduled-import-in-another-tenant

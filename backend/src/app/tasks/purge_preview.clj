@@ -51,8 +51,9 @@
           bool_and(status = 'aborted') AS aborted, max(modified_at) AS modified_at
      FROM job
      WHERE tenant = ? AND name = 'preview-file-purge' AND delivery_mode = 'postgres'
-       AND (queue = 'postgres/cron'
-            OR (queue = 'postgres/purge' AND status IN ('completed', 'failed', 'cancelled', 'aborted')))
+       AND (queue = 'maintenance'
+            OR (queue IN ('postgres/cron', 'postgres/purge')
+                AND status IN ('completed', 'failed', 'cancelled', 'aborted')))
       AND label = ANY(?)
      GROUP BY label")
 

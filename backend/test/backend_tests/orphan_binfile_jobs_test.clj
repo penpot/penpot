@@ -111,78 +111,37 @@
     (t/is (= :job-owner-unavailable (:code (ex-data error))))
     (t/is (false? @published))))
 
-(t/deftest import-owner-lock-contention-is-retryable
-  (let [profile  (th/create-profile* 1)
-        job-id   (th/create-job* :import-binfile {:profile-id (:id profile)})
-        context  (jobs/make-context (jobs/get-job th/*system* job-id))
-        loaded   (atom false)]
-    (db/tx-run! th/*system*
-                (fn [cfg]
-                  (db/exec-one! cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" (:id profile)])
-                  (let [error (with-redefs [js/load-input (fn [& _] (reset! loaded true))]
-                                (try
-                                  (import-binfile/execute-import th/*system* context (import-params profile))
-                                  nil
-                                  (catch Throwable cause cause)))]
-                    (t/is (= ::worker/retry (:type (ex-data error))))
-                    (t/is (= ::worker/noop (:strategy (ex-data error))))
-                    (t/is (false? @loaded)))))))
-
-(defn- check-runner-owner-contention
-  [job-name params resource called]
-  (let [profile      (th/create-profile* 1)
-        profile-id   (:id profile)
-        resource     (when resource
-                       (js/put-resource th/*system* profile-id
-                                        {:content (storage/content (.getBytes "package" "UTF-8"))
-                                         :filename "package"
-                                         :mtype "application/zip"}))
-        job-id       (jobs/submit th/*system*
-                                  (cond-> {::jobs/name job-name
-                                           ::jobs/queue :binfile
-                                           ::jobs/profile-id profile-id
-                                           ::jobs/max-retries 0
-                                           ::jobs/params (params profile)}
-                                    resource (assoc ::jobs/resource-id (:resource-id resource))))]
-    (db/tx-run! th/*system*
-                (fn [tx-cfg]
-                  (db/exec-one! tx-cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" profile-id])
-                  (th/execute-job th/*system* {:id job-id})))
-    (let [job (th/db-get :job {:id job-id})]
-      (t/is (= "retry" (:status job)))
-      (t/is (= 0 (:retry-num job)))
-      (t/is (= 1 (:attempt-no job)))
-      (t/is (false? (:replay-safe job)))
-      (t/is (= :job-owner-busy (:code (jobs/decode-job-error (:error job)))))
-      (t/is (= (:resource-id resource) (:resource-id job)))
-      (when resource
-        (t/is (some? (storage/get-object (storage/resolve th/*system*) (:resource-id resource)))))
-      (t/is (false? @called))
-      (t/is (ct/is-after? (:scheduled-at job) (:modified-at job)))
+(t/deftest export-runner-retries-locked-owner-without-stale-execution
+  (let [profile-id (:id (th/create-profile* 1))
+        job-id     (jobs/submit th/*system* {::jobs/name :export-binfile
+                                             ::jobs/queue :binfile
+                                             ::jobs/profile-id profile-id
+                                             ::jobs/max-retries 0
+                                             ::jobs/params {:file-ids #{} :export-type :detach-libraries}})
+        called     (atom false)]
+    (with-redefs [v3/export-files! (fn [& _] (reset! called true))]
+      (db/tx-run! th/*system*
+                  (fn [tx-cfg]
+                    (db/exec-one! tx-cfg ["SELECT id FROM profile WHERE id = ? FOR UPDATE" profile-id])
+                    (th/execute-job th/*system* {:id job-id})))
+      (let [job (th/db-get :job {:id job-id})]
+        (t/is (= "retry" (:status job)))
+        (t/is (= 0 (:retry-num job)))
+        (t/is (= 1 (:attempt-no job)))
+        (t/is (false? (:replay-safe job)))
+        (t/is (= :job-owner-busy (:code (jobs/decode-job-error (:error job)))))
+        (t/is (nil? (:resource-id job)))
+        (t/is (false? @called))
+        (t/is (ct/is-after? (:scheduled-at job) (:modified-at job))))
       (th/db-force-delete :profile {:id profile-id})
       (th/db-update! :job {:scheduled-at (ct/in-past "1s")} {:id job-id})
-      (with-redefs [audit/submit (fn [& _])]
-        (let [{:keys [status attempt-no error]} (th/execute-job th/*system* {:id job-id})]
-          (t/is (= "failed" status))
-          (t/is (= 2 attempt-no))
-          (t/is (= :job-owner-unavailable (:code error)))))
-      (when resource
-        (t/is (nil? (:resource-id (th/db-get :job {:id job-id})))))
+      (let [{:keys [status attempt-no error]} (th/execute-job th/*system* {:id job-id})]
+        (t/is (= "failed" status))
+        (t/is (= 2 attempt-no))
+        (t/is (= :job-owner-unavailable (:code error))))
       (t/is (false? @called)))))
 
-(t/deftest import-runner-retries-locked-owner-without-losing-input
-  (let [called (atom false)]
-    (with-redefs [js/load-input (fn [& _] (reset! called true))]
-      (check-runner-owner-contention :import-binfile import-params true called))))
-
-(t/deftest export-runner-retries-locked-owner-without-stale-execution
-  (let [called (atom false)]
-    (with-redefs [v3/export-files! (fn [& _] (reset! called true))]
-      (check-runner-owner-contention :export-binfile
-                                     (fn [_] {:file-ids #{} :export-type :detach-libraries})
-                                     false called))))
-
-(defn- check-import-owner-lock
+(defn- check-import-input-release
   [content expected-status]
   (let [profile      (th/create-profile* 1)
         profile-id   (:id profile)
@@ -195,20 +154,11 @@
                                                ::jobs/profile-id profile-id
                                                ::jobs/resource-id (:resource-id resource)
                                                ::jobs/params (import-params profile)})
-        lock-error   (atom nil)
         input-path   (atom nil)
         load-input   js/load-input]
     (with-redefs [js/load-input (fn [cfg context]
-                                  (let [input (load-input cfg context)]
-                                    (reset! input-path input)
-                                    (reset! lock-error
-                                            (try
-                                              (db/exec-one! th/*system* ["SELECT id FROM profile WHERE id = ? FOR UPDATE NOWAIT" profile-id])
-                                              nil
-                                              (catch java.sql.SQLException cause cause)))
-                                    input))]
+                                  (reset! input-path (load-input cfg context)))]
       (th/execute-job th/*system* {:id job-id}))
-    (t/is (= "55P03" (some-> @lock-error .getSQLState)))
     (let [job (jobs/get-job th/*system* job-id)]
       (t/is (= expected-status (:status job)))
       (t/is (false? (fs/exists? @input-path)))
@@ -217,9 +167,9 @@
       (t/is (nil? (:resource-id job)))
       (t/is (nil? (storage/get-object (storage/resolve th/*system*) (:resource-id resource)))))))
 
-(t/deftest import-runner-holds-owner-lock-while-loading-and-completes
+(t/deftest import-runner-releases-legacy-input-on-success
   (let [path (-> "backend_tests/test_files/svg-attrs-camel-case.penpot" io/resource io/file .toPath)]
-    (check-import-owner-lock (java.nio.file.Files/readAllBytes path) "completed")))
+    (check-import-input-release (java.nio.file.Files/readAllBytes path) "completed")))
 
-(t/deftest import-runner-holds-owner-lock-while-loading-and-releases-on-failure
-  (check-import-owner-lock (.getBytes "invalid package" "UTF-8") "failed"))
+(t/deftest import-runner-releases-legacy-input-on-failure
+  (check-import-input-release (.getBytes "invalid package" "UTF-8") "failed"))

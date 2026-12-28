@@ -31,8 +31,8 @@
   (with-redefs [sys/system th/*system*]
     (let [maintenance (srepl/submit-job :project-modified {} {:queue :cron})
           default     (srepl/submit-job :project-modified)]
-      (t/is (= "postgres/cron" (:queue (th/db-get :job {:id maintenance}))))
-      (t/is (= "postgres/default" (:queue (th/db-get :job {:id default})))))))
+      (t/is (= "maintenance" (:queue (th/db-get :job {:id maintenance}))))
+      (t/is (= "application" (:queue (th/db-get :job {:id default})))))))
 
 ;; --- HELPERS
 

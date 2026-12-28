@@ -48,14 +48,14 @@
           job-id (:id job)]
       (t/is (th/success? out))
       (t/is (some? job-id))
-      (t/is (= "postgres/restore" (:queue job)))
+      (t/is (= "restore" (:queue job)))
       (t/is (true? (:replay-safe job)))
       (dotimes [_ 40]
         (jobs/submit th/*system* {::jobs/name :purge-file
                                   ::jobs/queue :cron
                                   ::jobs/delay (ct/duration "1h")
                                   ::jobs/params {:file-id (uuid/next) :legacy true}}))
-      (let [purge-jobs (th/db-query :job {:queue "postgres/cron" :name "purge-file" :status "new"})]
+      (let [purge-jobs (th/db-query :job {:queue "maintenance" :name "purge-file" :status "new"})]
         (t/is (= 40 (count purge-jobs)))
         (run-one :default old-defs)
         (t/is (= "new" (:status (jobs/get-job th/*system* job-id))))
@@ -67,4 +67,4 @@
                                             {::db/remove-deleted false}))))
         (t/is (= [:end #{file-id}] (last (th/consume-sse (:result out)))))
         (t/is (= (set (map :id purge-jobs))
-                 (into #{} (map :id) (th/db-query :job {:queue "postgres/cron" :name "purge-file" :status "new"}))))))))
+                 (into #{} (map :id) (th/db-query :job {:queue "maintenance" :name "purge-file" :status "new"}))))))))

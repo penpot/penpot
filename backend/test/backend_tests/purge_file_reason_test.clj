@@ -665,6 +665,17 @@
         (t/is (= :file-purge-blocked (:code error)))
         (t/is (some? (find-file file-id)))))))
 
+(t/deftest project-reason-checks-default-references-to-a-future-marked-team
+  (let [{:keys [file-id project-id team-id] :as path} (make-branch)
+        other                                       (th/create-profile* 2)]
+    (mark-root :project project-id)
+    (th/db-update! :team {:deleted-at (ct/in-future "1h")} {:id team-id})
+    (th/db-update! :profile {:default-team-id team-id} {:id (:id other)})
+    (let [{:keys [status error]} (execute (submit (ancestor-params path :project)))]
+      (t/is (= "retry" status))
+      (t/is (= :file-purge-blocked (:code error)))
+      (t/is (some? (find-file file-id))))))
+
 (t/deftest audit-failure-rolls-back-file-descendants-mark-and-storage
   (let [{:keys [file-id]} (make-file)
         storage (::sto/storage th/*system*)

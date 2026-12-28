@@ -152,7 +152,7 @@
   (let [profile (th/create-profile* 1)
         _       (create-candidate profile 1 (ct/in-past "1h"))]
     (dotimes [_ 32]
-      (th/db-update! :job {:queue "postgres/cron" :status "retry"} {:id (th/create-job* :preview-file-purge {})}))
+      (th/db-update! :job {:queue "maintenance" :status "retry"} {:id (th/create-job* :preview-file-purge {})}))
     (t/is (= 1 (count (:job-ids (reconcile)))))
     (t/is (empty? (:job-ids (reconcile))))))
 
@@ -180,10 +180,12 @@
     (th/db-exec! ["INSERT INTO file (id, project_id, name, deleted_at)
                     SELECT gen_random_uuid(), ?, 'Previously previewed file', ? FROM generate_series(1, 64)"
                   project-id earlier])
-    (doseq [{:keys [id]} (th/db-query :file {:project-id project-id :name "Previously previewed file"}
-                                      {::db/remove-deleted false})]
+    (doseq [[{:keys [id]} queue] (map vector
+                                      (th/db-query :file {:project-id project-id :name "Previously previewed file"}
+                                                   {::db/remove-deleted false})
+                                      (cycle ["postgres/purge" "postgres/cron"]))]
       (let [job-id (th/create-job* :preview-file-purge {})]
-        (th/db-update! :job {:queue "postgres/purge" :status "completed" :label (str "file:" id)} {:id job-id})))
+        (th/db-update! :job {:queue queue :status "completed" :label (str "file:" id)} {:id job-id})))
     (create-candidate profile 1 deadline)
     (let [{cursor :next job-ids :job-ids} (reconcile)]
       (t/is (empty? job-ids))

@@ -555,7 +555,7 @@
     (t/is (= "echo" (:name row)))
     (t/is (= (cf/get :tenant) (:tenant row)))
     (t/is (= "test" (:queue row)))
-    (t/is (= "postgres/test" (:queue (th/db-get :job {:id job-id}))))
+    (t/is (= "test" (:queue (th/db-get :job {:id job-id}))))
     (t/is (= "test-label" (:label row)))
     (t/is (= 200 (:priority row)))
     (t/is (= 5 (:max-retries row)))
@@ -663,7 +663,7 @@
     (th/db-insert! :job {:id           foreign-id
                          :name         "echo"
                          :tenant       "other-tenant"
-                         :queue        "postgres/default"
+                         :queue        "application"
                          :delivery-mode "postgres"
                          :label        label
                          :params       (db/json params)
@@ -910,7 +910,7 @@
                                  ::jobs/skip-if-active true})
         row    {:name         "echo"
                 :tenant       (cf/get :tenant)
-                :queue        "postgres/default"
+                :queue        "application"
                 :delivery-mode "postgres"
                 :label        label
                 :params       (db/json params)

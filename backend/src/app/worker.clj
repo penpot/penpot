@@ -8,7 +8,7 @@
   "Conventions shared by job runners.
 
    A handler failure can be retried with exponential backoff only when the
-   job permits replay and has budget left. Binfile handlers can suspend
+   job permits replay and has budget left. `:export-binfile` can suspend
    before publishing anything if the owner lock is busy, without consuming that
    budget. A handler can mark a permanent failure with `::non-retryable`
    in ex-data. Submission and invocation live in `app.jobs`."
@@ -25,9 +25,9 @@
   (str "penpot.worker.queue:" tenant ":" (d/name queue)))
 
 (defn owner-busy-retry?
-  "True when a binfile handler reports owner contention before publication."
+  "True when `:export-binfile` reports owner contention before publication."
   [{:keys [name]} {:keys [type strategy code]}]
   (and (= ::retry type)
        (= ::noop strategy)
        (= :job-owner-busy code)
-       (contains? #{"import-binfile" "export-binfile"} name)))
+       (= "export-binfile" name)))

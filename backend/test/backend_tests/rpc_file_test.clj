@@ -49,7 +49,7 @@
   []
   (loop [remaining 12]
     (when-let [row (th/db-exec-one! ["SELECT * FROM job WHERE status IN ('new', 'retry')
-                                       AND queue = 'postgres/cron'
+                                       AND queue = 'maintenance'
                                      ORDER BY scheduled_at, id LIMIT 1"])]
       (t/is (pos? remaining) "Purge jobs must finish")
       (when (pos? remaining)

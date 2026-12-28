@@ -290,11 +290,27 @@
 ;;
 ;; The conflict target repeats the index predicate on purpose: that is
 ;; how PostgreSQL infers a partial unique index.
-(def ^:private queue-prefix "postgres/")
+(def ^:private physical-queues
+  {"default"  "application"
+   "webhooks" "webhook-delivery"
+   "binfile"  "binfile-processing"
+   "cron"     "maintenance"
+   "exporter" "render-exports"})
+
+(def ^:private logical-queues
+  (d/invert-map physical-queues))
 
 (defn- physical-queue
   [queue]
-  (str queue-prefix (d/name queue)))
+  (let [queue (d/name queue)]
+    (get physical-queues queue queue)))
+
+(defn- logical-queue
+  [queue]
+  ;; Historical jobs keep the queue they ran on.
+  (if (and (some? queue) (str/starts-with? queue "postgres/"))
+    (subs queue (count "postgres/"))
+    (get logical-queues queue queue)))
 
 (def ^:private sql:insert-new-job
   "insert into job (id, name, tenant, params, queue, label, priority,
@@ -612,9 +628,8 @@
   [cfg job-id]
   (when-let [row (db/get* cfg :job {:id job-id})]
     (let [row (cond-> (dissoc row :attempt-token)
-                (and (= "postgres" (:delivery-mode row))
-                     (str/starts-with? (:queue row) queue-prefix))
-                (update :queue subs (count queue-prefix)))]
+                (= "postgres" (:delivery-mode row))
+                (update :queue logical-queue))]
       (decode-result-of cfg (decode-row row)))))
 
 (defn get-user-status
@@ -991,8 +1006,7 @@
 
 (defn- logical-attempt-queue
   [row]
-  (update row :queue #(when (str/starts-with? % queue-prefix)
-                        (subs % (count queue-prefix)))))
+  (update row :queue logical-queue))
 
 (defn classify-attempt-claim
   "Compare a claim with a job row without deciding whether the lease expired."
@@ -1199,7 +1213,7 @@
                     (db/after-commit
                      #(metrics/record-claim-wait cfg name (- (inst-ms started-at)
                                                              (inst-ms scheduled-at))))
-                    (assoc job :queue (d/name queue)))))))
+                    (update job :queue logical-queue))))))
 
 ;; --- RETRY
 
@@ -1218,7 +1232,7 @@
 
 (defn retry-job
   "Schedule another invocation when the current attempt permits replay
-  or when a binfile handler suspended before publication."
+  or when `:export-binfile` suspended before publication."
   [cfg job-id next-retry-num scheduled-at error reason]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (check-job-error error)

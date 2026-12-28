@@ -79,27 +79,27 @@ Where <code class="language-text">N</code> is a number from 0 to 5 on the defaul
 
 `scheduled_at` controls when a job becomes eligible. Waiting does not use an attempt or cause a job to expire. A producer can set `start_before` if the work becomes invalid after a known time. A running attempt has a lease, a time limit the worker renews as it makes progress. Only the current attempt can report progress or record a result. The management methods `report-job-progress`, `complete-job` and `fail-job` require the token returned by `claim-job`. `report-job-progress` can renew the lease without a progress payload. `complete-job` accepts an optional `resource-id` for a valid storage object in the `job-resource` bucket, owned by the job's profile and not marked for deletion. This checks access and availability, not which attempt produced the object.
 
-The reconciler checks expired leases and deadlines independently of runner capacity. It can replay a lost attempt only if the producer declared the job safe to repeat. For example, if the worker cannot tell whether it sent an email, the system does not send it again automatically. An import or export that reports `:job-owner-busy` before consuming its input or publishing its result can reschedule without spending its retry budget. That does not allow replay if the attempt loses its lease.
+The reconciler checks expired leases and deadlines independently of runner capacity. It can replay a lost attempt only if the producer declared the job safe to repeat. For example, if the worker cannot tell whether it sent an email, the system does not send it again automatically. A binfile export that reports `:job-owner-busy` before publishing its result can reschedule without spending its retry budget. That does not allow replay if the attempt loses its lease.
 
-Purge and restore jobs commit their result with their business writes. If the attempt is no longer current, the transaction rolls back. The retention period for a user job's result starts when the job becomes terminal, not when it enters the queue. If a PostgreSQL import terminates without consuming its upload, it releases that upload and its quota slot only when no active import still needs it.
+Purge and restore jobs commit their result with their business writes. If the attempt is no longer current, the transaction rolls back. The retention period for a user job's result starts when the job becomes terminal, not when it enters the queue. A binfile import checks its owner but does not hold a lock on the profile through upload preparation and file creation. Concurrent account deletion can cause the import to fail; a consumed upload is not rolled back or replayed. If a PostgreSQL import terminates without consuming its upload, it releases that upload and its quota slot only when no active import still needs it.
 
 During an upgrade from a version that delivers durable jobs through Valkey, the previous binary still serves its own queue. The new binary neither consumes those deliveries nor moves pending jobs to PostgreSQL. The previous dispatcher does not understand `delivery_mode` and can still change a PostgreSQL row during the overlap. Some jobs may be lost during the change. The old storage collector can also mark a newly attached output for deletion during this interval. `:jobs-gc` closes abandoned Valkey jobs without replay and keeps their history until retention expires. The upgrade runbook covers optional cleanup of verified Valkey import uploads after old workers stop; traffic does not wait for this cleanup. Valkey still serves unrelated paths such as Pub/Sub and `app.jobs/request`.
 
-Use `penpot_jobs_claim_wait_ms` to measure time from eligibility to claim, and `penpot_jobs_reconciled_total` to distinguish lease recovery, missed deadlines and attempts with an unknown result. Both metrics have a `name` label. When inspecting backlog in SQL, filter by tenant and physical queue (`postgres/` followed by the logical queue name). To inspect a purge job on the shared queue, also filter by job name, for example `queue = 'postgres/cron' AND name = 'purge-file'`. Separate ready rows from future rows by `scheduled_at` and exclude expired `start_before` deadlines from ready counts.
+Use `penpot_jobs_claim_wait_ms` to measure time from eligibility to claim, and `penpot_jobs_reconciled_total` to distinguish lease recovery, missed deadlines and attempts with an unknown result. Both metrics have a `name` label. When inspecting backlog in SQL, filter by `delivery_mode = 'postgres'`, tenant and the stored queue name. To inspect a purge job on the shared queue, also filter by job name, for example `queue = 'maintenance' AND name = 'purge-file'`. Separate ready rows from future rows by `scheduled_at` and exclude expired `start_before` deadlines from ready counts.
 
 `penpot_jobs_gc_pass_ms` measures each deletion pass of `:jobs-gc` separately: `expired` deletes terminal jobs past `expires_at`; `retained` deletes terminal internal jobs past their retention period. Neither measurement includes time spent closing abandoned Valkey jobs.
 
 ### Internal queues
 
-| Queue | Work | Default slots per worker instance |
-| --- | --- | --- |
-| `:default` | Application jobs, including email | 1 |
-| `:webhooks` | Webhook deliveries | 1 |
-| `:binfile` | Binfile package imports and exports | 1 |
-| `:cron` | Shared maintenance: scheduled jobs, purge and purge preview, `:project-modified`, `:demo-purge`, `:file-gc` and `:offload-file-data` | [4 shared slots](/technical-guide/configuration/#maintenance-worker-parallelism) |
-| `:restore` | `:restore-deleted-team-files` | 1, unchanged |
+| Queue in code | `job.queue` | Work | Default slots per worker instance |
+| --- | --- | --- | --- |
+| `:default` | `application` | Application jobs, including email | 1 |
+| `:webhooks` | `webhook-delivery` | Webhook deliveries | 1 |
+| `:binfile` | `binfile-processing` | Binfile package imports and exports | 1 |
+| `:cron` | `maintenance` | Shared maintenance: scheduled jobs, purge and purge preview, `:project-modified`, `:demo-purge`, `:file-gc` and `:offload-file-data` | [4 shared slots](/technical-guide/configuration/#maintenance-worker-parallelism) |
+| `:restore` | `restore` | `:restore-deleted-team-files` | 1, unchanged |
 
-Cron entries without an explicit queue use `:cron`. Other maintenance producers choose it at submission; moving a route does not enable paused jobs or schedulers. Other producers still default to `:default` when they omit the queue. For a manual maintenance submission in SREPL, pass `(srepl/submit-job name params {:queue :cron})` with `app.srepl.main` aliased as `srepl`. The existing one- and two-argument forms still use `:default`. `run-job` still invokes the handler in process without creating a job row. The external `:exporter` queue and its worker protocol do not change.
+Cron entries without an explicit queue use `:cron`. Other maintenance producers choose it at submission; moving a route does not enable paused jobs or schedulers. Other producers still default to `:default` when they omit the queue. For a manual maintenance submission in SREPL, pass `(srepl/submit-job name params {:queue :cron})` with `app.srepl.main` aliased as `srepl`. The existing one- and two-argument forms still use `:default`. `run-job` still invokes the handler in process without creating a job row. The backend stores the external `:exporter` route as `render-exports`; its worker protocol does not change.
 
 The four `:cron` slots are not reservations by job type. Within a queue, `app.jobs/claim` orders eligible jobs by `priority DESC, scheduled_at, id`; `:cron` now applies that order across maintenance jobs that used to run in separate queues. Exclusivity and deduplication still use the tenant, job name, physical queue and label as their key.
 
@@ -176,7 +176,7 @@ Before the new workers start, `0178-consolidate-maintenance-job-queues` moves no
 
 Stop old producers from writing to the affected routes before running the migration, including the three maintenance names formerly written to `postgres/default`. A traffic switch, an empty queue or the migration lock does not stop an old process from writing later. If any selected job is `running` or still has an attempt token or lease, the migration aborts. Let the attempt finish or let the reconciler resolve it before retrying. If moving the rows would violate an exclusivity or deduplication key in the destination, the migration also aborts without moving any rows; it does not discard or resubmit either job.
 
-Purge previews still consult terminal PostgreSQL preview jobs retained on `postgres/purge` as well as preview jobs on `postgres/cron`. The migration does not reopen previews that reached a terminal state.
+`0180-rename-postgres-job-queues` then renames non-terminal PostgreSQL rows on the old routes to the names above without changing the jobs or moving Valkey rows. It requires the old PostgreSQL writers to stop and rejects unsettled attempts or conflicting live jobs. Terminal rows keep their historical queue, so purge preview still consults terminal PostgreSQL rows on `postgres/purge` and `postgres/cron` as well as current rows on `maintenance`.
 
 ### Large tables
 
