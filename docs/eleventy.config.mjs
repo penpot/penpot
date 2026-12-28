@@ -1,23 +1,131 @@
 import { DateTime } from "luxon";
 import fs from "fs";
 import pluginNavigation from "@11ty/eleventy-navigation";
-import pluginRss from "@11ty/eleventy-plugin-rss";
 import pluginSyntaxHighlight from "@11ty/eleventy-plugin-syntaxhighlight";
 import pluginAncestry from "@tigersway/eleventy-plugin-ancestry";
 import metagen from "eleventy-plugin-metagen";
-import pluginTOC from "eleventy-plugin-nesting-toc";
+import { parseDocument } from "htmlparser2";
 import markdownIt from "markdown-it";
 import markdownItAnchor from "markdown-it-anchor";
 import markdownItPlantUML from "markdown-it-plantuml";
+
+const tocDefaults = {
+  tags: ["h1", "h2", "h3"],
+  ignoredElements: [],
+  wrapper: "nav",
+  wrapperClass: "toc",
+  headingText: "",
+  headingTag: "h2",
+};
+
+function tocMatchesIgnored(node, selectors) {
+  return selectors.some((selector) => {
+    if (selector.startsWith(".")) {
+      return (node.attribs.class || "")
+        .split(/\s+/)
+        .includes(selector.slice(1));
+    }
+    if (selector.startsWith("#")) {
+      return node.attribs.id === selector.slice(1);
+    }
+    return node.name === selector;
+  });
+}
+
+function tocText(node, ignoredElements) {
+  if (node.type === "text") {
+    return node.data;
+  }
+  if (node.type === "tag" && tocMatchesIgnored(node, ignoredElements)) {
+    return "";
+  }
+  return (node.children || [])
+    .map((child) => tocText(child, ignoredElements))
+    .join("");
+}
+
+function tocItemParent(previous, current) {
+  if (current.level > previous.level) {
+    return previous;
+  }
+  if (current.level === previous.level) {
+    return previous.parent;
+  }
+  return tocItemParent(previous.parent, current);
+}
+
+function renderTocItem(item) {
+  let markup = "";
+  if (item.slug && item.text) {
+    markup += `
+                    <li><a href="#${item.slug}">${item.text}</a>
+            `;
+  }
+  if (item.children.length > 0) {
+    markup += `
+                <ol>
+                    ${item.children.map(renderTocItem).join("\n")}
+                </ol>
+            `;
+  }
+  if (item.slug && item.text) {
+    markup += "\t\t</li>";
+  }
+  return markup;
+}
+
+function buildToc(content, options = {}) {
+  const opts = { ...tocDefaults, ...options };
+  const tags = new Set(opts.tags);
+  const headings = [];
+  const walk = (node) => {
+    for (const child of node.children || []) {
+      if (child.type === "tag") {
+        if (
+          tags.has(child.name) &&
+          child.attribs.id !== undefined &&
+          !("data-toc-exclude" in child.attribs)
+        ) {
+          headings.push(child);
+        }
+        walk(child);
+      }
+    }
+  };
+  walk(parseDocument(String(content ?? "")));
+
+  const root = { level: 0, children: [] };
+  root.parent = root;
+  let previous = root;
+  for (const heading of headings) {
+    const current = {
+      slug: heading.attribs.id,
+      text: tocText(heading, opts.ignoredElements).trim(),
+      level: +heading.name.slice(1),
+      children: [],
+    };
+    current.parent = tocItemParent(previous, current);
+    current.parent.children.push(current);
+    previous = current;
+  }
+
+  if (!root.children.length) {
+    return "";
+  }
+  let html = "";
+  if (opts.headingText) {
+    html += `<${opts.headingTag}>${opts.headingText}</${opts.headingTag}>\n`;
+  }
+  html += `<${opts.wrapper} class="${opts.wrapperClass}">${renderTocItem(root)}</${opts.wrapper}>`;
+  return html;
+}
+
 export default function (eleventyConfig) {
   eleventyConfig.addPlugin(pluginNavigation);
-  eleventyConfig.addPlugin(pluginRss);
   eleventyConfig.addPlugin(pluginSyntaxHighlight);
   eleventyConfig.addPlugin(pluginAncestry);
   eleventyConfig.addPlugin(metagen);
-  eleventyConfig.addPlugin(pluginTOC, {
-    tags: ["h1", "h2", "h3"],
-  });
+  eleventyConfig.addFilter("toc", (content, opts) => buildToc(content, opts));
 
   eleventyConfig.setDataDeepMerge(true);
 
@@ -34,6 +142,11 @@ export default function (eleventyConfig) {
     return DateTime.fromJSDate(dateObj, { zone: "utc" }).toFormat(
       "yyyy-LL-dd",
     );
+  });
+
+  // Resolve a site-relative path against the configured site URL.
+  eleventyConfig.addFilter("absolutePageUrl", (path, base) => {
+    return new URL(path, base).href;
   });
 
   // Remove trailing # in automatic generated toc, because of
