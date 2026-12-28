@@ -36,7 +36,7 @@ overrides:
   # ses 2.4.1 breaks lockdown under happy-dom (URL prototype check); hold at 2.3.0.
   ses: 2.3.0
   minimatch@>=10.0.0 <10.2.1: ^10.2.1
-  minimatch@>=10.0.0 <10.2.3: ^10.2.3
+  minimatch@>=7.0.0 <11.0.10: ^11.0.10
   "eslint-plugin-import>eslint:peer": "10.6.0"
   "eslint-plugin-jsx-a11y>eslint:peer": "10.6.0"
   "eslint-plugin-react>eslint:peer": "10.6.0"
