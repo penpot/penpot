@@ -46,7 +46,13 @@
     :gloss    (fn [] (tr "tours.design-tokens.gloss"))
     :minutes  4
     :version  "2.6"
-    :requires #{"design-tokens/v1"}}])
+    :requires #{"design-tokens/v1"}}
+   {:id       :shared-library
+    :title    (fn [] (tr "tours.shared-library.title"))
+    :gloss    (fn [] (tr "tours.shared-library.gloss"))
+    :minutes  5
+    :version  "2.0"
+    :requires #{}}])
 
 (defn get-tour-info
   [id]

@@ -132,6 +132,7 @@
                                 :component-item-list (not is-listing-thumbs)
                                 :component-item-selected (contains? selected (:id component)))
            :id (dm/str "component-shape-id-" (:id component))
+           :data-tour (when-not is-local "library-component")
            :draggable (and (not read-only?) (not renaming?))
            :on-click on-component-click
            :on-double-click on-component-double-click

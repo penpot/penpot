@@ -81,6 +81,7 @@
    [app.main.data.workspace.edition :as dwe]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.tours.design-tokens :as design-tokens]
+   [app.main.data.workspace.tours.shared-library :as shared-library]
    [app.main.data.workspace.tours.stroke-per-side :as stroke-per-side]
    [app.main.data.workspace.tours.world :as world]
    [app.main.data.workspace.undo :as dwu]
@@ -97,7 +98,8 @@
 
 (def definitions
   {:stroke-per-side stroke-per-side/tour
-   :design-tokens   design-tokens/tour})
+   :design-tokens   design-tokens/tour
+   :shared-library  shared-library/tour})
 
 (def ^:private poll-ms 50)
 

@@ -207,14 +207,16 @@
                        :type "button"
                        :class (stl/css :libraries-button)
                        :on-click show-libraries-dialog
-                       :data-testid "libraries"}
+                       :data-testid "libraries"
+                       :data-tour "libraries-button"}
            (tr "workspace.assets.add-library")]
 
           [:> button* {:variant "secondary"
                        :type "button"
                        :class (stl/css :libraries-button)
                        :on-click show-libraries-dialog
-                       :data-testid "libraries"}
+                       :data-testid "libraries"
+                       :data-tour "libraries-button"}
            (tr "workspace.assets.manage-library")]))
 
 

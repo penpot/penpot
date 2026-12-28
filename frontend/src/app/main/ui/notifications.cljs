@@ -59,7 +59,8 @@
          {:accept (:accept notification)
           :cancel (:cancel notification)
           :links (:links notification)
-          :content (:content notification)}]
+          :content (:content notification)
+          :tag (:tag notification)}]
 
         ;; This should be substited with the actionable-notification* component
         actionable?

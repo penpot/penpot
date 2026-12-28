@@ -18,9 +18,10 @@
    of the application and require user interaction to disappear."
 
   {::mf/props :obj}
-  [{:keys [content accept cancel links] :as props}]
+  [{:keys [content accept cancel links tag] :as props}]
 
   [:> actionable* {:class (stl/css :new-inline)
+                   :data-tour (when (= :sync-dialog tag) "library-update")
                    :cancel-label (:label cancel)
                    :on-cancel (:callback cancel)
                    :accept-label (:label accept)
