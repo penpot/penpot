@@ -34,12 +34,18 @@
 ;; Covers the noise of 32-bit float coordinates, below the 0.01 minimum size of a flat shape.
 (def ^:private overlap-tolerance 0.005)
 
-(defn- overlaps?
-  "Whether the ranges [a1 a2] and [b1 b2] share more than a point, float
-  noise aside."
+;; Two overlaps closer than this proportion are the same one with float noise.
+(def ^:private same-overlap-ratio 0.99)
+
+(defn- overlap-ratio
+  "The part of the shorter of the ranges [a1 a2] and [b1 b2] that the
+  other one covers, from 0 to 1. Zero when they share no more than a
+  point, float noise aside."
   [[a1 a2] [b1 b2]]
-  (and (< (+ a1 overlap-tolerance) b2)
-       (< (+ b1 overlap-tolerance) a2)))
+  (let [length (- (min a2 b2) (max a1 b1))]
+    (if (> length overlap-tolerance)
+      (/ length (min (- a2 a1) (- b2 b1)))
+      0)))
 
 (defn- axis-range
   [selrect k1 k2]
@@ -48,16 +54,16 @@
 
 (defn- chain-along?
   "Whether `selrects`, ordered along the axis given by `m1` `m2`, follow
-  one another on it without overlapping while each one overlaps the next
-  on the cross axis given by `c1` `c2`. Stops at the first pair that does
-  not."
+  one another on it: each one overlaps the next less on it than on the
+  cross axis given by `c1` `c2`. Stops at the first pair that does not."
   [selrects m1 m2 c1 c2]
   (->> selrects
        (sort-by #(min (m1 %) (m2 %)))
        (partition 2 1)
        (every? (fn [[a b]]
-                 (and (not (overlaps? (axis-range a m1 m2) (axis-range b m1 m2)))
-                      (overlaps? (axis-range a c1 c2) (axis-range b c1 c2)))))))
+                 (< (overlap-ratio (axis-range a m1 m2) (axis-range b m1 m2))
+                    (* same-overlap-ratio
+                       (overlap-ratio (axis-range a c1 c2) (axis-range b c1 c2))))))))
 
 (defn- coordinate-range
   "The lowest and highest coordinate of `selrects` between `k1` and `k2`."

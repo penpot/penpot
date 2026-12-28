@@ -293,6 +293,27 @@
                                       [50 80 200 40]
                                       [0 0 100 40.00000059604645]])))))
 
+(t/deftest calculate-params-stack-overlapping-by-a-pixel-is-a-column
+  (t/is (= (column :column-reverse 0)
+           (stack-params [[0 0 300 40] [0 39 50 40]]))))
+
+(t/deftest calculate-params-boxes-side-by-side-overlapping-by-a-pixel-are-a-row
+  (t/is (= (row :row-reverse 0)
+           (stack-params [[0 0 40 300] [39 0 40 50]]))))
+
+(t/deftest calculate-params-stack-overlapping-by-a-quarter-is-a-column
+  (t/is (= (column :column 0)
+           (stack-params [[0 60 200 40] [0 30 50 40] [0 0 300 40]]))))
+
+(t/deftest calculate-params-box-on-the-corner-of-another-follows-the-centres
+  ;; Both axes overlap by half the small box, one of them with float noise
+  (t/is (= {:direction :row-reverse :row-gap 0 :column-gap 0}
+           (stack-params [[0 0 300 100] [290 90 20 20.00000059604645]]))))
+
+(t/deftest calculate-params-box-inside-another-follows-the-centres
+  (t/is (= {:direction :row-reverse :row-gap 0 :column-gap 0}
+           (stack-params [[0 0 100 100] [70 50 20 20]]))))
+
 (t/deftest calculate-params-flat-lines-side-by-side-are-a-row
   (t/is (= (row :row-reverse 20)
            (stack-params [[0 0 100 0.01] [120 0 100 0.01]]))))
