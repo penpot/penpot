@@ -404,6 +404,7 @@
                                   :reason :invalid-flow-list))]
     (-> page
         (assoc :flows (ctp/decode-flow-map entries))
+        (ctp/remove-flows-without-board)
         (ctp/check-flow-destinations))))
 
 (defn- clean-page-flow
@@ -425,7 +426,8 @@
         page))))
 
 (defn clean-page-flows
-  "Validate and normalize flows on assembled pages in both binfile formats."
+  "Validate and normalize flows on assembled pages in both binfile formats.
+  The flows that don't start on a board of their page are dropped."
   [file recover-legacy?]
   (d/update-in-when file [:data :pages-index] d/update-vals
                     #(clean-page-flow % recover-legacy?)))

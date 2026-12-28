@@ -5658,31 +5658,43 @@
     (t/is (= (str (:id first-file)) (get-in (read-manifest path) ["files" 0 "id"])))
     (assert-invalid-flow-import-rolls-back v3/import-files! cfg :duplicate-flow-id)))
 
-(t/deftest import-v3-rejects-missing-flow-board-and-rolls-back
-  (let [profile    (th/create-profile* 1)
-        first-file (prepare-simple-file profile 2)
-        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
-        {:keys [cfg]}
-        (prepare-v3-flow-bundle profile (add-page-json-fields {"flows" [(flow->json flow)]})
-                                :preceding-file first-file)]
-    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-starting-frame)))
-
-(t/deftest import-v1-rejects-invalid-flows-without-legacy-copy-and-rolls-back
-  (let [profile    (th/create-profile* 1)
-        first-file (prepare-simple-file profile 2)
-        flow       (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
-        {:keys [cfg]}
-        (prepare-v1-flow-bundle profile {:flows [flow]} :preceding-file first-file)]
-    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
-
-(t/deftest import-v1-rejects-invalid-canonical-flows-even-with-legacy-55-pending
+(t/deftest import-v3-drops-a-listed-flow-with-a-missing-board-and-keeps-the-others
   (let [profile (th/create-profile* 1)
         invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
-        {:keys [cfg]}
+        valid   (vec (rest legacy-page-flows))
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields {"flows" (mapv flow->json (cons invalid valid))}))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported valid)))
+
+(t/deftest import-v3-drops-a-flow-that-starts-on-the-page-root
+  (let [profile (th/create-profile* 1)
+        invalid (assoc (first legacy-page-flows) :starting-frame uuid/zero)
+        valid   (second legacy-page-flows)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields {"flows" (mapv flow->json [invalid valid])}))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported [valid])))
+
+(t/deftest import-v1-drops-a-listed-flow-with-a-missing-board-and-keeps-the-others
+  (let [profile (th/create-profile* 1)
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        valid   (vec (rest legacy-page-flows))
+        {:keys [cfg source-file]} (prepare-v1-flow-bundle profile {:flows (into [invalid] valid)})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported valid)))
+
+(t/deftest import-v1-does-not-replace-a-dropped-canonical-flow-with-the-legacy-copy
+  (let [profile (th/create-profile* 1)
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        {:keys [cfg source-file]}
         (prepare-v1-flow-bundle profile
                                 {:flows [invalid] :options {:flows [(second legacy-page-flows)]}}
-                                :legacy-55-pending true)]
-    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+                                :legacy-55-pending true)
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported [])))
 
 (t/deftest import-v3-rejects-null-canonical-flows-instead-of-using-legacy-copy
   (let [profile (th/create-profile* 1)
@@ -5767,13 +5779,17 @@
                                                {"flows" {(str map-key) (flow->json flow)}}))]
     (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-flow-map-key)))
 
-(t/deftest import-v3-rejects-canonical-flow-map-with-a-missing-board
+(t/deftest import-v3-drops-a-canonical-flow-with-a-missing-board
   (let [profile (th/create-profile* 1)
-        flow    (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
-        {:keys [cfg]} (prepare-v3-flow-bundle profile
-                                              (add-page-json-fields
-                                               {"flows" {(str (:id flow)) (flow->json flow)}}))]
-    (assert-invalid-flow-import-rolls-back v3/import-files! cfg :invalid-starting-frame)))
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        valid   (second legacy-page-flows)
+        {:keys [cfg source-file]}
+        (prepare-v3-flow-bundle profile
+                                (add-page-json-fields
+                                 {"flows" {(str (:id invalid)) (flow->json invalid)
+                                           (str (:id valid))   (flow->json valid)}}))
+        imported (get-persisted-import (first (:file-ids (v3/import-files! cfg))))]
+    (assert-imported-flows source-file imported [valid])))
 
 (t/deftest import-v1-rejects-canonical-flow-map-key-mismatch
   (let [profile (th/create-profile* 1)
@@ -5781,11 +5797,14 @@
         {:keys [cfg]} (prepare-v1-flow-bundle profile {:flows {(uuid/custom 4 10) flow}})]
     (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-flow-map-key)))
 
-(t/deftest import-v1-rejects-canonical-flow-map-with-a-missing-board
+(t/deftest import-v1-drops-a-canonical-flow-with-a-missing-board
   (let [profile (th/create-profile* 1)
-        flow    (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
-        {:keys [cfg]} (prepare-v1-flow-bundle profile {:flows {(:id flow) flow}})]
-    (assert-invalid-flow-import-rolls-back v1/import-files! cfg :invalid-starting-frame)))
+        invalid (assoc (first legacy-page-flows) :starting-frame (uuid/custom 3 10))
+        valid   (second legacy-page-flows)
+        {:keys [cfg source-file]}
+        (prepare-v1-flow-bundle profile {:flows {(:id invalid) invalid (:id valid) valid}})
+        imported (get-persisted-import (first (:file-ids (v1/import-files! cfg))))]
+    (assert-imported-flows source-file imported [valid])))
 
 (t/deftest import-v3-rejects-canonical-flow-map-with-duplicate-normalized-keys
   (let [profile (th/create-profile* 1)

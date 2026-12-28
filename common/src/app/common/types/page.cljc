@@ -185,6 +185,23 @@
   (check-starting-frames page (vals (:flows page)))
   page)
 
+(defn- on-board?
+  "True when `flow` starts on a board of `objects`."
+  [objects {:keys [starting-frame]}]
+  (let [board (get objects starting-frame)]
+    (and (not= uuid/zero starting-frame)
+         (= :frame (:type board))
+         (= starting-frame (:id board)))))
+
+(defn remove-flows-without-board
+  "Drop the flows of the page that don't start on one of its boards, keeping
+  the order of the others."
+  [{:keys [objects] :as page}]
+  (d/update-when page :flows
+                 #(into (d/ordered-map)
+                        (filter (fn [[_ flow]] (on-board? objects flow)))
+                        %)))
+
 (defn check-object-identities
   "Check that every object key and shape ID are UUIDs that match. Return the page."
   [page & {:keys [file-id]}]
@@ -257,13 +274,6 @@
     (catch #?(:clj Exception :cljs :default) _
       nil)))
 
-(defn- recoverable-flow?
-  [objects {:keys [starting-frame]}]
-  (let [board (get objects starting-frame)]
-    (and (not= uuid/zero starting-frame)
-         (= :frame (:type board))
-         (= starting-frame (:id board)))))
-
 (defn- get-recovery-id
   [page-id index used]
   (let [page-id (str page-id)
@@ -292,7 +302,7 @@
                                        id   (if map-input?
                                               (if (uuid? key) key (uuid/parse* (lowercase-uuid-string key)))
                                               (:id flow))]
-                                   (when (and flow id (recoverable-flow? objects flow))
+                                   (when (and flow id (on-board? objects flow))
                                      (assoc flow :id id)))))
                          entries)
         reserved   (into #{} (map :id) entries)]
