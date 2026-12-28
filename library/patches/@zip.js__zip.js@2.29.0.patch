@@ -1,0 +1,29 @@
+diff --git a/lib/core/codec-registry.js b/lib/core/codec-registry.js
+index 4db859c4da12492e9fa97ec1c7aed8822043531c..032f937d5b451e5e2c7f8af62dd85d257c0b15af 100644
+--- a/lib/core/codec-registry.js
++++ b/lib/core/codec-registry.js
+@@ -118,6 +118,6 @@ function setCodecStreams(format, streams) {
+ 
+ async function ensureCodecStreams(format, codecURI) {
+ 	if (!codecStreams.has(format) && codecURI) {
+-		setCodecStreams(format, await import(/* webpackIgnore: true */ /* @vite-ignore */ codecURI));
++		throw new Error(ERR_INVALID_CODEC_MODULE);
+ 	}
+ }
+diff --git a/lib/zip-core-base.js b/lib/zip-core-base.js
+index ab0b8f3e90b9d58ad76994a88bbb9fe5b033c324..19c3ba7aed65a1c88fa7fe34db01f3db0ceaa47f 100644
+--- a/lib/zip-core-base.js
++++ b/lib/zip-core-base.js
+@@ -28,12 +28,6 @@
+ 
+ import { setDefaultConfiguration } from "./core/configuration.js";
+ 
+-try {
+-	setDefaultConfiguration({ baseURI: import.meta.url });
+-} catch {
+-	// ignored
+-}
+-
+ export * from "./zip-core-reader.js";
+ export * from "./zip-core-writer.js";
+ export {
