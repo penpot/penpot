@@ -34,3 +34,13 @@
   inset: 0;
   z-index: deprecated.$z-index-1;
 }
+
+.deprecated-render-label {
+  color: var(--color-foreground-secondary);
+  grid-column: 2;
+  grid-row: 2;
+  margin: var(--sp-l);
+  place-self: start end;
+  pointer-events: none;
+  z-index: 0;
+}

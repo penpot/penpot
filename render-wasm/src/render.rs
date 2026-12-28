@@ -1058,7 +1058,6 @@ impl RenderState {
             self.render_text_editor_overlay(tree);
             ui::render(self, tree);
         }
-        debug::render_wasm_label(self);
     }
 
     /// Drawn on Target before the UI surface is composited, so rulers and guides
