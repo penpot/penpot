@@ -34,6 +34,10 @@ JVM Clojure backend. Start in `app.main` for Integrant wiring, `app.rpc.commands
 - A table with `deletion_protection__tgr` must be deleted through the owning GC or an explicit transaction-local opt-out; it protects cross-table cleanup that a bare `DELETE` bypasses. Tests use `th/db-force-delete`.
 - Stream large reads with `db/plan` inside `db/tx-run!`: without a transaction PostgreSQL JDBC ignores fetch size. A row is a view over the result set: copy the needed values inside the reducer before buffering. Use `reduce`/`transduce`, not `sequence`; use separate transactions for chunks that must commit while the scan holds its connection.
 
+## Dependencies
+
+- Keep all `io.netty/*` modules on the single version required by `lettuce-core`. Lettuce declares some Netty modules as optional, so tools.deps skips them and the AWS SDK can pull the 4.1 HTTP codecs into Lettuce's 4.2 classpath; `backend/deps.edn` pins the missing Netty modules explicitly. A mixed Netty classpath fails at runtime (for example `NoSuchMethodError` on `DecoderException`) and the async S3 client reports closed connections before sending the request.
+
 ## Local verification
 
 - From the repo root, use `./scripts/ci backend` for lint, tests and format. Prefer it over direct tests: `mem:backend/testing` explains the backend assert flag, workspace-specific test services, and focused runs.
