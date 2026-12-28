@@ -164,8 +164,6 @@
     :webhooks
     ;; TODO: deprecate this flag and consolidate the code
     :render-wasm-dpr
-    ;; Show WASM renderer info label (hidden by default).
-    :render-wasm-info
     :render-switch
     :hide-release-modal
     :subscriptions
@@ -265,7 +263,6 @@
    :enable-feature-text-editor-wasm-html-paste
    :enable-token-import-from-library
    :enable-render-switch
-   :enable-render-wasm-info
    :enable-available-viewer-wasm
    :enable-background-blur
    :enable-stroke-path

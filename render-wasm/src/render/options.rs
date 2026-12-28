@@ -1,7 +1,6 @@
 // Render options flags
 const DEBUG_VISIBLE: u32 = 0x01;
 const PROFILE_REBUILD_TILES: u32 = 0x02;
-const SHOW_WASM_INFO: u32 = 0x08;
 
 // Render performance options
 // This is the extra area used for tile rendering (tiles beyond viewport).
@@ -111,9 +110,5 @@ impl RenderOptions {
 
     pub fn set_interactive_transform(&mut self, enabled: bool) {
         self.interactive_transform = enabled;
-    }
-
-    pub fn show_wasm_info(&self) -> bool {
-        self.flags & SHOW_WASM_INFO == SHOW_WASM_INFO
     }
 }

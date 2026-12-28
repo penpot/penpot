@@ -10543,3 +10543,7 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/versions.cljs:533
 msgid "workspace.versions.warning.text"
 msgstr "Los autoguardados duran %s días."
+
+#: src/app/main/ui/workspace/viewport.cljs:793
+msgid "workspace.viewport.deprecated-render"
+msgstr "Renderizado antiguo (obsoleto)"

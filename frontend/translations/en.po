@@ -10446,3 +10446,7 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/versions.cljs:533
 msgid "workspace.versions.warning.text"
 msgstr "Autosaved versions will be kept for %s days."
+
+#: src/app/main/ui/workspace/viewport.cljs:793
+msgid "workspace.viewport.deprecated-render"
+msgstr "Old render (deprecated)"
