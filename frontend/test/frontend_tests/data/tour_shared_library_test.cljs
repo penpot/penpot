@@ -424,6 +424,34 @@
        (t/is (= [:get-file-libraries :link-file-to-library] (await (run []))))
        (t/is (= [:get-file-libraries] (await (run [(select-keys (:kit fixture) [:id])]))))))))
 
+(t/deftest ^:async a-reader-who-never-opens-the-kit-finds-it-changed
+  (await
+   (mock/with-mocks*
+     {rp/cmd! mock/rpc-cmd-mock}
+     (let [{:keys [kit design] :as fixture} (make-fixture)
+           kit-store (make-store fixture :home)
+           get-kit   #(get-in (deref %) [:files (:id kit)])]
+       (solve kit-store :component)
+       (await (async/wait-for-store kit-store #(step-done? @kit-store :component)
+                                    "the button is a component"))
+
+       (let [store        (make-store (assoc fixture :kit (get-kit kit-store)) :design)
+             component-id (get-in (get-world @store) [:observed :component-id])
+             get-date     #(get-in (get-kit store) [:data :components component-id :modified-at])
+             before       (get-date)
+             {:keys [place make met?]} (get-in sl/tour [:needs :changed])]
+         (t/is (= (:id design) (:current-file-id @store)))
+         (t/is (= (:place (get-step :update)) place)
+               "made in the file where the step happens")
+         (t/is (false? (met? (get-world @store))))
+
+         (emit-all store (make (get-world @store)))
+         (await (async/wait-for-store store #(met? (get-world @store))
+                                      "the button of the kit has another color"))
+         (t/is (not= before (get-date)) "so Penpot offers the update")
+         (close-store store))
+       (close-store kit-store)))))
+
 (t/deftest ^:async show-me-alone-completes-the-exercises-on-the-canvas
   (await
    (mock/with-mocks*

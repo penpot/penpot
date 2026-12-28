@@ -14,6 +14,7 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -23,7 +24,9 @@
    [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.common :as dcm]
+   [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.colors :as dc]
@@ -531,6 +534,30 @@
   (when-let [id (:id (tw/get-shape world :button))]
     [(dc/change-fill [id] {:color coral :opacity 1} 0)]))
 
+(defn- change-kit-fill
+  "Changes the button from the design, where the kit is a library. It dates
+  the component too, as a change made in the kit does: Penpot compares that
+  date to offer the update."
+  [component-id]
+  (ptk/reify ::change-kit-fill
+    ptk/WatchEvent
+    (watch [it state _]
+      (let [{:keys [places roles]}    (:tour state)
+            {:keys [file-id page-id]} (:home places)]
+        (rx/of (-> (pcb/empty-changes it page-id)
+                   (pcb/with-objects (dsh/lookup-page-objects state file-id page-id))
+                   (pcb/with-library-data (dsh/lookup-file-data state file-id))
+                   (pcb/update-shapes [(:button roles)] #(assoc % :fills (make-fills coral)))
+                   (pcb/touch-component component-id (ct/now))
+                   (assoc :file-id file-id :save-undo? false)
+                   (dch/commit-changes)))))))
+
+(defn- change-kit
+  [world]
+  (when-let [component-id (dm/get-in world [:observed :component-id])]
+    (when (connected? world)
+      [(change-kit-fill component-id)])))
+
 (defn- accept-update
   "Without the kit loaded there is nothing to take, and Penpot would still
   note that the design is up to date."
@@ -647,8 +674,11 @@
    :labelled  {:place :design
                :met? labelled?
                :make write-label}
-   :changed   {:met? changed?
-               :make change-fill}})
+   ;; Made in the design: a reader who skips the exercise from there never
+   ;; opens the kit
+   :changed   {:place :design
+               :met?  changed?
+               :make  change-kit}})
 
 (def ^:private libraries-button
   {:element "libraries-button"})
