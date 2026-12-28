@@ -1,15 +1,15 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-05 22:19+0000\n"
-"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
-"Language-Team: French "
-"<https://hosted.weblate.org/projects/penpot/frontend/fr/>\n"
+"PO-Revision-Date: 2026-12-23 08:51+0000\n"
+"Last-Translator: Surfoo <surfoo@users.noreply.hosted.weblate.org>\n"
+"Language-Team: French <https://hosted.weblate.org/projects/penpot/frontend/"
+"fr/>\n"
 "Language: fr\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n!=1);\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -85,7 +85,7 @@ msgstr "Vous faites désormais partie de %s"
 
 #: src/app/main/ui/auth/recovery.cljs:52
 msgid "auth.notifications.password-changed-successfully"
-msgstr "Votre mot de passe a été modifié"
+msgstr "Le mot de passe a été modifié"
 
 #: src/app/main/ui/auth/recovery_request.cljs:50
 msgid "auth.notifications.profile-not-verified"
@@ -349,7 +349,7 @@ msgstr ""
 
 #: src/app/main/ui/dashboard/check_updates.cljs:215
 msgid "dashboard.check-updates.unable-title"
-msgstr "IMPOSSIBLE DE VÉRIFIER LES MISES À JOUR"
+msgstr "IMPOSSIBLE DE RECHERCHER DES MISES À JOUR"
 
 #: src/app/main/ui/dashboard/check_updates.cljs:265
 msgid "dashboard.check-updates.uptodate-message"
@@ -948,7 +948,7 @@ msgstr "%s membres"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
 msgid "dashboard.open-in-new-tab"
-msgstr "Ouvrir le fichier dans un nouvel onglet"
+msgstr "Ouvrir dans un nouvel onglet"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
@@ -988,7 +988,7 @@ msgstr "Vous êtes maintenant propriétaire dans cette équipe."
 
 #: src/app/main/data/common.cljs:192
 msgid "dashboard.permissions-change.viewer"
-msgstr "Vous êtes maintenant lecteur dans cette équipe."
+msgstr "Vous êtes maintenant spectateur dans cette équipe."
 
 #: src/app/main/ui/dashboard/file_menu.cljs:38, src/app/main/ui/dashboard/fonts.cljs:51, src/app/main/ui/dashboard/libraries.cljs:60, src/app/main/ui/dashboard/organization_team_switch.cljs:57, src/app/main/ui/dashboard/projects.cljs:57, src/app/main/ui/dashboard/projects.cljs:373, src/app/main/ui/dashboard/search.cljs:49, src/app/main/ui/dashboard/team.cljs:638, src/app/main/ui/dashboard/team.cljs:1258, src/app/main/ui/dashboard/team.cljs:1548, src/app/main/ui/dashboard/team.cljs:1655
 msgid "dashboard.personal-projects"
@@ -1482,8 +1482,8 @@ msgstr ""
 #: src/app/main/ui/auth/login.cljs:113
 msgid "errors.account-locked"
 msgstr ""
-"Trop de tentatives échouées. Votre compte est verrouillé pendant %s "
-"minutes. Veuillez réessayer plus tard."
+"Trop de tentatives échouées. Votre compte est verrouillé pendant %s minutes. "
+"Réessayez plus tard."
 
 #: src/app/main/data/auth.cljs:344
 msgid "errors.auth-provider-not-allowed"
@@ -1527,14 +1527,13 @@ msgstr ""
 
 #: src/app/main/data/workspace/clipboard.cljs:554
 msgid "errors.clipboard-not-implemented"
-msgstr "Votre navigateur ne peut pas effectuer cette opération"
+msgstr "Le navigateur ne peut pas effectuer cette opération"
 
 #: src/app/util/clipboard.cljs:271
 msgid "errors.clipboard-permission-denied"
 msgstr ""
-"Accès au presse-papiers refusé. Veuillez autoriser l'accès au "
-"presse-papiers dans les paramètres de votre navigateur pour coller du "
-"contenu"
+"Accès au presse-papiers refusé. Autorisez l'accès au presse-papiers dans les "
+"paramètres du navigateur pour coller du contenu"
 
 #: src/app/main/errors.cljs:944
 msgid "errors.comment-error"
@@ -1633,8 +1632,8 @@ msgstr ""
 #: src/app/main/ui/dashboard/fonts.cljs:358
 msgid "errors.font-family-invalid-chars"
 msgstr ""
-"Le nom de la famille de police ne peut contenir que des lettres, chiffres, "
-"espaces, tirets, traits de soulignement et points."
+"Le nom de la famille de polices ne peut contenir que des lettres, chiffres, "
+"espaces, tirets, traits de soulignement, points et apostrophes."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -1733,7 +1732,7 @@ msgstr "Seul le créateur d'une version peut la déverrouiller"
 
 #: src/app/main/data/nitrate.cljs:209
 msgid "errors.organization-leave.no-valid-teams"
-msgstr "Un problème est survenu en quittant l'organisation. Veuillez réessayer."
+msgstr "Un problème est survenu en quittant l'organisation. Réessayez."
 
 #: src/app/main/data/nitrate.cljs:210
 msgid "errors.organization-leave.organization-owner-cannot-leave"
@@ -2184,7 +2183,7 @@ msgstr "Appliquer"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:102
 msgid "import-shortcuts.diff-modal-text"
-msgstr "Les raccourcis suivants seront modifiés par la configuration importée."
+msgstr "Les raccourcis suivants seront modifiés :"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:98
 msgid "import-shortcuts.diff-modal-title"
@@ -2402,7 +2401,7 @@ msgstr "Copier dans le Presse-papiers"
 
 #: src/app/main/ui/inspect/styles/style_box.cljs:67, src/app/main/ui/workspace/colorpicker/color_tokens.cljs:183
 msgid "inspect.tabs.styles.toggle-style"
-msgstr "Afficher/cacher le panneau %s"
+msgstr "Afficher/masquer le panneau %s"
 
 #: src/app/main/ui/inspect/styles/style_box.cljs:26
 msgid "inspect.tabs.styles.token-panel"
@@ -2566,8 +2565,8 @@ msgstr ""
 #: src/app/main/ui/settings/integrations.cljs:515
 msgid "integrations.mcp-server.status.expired.1"
 msgstr ""
-"Veuillez régénérer la clé MCP et mettre à jour la configuration de votre "
-"client avec la nouvelle clé."
+"Régénérez la clé MCP et mettre à jour la configuration de votre client avec "
+"la nouvelle clé."
 
 #: src/app/main/ui/settings/integrations.cljs:489
 msgid "integrations.mcp-server.title"
@@ -2969,11 +2968,11 @@ msgstr "Aide et formation"
 
 #: src/app/main/ui/dashboard/templates.cljs:86
 msgid "labels.hide"
-msgstr "Cacher"
+msgstr "Masquer"
 
 #: src/app/main/ui/viewer/comments.cljs:119, src/app/main/ui/workspace/comments.cljs:78
 msgid "labels.hide-resolved-comments"
-msgstr "Cacher les commentaires résolus"
+msgstr "Masquer les commentaires résolus"
 
 #: src/app/main/ui/settings/shortcuts.cljs:595, src/app/main/ui/workspace/tokens/sidebar.cljs:142
 msgid "labels.import"
@@ -3099,7 +3098,7 @@ msgstr "guide technique"
 msgid "labels.nitrate-unavailable.main-message"
 msgstr ""
 "Penpot est temporairement indisponible en raison d'un problème système. "
-"Veuillez réessayer sous peu."
+"Réessayez dans quelques instants."
 
 #: src/app/main/ui/dashboard/comments.cljs:118, src/app/main/ui/workspace/comments.cljs:171
 msgid "labels.no-comments-available"
@@ -3779,7 +3778,7 @@ msgstr "Voulez-vous vraiment supprimer ce fichier ?"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:153
 msgid "modals.delete-file-confirm.title"
-msgstr "Supprimer un fichier"
+msgstr "Suppression du fichier"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:149
 msgid "modals.delete-file-multi-confirm.accept"
@@ -4032,8 +4031,8 @@ msgstr ""
 #: src/app/main/ui/dashboard/change_owner.cljs:58
 msgid "modals.leave-and-reassign.hint1"
 msgstr ""
-"Vous êtes le propriétaire de %s. Avant de partir, sélectionnez un autre "
-"membre à promouvoir comme propriétaire."
+"Vous êtes le propriétaire de cette équipe. Avant de partir, sélectionnez un "
+"autre membre à promouvoir comme propriétaire."
 
 #: src/app/main/ui/dashboard/change_owner.cljs:79, src/app/main/ui/dashboard/change_owner.cljs:186
 msgid "modals.leave-and-reassign.promote-and-leave"
@@ -4045,7 +4044,7 @@ msgstr "Sélectionnez un membre à promouvoir"
 
 #: src/app/main/ui/dashboard/change_owner.cljs:49
 msgid "modals.leave-and-reassign.title"
-msgstr "Sélectionnez un membre à promouvoir"
+msgstr "Avant de partir"
 
 #: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:124, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:149, src/app/main/ui/dashboard/team.cljs:531, src/app/main/ui/dashboard/team.cljs:553
 msgid "modals.leave-confirm.accept"
@@ -4276,9 +4275,9 @@ msgstr "Contacter l'équipe commerciale"
 #: src/app/main/ui/settings/subscription.cljs:926
 msgid "nitrate.contact-sales.downgrade-contact-info"
 msgstr ""
-"Pour passer à cet abonnement, veuillez contacter notre équipe commerciale. "
-"Nous vous aiderons à mettre à jour votre abonnement et à vérifier que tout "
-"est correctement configuré."
+"Pour passer à cet abonnement, contactez notre équipe commerciale. Nous vous "
+"aiderons à mettre à jour votre abonnement et à vérifier que tout est "
+"correctement configuré."
 
 #: src/app/main/ui/settings/subscription.cljs:912
 msgid "nitrate.contact-sales.downgrade-organization-deleted"
@@ -4400,7 +4399,7 @@ msgstr "Annuler l'abonnement"
 
 #: src/app/main/ui/settings/subscription.cljs:966
 msgid "nitrate.subscription.settings.manual-contact-us"
-msgstr "Pour annuler votre abonnement Nitrate, veuillez nous contacter à :"
+msgstr "Pour annuler votre abonnement Nitrate, contactz-nous à :"
 
 #: src/app/main/ui/settings/subscription.cljs:113
 msgid "nitrate.subscription.settings.renew-with-code"
@@ -4755,7 +4754,7 @@ msgstr "Action"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:94
 msgid "restore-shortcuts.modal-text"
-msgstr "Les raccourcis suivants seront restaurés à leurs valeurs par défaut."
+msgstr "Les raccourcis suivants seront restaurés à leurs valeurs par défaut :"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:90
 msgid "restore-shortcuts.modal-title"
@@ -5031,7 +5030,7 @@ msgstr "Répartir horizontalement"
 
 #: src/app/main/data/workspace/shortcuts.cljs:683
 msgid "shortcuts.hide-ui"
-msgstr "Afficher/cacher l'interface utilisateur"
+msgstr "Afficher/masquer l'interface utilisateur"
 
 #: src/app/main/ui/settings/shortcuts.cljs:587
 msgid "shortcuts.import-export"
@@ -5123,7 +5122,7 @@ msgstr "Plan de travail suivant"
 
 #: src/app/main/ui/settings/shortcuts.cljs:561
 msgid "shortcuts.no-disabled"
-msgstr "Il n'y a aucun raccourci désactivé"
+msgstr "Aucun raccourci désactivé."
 
 #: src/app/main/ui/settings/shortcuts.cljs:551
 msgid "shortcuts.no-personalized"
@@ -5131,11 +5130,11 @@ msgstr "Rendez-vous dans Tous pour commencer à personnaliser vos raccourcis."
 
 #: src/app/main/ui/settings/shortcuts.cljs:289, src/app/main/ui/settings/shortcuts.cljs:542
 msgid "shortcuts.no-shortcuts"
-msgstr "Aucun raccourci ne correspond à votre recherche"
+msgstr "Aucun raccourci ne correspond à votre recherche."
 
 #: src/app/main/ui/workspace/sidebar/shortcuts.cljs:158
 msgid "shortcuts.not-found"
-msgstr "Aucun raccourci trouvé"
+msgstr "Aucun raccourci trouvé."
 
 #: src/app/main/data/workspace/shortcuts.cljs:850
 msgid "shortcuts.opacity-0"
@@ -5310,11 +5309,11 @@ msgstr "Afficher les mesures"
 
 #: src/app/main/data/workspace/shortcuts.cljs:594
 msgid "shortcuts.show-pixel-grid"
-msgstr "Afficher/cacher la grille de pixels"
+msgstr "Afficher/masquer la grille de pixels"
 
 #: src/app/main/data/workspace/shortcuts.cljs:631
 msgid "shortcuts.show-shortcuts"
-msgstr "Afficher/cacher les raccourcis"
+msgstr "Afficher/masquer les raccourcis"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:112
 msgid "shortcuts.snap-nodes"
@@ -5411,7 +5410,7 @@ msgstr "Activer/désactiver la palette de couleurs"
 
 #: src/app/main/data/workspace/shortcuts.cljs:442
 msgid "shortcuts.toggle-comments-visibility"
-msgstr "Afficher/cacher les commentaires"
+msgstr "Afficher/masquer les commentaires"
 
 #: src/app/main/data/workspace/shortcuts.cljs:491
 msgid "shortcuts.toggle-focus-mode"
@@ -5423,7 +5422,7 @@ msgstr "Activer/désactiver le plein écran"
 
 #: src/app/main/data/workspace/shortcuts.cljs:572
 msgid "shortcuts.toggle-guides"
-msgstr "Afficher/cacher les repères"
+msgstr "Afficher/masquer les repères"
 
 #: src/app/main/data/workspace/shortcuts.cljs:654
 msgid "shortcuts.toggle-history"
@@ -5451,7 +5450,7 @@ msgstr "Verrouiller les proportions"
 
 #: src/app/main/data/workspace/shortcuts.cljs:558
 msgid "shortcuts.toggle-rulers"
-msgstr "Afficher/cacher les règles"
+msgstr "Afficher/masquer les règles"
 
 #: src/app/main/data/workspace/shortcuts.cljs:623
 msgid "shortcuts.toggle-snap-guides"
@@ -5463,7 +5462,7 @@ msgstr "Aligner sur les repères de règles"
 
 #: src/app/main/data/workspace/shortcuts.cljs:673
 msgid "shortcuts.toggle-textpalette"
-msgstr "Afficher/cacher la palette de texte"
+msgstr "Afficher/masquer la palette de texte"
 
 #: src/app/main/data/dashboard/shortcuts.cljs:20, src/app/main/data/viewer/shortcuts.cljs:27, src/app/main/data/workspace/shortcuts.cljs:824
 msgid "shortcuts.toggle-theme"
@@ -5471,7 +5470,7 @@ msgstr "Changer de thème"
 
 #: src/app/main/data/workspace/shortcuts.cljs:456
 msgid "shortcuts.toggle-visibility"
-msgstr "Afficher/cacher"
+msgstr "Afficher/masquer"
 
 #: src/app/main/data/viewer/shortcuts.cljs:56
 msgid "shortcuts.toggle-zoom-style"
@@ -5563,16 +5562,6 @@ msgstr "Votre abonnement Entreprise expire dans %s jours (%s)"
 #: src/app/main/ui/dashboard/subscription.cljs:236
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Votre abonnement Entreprise a expiré. (%s)"
-
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Débloquez les fonctionnalités Entreprise"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Définissez des permissions fines et gardez le contrôle, sans compromettre "
-"la liberté open source que votre équipe apprécie."
 
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
@@ -5677,8 +5666,8 @@ msgstr "Le paiement n'a pas été finalisé. Réessayez quand vous êtes prêt."
 #: src/app/main/ui/settings/subscription.cljs:438, src/app/main/ui/settings/subscription.cljs:458
 msgid "subscription.error.nitrate.checkout-failed"
 msgstr ""
-"Le paiement n'a pas été finalisé. Veuillez réessayer. Si le problème "
-"persiste, contactez-nous : support@penpot.app."
+"Le paiement n'a pas été finalisé. Réessayez. Si le problème persiste, "
+"contactez-nous : support@penpot.app."
 
 #: src/app/main/ui/settings/sidebar.cljs:122, src/app/main/ui/settings/subscription.cljs:564, src/app/main/ui/settings/subscription.cljs:625
 msgid "subscription.labels"
@@ -5796,7 +5785,7 @@ msgstr[1] "Il y a actuellement %s personnes dans vos équipe qui peuvent être 
 #: src/app/main/ui/settings/subscription.cljs:288
 msgid "subscription.settings.management.dialog.downgrade"
 msgstr ""
-"Attention : en passant à un abonnement inférieur, le stockage est moins "
+"Attention : En passant à un abonnement inférieur, le stockage est moins "
 "important et les sauvegardes et les version d'historique sont plus courtes."
 
 #: src/app/main/ui/settings/subscription.cljs:140
@@ -5840,7 +5829,7 @@ msgstr ""
 
 #: src/app/main/ui/settings/subscription.cljs:737
 msgid "subscription.settings.member-since"
-msgstr "Membre Penpot depuis %s"
+msgstr "Membre Penpot depuis %s."
 
 #: src/app/main/ui/settings/subscription.cljs:759, src/app/main/ui/settings/subscription.cljs:774, src/app/main/ui/settings/subscription.cljs:790, src/app/main/ui/settings/subscription.cljs:810
 msgid "subscription.settings.more-information"
@@ -5954,7 +5943,7 @@ msgstr ""
 
 #: src/app/main/ui/settings/subscription.cljs:673, src/app/main/ui/settings/subscription.cljs:686, src/app/main/ui/settings/subscription.cljs:771
 msgid "subscription.settings.unlimited.bill"
-msgstr "Facture mensuelle plafonnée"
+msgstr "Facture mensuelle plafonnée à 175 $"
 
 #: src/app/main/ui/settings/subscription.cljs:671, src/app/main/ui/settings/subscription.cljs:684, src/app/main/ui/settings/subscription.cljs:769
 msgid "subscription.settings.unlimited.storage-benefit"
@@ -6130,10 +6119,9 @@ msgstr "Guide de dépannage"
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:62
 msgid "webgl.modals.webgl-unavailable.message"
 msgstr ""
-"WebGL n'est pas disponible dans votre navigateur, alors qu'il est "
-"nécessaire au fonctionnement de Penpot. Veuillez vérifier les paramètres de "
-"votre navigateur et/ou fermer les onglets gourmands en ressources "
-"graphiques."
+"WebGL n'est pas disponible dans votre navigateur, alors qu'il est nécessaire "
+"au fonctionnement de Penpot. Vérifiez les paramètres de votre navigateur et/"
+"ou fermez les onglets gourmands en ressources graphiques."
 
 #: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
 msgid "webgl.modals.webgl-unavailable.title"
@@ -6563,35 +6551,35 @@ msgstr "Rechercher et remplacer"
 
 #: src/app/main/ui/workspace/main_menu.cljs:466
 msgid "workspace.header.menu.hide-artboard-names"
-msgstr "Cacher le nom des plans de travail"
+msgstr "Masquer le nom des plans de travail"
 
 #: src/app/main/ui/workspace/main_menu.cljs:427
 msgid "workspace.header.menu.hide-comments"
-msgstr "Cacher les commentaires"
+msgstr "Masquer les commentaires"
 
 #: src/app/main/ui/workspace/main_menu.cljs:402
 msgid "workspace.header.menu.hide-guides"
-msgstr "Cacher les repères"
+msgstr "Masquer les repères"
 
 #: src/app/main/ui/workspace/main_menu.cljs:441
 msgid "workspace.header.menu.hide-palette"
-msgstr "Cacher la palette de couleurs"
+msgstr "Masquer la palette de couleurs"
 
 #: src/app/main/ui/workspace/main_menu.cljs:478
 msgid "workspace.header.menu.hide-pixel-grid"
-msgstr "Cacher la grille de pixels"
+msgstr "Masquer la grille de pixels"
 
 #: src/app/main/ui/workspace/main_menu.cljs:388
 msgid "workspace.header.menu.hide-rules"
-msgstr "Cacher les règles"
+msgstr "Masquer les règles"
 
 #: src/app/main/ui/workspace/main_menu.cljs:453
 msgid "workspace.header.menu.hide-textpalette"
-msgstr "Cacher la palette de polices"
+msgstr "Masquer la palette de polices"
 
 #: src/app/main/ui/workspace/main_menu.cljs:416
 msgid "workspace.header.menu.lock-guides"
-msgstr "Verrouiller les guides"
+msgstr "Verrouiller les repères"
 
 #: src/app/main/ui/components/mcp_menu.cljs:141, src/app/main/ui/workspace/main_menu.cljs:875
 msgid "workspace.header.menu.mcp.plugin.status.connect"
@@ -6687,7 +6675,7 @@ msgstr "Annuler"
 
 #: src/app/main/ui/workspace/main_menu.cljs:415
 msgid "workspace.header.menu.unlock-guides"
-msgstr "Déverrouiller les guides"
+msgstr "Déverrouiller les repères"
 
 #: src/app/main/ui/viewer/header.cljs:107, src/app/main/ui/workspace/right_header.cljs:98
 msgid "workspace.header.reset-zoom"
@@ -6833,7 +6821,7 @@ msgstr "Enregistrer le style de couleur"
 
 #: src/app/main/ui/workspace/colorpicker/libraries.cljs:334
 msgid "workspace.libraries.colors.toggle-color-palette"
-msgstr "Afficher/cacher la palette de couleurs"
+msgstr "Afficher/masquer la palette de couleurs"
 
 #: src/app/main/ui/workspace/libraries.cljs:172, src/app/main/ui/workspace/libraries.cljs:201, src/app/main/ui/workspace/libraries.cljs:243
 msgid "workspace.libraries.components"
@@ -6979,7 +6967,7 @@ msgstr[1] "%s typographies"
 
 #: src/app/main/ui/workspace/libraries.cljs:522, src/app/main/ui/workspace/libraries.cljs:908
 msgid "workspace.libraries.unlink-library-btn"
-msgstr "Déconnecter librairie"
+msgstr "Déconnecter la bibliothèque"
 
 #: src/app/main/ui/workspace/libraries.cljs:1034
 msgid "workspace.libraries.update"
@@ -7050,7 +7038,7 @@ msgstr "Activer/Désactiver le flou"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/blur.cljs:138
 msgid "workspace.options.blur-options.toggle-more-options"
-msgstr "Afficher/cacher plus d'options"
+msgstr "Afficher/masquer plus d'options"
 
 #: src/app/main/ui/exports/assets.cljs:327
 msgid "workspace.options.cancel-export"
@@ -7291,7 +7279,7 @@ msgstr "Suffixe"
 
 #: src/app/main/ui/exports/assets.cljs:260
 msgid "workspace.options.exporting-busy"
-msgstr "Le service d'export est occupé, veuillez réessayer plus tard"
+msgstr "Le service d'export est occupé. Réessayez plus tard"
 
 #: src/app/main/ui/exports/assets.cljs:263
 msgid "workspace.options.exporting-cancelled"
@@ -7453,7 +7441,7 @@ msgstr "Repères"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:230
 msgid "workspace.options.guides.toggle-guide"
-msgstr "Afficher/cacher le repère"
+msgstr "Afficher/masquer le repère"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:581, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:600
 msgid "workspace.options.height"
@@ -7745,7 +7733,7 @@ msgstr "Section du menu du calque"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:257, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:264, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:312, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:318
 msgid "workspace.options.layer-options.toggle-layer"
-msgstr "Afficher/Cacher le calque"
+msgstr "Afficher/masquer le calque"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:701, src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:707
 msgid "workspace.options.layout-item.layout-item-max-h"
@@ -7813,7 +7801,7 @@ msgstr "En haut à droite"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:205, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:346
 msgid "workspace.options.radius.hide-all-corners"
-msgstr "Cacher les rayons indépendants"
+msgstr "Masquer les rayons indépendants"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:169, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:287
 msgid "workspace.options.radius.radius-section"
@@ -7915,7 +7903,7 @@ msgstr "Ombres de la sélection"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/shadow_row.cljs:156
 msgid "workspace.options.shadow-options.toggle-shadow"
-msgstr "Afficher/Cacher l'ombre"
+msgstr "Afficher/masquer l'ombre"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/fill.cljs:265
 msgid "workspace.options.show-fill-on-export"
@@ -8053,7 +8041,7 @@ msgstr "Solide"
 
 #: src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:409
 msgid "workspace.options.stroke.toggle-stroke"
-msgstr "Afficher/cacher le contour"
+msgstr "Afficher/masquer le contour"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:135
 msgid "workspace.options.text-options.align-bottom"
@@ -8266,11 +8254,11 @@ msgstr "Stockez les données dans le navigateur."
 
 #: src/app/main/ui/workspace/plugins.cljs:378
 msgid "workspace.plugins.permissions.clipboard-read"
-msgstr "Lire le contenu de votre presse-papiers."
+msgstr "Lire le contenu du presse-papiers."
 
 #: src/app/main/ui/workspace/plugins.cljs:372
 msgid "workspace.plugins.permissions.clipboard-write"
-msgstr "Lire et écrire dans votre presse-papiers."
+msgstr "Lire et écrire dans le presse-papiers."
 
 #: src/app/main/ui/workspace/plugins.cljs:323
 msgid "workspace.plugins.permissions.comment-read"
@@ -8509,11 +8497,11 @@ msgstr "Groupe"
 
 #: src/app/main/ui/workspace/context_menu.cljs:573, src/app/main/ui/workspace/sidebar/layer_item.cljs:191
 msgid "workspace.shape.menu.hide"
-msgstr "Cacher"
+msgstr "Masquer"
 
 #: src/app/main/ui/workspace/context_menu.cljs:861, src/app/main/ui/workspace/main_menu.cljs:490
 msgid "workspace.shape.menu.hide-ui"
-msgstr "Afficher/cacher l'interface"
+msgstr "Afficher/masquer l'interface"
 
 #: src/app/main/ui/workspace/context_menu.cljs:541, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:92
 msgid "workspace.shape.menu.intersection"
@@ -8681,7 +8669,7 @@ msgstr "Remplacer par…"
 
 #: src/app/main/ui/workspace/sidebar/layers.cljs:613
 msgid "workspace.sidebar.layers.search"
-msgstr "Rechercher…"
+msgstr "Chercher…"
 
 #: src/app/main/ui/workspace/sidebar/layers.cljs:623
 msgid "workspace.sidebar.layers.search-and-replace"
@@ -9364,7 +9352,7 @@ msgstr "Fait"
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:40
 #, markdown
 msgid "workspace.top-bar.view-only"
-msgstr "**Inspection du code** (Vue uniquement)"
+msgstr "**Inspection du code** (affichage seul)"
 
 #: src/app/main/ui/workspace/viewport/top_bar.cljs:39
 msgid "workspace.top-bar.webgl-context-lost"
@@ -9620,3 +9608,750 @@ msgstr ""
 #: src/app/main/ui/workspace/sidebar/versions.cljs:462
 msgid "workspace.versions.warning.text"
 msgstr "Les versions auto-enregistrées seront conservées %s jours."
+
+#: src/app/main/data/workspace/versions.cljs:315, src/app/main/ui/workspace/sidebar/versions.cljs:308
+msgid "workspace.versions.repair.version"
+msgstr "Avant la réparation automatique, %s"
+
+#: src/app/main/ui/dashboard/sidebar.cljs:228
+msgid "dashboard.clear-search"
+msgstr "Effacer la recherche"
+
+#: src/app/main/ui/dashboard/fonts.cljs:442, src/app/main/ui/dashboard/fonts.cljs:443
+msgid "dashboard.fonts.delete-variant"
+msgstr "Supprimer le style de police"
+
+#: src/app/main/ui/dashboard/import.cljs:634
+msgid "dashboard.import.queued.message"
+msgstr ""
+"Vos fichiers ont été téléversés. L'importation commencera dès qu'une place "
+"sera libre."
+
+#: src/app/main/data/dashboard.cljs:549
+msgid "dashboard.duplicate-unsaved-changes"
+msgid_plural "dashboard.duplicate-unsaved-changes"
+msgstr[0] ""
+"Votre fichier a été dupliqué, mais la copie n'inclut pas vos derniers "
+"changements parce qu'ils n'ont pas été sauvés."
+msgstr[1] ""
+"Vos fichiers ont été dupliqués, mais la copie n'inclut pas vos derniers "
+"changements parce qu'ils n'ont pas été sauvés."
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:371
+msgid "workspace.undo.entry.show-details"
+msgstr "Montrer les détails"
+
+#: src/app/main/ui/components/mcp_menu.cljs:33
+msgid "workspace.toolbar.mcp-session-copied"
+msgstr "ID de session copié"
+
+#: src/app/main/ui/components/mcp_menu.cljs:136
+msgid "workspace.toolbar.mcp-copy-session-id"
+msgstr "Copier l'ID de session"
+
+#: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:253, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:226
+msgid "workspace.tokens.detach-reference"
+msgstr "Détacher la référence"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/svg_attrs.cljs:53
+msgid "workspace.sidebar.options.svg-attrs.remove"
+msgstr "Supprimer l'attribut"
+
+#: src/app/main/data/workspace/versions.cljs:93
+msgid "workspace.versions.create-failed-unsaved"
+msgstr ""
+"La version n'a pas été créée parce que vos changements n'ont pas pu être "
+"sauvés."
+
+#: src/app/main/ui/components/mcp_menu.cljs:132
+msgid "workspace.toolbar.mcp-session-id"
+msgstr "ID de session : %s"
+
+#: src/app/main/ui/workspace/plugins.cljs:187
+msgid "workspace.plugins.remove-confirmation.title"
+msgstr "Supprimer l'extension"
+
+#: src/app/main/ui/dashboard/import.cljs:624
+msgid "dashboard.import.check.title"
+msgstr "Vérification de vos fichiers…"
+
+#: src/app/main/ui/dashboard/import.cljs:568
+msgid "dashboard.import.steps.check"
+msgstr "Vérifier"
+
+#: src/app/main/ui/dashboard/import.cljs:570
+msgid "dashboard.import.steps.import"
+msgstr "Importer"
+
+#: src/app/main/ui/dashboard/import.cljs:569
+msgid "dashboard.import.steps.upload"
+msgstr "Téléverser"
+
+#: src/app/main/ui/dashboard/import.cljs:1130
+msgid "dashboard.import.title"
+msgstr "Import de fichier"
+
+#: src/app/main/ui/exports/files.cljs:467
+msgid "files-export-modal.cancel-export"
+msgstr "Annuler l'exportation"
+
+#: src/app/main/ui/exports/files.cljs:471
+msgid "files-export-modal.done"
+msgstr "Terminé"
+
+#: src/app/main/ui/exports/files.cljs:210
+msgid "files-export-modal.export-error"
+msgstr "N'a pas pu être exporté : %s"
+
+#: src/app/main/ui/exports/files.cljs:246
+msgid "files-export-modal.exported.message"
+msgstr "Vérifier votre dossier de téléchargement."
+
+#: src/app/main/ui/exports/files.cljs:239
+msgid "files-export-modal.exported.title"
+msgid_plural "files-export-modal.exported.title"
+msgstr[0] "1 fichier exporté"
+msgstr[1] "%s fichiers exportés"
+
+#: src/app/main/ui/exports/files.cljs:179
+msgid "files-export-modal.status.exported"
+msgstr "Exporté"
+
+#: src/app/main/ui/exports/files.cljs:186
+msgid "files-export-modal.status.waiting"
+msgstr "En attente"
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:113
+msgid "import-shortcuts.imported"
+msgstr "Importé"
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:153
+msgid "import-shortcuts.skipped-entries"
+msgstr ""
+"Ces entrées ne peuvent être importées : elles ne correspondent à aucun "
+"raccourci Penpot ou combinaison de touches réservées."
+
+#: src/app/main/ui/inspect/code.cljs:322, src/app/main/ui/inspect/code.cljs:365
+msgid "inspect.code.expand-panel"
+msgstr "Agrandir le panneau"
+
+#: src/app/main/ui/exports/files.cljs:223
+msgid "jobs.export-cancelled"
+msgstr "Exportation annulée"
+
+#: src/app/main/data/imports.cljs:376
+msgid "jobs.import-cancelled"
+msgstr "Importation annulée"
+
+#: src/app/main/ui/jobs/progress.cljs:26
+msgid "jobs.progress.stage.colors"
+msgstr "Traitement des couleurs"
+
+#: src/app/main/ui/jobs/progress.cljs:25
+msgid "jobs.progress.stage.components"
+msgstr "Traitement des composants"
+
+#: src/app/main/ui/dashboard/import.cljs:625
+msgid "dashboard.import.check.message"
+msgstr ""
+"Nous nous assurons que chaque fichier peut être importé. Ça ne prend qu'un "
+"moment."
+
+#: src/app/main/data/persistence.cljs:701
+msgid "errors.save-rejected-changes-undone"
+msgstr ""
+"Certains changements n'ont pu être enregistrés, alors les derniers "
+"changements ont été défaits."
+
+#: src/app/main/data/persistence.cljs:686
+msgid "errors.save-rejected-changes-undone-in-file"
+msgstr ""
+"Certaines modifications apportées à « %s » n'ont pas pu être enregistrées. "
+"Les dernières modifications apportées à ce fichier ont été annulées."
+
+#: src/app/main/data/persistence.cljs:696
+msgid "errors.save-rejected-damaged-data"
+msgstr ""
+"Cette page contient des données endommagées qui ne peuvent pas être réparées "
+"automatiquement. Ces modifications ne peuvent pas être enregistrées et ont "
+"été annulées. Contactez le support."
+
+#: src/app/main/ui/dashboard/import.cljs:637
+msgid "dashboard.import.importing.message"
+msgstr "Reconstruction des pages, composants et ressources de votre projet."
+
+#: src/app/main/ui/dashboard/import.cljs:598
+msgid "dashboard.import.importing.title"
+msgid_plural "dashboard.import.importing.title"
+msgstr[0] "Importation de 1 fichier"
+msgstr[1] "Importation de %s fichiers"
+
+#: src/app/main/ui/dashboard/import.cljs:628
+msgid "dashboard.import.ready.message"
+msgstr "Vos fichiers peuvent être importés. Continuez à les transférer."
+
+#: src/app/main/ui/dashboard/import.cljs:627
+msgid "dashboard.import.ready.title"
+msgstr "Fichiers prêts"
+
+#: src/app/main/ui/dashboard/import.cljs:331
+msgid "dashboard.import.status.ready"
+msgstr "Prêt"
+
+#: src/app/main/ui/dashboard/import.cljs:573
+msgid "dashboard.import.steps.label"
+msgstr "Étapes de l'importation"
+
+#: src/app/main/ui/dashboard/import.cljs:631
+msgid "dashboard.import.upload.message"
+msgstr ""
+"Envoi de vos fichiers en cours. Laissez cette boîte de dialogue ouverte tant "
+"que le transfert n'est pas terminé."
+
+#: src/app/main/ui/dashboard/import.cljs:630
+msgid "dashboard.import.upload.title"
+msgstr "Transfert de vos fichiers..."
+
+#: src/app/main/data/exports/assets.cljs:64, src/app/main/data/exports/assets.cljs:93
+msgid "errors.export-failed"
+msgstr "Échec de l'exportation. Réessayez dans un instant."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"Impossible d'enregistrer 1 modification, car vous ne pouvez plus modifier ce "
+"fichier. Rechargez la page pour afficher l'état actuel du fichier."
+msgstr[1] ""
+"Impossible d'enregistrer %s modifications, car vous ne pouvez plus modifier "
+"ce fichier. Rechargez la page pour afficher l'état actuel du fichier."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "Le serveur est occupé. Réessayez d'enregistrer vos modifications."
+
+#: src/app/main/data/workspace/tokens/errors.cljs:62
+msgid "errors.tokens.division-by-zero"
+msgstr "Valeur de token non valide : division par 0"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:74
+msgid "errors.tokens.function-argument-out-of-range"
+msgstr "Valeur de token non valide : argument de %s() en dehors de la plage"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:66
+msgid "errors.tokens.incompatible-units"
+msgstr "Valeur de token non valide : impossible de combiner les unités %s"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:70
+msgid "errors.tokens.unknown-function"
+msgstr "Valeur de token non valide : fonction %s inconnue"
+
+#: src/app/main/ui/exports/files.cljs:238
+msgid "files-export-modal.exporting.title"
+msgid_plural "files-export-modal.exporting.title"
+msgstr[0] "Exportation de 1 fichier"
+msgstr[1] "Exportation de %s fichiers"
+
+#: src/app/main/ui/exports/files.cljs:381
+msgid "files-export-modal.title"
+msgstr "Exporter un fichier"
+
+#: src/app/main/ui/jobs/progress.cljs:21
+msgid "jobs.progress.stage.files"
+msgstr "Traitement des fichiers"
+
+#: src/app/main/ui/jobs/progress.cljs:31
+msgid "jobs.progress.stage.metadata"
+msgstr "Lecture des métadonnées"
+
+#: src/app/main/ui/jobs/progress.cljs:22
+msgid "jobs.progress.stage.pages"
+msgstr "Traitement des pages"
+
+#: src/app/main/ui/jobs/progress.cljs:29
+msgid "jobs.progress.stage.storage-objects"
+msgstr "Traitement des objets de stockage"
+
+#: src/app/main/ui/jobs/progress.cljs:24
+msgid "jobs.progress.stage.thumbnails"
+msgstr "Traitement des vignettes"
+
+#: src/app/main/ui/jobs/progress.cljs:28
+msgid "jobs.progress.stage.tokens"
+msgstr "Traitement des tokens"
+
+#: src/app/main/ui/jobs/progress.cljs:27
+msgid "jobs.progress.stage.typographies"
+msgstr "Traitement des typographies"
+
+#: src/app/main/ui/jobs/progress.cljs:33
+msgid "jobs.progress.stage.upload"
+msgstr "Transfert du fichier…"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:96
+msgid "labels.expand"
+msgstr "Développer"
+
+#: src/app/main/ui/mcp_authorize.cljs:153
+msgid "mcp.oauth.account"
+msgstr "Vous êtes connecté en tant que %s."
+
+#: src/app/main/ui/mcp_authorize.cljs:162
+msgid "mcp.oauth.approve"
+msgstr "Autoriser l'accès"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s a restauré la version « %s ». Les modifications apportées après ne sont "
+"plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré une version précédente de ce fichier. Les "
+"modifications apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version à partir de %s. Les "
+"modifications apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"Un membre de l'équipe a restauré la version « %s ». Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/mcp_authorize.cljs:149
+msgid "mcp.oauth.request"
+msgstr "%s souhaite se connecter à Penpot."
+
+#: src/app/main/ui/shortcuts.cljs:714
+msgid "shortcuts.edit"
+msgstr "Modifier %s"
+
+#: src/app/main/ui/shortcuts.cljs:771
+msgid "shortcuts.edit-modal.reserved"
+msgstr "Ce raccourci est réservé par Penpot et ne peut pas être attribué."
+
+#: src/app/main/ui/settings/shortcuts.cljs:53
+msgid "shortcuts.reset-all"
+msgstr "Tout réinitialiser"
+
+#: src/app/main/ui/settings/subscription.cljs:724
+msgid "subscription.settings.trial-ends-on"
+msgstr "Votre essai gratuit se termine le %s."
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:297
+msgid "workspace.assets.typography.multiple-texts-selected"
+msgstr "Sélectionner un texte pour créer un style de typographie"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s a restauré une version précédente de ce fichier. Les modifications "
+"apportées après ne sont plus dans le fichier."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s a restauré la version à partir de %s . Les modifications apportées après "
+"ne sont plus dans le fichier."
+
+#: src/app/main/ui/jobs/progress.cljs:34
+msgid "jobs.progress.stage.unknown"
+msgstr "Tâche en cours"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "Ce fichier a été restauré"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1050
+msgid "workspace.layout-grid.editor.columns"
+msgstr "Colonnes"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1051
+msgid "workspace.layout-grid.editor.rows"
+msgstr "Lignes"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:994
+msgid "workspace.layout-grid.editor.select-column"
+msgstr "Sélectionner une colonne"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:995
+msgid "workspace.layout-grid.editor.select-row"
+msgstr "Sélectionner une ligne"
+
+#: src/app/main/ui/workspace/libraries.cljs:921
+msgid "workspace.libraries.add-shared-library"
+msgstr "Ajouter une bibliothèque partagée"
+
+#: src/app/main/ui/workspace/libraries.cljs:1159
+msgid "workspace.libraries.this-file"
+msgstr "Ce fichier"
+
+#: src/app/main/ui/workspace/palette.cljs:211
+msgid "workspace.toolbar.palette-options"
+msgstr "Options de la palette"
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:47
+#, markdown
+msgid "workspace.save-failure.stopped"
+msgstr ""
+"**La modification est désactivée**, car les modifications ne peuvent pas "
+"être enregistrées."
+
+#: src/app/main/ui/workspace/plugins.cljs:188
+msgid "workspace.plugins.remove-confirmation.message"
+msgstr ""
+"Voulez-vous vraiment supprimer l'extension %s ? Vous pouvez la réinstaller à "
+"tout moment."
+
+#: src/app/main/ui/dashboard/import.cljs:600
+msgid "dashboard.import.importing.done"
+msgid_plural "dashboard.import.importing.done"
+msgstr[0] "1 complété"
+msgstr[1] "%s complétés"
+
+#: src/app/main/ui/dashboard/import.cljs:633
+msgid "dashboard.import.queued.title"
+msgstr "En attente de commencer…"
+
+#: src/app/main/data/exports/assets.cljs:377
+msgid "errors.export-too-large"
+msgstr "Trop grand pour être exporté, essayez une échelle plus petite"
+
+#: src/app/main/errors.cljs:901
+msgid "errors.profile-props-too-large"
+msgstr ""
+"La configuration de votre profil est trop lourde pour être enregistrée. "
+"Supprimez des extensions et réessayez."
+
+#: src/app/main/errors.cljs:697
+msgid "errors.save-still-retrying"
+msgstr ""
+"Les modifications n'ont pas pu être enregistrées, car Penpot ne peut pas "
+"joindre le serveur. Penpot va réessayer de les enregistrer. Laissez cet "
+"onglet ouvert tant qu'elles n'ont pas été enregistrées."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"Les modifications n'ont pas été enregistrées, car le serveur est occupé. "
+"Penpot va réessayer de les enregistrer. Laissez cet onglet ouvert tant "
+"qu'elles n'ont pas été enregistrées."
+
+#: src/app/main/ui/exports/files.cljs:392
+msgid "files-download-modal.unsaved-changes"
+msgstr ""
+"Quelques-unes de vos dernières modifications n'ont pas encore été "
+"enregistrées et ne figureront donc pas dans ce téléchargement."
+
+#: src/app/main/ui/exports/files.cljs:245
+msgid "files-export-modal.exporting.message"
+msgstr "Chaque fichier se télécharge dès qu'il est prêt."
+
+#: src/app/main/ui/settings/shortcuts.cljs:511, src/app/main/ui/settings/shortcuts.cljs:513
+msgid "import-shortcuts.invalid-file"
+msgstr "Ce fichier n'est pas une exportation de raccourcis valide."
+
+#: src/app/main/ui/jobs/progress.cljs:32
+msgid "jobs.progress.stage.manifest"
+msgstr "Lecture de l'archive"
+
+#: src/app/main/ui/jobs/progress.cljs:23
+msgid "jobs.progress.stage.media"
+msgstr "Traitement des médias"
+
+#: src/app/main/ui/jobs/progress.cljs:30
+msgid "jobs.progress.stage.relations"
+msgstr "Traitement des liaisons avec les bibliothèques"
+
+#: src/app/main/ui/dashboard/import.cljs:328, src/app/main/ui/exports/files.cljs:103
+#, unused
+msgid "jobs.queued"
+msgstr "En attente d'une place"
+
+#: src/app/main/ui/mcp_authorize.cljs:155
+msgid "mcp.oauth.access"
+msgstr ""
+"Ce client peut lire et modifier les designs via les connexions MCP établies "
+"depuis Penpot."
+
+#: src/app/main/ui/mcp_authorize.cljs:133
+msgid "mcp.oauth.cancelled"
+msgstr "Connexion annulée"
+
+#: src/app/main/ui/mcp_authorize.cljs:137
+msgid "mcp.oauth.failed"
+msgstr ""
+"Cette demande est arrivée à expiration, a déjà été utilisée ou n'a pas "
+"abouti. Rétablissez la connexion à partir du client MCP."
+
+#: src/app/main/ui/mcp_authorize.cljs:129
+msgid "mcp.oauth.title"
+msgstr "Connecter le MCP Penpot"
+
+#: src/app/main/ui/settings/shortcuts.cljs:44, src/app/main/ui/workspace/sidebar/shortcuts.cljs:143
+msgid "shortcuts.search"
+msgstr "Recherche de raccourcis"
+
+#: src/app/main/ui/viewer.cljs:127
+msgid "viewer.go-to-first-board"
+msgstr "Aller au premier plan de travail"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:70
+msgid "viewer.thumbnails.scroll-left"
+msgstr "Défiler vers la gauche"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:76
+msgid "viewer.thumbnails.scroll-right"
+msgstr "Défiler vers la droite"
+
+#: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
+msgid "workspace.export.unsaved-changes"
+msgstr ""
+"Certaines modifications n'ont pas encore été enregistrées et ne figureront "
+"donc pas dans cet export."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"Certaines modifications n'ont pas encore été enregistrées. Elles figurent "
+"dans cet export."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "Compris"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr ""
+"Les dernières modifications n'ont pas pu être enregistrées, car une version "
+"de ce fichier a été restaurée."
+
+#: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
+msgid "workspace.layout-grid.editor.track-options"
+msgstr "Options de piste"
+
+#: src/app/main/ui/workspace/libraries.cljs:823
+msgid "workspace.libraries.assets-in-this-file"
+msgstr "RESSOURCES DANS CE FICHIER"
+
+#: src/app/main/data/persistence.cljs:669
+msgid "workspace.notifications.file-repaired"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Une copie du fichier "
+"d'origine se trouve dans l'historique des versions."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
+msgid "workspace.options.grid.params.guide-defaults"
+msgstr "Guides par défaut"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
+msgid "workspace.options.no-font-results"
+msgstr "Aucune police correspondante"
+
+#: src/app/main/ui/workspace/plugins.cljs:365
+msgid "workspace.plugins.permissions.manage-delete"
+msgstr "Supprimer vos fichiers et projets."
+
+#: src/app/main/ui/workspace/plugins.cljs:351
+msgid "workspace.plugins.permissions.manage-projects"
+msgstr "Créer, renommer, épingler et dupliquer vos projets."
+
+#: src/app/main/ui/workspace/plugins.cljs:358
+msgid "workspace.plugins.permissions.manage-teams"
+msgstr ""
+"Voir, créer et renommer vos équipes et déplacer des projets entre celles-ci."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:46
+#, markdown
+msgid "workspace.save-failure.retrying"
+msgstr ""
+"**Modification désactivée**, car les modifications ne peuvent pas être "
+"enregistrées."
+
+#: src/app/main/ui/dashboard/team_form.cljs:122
+msgid "dashboard.create-team-in-organization"
+msgstr "Créer une équipe dans %s"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "Épingler"
+
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "Lien copié dans le presse-papiers"
+
+msgid "inspect.attributes.typography.list-style-type.disc"
+msgstr "Disque"
+
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "Copier le lien"
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "Propriétaire de l'organisation"
+
+#: src/app/main/data/plugins.cljs:129
+msgid "plugins.runtime-unavailable"
+msgstr ""
+"Les extensions ne sont pas disponibles dans ce navigateur. Quelque chose "
+"dans votre environnement (une extension comme Tampermonkey, par exemple) "
+"empêche l’exécution de l’extension de démarrer. Désactivez les extensions ou "
+"rechargez la page pour réessayer."
+
+#: src/app/main/ui/dashboard/subscription.cljs:217
+msgid "subscription.dashboard.banner.unlock-enterprise"
+msgstr "Activer l'abonnement Entreprise"
+
+#: src/app/main/ui/dashboard/subscription.cljs:219
+msgid "subscription.dashboard.banner.unlock-features-description"
+msgstr ""
+"Pour les organisations qu ont besoin d'une gouvernance avancée, d'une "
+"administration centralisée et d'une collaboration sécurisée."
+
+#: src/app/main/data/workspace/libraries.cljs:1963
+msgid "workspace.libraries.broken-library-disconnected"
+msgstr ""
+"Impossible de charger la bibliothèque « %s ». Elle a été déconnectée de ce "
+"fichier. Les composants et les couleurs déjà utilisés dans le fichier ne "
+"sont pas concernés, mais seront des éléments orphelins tant que la "
+"bibliothèque n'a pas été corrigée et reconnectée."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"Nous avons corrigé certains problèmes dans ce fichier. Vous trouverez une "
+"copie de la version originale dans l'historique des versions. Certaines "
+"modifications n'ont pas pu être enregistrées. Vos dernières modifications on "
+"été annulées."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
+msgid "workspace.options.text-options.list-bullets"
+msgstr "Liste à points"
+
+#: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
+msgid "workspace.plugins.error.global-not-allowed"
+msgstr ""
+"Les extensions qui fonctionnent en dehors d'un fichier ne peuvent être "
+"installées qu'à partir de sources de confiance pour le moment."
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.scale-and-anchor"
+msgstr "Échelle et point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.title"
+msgstr "Échelle"
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:83
+msgid "workspace.tokens.unsupported-token-data-section"
+msgstr "« %s » n'est pas pris en charge (%s) :"
+
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr ""
+"Vous êtes maintenant en mode spectateur dans %s. %s est le nouveau "
+"propriétaire."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:247
+msgid "workspace.options.text-options.list-none"
+msgstr "Pas de liste"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor-point"
+msgstr "Point d'ancrage"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-center"
+msgstr "Bas centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-left"
+msgstr "Bas gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-right"
+msgstr "Bas droite"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center"
+msgstr "Centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-left"
+msgstr "Centre gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-right"
+msgstr "Centre droite"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-center"
+msgstr "Haut centre"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-left"
+msgstr "Haut gauche"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-right"
+msgstr "Haut droite"
+
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr ""
+"Les personnes ayant le rôle Spectateur dans l'organisation ne peuvent être "
+"que spectateurs dans les équipes."
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "Désépingler"
+
+#: src/app/main/ui/mcp_authorize.cljs:157
+msgid "mcp.oauth.enable"
+msgstr ""
+"Autoriser l'accès active l'intégration MCP et crée votre token MCP si "
+"nécessaire."
+
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "Connectée via %s. Pour la supprimer, déconnectez %s."
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "Utilisée par %s. Pour la supprimer, déconnectez d'abord %s."
+
+#: src/app/main/ui/exports/preview.cljs:170
+msgid "workspace.options.export.preview"
+msgstr "Aperçu"
+
+#: src/app/main/ui/exports/preview.cljs:98
+msgid "workspace.options.export.preview-error"
+msgstr "Impossible de charger l'aperçu"
+
+#: src/app/main/ui/exports/preview.cljs:94, src/app/main/ui/exports/preview.cljs:156
+msgid "workspace.options.export.preview-image"
+msgstr "Aperçu de l'exportation"
+
+#: src/app/main/ui/exports/preview.cljs:142
+msgid "workspace.options.export.preview-preset"
+msgstr "Préréglage d'exportation de l'aperçu"
+
+#: src/app/main/ui/workspace/plugins.cljs:344
+msgid "workspace.plugins.permissions.allow-global"
+msgstr ""
+"Continuer à fonctionner lorsque vous passez du tableau de bord à vos "
+"fichiers, et rechercher et ouvrir vos projets et fichiers."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:80
+msgid "workspace.tokens.unsupported-token-data-message"
+msgstr ""
+"L'importation a réussi, mais certaines données de tokens ont été ignorées "
+"car Penpot ne les prend pas en charge. Développez les détails pour voir ce "
+"qui a été ignoré."

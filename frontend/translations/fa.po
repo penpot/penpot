@@ -1,8 +1,8 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-08 09:51+0000\n"
-"Last-Translator: Danial Shirali "
-"<danialshirali16@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-28 08:56+0000\n"
+"Last-Translator: Ahmad HosseinBor <ahmadhb@users.noreply.hosted.weblate.org>"
+"\n"
 "Language-Team: Persian <https://hosted.weblate.org/projects/penpot/frontend/"
 "fa/>\n"
 "Language: fa\n"
@@ -10,7 +10,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n > 1;\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2027.1.0.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -72,7 +72,7 @@ msgstr "LDAP"
 
 #: src/app/main/ui/auth/login.cljs:267
 msgid "auth.login-with-oidc-submit"
-msgstr "OpenID"
+msgstr "ورود با OpenID"
 
 #: src/app/main/ui/auth/recovery.cljs:76
 msgid "auth.new-password"
@@ -551,7 +551,7 @@ msgstr ""
 
 #: src/app/main/ui/exports/assets.cljs:175
 msgid "dashboard.export-shapes.how-to-link"
-msgstr "اطلاعات نحوه تنظیم اکسپورت در پنپات."
+msgstr "اطلاعات نحوه تنظیم اکسپورت در Penpot."
 
 #: src/app/main/ui/exports/assets.cljs:170
 msgid "dashboard.export-shapes.no-elements"
@@ -924,7 +924,7 @@ msgstr "اعضای %s"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
 msgid "dashboard.open-in-new-tab"
-msgstr "باز کردن فایل در تب جدید"
+msgstr "باز کردن در تب جدید"
 
 #: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
@@ -1582,8 +1582,8 @@ msgstr ""
 #: src/app/main/ui/dashboard/fonts.cljs:358
 msgid "errors.font-family-invalid-chars"
 msgstr ""
-"نام خانوادهٔ فونت فقط می‌تواند شامل حروف، اعداد، فاصله‌ها، خط تیره، زیرخط و "
-"نقطه باشد."
+"نام خانواده فونت فقط می‌تواند شامل حروف، اعداد، فاصله، خط تیره، زیرخط، نقطه و "
+"آپاستروف باشد."
 
 #: src/app/main/data/auth.cljs:352, src/app/main/errors.cljs:564, src/app/main/ui/auth/login.cljs:116, src/app/main/ui/auth/register.cljs:131, src/app/main/ui/auth/register.cljs:317, src/app/main/ui/auth/verify_token.cljs:131, src/app/main/ui/dashboard/fonts.cljs:125, src/app/main/ui/dashboard/fonts.cljs:403, src/app/main/ui/dashboard/team.cljs:234, src/app/main/ui/dashboard/team.cljs:1132, src/app/main/ui/onboarding/team_choice.cljs:125, src/app/main/ui/settings/feedback.cljs:84, src/app/main/ui/settings/integrations.cljs:143, src/app/main/ui/workspace/main_menu.cljs:967
 msgid "errors.generic"
@@ -2096,7 +2096,7 @@ msgstr "اعمال"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:102
 msgid "import-shortcuts.diff-modal-text"
-msgstr "میانبرهای زیر با پیکربندی درون‌ریزی‌شده تغییر خواهند کرد."
+msgstr "میانبرهای زیر با پیکربندی درون‌ریزی‌شده تغییر خواهند کرد:"
 
 #: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:98
 msgid "import-shortcuts.diff-modal-title"
@@ -2835,7 +2835,7 @@ msgstr "خانواده فونت"
 
 #: src/app/main/ui/dashboard/fonts.cljs:502
 msgid "labels.font-variants"
-msgstr "استایل‌ها"
+msgstr "سبک‌ها"
 
 #: src/app/main/ui/dashboard/fonts.cljs:82, src/app/main/ui/dashboard/sidebar.cljs:367
 msgid "labels.fonts"
@@ -2847,7 +2847,7 @@ msgstr "مخزن Github"
 
 #: src/app/main/ui/dashboard/sidebar.cljs:440, src/app/main/ui/workspace/main_menu.cljs:231
 msgid "labels.give-feedback"
-msgstr "بازخورد بده"
+msgstr "ارسال بازخورد"
 
 #: src/app/main/ui/auth/login_modal.cljs:140, src/app/main/ui/auth/recovery_request.cljs:103, src/app/main/ui/auth/register.cljs:365, src/app/main/ui/static.cljs:213
 msgid "labels.go-back"
@@ -3183,7 +3183,7 @@ msgstr "بازیابی"
 
 #: src/app/main/ui/components/progress.cljs:80, src/app/main/ui/static.cljs:338, src/app/main/ui/static.cljs:347, src/app/main/ui/static.cljs:445
 msgid "labels.retry"
-msgstr "امتحان دوباره"
+msgstr "تلاش مجدد"
 
 #: src/app/main/ui/dashboard/team.cljs:615, src/app/main/ui/dashboard/team.cljs:1221
 msgid "labels.role"
@@ -3778,7 +3778,7 @@ msgstr "درحال حذف تیم"
 
 #: src/app/main/ui/dashboard/team.cljs:564
 msgid "modals.delete-team-member-confirm.accept"
-msgstr "حذف عضو"
+msgstr "حذف عضو از تیم"
 
 #: src/app/main/ui/dashboard/team.cljs:563
 msgid "modals.delete-team-member-confirm.message"
@@ -4620,7 +4620,7 @@ msgstr "اقدام"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:94
 msgid "restore-shortcuts.modal-text"
-msgstr "میانبرهای زیر به مقادیر پیش‌فرض خود بازیابی خواهند شد."
+msgstr "میانبرهای زیر به مقادیر پیش‌فرض خود بازیابی خواهند شد:"
 
 #: src/app/main/ui/settings/restore_shortcuts_modal.cljs:90
 msgid "restore-shortcuts.modal-title"
@@ -4856,11 +4856,11 @@ msgstr "بزرگ‌نمایی برای نمایش همه"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:158, src/app/main/data/workspace/shortcuts.cljs:254
 msgid "shortcuts.flip-horizontal"
-msgstr "حرکت افقی"
+msgstr "برگرداندن افقی"
 
 #: src/app/main/data/workspace/path/shortcuts.cljs:164, src/app/main/data/workspace/shortcuts.cljs:247
 msgid "shortcuts.flip-vertical"
-msgstr "حرکت عمودی"
+msgstr "برگرداندن عمودی"
 
 #: src/app/main/data/workspace/text/shortcuts.cljs:263
 msgid "shortcuts.font-size-dec"
@@ -4984,7 +4984,7 @@ msgstr "آرت‌بورد بعدی"
 
 #: src/app/main/ui/settings/shortcuts.cljs:561
 msgid "shortcuts.no-disabled"
-msgstr "میانبر غیرفعالی وجود ندارد"
+msgstr "میانبر غیرفعالی وجود ندارد."
 
 #: src/app/main/ui/settings/shortcuts.cljs:551
 msgid "shortcuts.no-personalized"
@@ -4992,11 +4992,11 @@ msgstr "برای شروع سفارشی‌سازی میانبرهایتان به 
 
 #: src/app/main/ui/settings/shortcuts.cljs:289, src/app/main/ui/settings/shortcuts.cljs:542
 msgid "shortcuts.no-shortcuts"
-msgstr "هیچ میانبری با جست‌وجوی شما مطابقت ندارد"
+msgstr "هیچ میانبری با جست‌وجوی شما مطابقت ندارد."
 
 #: src/app/main/ui/workspace/sidebar/shortcuts.cljs:158
 msgid "shortcuts.not-found"
-msgstr "هیچ میانبری پیدا نشد"
+msgstr "هیچ میانبری پیدا نشد."
 
 #: src/app/main/data/workspace/shortcuts.cljs:850
 msgid "shortcuts.opacity-0"
@@ -5425,16 +5425,6 @@ msgstr "اشتراک سازمانی شما تا %s روز دیگر منقضی م
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "اشتراک سازمانی شما منقضی شده است. (%s)"
 
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "فعال‌سازی ویژگی‌های سازمانی"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"مجوزهای دقیق تنظیم کنید و کنترل را در دست داشته باشید، بدون اینکه آزادی "
-"متن‌بازی را که تیمتان دوست دارد به خطر بیندازید."
-
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
 msgstr "شروع با طرح سازمانی"
@@ -5690,7 +5680,7 @@ msgstr ""
 
 #: src/app/main/ui/settings/subscription.cljs:737
 msgid "subscription.settings.member-since"
-msgstr "عضویت در Penpot از: %s"
+msgstr "عضویت در Penpot از: %s."
 
 #: src/app/main/ui/settings/subscription.cljs:759, src/app/main/ui/settings/subscription.cljs:774, src/app/main/ui/settings/subscription.cljs:790, src/app/main/ui/settings/subscription.cljs:810
 msgid "subscription.settings.more-information"
@@ -6037,7 +6027,7 @@ msgstr "توزیع فاصله عمودی (%s)"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/align.cljs:91
 msgid "workspace.align.vtop"
-msgstr "تراز کردن بالا (%s)"
+msgstr "تراز کردن در بالا (%s)"
 
 #: src/app/main/ui/workspace/sidebar/assets.cljs:210
 msgid "workspace.assets.add-library"
@@ -7175,7 +7165,7 @@ msgstr "استفاده از پیش‌فرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:294
 msgid "workspace.options.grid.params.width"
-msgstr "پهنا"
+msgstr "عرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:208
 msgid "workspace.options.grid.row"
@@ -7211,7 +7201,7 @@ msgstr "تغییر وضعیت راهنما"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:581, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:600
 msgid "workspace.options.height"
-msgstr "بلندی"
+msgstr "ارتفاع"
 
 #: src/app/main/ui/workspace/sidebar/options.cljs:244
 msgid "workspace.options.inspect"
@@ -7235,7 +7225,7 @@ msgstr "حل کردن"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:378
 msgid "workspace.options.interaction-animation-none"
-msgstr "هیچ‌یک"
+msgstr "هیچ‌کدام"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:385
 msgid "workspace.options.interaction-animation-push"
@@ -7543,7 +7533,7 @@ msgstr "پروتوتایپ"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:178, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:290
 msgid "workspace.options.radius"
-msgstr "گردی"
+msgstr "شعاع"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:254, src/app/main/ui/workspace/sidebar/options/menus/border_radius.cljs:330
 msgid "workspace.options.radius-bottom-left"
@@ -7889,7 +7879,7 @@ msgstr "از دکمه پخش در هدر برای اجرای نمای پروتو
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:566, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:588
 msgid "workspace.options.width"
-msgstr "پهنا"
+msgstr "عرض"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:191, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:628, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:651
 msgid "workspace.options.x"
@@ -8226,11 +8216,11 @@ msgstr "صاف"
 
 #: src/app/main/ui/workspace/context_menu.cljs:348
 msgid "workspace.shape.menu.flip-horizontal"
-msgstr "حرکت افقی"
+msgstr "قرینه کردن افقی"
 
 #: src/app/main/ui/workspace/context_menu.cljs:343
 msgid "workspace.shape.menu.flip-vertical"
-msgstr "چرخش عمودی"
+msgstr "قرینه کردن عمودی"
 
 #: src/app/main/ui/workspace/context_menu.cljs:606
 msgid "workspace.shape.menu.flow-start"
@@ -8350,7 +8340,7 @@ msgstr "حذف گروه"
 
 #: src/app/main/ui/workspace/context_menu.cljs:533, src/app/main/ui/workspace/sidebar/options/menus/bool.cljs:82
 msgid "workspace.shape.menu.union"
-msgstr "متحد"
+msgstr "اتحاد"
 
 #: src/app/main/ui/workspace/context_menu.cljs:579, src/app/main/ui/workspace/sidebar/layer_item.cljs:200, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:279, src/app/main/ui/workspace/sidebar/options/menus/layer.cljs:331
 msgid "workspace.shape.menu.unlock"
@@ -9081,7 +9071,7 @@ msgstr "%s حذف شد"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:153
 msgid "workspace.undo.entry.modify"
-msgstr "اصلاح شد %s"
+msgstr "%s اصلاح شده"
 
 #: src/app/main/ui/workspace/sidebar/history.cljs:155
 msgid "workspace.undo.entry.move"
@@ -9327,9 +9317,6 @@ msgstr "نسخه‌های ذخیرهٔ خودکار به مدت %s روز نگه
 #~ msgid "labels.images"
 #~ msgstr "تصاویر"
 
-#~ msgid "labels.skip"
-#~ msgstr "رد"
-
 #~ msgid "viewer.header.share.placeholder"
 #~ msgstr "لینک اشتراک‌گذاری در اینجا ظاهر می‌شود"
 
@@ -9362,3 +9349,1099 @@ msgstr ""
 #: src/app/main/ui/dashboard/import.cljs:633
 msgid "dashboard.import.queued.title"
 msgstr "منتظر شروع..."
+
+#: src/app/main/data/dashboard.cljs:549
+msgid "dashboard.duplicate-unsaved-changes"
+msgid_plural "dashboard.duplicate-unsaved-changes"
+msgstr[0] ""
+"فایل شما کپی شده است، اما این کپی شامل آخرین تغییرات شما نمی‌شود زیرا هنوز "
+"ذخیره نشده‌اند."
+msgstr[1] ""
+"فایل‌های شما کپی شده‌اند، اما این کپی‌ها شامل آخرین تغییرات شما نمی‌شوند زیرا "
+"هنوز ذخیره نشده‌اند."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"شما دیگر نمی‌توانید این فایل را ویرایش کنید، بنابراین ۱ تغییر ذخیره نشد. برای "
+"دیدن فایل به شکل فعلی، صفحه را مجدداً بارگذاری کنید."
+msgstr[1] ""
+"شما دیگر نمی‌توانید این فایل را ویرایش کنید، بنابراین %s تغییرات ذخیره نشدند. "
+"برای مشاهده فایل به شکل فعلی، صفحه را مجدداً بارگذاری کنید."
+
+#: src/app/main/data/persistence.cljs:701
+msgid "errors.save-rejected-changes-undone"
+msgstr "برخی از تغییرات قابل ذخیره نبودند، بنابراین آخرین تغییرات شما لغو شدند."
+
+#: src/app/main/data/persistence.cljs:686
+msgid "errors.save-rejected-changes-undone-in-file"
+msgstr ""
+"برخی از تغییرات در «%s» قابل ذخیره نبودند، بنابراین آخرین تغییرات شما در آن "
+"فایل لغو شد."
+
+#: src/app/main/data/persistence.cljs:696
+msgid "errors.save-rejected-damaged-data"
+msgstr ""
+"این صفحه داده‌های آسیب‌دیده‌ای دارد که به‌طور خودکار قابل تعمیر نیستند، بنابراین "
+"تغییرات در آن ذخیره نشده و لغو شده‌اند. با پشتیبانی تماس بگیرید."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "سرور شلوغ است. در حال تلاش مجدد برای ذخیره تغییرات شما هستم."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"تغییرات شما هنوز ذخیره نشده‌اند زیرا سرور شلوغ است. آنها نگه داشته می‌شوند و "
+"Penpot همچنان سعی در ذخیره آنها خواهد داشت. این برگه را تا زمانی که ذخیره "
+"شوند، باز نگه دارید."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"برخی از آخرین تغییرات شما هنوز ذخیره نشده‌اند. این خروجی شامل آنها نیز می‌شود."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "گرفتمش"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s نسخه قبلی این فایل را بازیابی کرد. تغییرات اعمال شده پس از آن دیگر در "
+"فایل وجود ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"یکی از اعضای تیم، نسخه‌ی قبلی این فایل را بازیابی کرد. تغییراتی که پس از آن "
+"اعمال شده، دیگر در فایل وجود ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s نسخه را از %s بازیابی کرد. تغییرات اعمال شده پس از آن دیگر در فایل وجود "
+"ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"یکی از اعضای تیم، نسخه %s را بازیابی کرد. تغییراتی که پس از آن اعمال شده بود"
+"، دیگر در فایل وجود ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s نسخه «%s» را بازیابی کرد. تغییرات اعمال شده پس از آن دیگر در فایل وجود "
+"ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"یکی از اعضای تیم، نسخه «%s» را بازیابی کرد. تغییراتی که پس از آن اعمال شده "
+"بود، دیگر در فایل وجود ندارند."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "این فایل دوباره بازیابی شد"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr "آخرین تغییرات شما ذخیره نشد زیرا نسخه‌ای از فایل بازیابی شده است."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"ما برخی از مشکلات این فایل را برطرف کردیم. می‌توانید یک کپی از نسخه اصلی را در "
+"تاریخچه نسخه‌ها پیدا کنید. برخی از تغییرات قابل ذخیره نبودند، بنابراین آخرین "
+"تغییرات شما لغو شدند."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:46
+#, markdown
+msgid "workspace.save-failure.retrying"
+msgstr "**ویرایش غیرفعال است** زیرا تغییرات قابل ذخیره نیستند."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:47
+#, markdown
+msgid "workspace.save-failure.stopped"
+msgstr "**ویرایش غیرفعال است** زیرا تغییرات قابل ذخیره نیستند."
+
+#: src/app/main/data/workspace/versions.cljs:93
+msgid "workspace.versions.create-failed-unsaved"
+msgstr "این نسخه ایجاد نشد زیرا تغییرات شما قابل ذخیره نبودند."
+
+#: src/app/main/data/workspace/versions.cljs:315, src/app/main/ui/workspace/sidebar/versions.cljs:308
+msgid "workspace.versions.repair.version"
+msgstr "قبل از تعمیر خودکار، %s"
+
+#: src/app/main/ui/inspect/attributes/text.cljs:117
+msgid "inspect.attributes.typography.text-decoration.strikethrough"
+msgstr "خط‌خورده"
+
+#: src/app/main/ui/inspect/right_sidebar.cljs:176
+msgid "inspect.tabs-switcher-label"
+msgstr "تغییر زبانهٔ بازرسی"
+
+#: src/app/main/ui/workspace/colorpicker.cljs:447
+msgid "workspace.colorpicker.color-picker"
+msgstr "انتخاب رنگ از صفحه‌نمایش"
+
+#: src/app/main/data/plugins.cljs:160
+msgid "workspace.plugins.error.unreachable"
+msgstr "نشانی افزونه در دسترس نبود."
+
+#: src/app/main/ui/workspace/top_toolbar.cljs:362
+msgid "workspace.toolbar.label"
+msgstr "ابزارهای ترسیم"
+
+#: src/app/main/ui/auth/login.cljs:113
+msgid "errors.account-locked"
+msgstr ""
+"تلاش‌های ناموفق بیش از حد بود. حساب شما به مدت %s دقیقه قفل شده است. لطفاً بعداً "
+"دوباره تلاش کنید."
+
+#: src/app/main/errors.cljs:587
+msgid "errors.connection-error"
+msgstr "اتصال به سرور برقرار نشد. اتصال خود را بررسی کنید و دوباره تلاش کنید."
+
+#: src/app/main/data/persistence.cljs:609
+msgid "errors.save-retrying"
+msgstr "اتصال قطع شد. در حال تلاش دوباره برای ذخیرهٔ تغییرات."
+
+#: src/app/main/ui/dashboard/import.cljs:808
+msgid "labels.skip"
+msgstr "رد کردن"
+
+#: src/app/main/ui/dashboard/organization_team_switch.cljs:657
+msgid "labels.team-management"
+msgstr "مدیریت تیم"
+
+#: src/app/main/ui/workspace/left_header.cljs:133
+msgid "workspace.header.retrying"
+msgstr "تلاش دوباره برای ذخیره"
+
+#: src/app/main/ui/workspace/libraries.cljs:864
+msgid "workspace.libraries.connected-libraries"
+msgstr "کتابخانهٔ متصل"
+
+#: src/app/main/ui/workspace/libraries.cljs:235
+msgid "workspace.libraries.connected-through"
+msgstr "متصل از طریق"
+
+#: src/app/main/ui/workspace/libraries.cljs:834
+msgid "workspace.libraries.empty.no-assets"
+msgstr "هنوز دارایی‌ای وجود ندارد"
+
+#: src/app/main/ui/workspace/libraries.cljs:918
+msgid "workspace.libraries.empty.no-connected-libraries"
+msgstr "هنوز کتابخانهٔ متصلی وجود ندارد."
+
+#: src/app/main/ui/workspace/libraries.cljs:849, src/app/main/ui/workspace/libraries.cljs:897
+msgid "workspace.libraries.set-as-tokens-source"
+msgstr "تنظیم به‌عنوان منبع توکن‌ها"
+
+#: src/app/main/ui/workspace/libraries.cljs:674
+msgid "workspace.libraries.shared-library-added"
+msgstr "افزوده شد"
+
+#: src/app/main/ui/workspace/libraries.cljs:219, src/app/main/ui/workspace/libraries.cljs:263
+msgid "workspace.libraries.token-sets"
+msgid_plural "workspace.libraries.token-sets"
+msgstr[0] "۱ مجموعه"
+msgstr[1] "%s مجموعه"
+
+#: src/app/main/ui/workspace/libraries.cljs:222, src/app/main/ui/workspace/libraries.cljs:267
+msgid "workspace.libraries.token-themes"
+msgid_plural "workspace.libraries.token-themes"
+msgstr[0] "۱ پوسته"
+msgstr[1] "%s پوسته"
+
+#: src/app/main/ui/workspace/libraries.cljs:216, src/app/main/ui/workspace/libraries.cljs:259
+msgid "workspace.libraries.tokens"
+msgid_plural "workspace.libraries.tokens"
+msgstr[0] "۱ توکن"
+msgstr[1] "%s توکن"
+
+#: src/app/main/ui/workspace/libraries.cljs:842, src/app/main/ui/workspace/libraries.cljs:889
+msgid "workspace.libraries.tokens-source"
+msgstr "منبع توکن‌ها"
+
+#: src/app/main/ui/workspace/sidebar/options/page.cljs:75
+msgid "workspace.options.canvas-background-section"
+msgstr "بخش پس‌زمینهٔ بوم"
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:300, src/app/main/ui/workspace/sidebar/options/menus/text.cljs:526
+msgid "workspace.options.font-not-available"
+msgstr ""
+"فونتی که این متن استفاده می‌کند (%s) دیگر در دسترس نیست. برای ایجاد سبک "
+"تایپوگرافی، فونت را دوباره بارگذاری کنید"
+
+#: src/app/main/ui/workspace/sidebar/options/page.cljs:99, src/app/main/ui/workspace/sidebar/options/page.cljs:106
+msgid "workspace.options.pixel-grid-color"
+msgstr "رنگ شبکهٔ پیکسلی"
+
+#: src/app/main/ui/workspace/tokens/sets/lists.cljs:106
+msgid "workspace.tokens.add-set"
+msgstr "افزودن مجموعه"
+
+#: src/app/main/ui/workspace/tokens/tokens_source.cljs:98
+msgid "workspace.tokens.change-token-source"
+msgstr "تغییر منبع توکن"
+
+#: src/app/main/ui/workspace/sidebar/assets/file_library.cljs:101
+msgid "workspace.tokens.current-tokens-source-tooltip"
+msgstr "این منبع فعلی توکن‌هاست"
+
+#: src/app/main/data/workspace/libraries.cljs:850
+msgid "workspace.tokens.notifications.source-sets-or-themes-updated"
+msgstr "مجموعه‌ها یا پوسته‌های منبع توکن‌ها تغییر کرده‌اند"
+
+#: src/app/main/ui/workspace/colorpicker.cljs:438, src/app/main/ui/workspace/sidebar/options/rows/stroke_row.cljs:112
+msgid "workspace.tokens.only-first-fill-or-stroke"
+msgstr "توکن‌های طراحی فقط روی اولین پر یا استروک فهرست اعمال می‌شوند."
+
+#: src/app/main/ui/workspace/tokens/tokens_source.cljs:104
+msgid "workspace.tokens.open-source-new-tab"
+msgstr "باز کردن منبع توکن‌ها در زبانهٔ جدید"
+
+#: src/app/main/ui/workspace/tokens/management/context_menu.cljs:311, src/app/main/ui/workspace/tokens/management/context_menu.cljs:335
+msgid "workspace.tokens.stroke-width"
+msgstr "ضخامت استروک"
+
+#: src/app/main/ui/workspace/tokens/tokens_source.cljs:75
+msgid "workspace.tokens.source"
+msgstr "منبع:"
+
+#: src/app/main/ui/workspace/tokens/tokens_source.cljs:80
+msgid "workspace.tokens.this-file"
+msgstr "این فایل"
+
+#: src/app/main/ui/dashboard/import.cljs:1130
+msgid "dashboard.import.title"
+msgstr "درون‌ریزی فایل"
+
+#: src/app/main/ui/dashboard/import.cljs:331
+msgid "dashboard.import.status.ready"
+msgstr "آماده"
+
+#: src/app/main/ui/dashboard/import.cljs:573
+msgid "dashboard.import.steps.label"
+msgstr "مراحل درون‌ریزی"
+
+#: src/app/main/ui/dashboard/import.cljs:568
+msgid "dashboard.import.steps.check"
+msgstr "بررسی"
+
+#: src/app/main/ui/dashboard/import.cljs:569
+msgid "dashboard.import.steps.upload"
+msgstr "بارگذاری"
+
+#: src/app/main/ui/dashboard/import.cljs:570
+msgid "dashboard.import.steps.import"
+msgstr "درون‌ریزی"
+
+#: src/app/main/ui/dashboard/import.cljs:627
+msgid "dashboard.import.ready.title"
+msgstr "فایل‌ها آماده‌اند"
+
+#: src/app/main/ui/dashboard/import.cljs:628
+msgid "dashboard.import.ready.message"
+msgstr "فایل‌های شما قابل درون‌ریزی هستند. برای بارگذاری آن‌ها ادامه دهید."
+
+#: src/app/main/ui/dashboard/import.cljs:630
+msgid "dashboard.import.upload.title"
+msgstr "در حال بارگذاری فایل‌های شما…"
+
+#: src/app/main/ui/dashboard/import.cljs:631
+msgid "dashboard.import.upload.message"
+msgstr ""
+"فایل‌های شما در حال ارسال هستند. تا پایان بارگذاری این کادر را باز نگه دارید."
+
+#: src/app/main/ui/dashboard/import.cljs:598
+msgid "dashboard.import.importing.title"
+msgid_plural "dashboard.import.importing.title"
+msgstr[0] "در حال درون‌ریزی ۱ فایل"
+msgstr[1] "در حال درون‌ریزی %s فایل"
+
+#: src/app/main/ui/dashboard/import.cljs:600
+msgid "dashboard.import.importing.done"
+msgid_plural "dashboard.import.importing.done"
+msgstr[0] "۱ انجام شد"
+msgstr[1] "%s انجام شد"
+
+#: src/app/main/data/exports/assets.cljs:64, src/app/main/data/exports/assets.cljs:93
+msgid "errors.export-failed"
+msgstr "خروجی گرفتن ناموفق بود. لحظه‌ای دیگر دوباره تلاش کنید."
+
+#: src/app/main/data/exports/assets.cljs:377
+msgid "errors.export-too-large"
+msgstr "برای خروجی گرفتن بیش از حد بزرگ است؛ مقیاس کوچک‌تری را امتحان کنید"
+
+#: src/app/main/errors.cljs:901
+msgid "errors.profile-props-too-large"
+msgstr ""
+"تنظیمات پروفایل شما برای ذخیره بیش از حد بزرگ است. چند افزونه را حذف کنید و "
+"دوباره تلاش کنید."
+
+#: src/app/main/errors.cljs:697
+msgid "errors.save-still-retrying"
+msgstr ""
+"تغییرات شما هنوز ذخیره نشده‌اند چون پن‌پات نمی‌تواند به سرور دسترسی پیدا کند. "
+"تغییرات حفظ می‌شوند و پن‌پات همچنان برای ذخیرهٔ آن‌ها تلاش می‌کند. تا ذخیره شدن "
+"آن‌ها این زبانه را باز نگه دارید."
+
+#: src/app/main/data/workspace/tokens/errors.cljs:62
+msgid "errors.tokens.division-by-zero"
+msgstr "مقدار توکن نامعتبر است: تقسیم بر صفر"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:74
+msgid "errors.tokens.function-argument-out-of-range"
+msgstr "مقدار توکن نامعتبر است: آرگومان %s() خارج از محدوده است"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:66
+msgid "errors.tokens.incompatible-units"
+msgstr "مقدار توکن نامعتبر است: واحدهای %s را نمی‌توان با هم ترکیب کرد"
+
+#: src/app/main/data/workspace/tokens/errors.cljs:70
+msgid "errors.tokens.unknown-function"
+msgstr "مقدار توکن نامعتبر است: تابع ناشناختهٔ %s"
+
+#: src/app/main/ui/exports/files.cljs:467
+msgid "files-export-modal.cancel-export"
+msgstr "لغو خروجی گرفتن"
+
+#: src/app/main/ui/exports/files.cljs:471
+msgid "files-export-modal.done"
+msgstr "انجام شد"
+
+#: src/app/main/ui/exports/files.cljs:210
+msgid "files-export-modal.export-error"
+msgstr "خروجی گرفتن ممکن نشد: %s"
+
+#: src/app/main/ui/exports/files.cljs:246
+msgid "files-export-modal.exported.message"
+msgstr "پوشهٔ بارگیری‌های خود را بررسی کنید."
+
+#: src/app/main/ui/exports/files.cljs:239
+msgid "files-export-modal.exported.title"
+msgid_plural "files-export-modal.exported.title"
+msgstr[0] "۱ فایل خروجی گرفته شد"
+msgstr[1] "%s فایل خروجی گرفته شد"
+
+#: src/app/main/ui/exports/files.cljs:245
+msgid "files-export-modal.exporting.message"
+msgstr "هر فایل به‌محض آماده شدن بارگیری می‌شود."
+
+#: src/app/main/ui/exports/files.cljs:238
+msgid "files-export-modal.exporting.title"
+msgid_plural "files-export-modal.exporting.title"
+msgstr[0] "در حال خروجی گرفتن از ۱ فایل"
+msgstr[1] "در حال خروجی گرفتن از %s فایل"
+
+#: src/app/main/ui/exports/files.cljs:392
+msgid "files-download-modal.unsaved-changes"
+msgstr ""
+"برخی از آخرین تغییرات شما هنوز ذخیره نشده‌اند، بنابراین این بارگیری شامل آن‌ها "
+"نمی‌شود."
+
+#: src/app/main/ui/exports/files.cljs:179
+msgid "files-export-modal.status.exported"
+msgstr "خروجی گرفته شد"
+
+#: src/app/main/ui/exports/files.cljs:186
+msgid "files-export-modal.status.waiting"
+msgstr "در انتظار"
+
+#: src/app/main/ui/exports/files.cljs:381
+msgid "files-export-modal.title"
+msgstr "خروجی گرفتن از فایل"
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:113
+msgid "import-shortcuts.imported"
+msgstr "درون‌ریزی شد"
+
+#: src/app/main/ui/settings/shortcuts.cljs:511, src/app/main/ui/settings/shortcuts.cljs:513
+msgid "import-shortcuts.invalid-file"
+msgstr "این فایل، خروجی معتبر میانبرها نیست."
+
+#: src/app/main/ui/settings/import_shortcuts_diff_modal.cljs:153
+msgid "import-shortcuts.skipped-entries"
+msgstr ""
+"این موارد قابل درون‌ریزی نیستند: با هیچ میانبر پن‌پات مطابقت ندارند یا از "
+"ترکیب کلید رزروشده استفاده می‌کنند."
+
+#: src/app/main/ui/inspect/code.cljs:322, src/app/main/ui/inspect/code.cljs:365
+msgid "inspect.code.expand-panel"
+msgstr "گسترش پنل"
+
+#: src/app/main/ui/exports/files.cljs:223
+msgid "jobs.export-cancelled"
+msgstr "خروجی گرفتن لغو شد"
+
+#: src/app/main/data/imports.cljs:376
+msgid "jobs.import-cancelled"
+msgstr "درون‌ریزی لغو شد"
+
+#: src/app/main/ui/jobs/progress.cljs:26
+msgid "jobs.progress.stage.colors"
+msgstr "در حال پردازش رنگ‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:25
+msgid "jobs.progress.stage.components"
+msgstr "در حال پردازش مؤلفه‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:21
+msgid "jobs.progress.stage.files"
+msgstr "در حال پردازش فایل‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:32
+msgid "jobs.progress.stage.manifest"
+msgstr "در حال خواندن بسته"
+
+#: src/app/main/ui/jobs/progress.cljs:23
+msgid "jobs.progress.stage.media"
+msgstr "در حال پردازش رسانه‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:31
+msgid "jobs.progress.stage.metadata"
+msgstr "در حال خواندن فراداده‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:22
+msgid "jobs.progress.stage.pages"
+msgstr "در حال پردازش صفحه‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:30
+msgid "jobs.progress.stage.relations"
+msgstr "در حال پردازش روابط کتابخانه"
+
+#: src/app/main/ui/jobs/progress.cljs:29
+msgid "jobs.progress.stage.storage-objects"
+msgstr "در حال پردازش اشیای ذخیره‌سازی"
+
+#: src/app/main/ui/jobs/progress.cljs:24
+msgid "jobs.progress.stage.thumbnails"
+msgstr "در حال پردازش تصاویر کوچک"
+
+#: src/app/main/ui/jobs/progress.cljs:28
+msgid "jobs.progress.stage.tokens"
+msgstr "در حال پردازش توکن‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:27
+msgid "jobs.progress.stage.typographies"
+msgstr "در حال پردازش تایپوگرافی‌ها"
+
+#: src/app/main/ui/jobs/progress.cljs:34
+msgid "jobs.progress.stage.unknown"
+msgstr "در حال انجام"
+
+#: src/app/main/ui/jobs/progress.cljs:33
+msgid "jobs.progress.stage.upload"
+msgstr "در حال بارگذاری فایل…"
+
+#: src/app/main/ui/dashboard/import.cljs:328, src/app/main/ui/exports/files.cljs:103
+#, unused
+msgid "jobs.queued"
+msgstr "در انتظار جایگاه اجرا"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:96
+msgid "labels.expand"
+msgstr "گسترش"
+
+#: src/app/main/ui/shortcuts.cljs:714
+msgid "shortcuts.edit"
+msgstr "ویرایش %s"
+
+#: src/app/main/ui/shortcuts.cljs:771
+msgid "shortcuts.edit-modal.reserved"
+msgstr "این ترکیب توسط پن‌پات رزرو شده است و نمی‌توان آن را تخصیص داد."
+
+#: src/app/main/ui/settings/shortcuts.cljs:53
+msgid "shortcuts.reset-all"
+msgstr "بازنشانی همه"
+
+#: src/app/main/ui/settings/shortcuts.cljs:44, src/app/main/ui/workspace/sidebar/shortcuts.cljs:143
+msgid "shortcuts.search"
+msgstr "جست‌وجوی میانبرها"
+
+#: src/app/main/ui/settings/subscription.cljs:724
+msgid "subscription.settings.trial-ends-on"
+msgstr "دورهٔ آزمایشی رایگان شما در %s پایان می‌یابد."
+
+#: src/app/main/ui/viewer.cljs:127
+msgid "viewer.go-to-first-board"
+msgstr "رفتن به اولین آرت‌بورد"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:70
+msgid "viewer.thumbnails.scroll-left"
+msgstr "پیمایش به چپ"
+
+#: src/app/main/ui/viewer/thumbnails.cljs:76
+msgid "viewer.thumbnails.scroll-right"
+msgstr "پیمایش به راست"
+
+#: src/app/main/ui/workspace/sidebar/assets/typographies.cljs:297
+msgid "workspace.assets.typography.multiple-texts-selected"
+msgstr "برای ایجاد سبک تایپوگرافی، یک متن انتخاب کنید"
+
+#: src/app/main/data/exports/assets.cljs:388, src/app/main/data/exports/assets.cljs:564
+msgid "workspace.export.unsaved-changes"
+msgstr ""
+"برخی از آخرین تغییرات شما هنوز ذخیره نشده‌اند، بنابراین ممکن است این خروجی "
+"شامل آن‌ها نشود."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1050
+msgid "workspace.layout-grid.editor.columns"
+msgstr "ستون‌ها"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:1051
+msgid "workspace.layout-grid.editor.rows"
+msgstr "ردیف‌ها"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:994
+msgid "workspace.layout-grid.editor.select-column"
+msgstr "انتخاب ستون"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:995
+msgid "workspace.layout-grid.editor.select-row"
+msgstr "انتخاب ردیف"
+
+#: src/app/main/ui/workspace/viewport/grid_layout_editor.cljs:932
+msgid "workspace.layout-grid.editor.track-options"
+msgstr "گزینه‌های مسیر"
+
+#: src/app/main/ui/workspace/libraries.cljs:921
+msgid "workspace.libraries.add-shared-library"
+msgstr "افزودن کتابخانهٔ مشترک"
+
+#: src/app/main/ui/workspace/libraries.cljs:823
+msgid "workspace.libraries.assets-in-this-file"
+msgstr "دارایی‌های این فایل"
+
+#: src/app/main/ui/workspace/libraries.cljs:1159
+msgid "workspace.libraries.this-file"
+msgstr "این فایل"
+
+#: src/app/main/data/persistence.cljs:669
+msgid "workspace.notifications.file-repaired"
+msgstr ""
+"ما برخی مشکلات این فایل را برطرف کردیم. می‌توانید نسخه‌ای از نسخهٔ اصلی را در "
+"تاریخچهٔ نسخه‌ها پیدا کنید."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/frame_grid.cljs:44
+msgid "workspace.options.grid.params.guide-defaults"
+msgstr "پیش‌فرض‌های راهنما"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:516
+msgid "workspace.options.no-font-results"
+msgstr "هیچ فونت مطابقی یافت نشد"
+
+#: src/app/main/ui/workspace/plugins.cljs:344
+msgid "workspace.plugins.permissions.allow-global"
+msgstr ""
+"در حین جابه‌جایی بین داشبورد و فایل‌هایتان اجرا بماند و پروژه‌ها و فایل‌های شما "
+"را پیدا کند و باز کند."
+
+#: src/app/main/ui/workspace/plugins.cljs:365
+msgid "workspace.plugins.permissions.manage-delete"
+msgstr "حذف فایل‌ها و پروژه‌های شما."
+
+#: src/app/main/ui/workspace/plugins.cljs:351
+msgid "workspace.plugins.permissions.manage-projects"
+msgstr "ایجاد، تغییر نام، سنجاق کردن و تکثیر پروژه‌های شما."
+
+#: src/app/main/ui/workspace/plugins.cljs:358
+msgid "workspace.plugins.permissions.manage-teams"
+msgstr "دیدن، ایجاد و تغییر نام تیم‌های شما، و جابه‌جایی پروژه‌ها بین آن‌ها."
+
+#: src/app/main/ui/workspace/plugins.cljs:188
+msgid "workspace.plugins.remove-confirmation.message"
+msgstr ""
+"آیا مطمئن هستید که می‌خواهید افزونهٔ %s را حذف کنید؟ هر زمان می‌توانید دوباره "
+"آن را نصب کنید."
+
+#: src/app/main/ui/workspace/plugins.cljs:187
+msgid "workspace.plugins.remove-confirmation.title"
+msgstr "حذف افزونه"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/svg_attrs.cljs:53
+msgid "workspace.sidebar.options.svg-attrs.remove"
+msgstr "حذف ویژگی"
+
+#: src/app/main/ui/workspace/tokens/management/forms/shadow.cljs:253, src/app/main/ui/workspace/tokens/management/forms/typography.cljs:226
+msgid "workspace.tokens.detach-reference"
+msgstr "جدا کردن ارجاع"
+
+#: src/app/main/ui/components/mcp_menu.cljs:136
+msgid "workspace.toolbar.mcp-copy-session-id"
+msgstr "کپی شناسهٔ جلسه"
+
+#: src/app/main/ui/components/mcp_menu.cljs:33
+msgid "workspace.toolbar.mcp-session-copied"
+msgstr "شناسهٔ جلسه کپی شد"
+
+#: src/app/main/ui/components/mcp_menu.cljs:132
+msgid "workspace.toolbar.mcp-session-id"
+msgstr "شناسهٔ جلسه: %s"
+
+#: src/app/main/ui/workspace/palette.cljs:211
+msgid "workspace.toolbar.palette-options"
+msgstr "گزینه‌های پالت"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:371
+msgid "workspace.undo.entry.show-details"
+msgstr "نمایش جزئیات"
+
+#: src/app/main/ui/mcp_authorize.cljs:129
+msgid "mcp.oauth.title"
+msgstr "اتصال به MCP پن‌پات"
+
+#: src/app/main/ui/mcp_authorize.cljs:149
+msgid "mcp.oauth.request"
+msgstr "%s می‌خواهد به پن‌پات متصل شود."
+
+#: src/app/main/ui/mcp_authorize.cljs:153
+msgid "mcp.oauth.account"
+msgstr "شما با %s وارد شده‌اید."
+
+#: src/app/main/ui/mcp_authorize.cljs:155
+msgid "mcp.oauth.access"
+msgstr ""
+"این کلاینت می‌تواند از طریق اتصال‌های MCP که از پن‌پات برقرار شده‌اند، طرح‌ها را "
+"بخواند و تغییر دهد."
+
+#: src/app/main/ui/mcp_authorize.cljs:157
+msgid "mcp.oauth.enable"
+msgstr ""
+"اجازه دادن به دسترسی، یکپارچگی MCP را فعال می‌کند و در صورت نیاز توکن MCP شما "
+"را می‌سازد."
+
+#: src/app/main/ui/mcp_authorize.cljs:162
+msgid "mcp.oauth.approve"
+msgstr "اجازهٔ دسترسی"
+
+#: src/app/main/ui/mcp_authorize.cljs:137
+msgid "mcp.oauth.failed"
+msgstr ""
+"این درخواست منقضی شده، قبلاً استفاده شده یا تکمیل نشده است. اتصال را دوباره از "
+"کلاینت MCP خود آغاز کنید."
+
+#: src/app/main/ui/mcp_authorize.cljs:133
+msgid "mcp.oauth.cancelled"
+msgstr "اتصال لغو شد"
+
+#: src/app/main/ui/dashboard/file_menu.cljs:323, src/app/main/ui/dashboard/project_menu.cljs:119
+msgid "dashboard.copy-link"
+msgstr "کپی لینک"
+
+#: src/app/main/ui/dashboard/team_form.cljs:122
+msgid "dashboard.create-team-in-organization"
+msgstr "ایجاد تیم جدید در %s"
+
+#: src/app/main/ui/dashboard/project_menu.cljs:108
+msgid "dashboard.pin"
+msgstr "پین کردن"
+
+#: src/app/main/data/dashboard.cljs:377
+msgid "dashboard.success-copy-link"
+msgstr "لینک در کلیپ‌بورد کپی شد"
+
+#: src/app/main/data/team.cljs:387, src/app/main/ui/dashboard/team.cljs:400
+msgid "dashboard.organization-viewer-role"
+msgstr ""
+"افرادی که در سازمان نقش بیننده را دارند، فقط می‌توانند در تیم‌ها بیننده باشند."
+
+#: src/app/main/data/common.cljs:213
+msgid "dashboard.team-owner-changed-by-organization"
+msgstr "شما اکنون بیننده %s هستید. %s مالک جدید آن است."
+
+#: src/app/main/ui/dashboard/project_menu.cljs:107
+msgid "dashboard.unpin"
+msgstr "برداشتن پین"
+
+msgid "inspect.attributes.typography.list-style-type.disc"
+msgstr "دیسک"
+
+#: src/app/main/ui/dashboard/change_owner.cljs:40
+msgid "modals.leave-and-reassign.organization-owner"
+msgstr "مالک سازمان"
+
+#: src/app/main/data/plugins.cljs:129
+msgid "plugins.runtime-unavailable"
+msgstr ""
+"افزونه‌ها در این مرورگر در دسترس نیستند. چیزی در محیط شما (مثلاً افزونه‌ای مانند "
+"Tampermonkey) مانع از شروع زمان اجرای افزونه می‌شود. افزونه‌ها را غیرفعال کنید "
+"یا صفحه را مجددا بارگذاری کنید یا دوباره امتحان کنید."
+
+#: src/app/main/ui/dashboard/subscription.cljs:217
+msgid "subscription.dashboard.banner.unlock-enterprise"
+msgstr "باز کردن قفل سازمانی"
+
+#: src/app/main/ui/dashboard/subscription.cljs:219
+msgid "subscription.dashboard.banner.unlock-features-description"
+msgstr ""
+"برای سازمان‌هایی که به مدیریت پیشرفته، مدیریت متمرکز و همکاری امن نیاز دارند."
+
+#: src/app/main/data/workspace/libraries.cljs:1963
+msgid "workspace.libraries.broken-library-disconnected"
+msgstr ""
+"کتابخانه‌ی \"%s\" قابل بارگیری نیست و از این فایل جدا شده است. اجزا و رنگ‌هایی "
+"که قبلاً در فایل استفاده شده‌اند تحت تأثیر قرار نمی‌گیرند، اما تا زمانی که "
+"کتابخانه اصلاح و دوباره متصل شود، یتیم خواهند ماند."
+
+#: src/app/main/ui/workspace/libraries.cljs:934
+msgid "workspace.libraries.connected-through-hint"
+msgstr "از طریق %s متصل شده است. برای حذف آن، %s را جدا کنید."
+
+#: src/app/main/ui/workspace/libraries.cljs:936
+msgid "workspace.libraries.used-by"
+msgstr "%s از آن استفاده می‌کند. برای حذف آن، ابتدا اتصال %s را قطع کنید."
+
+#: src/app/main/ui/exports/preview.cljs:170
+msgid "workspace.options.export.preview"
+msgstr "پیش‌نمایش"
+
+#: src/app/main/ui/exports/preview.cljs:98
+msgid "workspace.options.export.preview-error"
+msgstr "بارگیری پیش‌نمایش ممکن نشد."
+
+#: src/app/main/ui/exports/preview.cljs:94, src/app/main/ui/exports/preview.cljs:156
+msgid "workspace.options.export.preview-image"
+msgstr "پیش‌نمایش خروجی"
+
+#: src/app/main/ui/exports/preview.cljs:142
+msgid "workspace.options.export.preview-preset"
+msgstr "پیش‌تنظیم پیش‌نمایش خروجی"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:251
+msgid "workspace.options.text-options.list-bullets"
+msgstr "فهرست نشانه‌دار"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/text.cljs:247
+msgid "workspace.options.text-options.list-none"
+msgstr "بدون فهرست"
+
+#: src/app/main/data/plugins.cljs, src/app/main/ui/dashboard.cljs, src/app/main/ui/workspace/plugins.cljs
+msgid "workspace.plugins.error.global-not-allowed"
+msgstr ""
+"در حال حاضر، افزونه‌هایی که خارج از یک فایل کار می‌کنند فقط از منابع "
+"مورداعتماد قابل نصب هستند."
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor-point"
+msgstr "نقطهٔ لنگر"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-center"
+msgstr "مرکز پایین"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-left"
+msgstr "پایین چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.bottom-right"
+msgstr "پایین راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center"
+msgstr "مرکز"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-left"
+msgstr "مرکز چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.center-right"
+msgstr "مرکز راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-center"
+msgstr "مرکز بالا"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-left"
+msgstr "بالا چپ"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.anchor.top-right"
+msgstr "بالا راست"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.scale-and-anchor"
+msgstr "مقیاس و نقطهٔ لنگر"
+
+#: src/app/main/ui/workspace/sidebar/scale.cljs
+msgid "workspace.scale.title"
+msgstr "مقیاس"
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:80
+msgid "workspace.tokens.unsupported-token-data-message"
+msgstr ""
+"درون‌ریزی با موفقیت انجام شد، اما بخشی از داده‌های توکن نادیده گرفته شد، چون "
+"Penpot از آن پشتیبانی نمی‌کند. برای دیدن موارد نادیده‌گرفته‌شده، جزئیات را باز "
+"کنید."
+
+#: src/app/main/data/workspace/tokens/import_export.cljs:83
+msgid "workspace.tokens.unsupported-token-data-section"
+msgstr "«%s» پشتیبانی نمی‌شود (%s):"
+
+#: src/app/main/data/team.cljs
+msgid "dashboard.create-team.organization-viewer"
+msgstr ""
+"شما در %s بیننده هستید. بینندگان می‌توانند مشاهده و نظر بگذارند، اما "
+"نمی‌توانند در آن تیم ایجاد کنند."
+
+#: src/app/main/data/imports.cljs:78
+msgid "dashboard.import.limit-admin"
+msgstr "مدیر Penpot شما می‌تواند این محدودیت را افزایش دهد."
+
+#: src/app/main/data/imports.cljs:57
+msgid "dashboard.import.limit-binary-entry"
+msgstr ""
+"یک تصویر در این فایل بزرگ‌تر از محدودیت درون‌ریزی %s است. آن را در فایل اصلی "
+"با نسخهٔ کوچک‌تری جایگزین کنید، سپس فایل را دوباره خروجی بگیرید و درون‌ریزی "
+"کنید."
+
+#: src/app/main/data/imports.cljs:62
+msgid "dashboard.import.limit-entries"
+msgstr ""
+"این فایل لایه‌ها و دارایی‌های بیشتری از محدودیت درون‌ریزی %s دارد. آن را در "
+"Penpot اصلی به چند فایل تقسیم کنید، آن‌ها را خروجی بگیرید و یک‌به‌یک درون‌ریزی "
+"کنید."
+
+#: src/app/main/data/imports.cljs:48
+msgid "dashboard.import.limit-file-size"
+msgstr ""
+"این فایل بزرگ‌تر از محدودیت درون‌ریزی %s است. آن را در Penpot اصلی به چند فایل "
+"تقسیم کنید، آن‌ها را خروجی بگیرید و یک‌به‌یک درون‌ریزی کنید."
+
+#: src/app/main/data/imports.cljs:48, src/app/main/data/imports.cljs:53, src/app/main/data/imports.cljs:58, src/app/main/data/imports.cljs:63, src/app/main/data/imports.cljs:66
+msgid "dashboard.import.limit-size"
+msgstr "این فایل از یک محدودیت درون‌ریزی بزرگ‌تر است."
+
+#: src/app/main/data/imports.cljs:47
+msgid "dashboard.import.limit-text-entry"
+msgstr ""
+"بخشی از این فایل (یک لایه، یک کامپوننت یا توکن‌های طراحی) بزرگ‌تر از محدودیت "
+"درون‌ریزی %s است. آن را در فایل اصلی ساده‌تر کنید، سپس فایل را دوباره خروجی "
+"بگیرید و درون‌ریزی کنید."
+
+#: src/app/main/data/imports.cljs:52
+msgid "dashboard.import.limit-text-total"
+msgstr ""
+"این فایل و کتابخانه‌های خروجی‌گرفته‌شده با آن، داده‌های طراحی بیشتری از محدودیت "
+"درون‌ریزی %s دارند. آن را در Penpot اصلی به چند فایل تقسیم کنید، آن‌ها را "
+"خروجی بگیرید و یک‌به‌یک درون‌ریزی کنید."
+
+#: src/app/main/ui/dashboard/organization_viewer_banner.cljs
+msgid "dashboard.personal-projects.organization-viewer"
+msgstr ""
+"شما در %s بیننده هستید. می‌توانید این فایل‌ها را ببینید و نظر بگذارید، اما "
+"نمی‌توانید آن‌ها را ویرایش کنید."
+
+#: src/app/main/ui/dashboard/team.cljs
+msgid "dashboard.select-organization-modal.viewer-info"
+msgstr ""
+"شما در %s بیننده هستید. بینندگان می‌توانند مشاهده و نظر بگذارند، اما "
+"نمی‌توانند تیمی به آن اضافه کنند."
+
+#: src/app/main/data/clipboard.cljs:26
+msgid "errors.clipboard-copy-failed"
+msgstr "کپی در کلیپ‌بورد ممکن نشد"
+
+#: src/app/main/ui/static.cljs:392
+msgid "errors.module-load.desc-message"
+msgstr ""
+"اتصال اینترنت خود و هر افزونهٔ مرورگر، پروکسی یا آنتی‌ویروسی را که ممکن است "
+"جلوی اسکریپت‌ها را بگیرد بررسی کنید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/static.cljs:391
+msgid "errors.module-load.main-message"
+msgstr "بخشی از Penpot دانلود نشد"
+
+#: src/app/main/data/auth.cljs
+msgid "errors.oidc-retry"
+msgstr "ورود کامل نشد. لطفاً دوباره امتحان کنید."
+
+#: src/app/main/errors.cljs:1007
+msgid "errors.referential-integrity"
+msgstr "این تغییر اعمال نشد، زیرا فایل را در وضعیت نامعتبری قرار می‌داد."
+
+#: src/app/main/ui/settings/feedback.cljs:114
+msgid "feedback.type.placeholder"
+msgstr "یک نوع انتخاب کنید"
+
+#: src/app/main/ui/dashboard/import.cljs src/app/main/ui/exports/files.cljs
+msgid "jobs.creation-ambiguous-warning"
+msgstr "ممکن است عملیات شروع شده باشد و در پس‌زمینه ادامه یابد."
+
+#: src/app/main/ui/inspect/code.cljs:215
+msgid "labels.html"
+msgstr "HTML"
+
+#: src/app/main/ui/static.cljs:74
+msgid "labels.internal-error.go-to-team"
+msgstr "رفتن به صفحهٔ تیم"
+
+#: src/app/main/data/workspace/shortcuts.cljs:144
+msgid "shortcuts.paste-without-formatting"
+msgstr "چسباندن بدون قالب‌بندی"
+
+#: src/app/main/data/viewer/shortcuts.cljs:77
+msgid "shortcuts.show-chrome"
+msgstr "نمایش رابط کاربری"
+
+#: src/app/main/data/viewer/shortcuts.cljs:70
+msgid "shortcuts.toggle-chrome-hidden"
+msgstr "تغییر وضعیت رابط کاربری"
+
+#: src/app/main/ui/viewer/header.cljs:144, src/app/main/ui/viewer/header.cljs:167
+msgid "viewer.header.hide-interface"
+msgstr "پنهان کردن رابط کاربری"
+
+#: src/app/main/ui/viewer/header.cljs:166
+msgid "viewer.header.show-interface"
+msgstr "نمایش رابط کاربری"
+
+#: src/app/main/data/viewer.cljs:517
+msgid "viewer.interface-hidden-hint"
+msgstr "رابط کاربری پنهان شد. برای نمایش دوباره، کلید Escape را بزنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:57
+msgid "webgl.modals.renderer-load-failed.download-failed"
+msgstr ""
+"Penpot نتوانست فایل‌های لازم برای رسم بوم را دانلود کند. اتصال، افزونه‌های "
+"مرورگر یا پروکسی خود را بررسی کنید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:42
+msgid "webgl.modals.renderer-load-failed.help.after"
+msgstr " ما این خطا و آنچه می‌توانید برای رفع آن انجام دهید را توضیح می‌دهد."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:40
+msgid "webgl.modals.renderer-load-failed.help.before"
+msgstr "راهنمای "
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:41
+msgid "webgl.modals.renderer-load-failed.help.link"
+msgstr "رفع اشکال"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:56
+msgid "webgl.modals.renderer-load-failed.out-of-memory"
+msgstr ""
+"حافظهٔ مرورگر شما برای راه‌اندازی بوم کافی نبود. زبانه‌ها یا برنامه‌های دیگر را "
+"ببندید، سپس صفحه را دوباره بارگیری کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:55
+msgid "webgl.modals.renderer-load-failed.simd-unsupported"
+msgstr ""
+"مرورگر یا دستگاه شما از WebAssembly SIMD پشتیبانی نمی‌کند، در حالی که Penpot "
+"برای رسم بوم به آن نیاز دارد. مرورگر دیگری یا رایانهٔ دیگری را امتحان کنید."
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:52
+msgid "webgl.modals.renderer-load-failed.title"
+msgstr "بوم نتوانست شروع به کار کند"
+
+#: src/app/main/ui/workspace/webgl_unavailable_modal.cljs:58
+msgid "webgl.modals.renderer-load-failed.unknown"
+msgstr ""
+"Penpot نتوانست موتوری را که بوم را رسم می‌کند راه‌اندازی کند. صفحه را دوباره "
+"بارگیری کنید یا مرورگر دیگری را امتحان کنید."
+
+#: src/app/main/ui/workspace/viewport_wasm.cljs:481
+msgid "webgl.renderer-busy.toast"
+msgstr ""
+"رندرکنندهٔ بوم نتوانست شروع به کار کند. برای امتحان دوباره، صفحه را مجدداً "
+"بارگیری کنید."
+
+#: src/app/main/data/workspace/clipboard.cljs:1222
+msgid "workspace.clipboard.id-copied"
+msgstr "شناسه در کلیپ‌بورد کپی شد"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_container.cljs:872
+msgid "workspace.layout-grid.editor.track-value"
+msgstr "مقدار مسیر"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/component.cljs:908
+msgid "workspace.options.component.broken"
+msgstr "کامپوننت اصلی پیدا نشد. این کپی به‌روزرسانی‌ها را دریافت نمی‌کند."
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:187
+msgid "workspace.options.grid.area"
+msgstr "ناحیه"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/grid_cell.cljs:184
+msgid "workspace.options.grid.manual"
+msgstr "دستی"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:408
+msgid "workspace.options.interaction-direction-down"
+msgstr "پایین"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:406
+msgid "workspace.options.interaction-direction-left"
+msgstr "چپ"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:404
+msgid "workspace.options.interaction-direction-right"
+msgstr "راست"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:410
+msgid "workspace.options.interaction-direction-up"
+msgstr "بالا"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:398
+msgid "workspace.options.interaction-way-in"
+msgstr "ورود"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/interactions.cljs:399
+msgid "workspace.options.interaction-way-out"
+msgstr "خروج"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:899
+msgid "workspace.options.layout-item.absolute"
+msgstr "مطلق"
+
+#: src/app/main/ui/workspace/sidebar/options/menus/layout_item.cljs:896
+msgid "workspace.options.layout-item.static"
+msgstr "ایستا"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:101, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:406
+msgid "workspace.options.orientation.horizontal"
+msgstr "افقی"
+
+#: src/app/main/ui/workspace/sidebar/options/drawing/frame.cljs:97, src/app/main/ui/workspace/sidebar/options/menus/measures.cljs:402
+msgid "workspace.options.orientation.vertical"
+msgstr "عمودی"
+
+#: src/app/main/ui/workspace/context_menu.cljs:304, src/app/main/ui/workspace/context_menu.cljs:928, src/app/main/ui/workspace/context_menu.cljs:1162
+msgid "workspace.shape.menu.paste-without-formatting"
+msgstr "چسباندن بدون قالب‌بندی"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:27
+msgid "workspace.tokens.rename-scope"
+msgstr "نگاشت مجدد در"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:37
+msgid "workspace.tokens.rename-scope-active"
+msgstr "مجموعه‌های فعال"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:34
+msgid "workspace.tokens.rename-scope-all"
+msgstr "همهٔ مجموعه‌ها"
+
+#: src/app/main/ui/workspace/tokens/rename_scope.cljs:40
+msgid "workspace.tokens.rename-scope-set"
+msgstr "این مجموعه"
+
+#: src/app/main/ui/workspace/tokens/progress.cljs:36
+msgid "workspace.tokens.updating-values"
+msgstr "در حال به‌روزرسانی مقادیر توکن‌ها"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:132
+msgid "workspace.undo.entry.single.bool"
+msgstr "بولی"
+
+#: src/app/main/ui/workspace/sidebar/history.cljs:146
+msgid "workspace.undo.entry.single.svg-raw"
+msgstr "SVG"

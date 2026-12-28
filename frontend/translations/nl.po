@@ -1,8 +1,7 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-11-07 07:51+0000\n"
-"Last-Translator: Stephan Paternotte <stephan-"
-"p@users.noreply.hosted.weblate.org>\n"
+"PO-Revision-Date: 2026-12-03 23:09+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
 "Language-Team: Dutch <https://hosted.weblate.org/projects/penpot/frontend/"
 "nl/>\n"
 "Language: nl\n"
@@ -10,7 +9,7 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=n != 1;\n"
-"X-Generator: Weblate 2026.11.2.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
 #: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
 msgid "auth.already-have-account"
@@ -934,6 +933,7 @@ msgid "dashboard.num-of-members"
 msgstr "%s leden"
 
 #: src/app/main/ui/dashboard/file_menu.cljs:294
+#, fuzzy
 msgid "dashboard.open-in-new-tab"
 msgstr "Bestand openen in een nieuw tabblad"
 
@@ -1612,6 +1612,7 @@ msgstr ""
 "geopend."
 
 #: src/app/main/ui/dashboard/fonts.cljs:358
+#, fuzzy
 msgid "errors.font-family-invalid-chars"
 msgstr ""
 "De familienaam van het lettertype kan alleen letters, cijfers, spaties, "
@@ -5531,16 +5532,6 @@ msgstr "Jouw Enterprise-abonnement vervalt over %s dagen (%s)"
 #: src/app/main/ui/dashboard/subscription.cljs:236
 msgid "subscription.dashboard.banner.subscription-expired"
 msgstr "Jouw Enterprise-abonnement is verlopen. (%s)"
-
-#: src/app/main/ui/dashboard/subscription.cljs:217
-msgid "subscription.dashboard.banner.unlock-features"
-msgstr "Enterprise-functies ontgrendelen"
-
-#: src/app/main/ui/dashboard/subscription.cljs:219
-msgid "subscription.dashboard.banner.unlock-features-description-text"
-msgstr ""
-"Stel fijnmazige rechten in en behoud de controle, zonder afbreuk te doen "
-"aan de open-sourcevrijheid van je team."
 
 #: src/app/main/ui/dashboard/subscription.cljs:224
 msgid "subscription.dashboard.banner.upgrade-nitrate"
@@ -9992,3 +9983,141 @@ msgstr "Opties voor het palet"
 #: src/app/main/ui/workspace/sidebar/history.cljs:371
 msgid "workspace.undo.entry.show-details"
 msgstr "Details weergeven"
+
+#: src/app/main/data/dashboard.cljs:549
+msgid "dashboard.duplicate-unsaved-changes"
+msgid_plural "dashboard.duplicate-unsaved-changes"
+msgstr[0] ""
+"Jouw bestand is gedupliceerd, maar de kopie bevat niet jouw laatste "
+"wijzigingen omdat ze nog niet zijn opgeslagen."
+msgstr[1] ""
+"Jouw bestanden zijn gedupliceerd, maar de kopieën bevatten niet jouw laatste "
+"wijzigingen omdat ze nog niet zijn opgeslagen."
+
+#: src/app/main/errors.cljs:706
+msgid "errors.save-permission-lost"
+msgid_plural "errors.save-permission-lost"
+msgstr[0] ""
+"Je kunt dit bestand niet meer bewerken, waardoor 1 wijziging niet kan worden "
+"opgeslagen Laad de pagina opnieuw om het bestand te zien zoals het nu is."
+msgstr[1] ""
+"Je kunt dit bestand niet meer bewerken, waardoor %d wijzigingen niet kunnen "
+"worden opgeslagen Laad de pagina opnieuw om het bestand te zien zoals het nu "
+"is."
+
+#: src/app/main/data/persistence.cljs:701
+msgid "errors.save-rejected-changes-undone"
+msgstr ""
+"Sommige wijzigingen konden niet worden opgeslagen, waardoor je laatste "
+"wijzigingen ongedaan zijn gemaakt."
+
+#: src/app/main/data/persistence.cljs:686
+msgid "errors.save-rejected-changes-undone-in-file"
+msgstr ""
+"Sommige wijzigingen aan “%s” konden niet worden opgeslagen, waardoor je "
+"laatste wijzigingen aan dat bestand ongedaan zijn gemaakt."
+
+#: src/app/main/data/persistence.cljs:696
+msgid "errors.save-rejected-damaged-data"
+msgstr ""
+"Deze pagina bevat beschadigde gegevens die niet automatisch kunnen worden "
+"gerepareerd, waardoor wijzigingen daarin niet kunnen worden opgeslagen en "
+"ongedaan zijn gemaakt. Neem contact op met ondersteuning."
+
+#: src/app/main/data/persistence.cljs:608
+msgid "errors.save-retrying-busy"
+msgstr "De server is bezig. Opnieuw proberen om jouw wijzigingen op te slaan."
+
+#: src/app/main/errors.cljs:696
+msgid "errors.save-still-retrying-busy"
+msgstr ""
+"Jouw wijzigingen worden nog niet opgeslagen omdat de server bezet is. Ze "
+"blijven behouden en Penpot zal blijven proberen ze op te slaan. Houd dit "
+"tabblad open totdat ze zijn opgeslagen."
+
+#: src/app/main/data/exports/assets.cljs:370, src/app/main/data/exports/assets.cljs:612
+msgid "workspace.export.unsaved-changes-included"
+msgstr ""
+"Sommige laatste wijzigingen zijn nog niet opgeslagen. Deze export omvat ze."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:59
+msgid "workspace.file-restored.accept"
+msgstr "Begrepen"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:30
+msgid "workspace.file-restored.message"
+msgstr ""
+"%s heeft een eerdere versie van dit bestand hersteld. Wijzigingen die hierna "
+"zijn aangebracht staan niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:31
+msgid "workspace.file-restored.message-anonymous"
+msgstr ""
+"Een teamgenoot heeft een eerdere versie van dit bestand hersteld. "
+"Wijzigingen die hierna zijn aangebracht staan niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:28
+msgid "workspace.file-restored.message-date"
+msgstr ""
+"%s herstelde de versie van %s. Wijzigingen die hierna zijn aangebracht staan "
+"niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:29
+msgid "workspace.file-restored.message-date-anonymous"
+msgstr ""
+"Een teamgenoot herstelde de versie van %s. Wijzigingen die hierna zijn "
+"aangebracht staan niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:26
+msgid "workspace.file-restored.message-label"
+msgstr ""
+"%s herstelde de versie “%s”. Wijzigingen die hierna zijn aangebracht staan "
+"niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:27
+msgid "workspace.file-restored.message-label-anonymous"
+msgstr ""
+"Een teamgenoot herstelde de versie “%s”. Wijzigingen die hierna zijn "
+"aangebracht staan niet meer in het bestand."
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:50
+msgid "workspace.file-restored.title"
+msgstr "Dit bestand werd hersteld"
+
+#: src/app/main/ui/workspace/file_restored_modal.cljs:55
+msgid "workspace.file-restored.unsaved-changes"
+msgstr ""
+"Jouw laatste wijzigingen konden niet worden opgeslagen, omdat een versie van "
+"het bestand werd hersteld."
+
+#: src/app/main/data/persistence.cljs:662, src/app/main/data/persistence.cljs:691
+msgid "workspace.notifications.file-repaired-changes-undone"
+msgstr ""
+"We hebben een aantal problemen in dit bestand opgelost. In de "
+"versiegeschiedenis kun je een kopie van de originele versie vinden. Sommige "
+"wijzigingen konden niet worden opgeslagen, waardoor jouw laatste wijzigingen "
+"ongedaan zijn gemaakt."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:46
+#, markdown
+msgid "workspace.save-failure.retrying"
+msgstr ""
+"**Bewerken is uitgeschakeld** omdat wijzigingen niet kunnen worden "
+"opgeslagen."
+
+#: src/app/main/ui/workspace/viewport/top_bar.cljs:47
+#, markdown
+msgid "workspace.save-failure.stopped"
+msgstr ""
+"**Bewerken is uitgeschakeld** omdat wijzigingen niet kunnen worden "
+"opgeslagen."
+
+#: src/app/main/data/workspace/versions.cljs:93
+msgid "workspace.versions.create-failed-unsaved"
+msgstr ""
+"De versie is niet aangemaakt omdat jouw wijzigingen niet konden worden "
+"opgeslagen."
+
+#: src/app/main/data/workspace/versions.cljs:315, src/app/main/ui/workspace/sidebar/versions.cljs:308
+msgid "workspace.versions.repair.version"
+msgstr "Vóór automatische reparatie, %s"
