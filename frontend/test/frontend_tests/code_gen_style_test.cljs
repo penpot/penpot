@@ -10,14 +10,20 @@
   Each test guards against a concrete bug found in the CSS/HTML generation
   of layout children and text shapes."
   (:require
+   ["react-dom/server" :as rds]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.uuid :as uuid]
+   [app.main.ui.shapes.text.html-text :as html-text]
+   [app.main.ui.shapes.text.styles :as sts]
+   [app.util.code-gen.common :as cgc]
    [app.util.code-gen.markup-html :as html]
    [app.util.code-gen.style-css :as css]
+   [app.util.color :as uc]
    [cljs.test :refer [deftest is testing] :include-macros true]
-   [cuerdas.core :as str]))
+   [cuerdas.core :as str]
+   [rumext.v2 :as mf]))
 
 ;; --- Builders ------------------------------------------------------------
 
@@ -194,3 +200,296 @@
       (is (str/includes? markup "root-0")
           "the text nodes must expose their $id as a class for the CSS to apply")
       (is (str/includes? markup "root-0-paragraph-set-0-paragraph-0")))))
+
+;; --- Text lists ----------------------------------------------------------
+
+(defn- list-paragraph
+  [text list-style-type]
+  (cond-> {:type "paragraph"
+           :children [{:text text
+                       :font-size "20"
+                       :fills [{:fill-color "#ff0000" :fill-opacity 1}]}]}
+    (some? list-style-type)
+    (assoc :list-style-type list-style-type)))
+
+(defn- text-shape-with
+  [paragraphs]
+  {:id (uuid/next) :name "Text" :type :text
+   :parent-id uuid/zero :frame-id uuid/zero
+   :selrect (grc/make-rect 0 0 100 20)
+   :points (pts 0 0 100 20)
+   :grow-type :fixed
+   :content {:type "root"
+             :children [{:type "paragraph-set" :children paragraphs}]}})
+
+(defn- block-tags
+  "The p/ul/li tags of `markup`, in order."
+  [markup]
+  (->> (re-seq #"<(/?)(p|ul|li)[ >]" markup)
+       (map (fn [[_ close tag]] (str close tag)))))
+
+(deftest text-markup-groups-list-paragraphs-into-lists
+  (let [text   (text-shape-with [(list-paragraph "a" nil)
+                                 (list-paragraph "b" "disc")
+                                 (list-paragraph "c" "disc")
+                                 (list-paragraph "d" "none")
+                                 (list-paragraph "e" "disc")])
+        markup (html/generate-markup (objects text) [text])]
+    (is (= ["p" "/p" "ul" "li" "/li" "li" "/li" "/ul" "p" "/p" "ul" "li" "/li" "/ul"]
+           (block-tags markup)))
+    (testing "list items keep the paragraph class and direction"
+      (is (str/includes? markup "<li dir=\"auto\" class=\"root-0-paragraph-set-0-paragraph-1\">")))))
+
+(deftest text-markup-without-lists-has-no-list-tags
+  (let [text   (text-shape-with [(list-paragraph "a" nil) (list-paragraph "b" "none")])
+        markup (html/generate-markup (objects text) [text])]
+    (is (= ["p" "/p" "p" "/p"] (block-tags markup)))))
+
+(deftest text-css-styles-list-items
+  (let [text (text-shape-with [(list-paragraph "a" nil)
+                               (list-paragraph "b" "disc")])
+        css  (css/generate-text-css text)]
+    (testing "the list item rule sets the list style"
+      (is (re-find #"(?s)\.root-0-paragraph-set-0-paragraph-1 \{[^}]*list-style-type: disc;" css))
+      (is (not (re-find #"(?s)\.root-0-paragraph-set-0-paragraph-0 \{[^}]*list-style-type" css))))
+    (testing "the marker gets the first span's size and color"
+      (is (re-find #"(?s)\.root-0-paragraph-set-0-paragraph-1::marker \{[^}]*font-size: 20px;[^}]*color: rgba\(255, 0, 0, 1\);" css)))
+    (testing "the list drops the browser's spacing"
+      (is (= 1 (count (re-seq #" ul \{" css))))
+      (is (re-find #"(?s) ul \{\s*margin: 0;\s*padding: 0;\s*\}" css)))))
+
+(deftest text-css-without-lists-has-no-list-rules
+  (let [css (css/generate-text-css (text-shape-with [(list-paragraph "a" nil)]))]
+    (is (not (str/includes? css "list-style")))
+    (is (not (str/includes? css " ul {")))
+    (is (not (str/includes? css "::marker")))))
+
+(deftest rendered-text-keeps-paragraphs-for-lists
+  (testing "outside code mode list paragraphs still render as <p>"
+    (let [text   (text-shape-with [(list-paragraph "b" "disc")])
+          markup (rds/renderToStaticMarkup
+                  (mf/element html-text/text-shape* #js {:shape text :grow-type :fixed}))]
+      (is (= ["p" "/p"] (block-tags markup))))))
+
+(defn- marker-rule
+  "The ::marker rule generated for a single list item made of `span`."
+  [span]
+  (let [css (css/generate-text-css
+             (text-shape-with [{:type "paragraph"
+                                :list-style-type "disc"
+                                :children [span]}]))]
+    (re-find #"(?s)::marker \{[^}]*\}" css)))
+
+(deftest text-css-colors-the-marker-like-its-text
+  (testing "a half-opaque fill keeps its opacity"
+    (is (str/includes? (marker-rule {:text "a" :font-size "20"
+                                     :fills [{:fill-color "#ff0000" :fill-opacity 0.5}]})
+                       "color: rgba(255, 0, 0, 0.5);")))
+  (testing "a gradient fill uses its first stop"
+    (is (str/includes? (marker-rule {:text "a" :font-size "20"
+                                     :fills [{:fill-color-gradient
+                                              {:type :linear
+                                               :start-x 0 :start-y 0 :end-x 1 :end-y 1 :width 1
+                                               :stops [{:color "#00ff00" :opacity 0.8 :offset 0}
+                                                       {:color "#0000ff" :opacity 1 :offset 1}]}}]})
+                       "color: rgba(0, 255, 0, 0.8);")))
+  (testing "a legacy span keeps its color on the node"
+    (is (str/includes? (marker-rule {:text "a" :font-size "20"
+                                     :fill-color "#0000ff" :fill-opacity 1})
+                       "color: rgba(0, 0, 255, 1);")))
+  (testing "a span without a font size falls back to the default"
+    (is (str/includes? (marker-rule {:text "a"
+                                     :fills [{:fill-color "#ff0000" :fill-opacity 1}]})
+                       "font-size: 14px;"))))
+
+(deftest text-markup-keeps-the-direction-of-list-items
+  (let [text   (text-shape-with [(assoc (list-paragraph "a" "disc") :text-direction "rtl")])
+        markup (html/generate-markup (objects text) [text])]
+    (is (str/includes? markup "<li dir=\"rtl\""))))
+
+
+;; --- Minimum and maximum sizes -------------------------------------------
+
+(deftest layout-child-board-keeps-conflicting-min-and-max-sizes
+  (testing "a board sized by its content keeps both its limits, the canvas then
+            gives the minimum precedence as CSS does"
+    (let [pid (uuid/next)
+          cid (uuid/next)
+          c   (frame cid
+                     :parent-id pid
+                     :frame-id pid
+                     :layout :flex
+                     :layout-item-h-sizing :auto
+                     :layout-item-v-sizing :auto
+                     :layout-item-min-w 200
+                     :layout-item-max-w 60
+                     :layout-item-min-h 80
+                     :layout-item-max-h 30)
+          objs (objects (frame pid :layout :flex :shapes [cid]) c)]
+      (is (= "200px" (css/get-css-value objs c :min-width)))
+      (is (= "60px" (css/get-css-value objs c :max-width)))
+      (is (= "80px" (css/get-css-value objs c :min-height)))
+      (is (= "30px" (css/get-css-value objs c :max-height))))))
+
+;; --- Gradient fills -----------------------------------------------------
+
+(def ^:private red-to-blue
+  [{:color "#ff0000" :opacity 1 :offset 0}
+   {:color "#0000ff" :opacity 1 :offset 1}])
+
+(defn- linear-gradient
+  [[start-x start-y] [end-x end-y] stops]
+  {:type :linear :width 1
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops stops})
+
+(defn- gradient-background
+  "The CSS background of a `width` x `height` rect filled with a linear
+  gradient from `start` to `end` (points relative to the shape box)."
+  ([size start end]
+   (gradient-background size start end red-to-blue))
+  ([[width height] start end stops]
+   (let [pid   (uuid/next)
+         cid   (uuid/next)
+         shape (child cid pid
+                      :selrect (grc/make-rect 0 0 width height)
+                      :points (pts 0 0 width height)
+                      :fills [{:fill-color-gradient
+                               (linear-gradient start end stops)}])]
+     (css/get-css-value (objects (frame pid) shape) shape :background))))
+
+(deftest gradient-css-keeps-the-angle-of-the-gradient
+  (testing "a top to bottom gradient"
+    (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0.5 0] [0.5 1]))))
+  (testing "a left to right gradient"
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [100 100] [0 0.5] [1 0.5]))))
+  (testing "a corner to corner gradient takes the proportion of the shape"
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (gradient-background [200 100] [0 0] [1 1])))))
+
+(deftest gradient-css-places-the-stops-between-the-gradient-points
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 25%,rgba(0, 0, 255, 1) 75%)"
+         (gradient-background [100 100] [0.25 0.5] [0.75 0.5]))))
+
+(deftest gradient-css-sorts-the-stops
+  (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (gradient-background [100 100] [0 0.5] [1 0.5] (reverse red-to-blue)))))
+
+(deftest gradient-css-without-points-goes-top-to-bottom
+  (is (= "linear-gradient(180deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :linear :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+(deftest text-gradient-takes-the-proportion-of-the-text
+  (let [shape {:type :text
+               :selrect (grc/make-rect 0 0 200 100)}
+        node  {:fills [{:fill-color-gradient
+                        (linear-gradient [0 0] [1 1] red-to-blue)}]}
+        style (sts/generate-text-styles shape node)]
+    (is (= "linear-gradient(116.57deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+           (.-background style)))))
+
+;; --- Radial gradient fills ----------------------------------------------
+
+(defn- radial-gradient
+  "A radial gradient centered on `center`, with one radius from `center` to
+  `end` and the other one `width` times as long (relative to the box)."
+  [[start-x start-y] [end-x end-y] width]
+  {:type :radial :width width
+   :start-x start-x :start-y start-y
+   :end-x end-x :end-y end-y
+   :stops red-to-blue})
+
+(defn- radial-background
+  "The CSS background of a `width` x `height` rect filled with `gradient`."
+  [[width height] gradient]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     :selrect (grc/make-rect 0 0 width height)
+                     :points (pts 0 0 width height)
+                     :fills [{:fill-color-gradient gradient}])]
+    (css/get-css-value (objects (frame pid) shape) shape :background)))
+
+(deftest radial-gradient-css-fills-the-shape-by-default
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.5 0.5] [0.5 1] 1)))))
+
+(deftest radial-gradient-css-keeps-the-center-and-the-size
+  (is (= "radial-gradient(ellipse 12.5% 25% at 25% 25%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [200 100] (radial-gradient [0.25 0.25] [0.25 0.5] 0.5)))))
+
+(deftest radial-gradient-css-keeps-a-horizontal-ellipse
+  (is (= "radial-gradient(ellipse 50% 25% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [1 0.5] 0.5)))))
+
+(deftest radial-gradient-css-turns-a-rotated-ellipse-to-the-closest-axis
+  (is (= "radial-gradient(ellipse 31.62% 15.81% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [0.8 0.6] 0.5)))))
+
+(deftest radial-gradient-css-keeps-a-negative-width-positive
+  ;; The renderer reflects the ellipse, so its size is the same; a negative
+  ;; CSS radius is invalid and the browser drops the whole background.
+  (is (= "radial-gradient(ellipse 25% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (radial-background [100 100] (radial-gradient [0.5 0.5] [0.5 1] -0.5)))))
+
+(deftest radial-gradient-css-without-points-is-centered
+  (is (= "radial-gradient(ellipse 50% 50% at 50% 50%, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%)"
+         (uc/gradient->css {:type :radial :stops red-to-blue}
+                           {:width 200 :height 100}))))
+
+;; --- Gradient strokes ---------------------------------------------------
+
+(defn- stroked-shape
+  [stroke & {:as attrs}]
+  (let [pid   (uuid/next)
+        cid   (uuid/next)
+        shape (child cid pid
+                     (merge {:selrect (grc/make-rect 0 0 100 100)
+                             :points (pts 0 0 100 100)
+                             :strokes [(merge {:stroke-width 2
+                                               :stroke-style :solid
+                                               :stroke-alignment :inner
+                                               :stroke-opacity 1}
+                                              stroke)]}
+                            attrs))]
+    [(objects (frame pid) shape) shape]))
+
+(def ^:private gradient-stroke
+  {:stroke-color-gradient (linear-gradient [0 0.5] [1 0.5] red-to-blue)})
+
+(deftest gradient-stroke-css-uses-a-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color-gradient
+                                     (linear-gradient [0 0.5] [1 0.5] red-to-blue)})]
+    (is (= "2px solid transparent" (css/get-css-value objs shape :border)))
+    (is (= "linear-gradient(90deg, rgba(255, 0, 0, 1) 0%,rgba(0, 0, 255, 1) 100%) 1"
+           (css/get-css-value objs shape :border-image)))))
+
+(deftest solid-stroke-css-has-no-border-image
+  (let [[objs shape] (stroked-shape {:stroke-color "#ff0000"})]
+    (is (nil? (css/get-css-value objs shape :border-image)))))
+
+(deftest square-gradient-stroke-stays-in-css
+  (let [[_ shape] (stroked-shape gradient-stroke)]
+    (is (false? (cgc/svg-markup? shape)))))
+
+(deftest rounded-gradient-stroke-goes-to-svg
+  ;; `border-image` ignores `border-radius`: the corners would be square.
+  (let [[_ shape] (stroked-shape gradient-stroke :r1 8 :r2 8 :r3 8 :r4 8)]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest ellipse-gradient-stroke-goes-to-svg
+  (let [[_ shape] (stroked-shape gradient-stroke :type :circle)]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest dashed-gradient-stroke-goes-to-svg
+  ;; `border-image` ignores `border-style`: the dashes would be a solid line.
+  (let [[_ shape] (stroked-shape (assoc gradient-stroke :stroke-style :dashed))]
+    (is (true? (cgc/svg-markup? shape)))))
+
+(deftest rounded-solid-color-stroke-stays-in-css
+  (let [[_ shape] (stroked-shape {:stroke-color "#ff0000"} :r1 8 :r2 8 :r3 8 :r4 8)]
+    (is (false? (cgc/svg-markup? shape)))))

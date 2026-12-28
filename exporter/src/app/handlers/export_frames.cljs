@@ -25,6 +25,7 @@
 (s/def ::page-id ::us/uuid)
 (s/def ::object-id ::us/uuid)
 (s/def ::is-wasm ::us/boolean)
+(s/def ::tokenscript ::us/boolean)
 
 (s/def ::export
   (s/keys :req-un [::file-id ::page-id ::object-id ::name]))
@@ -34,10 +35,10 @@
 
 (s/def ::params
   (s/keys :req-un [::exports]
-          :opt-un [::name ::is-wasm]))
+          :opt-un [::name ::is-wasm ::tokenscript]))
 
 (defn- run-export
-  [job auth-token resource {:keys [exports is-wasm file-id]}]
+  [job auth-token resource {:keys [exports is-wasm file-id tokenscript]}]
   (let [rendered (atom [])
 
         on-object
@@ -46,7 +47,9 @@
           (jobs/progress! job (count (swap! rendered conj path))))
 
         exports
-        (map #(assoc % :is-wasm is-wasm :job-id (:id job)) exports)]
+        (map #(cond-> (assoc % :is-wasm is-wasm :job-id (:id job))
+                (some? tokenscript) (assoc :tokenscript (boolean tokenscript)))
+             exports)]
 
     (job.utils/track! (:id job) (:path resource))
     (->> (rd/with-scope exports
@@ -66,7 +69,7 @@
          (p/fmap (fn [resource] (dissoc resource :path))))))
 
 (defn prepare
-  [auth-token {:keys [exports name is-wasm] :as _params}]
+  [auth-token {:keys [exports name is-wasm tokenscript] :as _params}]
   (let [exports  (-> (map #(assoc % :type :pdf :scale 1 :suffix "") exports)
                      (prepare-exports auth-token is-wasm))
         resource (rsc/create :pdf (or name (-> exports first :name)))
@@ -77,6 +80,7 @@
      :run (fn [job] (run-export job auth-token resource
                                 {:exports exports
                                  :is-wasm is-wasm
+                                 :tokenscript tokenscript
                                  :file-id file-id}))}))
 
 (defn- join-pdf

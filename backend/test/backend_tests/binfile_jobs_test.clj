@@ -90,9 +90,10 @@
 (defn- run-export!
   "Run an export through the adapter, as the job handler does: the
   frozen cfg in, the progress out as job events."
-  [cfg context file-ids export-type output]
+  [cfg context file-ids export-type output & {:keys [variant]}]
   (let [cfg (bfc/export-cfg cfg {:file-ids    file-ids
                                  :export-type export-type
+                                 :variant     variant
                                  :output      output})]
     (bfj/check-active cfg context)
     (bfj/run cfg context v3/export-files!)))
@@ -194,6 +195,24 @@
             (t/is (= {:current 1 :total 1} (get-in event [:counters :files])))))
         (t/testing "and nothing else: the event is the stage and the counters"
           (t/is (every? #(<= (count (keys %)) 2) events)))))))
+
+(t/deftest the-variant-of-the-params-chooses-the-layout
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        job-id  (th/create-job* :export-binfile {:profile-id (:id profile)})
+        context (job-context job-id)]
+
+    (t/testing "a compact export embeds the shapes and marks version 2"
+      (let [output (tmp/tempfile* :suffix ".penpot")]
+        (run-export! (job-cfg) context #{file-id} :detach-libraries output
+                     :variant :compact)
+        (t/is (= 2 (:version (v3/get-manifest th/*system* output))))))
+
+    (t/testing "and an explicit verbose export marks version 1"
+      (let [output (tmp/tempfile* :suffix ".penpot")]
+        (run-export! (job-cfg) context #{file-id} :detach-libraries output
+                     :variant :verbose)
+        (t/is (= 1 (:version (v3/get-manifest th/*system* output))))))))
 
 (t/deftest import-through-the-adapter-imports-the-package
   (let [profile  (th/create-profile* 1)
@@ -593,6 +612,19 @@
             file-id (uuid/next)]
         (t/is (true? ((::jobs/validator def)
                       {:file-ids #{file-id} :export-type :detach-libraries})))
+        (t/testing "the variant is optional and only takes a known layout"
+          (t/is (true? ((::jobs/validator def)
+                        {:file-ids #{file-id} :export-type :detach-libraries
+                         :variant :verbose})))
+          (t/is (true? ((::jobs/validator def)
+                        {:file-ids #{file-id} :export-type :detach-libraries
+                         :variant :compact})))
+          (t/is (false? ((::jobs/validator def)
+                         {:file-ids #{file-id} :export-type :detach-libraries
+                          :variant :normal})))
+          (t/is (false? ((::jobs/validator def)
+                         {:file-ids #{file-id} :export-type :detach-libraries
+                          :variant :other}))))
         (t/testing "a job id never travels in params"
           (t/is (false? ((::jobs/validator def)
                          {:file-ids #{file-id} :export-type :detach-libraries
@@ -718,7 +750,8 @@
         error   (try
                   (export-binfile/execute-export th/*system* (job-context job-id)
                                                  {:file-ids (d/ordered-set (:id valid) (:id invalid))
-                                                  :export-type :detach-libraries})
+                                                  :export-type :detach-libraries
+                                                  :variant :verbose})
                   nil
                   (catch clojure.lang.ExceptionInfo cause cause))]
     (t/is (= {:current 1 :total 2}
@@ -742,7 +775,8 @@
         before  (get-storage-object-ids)
         out     (th/command! {::th/type :export-binfile
                               ::rpc/profile-id (:id profile)
-                              :file-id (:id file)})
+                              :file-id (:id file)
+                              :variant :verbose})
         events  (some-> (:result out) th/consume-sse)
         [event body] (last events)]
     (t/is (nil? (:error out)))
@@ -836,32 +870,6 @@
       (t/is (= {:type :validation :code :binfile-invalid-shape-identity}
                (select-keys error [:type :code])))
       (assert-safe-corruption-hint (:hint error)))))
-
-(t/deftest legacy-import-sends-a-validation-error-after-reading-the-manifest
-  (let [profile (th/create-profile* 1 {:is-active true})
-        project-id (:default-project-id profile)
-        {:keys [path file-id page-id]} (binfile-test/prepare-v3-missing-shape-id-bundle profile)
-        before  (into #{} (map :id) (th/db-query :file {:project-id project-id}))
-        out     (th/multipart-command! {::th/type :import-binfile
-                                        ::rpc/profile-id (:id profile)
-                                        :project-id project-id
-                                        :name "Imported"
-                                        :file {:filename "package.penpot"
-                                               :size (fs/size path)
-                                               :path path
-                                               :mtype "application/zip"}})]
-    (t/is (nil? (:error out)))
-    (when-let [stream (:result out)]
-      (let [events       (th/consume-sse stream)
-            [event body] (last events)]
-        (t/is (some (fn [[type data]] (and (= type :progress) (= :manifest (:section data)))) events))
-        (t/is (= :error event))
-        (t/is (not-any? #(= :end (first %)) events))
-        (t/is (= {:type :validation :code :binfile-invalid-shape-identity
-                  :reason :missing-shape-id :file-id file-id :page-id page-id}
-                 (select-keys body [:type :code :reason :file-id :page-id])))
-        (assert-safe-corruption-hint (:hint body))))
-    (t/is (= before (into #{} (map :id) (th/db-query :file {:project-id project-id}))))))
 
 (t/deftest the-import-result-keeps-the-type-of-its-ids
   "The resolution of an import is a map keyed by the new file id, and it

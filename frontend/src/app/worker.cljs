@@ -11,11 +11,15 @@
    [app.common.schema :as sm]
    [app.common.types.objects-map]
    [app.util.object :as obj]
+   [app.worker.component-thumbnails]
    [app.worker.exports]
+   [app.worker.fix-deleted-fonts]
    [app.worker.impl :as impl]
    [app.worker.index]
+   [app.worker.layout]
    [app.worker.messages :as wm]
    [app.worker.thumbnails]
+   [app.worker.tokens-drain]
    [beicon.v2.core :as rx]
    [promesa.core :as p]))
 

@@ -11,16 +11,61 @@
    [app.common.test-helpers.shapes :as cths]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.main.data.plugins :as dp]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.main.worker :as mw]
    [app.plugins.file :as file]
    [app.plugins.register :as r]
+   [app.plugins.utils :as u]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.state :as ths]))
 
 (def ^:private plugin-id "00000000-0000-0000-0000-000000000000")
+
+(t/deftest ^:async legacy-plugin-data-remains-readable-and-deletable
+  (let [file    (-> (cthf/sample-file :file)
+                    (assoc-in [:data :plugin-data (keyword "plugin" plugin-id) "old/key"] "private")
+                    (assoc-in [:data :plugin-data (keyword "shared" "old/ns") "old/key"] "shared"))
+        store   (ths/setup-store file)
+        changes (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state                store
+        r/check-file-permission (constantly true)
+        dp/set-plugin-data      (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!                mock/noop}
+       (let [proxy (file/file-proxy plugin-id (:id file))]
+         (t/is (= "private" (.getPluginData proxy "old/key")))
+         (t/is (= "shared" (.getSharedPluginData proxy "old/ns" "old/key")))
+         (t/is (some #{"old/key"} (array-seq (.getPluginDataKeys proxy))))
+         (t/is (some #{"old/key"} (array-seq (.getSharedPluginDataKeys proxy "old/ns"))))
+         (.setPluginData proxy "old/key" nil)
+         (.setSharedPluginData proxy "old/ns" "old/key" nil)
+         (t/is (= [[(:id file) :file (keyword "plugin" plugin-id) "old/key" nil]
+                   [(:id file) :file (keyword "shared" "old/ns") "old/key" nil]]
+                  (mapv vec @changes))))))))
+
+(t/deftest ^:async legacy-plugin-data-deletion-requires-write-permission
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        changes (atom [])
+        errors  (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state                store
+        r/check-file-permission (constantly false)
+        u/not-valid             (mock/stub (fn [_ code _] (swap! errors conj code)))
+        dp/set-plugin-data      (mock/stub (fn [& args] (swap! changes conj args)))
+        st/emit!                mock/noop}
+       (let [proxy (file/file-proxy plugin-id (:id file))]
+         (.setPluginData proxy "old/key" nil)
+         (.setSharedPluginData proxy "old/ns" "old/key" nil)
+         (t/is (= [:setPluginData :setSharedPluginData] @errors))
+         (t/is (empty? @changes)))))))
 
 (t/deftest file-version-created-at-returns-stored-date
   (let [created-at (js/Date.)
@@ -57,7 +102,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -79,7 +124,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -100,7 +145,7 @@
 
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
 
        (let [version (make-version file-id
@@ -122,7 +167,7 @@
         calls      (atom [])]
     (await
      (mock/with-mocks*
-       {r/check-permission (constantly true)
+       {r/check-file-permission (constantly true)
         rp/cmd!            (mock/stub (record-cmd! calls))}
        (let [version (make-version file-id
                                    {:id version-id
@@ -199,3 +244,86 @@
                     (assoc :library-of (:id file))
                     (assoc-in [:data :components] {}))]
     (t/is (contains? (set (await (validation-codes file [linked]))) "component-not-found"))))
+
+(t/deftest ^:async file-export-rejects-when-the-worker-ends-without-a-result
+  ;; A worker error reply ends the export stream with no message.
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        outcome (await
+                 (mock/with-mocks*
+                   {st/state     store
+                    mw/ask-many! (mock/stub (fn [_] (rx/empty)))}
+                   (-> (.export (file/file-proxy plugin-id (:id file)) "penpot" "all")
+                       (.then (constantly :resolved) (constantly :rejected)))))]
+    (t/is (= :rejected outcome))))
+
+(t/deftest ^:async file-export-always-uses-binfile-v3-for-penpot-format
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        asked   (atom [])
+        outcome (await
+                 (mock/with-mocks*
+                   {st/state     store
+                    cf/flags     #{}
+                    mw/ask-many! (mock/stub (fn [params]
+                                              (swap! asked conj params)
+                                              (rx/empty)))}
+                   (-> (.export (file/file-proxy plugin-id (:id file)) "zip" "all")
+                       (.then (constantly :resolved) (constantly :rejected)))))]
+    (t/is (= :rejected outcome))
+    (t/is (= [:binfile-v3] (mapv :format @asked)))
+    (t/is (= [:include-libraries] (mapv :type @asked)))
+    (t/is (= [nil] (mapv :variant @asked)))))
+
+(t/deftest ^:async file-export-accepts-an-options-map-with-variant
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        asked   (atom [])
+        outcome (await
+                 (mock/with-mocks*
+                   {st/state     store
+                    mw/ask-many! (mock/stub (fn [params]
+                                              (swap! asked conj params)
+                                              (rx/empty)))}
+                   (-> (.export (file/file-proxy plugin-id (:id file))
+                                #js {:format "zip"
+                                     :exportType "merge-libraries"
+                                     :variant "verbose"})
+                       (.then (constantly :resolved) (constantly :rejected)))))]
+    (t/is (= :rejected outcome))
+    (t/is (= :binfile-v3 (:format (first @asked))))
+    (t/is (= :merge-libraries (:type (first @asked))))
+    (t/is (= :verbose (:variant (first @asked))))))
+
+(t/deftest ^:async file-export-options-map-keeps-positional-aliases
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        asked   (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/state     store
+        mw/ask-many! (mock/stub (fn [params]
+                                  (swap! asked conj params)
+                                  (rx/empty)))}
+       (-> (.export (file/file-proxy plugin-id (:id file))
+                    #js {:libraryExportType "detach"})
+           (.then (constantly :resolved) (constantly :rejected)))))
+    (t/is (= :binfile-v3 (:format (first @asked))))
+    (t/is (= :detach-libraries (:type (first @asked))))
+    (t/is (nil? (:variant (first @asked))))))
+
+(t/deftest ^:async file-export-rejects-an-unknown-variant
+  (let [file    (cthf/sample-file :file)
+        store   (ths/setup-store file)
+        asked   (atom [])
+        outcome (await
+                 (mock/with-mocks*
+                   {st/state     store
+                    mw/ask-many! (mock/stub (fn [params]
+                                              (swap! asked conj params)
+                                              (rx/empty)))}
+                   (-> (.export (file/file-proxy plugin-id (:id file))
+                                #js {:variant "bogus"})
+                       (.then (constantly :resolved) (constantly :rejected)))))]
+    (t/is (= :rejected outcome))
+    (t/is (empty? @asked))))

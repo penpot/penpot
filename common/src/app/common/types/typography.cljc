@@ -11,7 +11,8 @@
    [app.common.time :as-alias ct]
    [app.common.types.plugins :as ctpg]
    [app.common.types.text :as txt]
-   [app.common.uuid :as uuid]))
+   [app.common.uuid :as uuid]
+   [cuerdas.core :as str]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SCHEMA
@@ -109,3 +110,50 @@
             (txt/transform-nodes #(not (contains? valid-file-ids (:typography-ref-file %)))
                                  remove-typography-from-node
                                  content))))
+
+(defn find-font-family
+  "Case insensitive lookup in `fonts` (a collection of fonts) by family,
+  then by display name: the built-in font has family `sourcesanspro` but
+  name `Source Sans Pro`, which is what users type in a font family token."
+  [fonts family]
+  (let [family (str/lower family)]
+    (or (d/seek #(= family (str/lower (:family %))) fonts)
+        (d/seek #(= family (some-> (:name %) str/lower)) fonts))))
+
+(defn closest-variant
+  "The variant of `variants` closest to `target-weight`, preferring
+  `target-style`. When exactly between two weights, the higher one."
+  [variants target-weight target-style]
+  (when-let [target-weight (d/parse-integer target-weight)]
+    (let [result
+          (reduce
+           (fn [closest-match variant]
+             (let [weight (d/parse-integer (:weight variant))
+                   distance (abs (- target-weight weight))
+                   matches-style? (= target-style (:style variant))
+                   current {:variant variant
+                            :weight weight
+                            :distance distance}]
+               (cond
+                 ;; Exact match found
+                 (and (zero? distance)
+                      (if target-style matches-style? true))
+                 (reduced current)
+
+                 (nil? closest-match) current
+
+                 ;; Update best match if this variant is closer or equal distance but higher weight
+                 (or (< distance (:distance closest-match))
+                     (and (= distance (:distance closest-match))
+                          (> weight (:weight closest-match))))
+                 current
+
+                 ;; Same weight as the `closest-match` but the style matches `target-style`
+                 (and (= weight (:weight closest-match)) matches-style?)
+                 current
+
+                 :else
+                 closest-match)))
+           nil
+           variants)]
+      (:variant result))))

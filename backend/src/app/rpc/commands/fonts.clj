@@ -125,7 +125,7 @@
   (let [data (reduce
               (fn [acc [mtype session-id]]
                 (let [assembled (assemble-chunks cfg profile-id session-id)]
-                  (-> {:mtype mtype :size (:size assembled)}
+                  (-> {:mtype mtype :size (:size assembled) :path (:path assembled)}
                       (media.v/check-media-type cm/font-types)
                       (media.v/check-font-size))
                   (assoc acc mtype (:path assembled))))

@@ -27,6 +27,7 @@
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.main.ui.hooks :as hooks]
    [app.main.ui.hooks.resize :refer [use-resize-hook]]
    [app.main.ui.workspace.comments :refer [comments-sidebar*]]
@@ -37,12 +38,14 @@
    [app.main.ui.workspace.sidebar.history :refer [history-toolbox*]]
    [app.main.ui.workspace.sidebar.layers :refer [layers-toolbox*]]
    [app.main.ui.workspace.sidebar.options :refer [options-toolbox*]]
+   [app.main.ui.workspace.sidebar.scale :refer [scale-sidebar*]]
    [app.main.ui.workspace.sidebar.shortcuts :refer [shortcuts-container*]]
    [app.main.ui.workspace.sidebar.sitemap :refer [sitemap*]]
-   [app.main.ui.workspace.sidebar.versions :refer [versions-toolbox*]]
+   [app.main.ui.workspace.sidebar.versions :refer [menu-open-ref versions-toolbox*]]
    [app.main.ui.workspace.tokens.sidebar :refer [tokens-sidebar-tab*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
 
 ;; --- Left Sidebar (Component)
@@ -68,13 +71,15 @@
          :data-width "0"
          :class (stl/css :collapsed-sidebar)}
    [:div {:class (stl/css :collapsed-title)}
-    [:button {:class (stl/css :collapsed-button)
-              :title (tr "workspace.sidebar.expand")
-              :on-click toggle-collapse-left-sidebar}
-     [:> icon* {:icon-id i/arrow
-                :class (stl/css :collapsed-button-icon)
-                :size "s"
-                :aria-label (tr "workspace.sidebar.expand")}]]]])
+    [:> tooltip* {:content (tr "workspace.sidebar.expand")
+                  :placement "right"}
+     [:button {:class (stl/css :collapsed-button)
+               :aria-label (tr "workspace.sidebar.expand")
+               :on-click toggle-collapse-left-sidebar}
+      [:> icon* {:icon-id i/arrow
+                 :class (stl/css :collapsed-button-icon)
+                 :size "s"
+                 :aria-label (tr "workspace.sidebar.expand")}]]]]])
 
 (mf/defc layers-content*
   {::mf/private true
@@ -233,6 +238,9 @@
 
 ;; --- Right Sidebar (Component)
 
+(def ^:private ref:version-to-reveal
+  (l/derived #(get-in % [:workspace-versions :reveal]) st/state))
+
 (defn- on-close-document-history
   []
   (st/emit! (dw/remove-layout-flag :document-history)))
@@ -246,6 +254,47 @@
 
         selected
         (deref selected*)
+
+        reveal
+        (mf/deref ref:version-to-reveal)
+
+        menu-open
+        (mf/deref menu-open-ref)
+
+        panel-ref
+        (mf/use-ref nil)
+
+        ;; Focus the panel when it opens, so Escape reaches it whether it
+        ;; was opened from the header, the shortcut or the main menu.
+        on-panel-ref
+        (mf/use-fn
+         (fn [node]
+           (mf/set-ref-val! panel-ref node)
+           (when (some? node)
+             (dom/focus! node))))
+
+        ;; The open menu closes itself on the keyup of this same Escape,
+        ;; so the panel only has to stay open. Focus would stay on the
+        ;; menu's trigger, where the browser draws its focus ring after a
+        ;; key press; the panel takes it back instead, since it has no
+        ;; ring and the next Escape closes it. The rename box stops its
+        ;; own Escape, so it never reaches the panel.
+        dismiss-nested
+        (mf/use-fn
+         (mf/deps menu-open)
+         (fn []
+           (when menu-open
+             (some-> (mf/ref-val panel-ref) (dom/focus!))
+             true)))
+
+        on-key-down
+        (hooks/use-escape-to-close on-close-document-history dismiss-nested)
+
+        ;; The DS select keeps its own keys, so the panel takes the focus
+        ;; back when the filter list closes, and gets the next Escape.
+        focus-panel
+        (mf/use-fn
+         #(some-> (mf/ref-val panel-ref) (dom/focus!)))
 
         on-change-tab
         (mf/use-fn
@@ -266,26 +315,35 @@
                              :on-click on-close-document-history
                              :icon i/close}]))]
 
-    [:> tab-switcher* {:tabs tabs
-                       :selected selected
-                       :on-change on-change-tab
-                       :class (stl/css :left-sidebar-tabs)
-                       :action-button-position "end"
-                       :action-button button}
+    (mf/with-effect [reveal]
+      (when reveal
+        (reset! selected* "history")))
 
-     (case selected
-       "history"
-       [:article {:class (stl/css :history-tab)}
-        [:> versions-toolbox* {}]]
+    [:div {:class (stl/css :history-content)
+           :ref on-panel-ref
+           :tab-index -1
+           :on-key-down on-key-down}
+     [:> tab-switcher* {:tabs tabs
+                        :selected selected
+                        :on-change on-change-tab
+                        :class (stl/css :left-sidebar-tabs)
+                        :action-button-position "end"
+                        :action-button button}
 
-       "actions"
-       [:article {:class (stl/css :versions-tab)}
-        [:> history-toolbox*]])]))
+      (case selected
+        "history"
+        [:article {:class (stl/css :history-tab)}
+         [:> versions-toolbox* {:on-focus-lost focus-panel}]]
+
+        "actions"
+        [:article {:class (stl/css :versions-tab)}
+         [:> history-toolbox*]])]]))
 
 (mf/defc right-sidebar*
   [{:keys [layout section file-id page-id drawing-tool active-tokens] :as props}]
   (let [is-comments?     (= drawing-tool :comments)
         is-history?      (contains? layout :document-history)
+        is-scale?        (contains? layout :scale-text)
         is-inspect?      (= section :inspect)
         is-debug?        (= section :debug)
 
@@ -295,6 +353,7 @@
         can-be-expanded?
         (and (not is-comments?)
              (not is-history?)
+             (not is-scale?)
              is-inspect?
              (= current-section :code))
 
@@ -355,6 +414,9 @@
           is-history?
           [:> history-content* {}]
 
+          is-scale?
+          [:> scale-sidebar* {}]
+
           :else
           (let [props (mf/spread-props props
                                        {:on-change-section on-change-section
@@ -387,18 +449,25 @@
         tokenscript? (contains? cf/flags :tokenscript)
 
         resolved-active-tokens
-        (sd/use-resolved-tokens* active-tokens)
+        (sd/use-resolved-tokens* (when-not tokenscript? active-tokens))
 
+        ;; Tokenscript takes the sets unmerged and resolves what changed
         tokenscript-resolved-active-tokens
-        (mf/with-memo [active-tokens tokenscript?]
-          (when tokenscript? (ts/resolve-tokens active-tokens)))
+        (mf/with-memo [tokens-status tokens-lib tokenscript?]
+          (when tokenscript?
+            (if (and tokens-status tokens-lib)
+              (ts/resolve-sets (cfo/get-active-token-sets tokens-status tokens-lib))
+              {})))
 
         tokenscript-resolved-active-tokens-force-set
-        (mf/with-memo [active-tokens-force-set tokenscript?]
-          (when tokenscript? (ts/resolve-tokens active-tokens-force-set)))
+        (mf/with-memo [tokens-status tokens-lib selected-token-set-id tokenscript?]
+          (when tokenscript?
+            (if (and tokens-status tokens-lib selected-token-set-id)
+              (ts/resolve-sets (cfo/get-active-token-sets-force tokens-status tokens-lib selected-token-set-id))
+              {})))
 
         resolved-active-tokens-force-set
-        (sd/use-resolved-tokens* active-tokens-force-set)]
+        (sd/use-resolved-tokens* (when-not tokenscript? active-tokens-force-set))]
 
     [:> (mf/provider ctx/tokens-lib) {:value tokens-lib}
      [:> (mf/provider ctx/tokens-status) {:value tokens-status}

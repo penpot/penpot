@@ -11,10 +11,10 @@
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.undo :as dwu]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.options.common :refer [advanced-options*]]
@@ -119,8 +119,8 @@
 
         type-options
         (mf/with-memo []
-          [{:value "drop-shadow" :label (tr "workspace.options.shadow-options.drop-shadow")}
-           {:value "inner-shadow" :label (tr "workspace.options.shadow-options.inner-shadow")}])
+          [{:id "drop-shadow" :label (tr "workspace.options.shadow-options.drop-shadow")}
+           {:id "inner-shadow" :label (tr "workspace.options.shadow-options.inner-shadow")}])
 
         on-open-row
         (mf/use-fn #(st/emit! (dwu/start-undo-transaction :color-row)))
@@ -145,11 +145,12 @@
                           :aria-label "open more options"
                           :disabled hidden?
                           :on-click on-toggle-open}]
-        [:& select {:class (stl/css :shadow-basic-select)
-                    :default-value (d/name shadow-style)
-                    :options type-options
-                    :disabled hidden?
-                    :on-change on-style-change}]]
+        [:> select* {:wrapper-class (stl/css :shadow-basic-select-wrapper)
+                     :class (stl/css :shadow-basic-select)
+                     :default-selected (d/name shadow-style)
+                     :options type-options
+                     :disabled (boolean hidden?)
+                     :on-change on-style-change}]]
 
        [:div {:class (stl/css :shadow-basic-actions)}
         [:> icon-button* {:variant "ghost"
@@ -167,43 +168,35 @@
                                :on-close on-toggle-open}
 
          [:div {:class (stl/css :shadow-advanced-row)}
-          [:div {:class (stl/css :shadow-advanced-offset-x)
-                 :title (tr "workspace.options.shadow-options.offsetx")}
-           [:span {:class (stl/css :shadow-advanced-label)}
-            "X"]
-           [:> deprecated-input/numeric-input* {:no-validate true
-                                                :placeholder "--"
-                                                :on-change on-update-offset-x
-                                                :value (:offset-x shadow)}]]
+          [:> numeric-input* {:class (stl/css :shadow-advanced-offset-x)
+                              :text-icon (tr "workspace.options.shadow-options.offsetx")
+                              :property (tr "workspace.options.shadow-options.offsetx")
+                              :placeholder "--"
+                              :on-change on-update-offset-x
+                              :value (:offset-x shadow)}]
 
-          [:div {:class (stl/css :shadow-advanced-blur)
-                 :title (tr "workspace.options.shadow-options.blur")}
-           [:span {:class (stl/css :shadow-advanced-label)}
-            (tr "workspace.options.shadow-options.blur")]
-           [:> deprecated-input/numeric-input* {:no-validate true
-                                                :placeholder "--"
-                                                :on-change on-update-blur
-                                                :min 0
-                                                :value (:blur shadow)}]]
+          [:> numeric-input* {:class (stl/css :shadow-advanced-blur)
+                              :text-icon (tr "workspace.options.shadow-options.blur")
+                              :property (tr "workspace.options.shadow-options.blur")
+                              :placeholder "--"
+                              :min 0
+                              :on-change on-update-blur
+                              :value (:blur shadow)}]
 
-          [:div {:class (stl/css :shadow-advanced-spread)
-                 :title (tr "workspace.options.shadow-options.spread")}
-           [:span {:class (stl/css :shadow-advanced-label)}
-            (tr "workspace.options.shadow-options.spread")]
-           [:> deprecated-input/numeric-input* {:no-validate true
-                                                :placeholder "--"
-                                                :on-change on-update-spread
-                                                :value (:spread shadow)}]]]
+          [:> numeric-input* {:class (stl/css :shadow-advanced-spread)
+                              :text-icon (tr "workspace.options.shadow-options.spread")
+                              :property (tr "workspace.options.shadow-options.spread")
+                              :placeholder "--"
+                              :on-change on-update-spread
+                              :value (:spread shadow)}]]
 
          [:div {:class (stl/css :shadow-advanced-row)}
-          [:div {:class (stl/css :shadow-advanced-offset-y)
-                 :title (tr "workspace.options.shadow-options.offsety")}
-           [:span {:class (stl/css :shadow-advanced-label)}
-            "Y"]
-           [:> deprecated-input/numeric-input* {:no-validate true
-                                                :placeholder "--"
-                                                :on-change on-update-offset-y
-                                                :value (:offset-y shadow)}]]
+          [:> numeric-input* {:class (stl/css :shadow-advanced-offset-y)
+                              :text-icon (tr "workspace.options.shadow-options.offsety")
+                              :property (tr "workspace.options.shadow-options.offsety")
+                              :placeholder "--"
+                              :on-change on-update-offset-y
+                              :value (:offset-y shadow)}]
 
           [:> color-row* {:class (stl/css :shadow-advanced-color)
                           :color (:color shadow)

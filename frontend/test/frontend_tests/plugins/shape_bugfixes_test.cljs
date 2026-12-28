@@ -9,8 +9,9 @@
    [app.common.data :as d]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.files :as cthf]
-   [app.common.test-helpers.ids-map :as thi]
+   [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
+   [app.common.test-helpers.variants :as cthv]
    [app.common.types.component :as ctk]
    [app.common.uuid :as uuid]
    [app.main.data.workspace :as dw]
@@ -540,72 +541,6 @@
             (t/is (= variant-append-msg (last (first @errors))))
             (t/is (empty? @emitted))))))))
 
-;; ---------------------------------------------------------------------------
-;; resetOverrides
-;; ---------------------------------------------------------------------------
-
-(defn- reset-overrides-setup
-  "A consumer file with a copy (and a child inside it) of a component of a
-   library. `library-fn` receives the library and returns the entry stored in
-   `:files` for it."
-  [library-fn]
-  (let [library  (-> (cthf/sample-file :library-file :page-label :library-page)
-                     (cths/add-sample-shape :main :type :frame)
-                     (cths/add-sample-shape :main-child :parent-label :main)
-                     (cthc/make-component :comp :main))
-        file     (-> (cthf/sample-file :consumer-file :page-label :consumer-page)
-                     (cthc/instantiate-component :comp :copy
-                                                 :library library
-                                                 :children-labels [:copy-child]))
-        store    (ths/setup-store file {:libraries [(library-fn library file)]})]
-    (ptk/emit! store #(assoc-in % [:plugins :flags plugin-id :throw-validation-errors] true))
-    {:file file :store store}))
-
-(defn- reset-overrides-on
-  "Calls `resetOverrides` on the shape labelled `label`; returns the thrown
-   message (or nil) and the emitted events."
-  [{:keys [file store]} label]
-  (let [events (atom [])]
-    (mock/with-mocks*
-      {st/state           store
-       st/emit!           (mock/stub (fn [& emitted] (swap! events into emitted)))
-       r/check-permission (mock/stub (constantly true))}
-      (let [shape (shape/shape-proxy plugin-id (:id file) (:id (cthf/current-page file)) (thi/id label))
-            error (try (.resetOverrides shape) nil
-                       (catch js/Error cause (ex-message cause)))]
-        {:error error :events @events}))))
-
-(t/deftest ^:async reset-overrides-rejects-a-copy-of-a-library-without-data
-  (let [setup  (reset-overrides-setup (fn [library _] (select-keys library [:id :name])))
-        result (await (reset-overrides-on setup :copy))]
-    (t/is (re-find #"main component does not exist" (:error result)))
-    (t/is (empty? (:events result)))))
-
-(t/deftest ^:async reset-overrides-rejects-a-copy-of-a-deleted-component
-  (let [setup  (reset-overrides-setup
-                (fn [library file]
-                  (-> library
-                      (assoc :library-of (:id file))
-                      (assoc-in [:data :components (thi/id :comp) :deleted] true))))
-        result (await (reset-overrides-on setup :copy))]
-    (t/is (re-find #"main component does not exist" (:error result)))
-    (t/is (empty? (:events result)))))
-
-(t/deftest ^:async reset-overrides-resets-the-copy-of-an-existing-component
-  (let [setup  (reset-overrides-setup (fn [library file] (assoc library :library-of (:id file))))
-        result (await (reset-overrides-on setup :copy))
-        event  (first (:events result))]
-    (t/is (nil? (:error result)))
-    (t/is (= 1 (count (:events result))))
-    (t/is (= ::dwl/reset-component (ptk/type event)))
-    (t/is (= (thi/id :copy) (.-id event)))))
-
-(t/deftest ^:async reset-overrides-rejects-a-nested-shape
-  (let [setup  (reset-overrides-setup (fn [library file] (assoc library :library-of (:id file))))
-        result (await (reset-overrides-on setup :copy-child))]
-    (t/is (re-find #"not a component copy head" (:error result)))
-    (t/is (empty? (:events result)))))
-
 (t/deftest remove-rejects-the-page-root
   ;; `page.findShapes()` returns the page root, so a plugin that removes
   ;; every shape it finds used to delete the root and leave the page
@@ -661,3 +596,178 @@
       (t/is (= 1 (count @errors)))
       (t/is (= [:app.main.data.workspace.groups/ungroup-shapes]
                (map ptk/type @emitted))))))
+
+;; ---------------------------------------------------------------------------
+;; resetOverrides
+;; ---------------------------------------------------------------------------
+
+(defn- reset-overrides-setup
+  "A consumer file with a copy (and a child inside it) of a component of a
+   library. `library-fn` receives the library and returns the entry stored in
+   `:files` for it."
+  [library-fn]
+  (let [library  (-> (cthf/sample-file :library-file :page-label :library-page)
+                     (cths/add-sample-shape :main :type :frame)
+                     (cths/add-sample-shape :main-child :parent-label :main)
+                     (cthc/make-component :comp :main))
+        file     (-> (cthf/sample-file :consumer-file :page-label :consumer-page)
+                     (cthc/instantiate-component :comp :copy
+                                                 :library library
+                                                 :children-labels [:copy-child]))
+        store    (ths/setup-store file {:libraries [(library-fn library file)]})]
+    (ptk/emit! store #(assoc-in % [:plugins :flags plugin-id :throw-validation-errors] true))
+    {:file file :store store}))
+
+(defn- reset-overrides-on
+  "Calls `resetOverrides` on the shape labelled `label`; returns the thrown
+   message (or nil) and the emitted events."
+  [{:keys [file store]} label]
+  (let [events (atom [])]
+    (mock/with-mocks*
+      {st/state           store
+       st/emit!           (mock/stub (fn [& emitted] (swap! events into emitted)))
+       r/check-permission (mock/stub (constantly true))}
+      (let [shape (shape/shape-proxy plugin-id (:id file) (:id (cthf/current-page file)) (cthi/id label))
+            error (try (.resetOverrides shape) nil
+                       (catch js/Error cause (ex-message cause)))]
+        {:error error :events @events}))))
+
+(t/deftest ^:async reset-overrides-rejects-a-copy-of-a-library-without-data
+  (let [setup  (reset-overrides-setup (fn [library _] (select-keys library [:id :name])))
+        result (await (reset-overrides-on setup :copy))]
+    (t/is (re-find #"main component does not exist" (:error result)))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async reset-overrides-rejects-a-copy-of-a-deleted-component
+  (let [setup  (reset-overrides-setup
+                (fn [library file]
+                  (-> library
+                      (assoc :library-of (:id file))
+                      (assoc-in [:data :components (cthi/id :comp) :deleted] true))))
+        result (await (reset-overrides-on setup :copy))]
+    (t/is (re-find #"main component does not exist" (:error result)))
+    (t/is (empty? (:events result)))))
+
+(t/deftest ^:async reset-overrides-resets-the-copy-of-an-existing-component
+  (let [setup  (reset-overrides-setup (fn [library file] (assoc library :library-of (:id file))))
+        result (await (reset-overrides-on setup :copy))
+        event  (first (:events result))]
+    (t/is (nil? (:error result)))
+    (t/is (= 1 (count (:events result))))
+    (t/is (= ::dwl/reset-component (ptk/type event)))
+    (t/is (= (cthi/id :copy) (.-id event)))))
+
+(t/deftest ^:async reset-overrides-rejects-a-nested-shape
+  (let [setup  (reset-overrides-setup (fn [library file] (assoc library :library-of (:id file))))
+        result (await (reset-overrides-on setup :copy-child))]
+    (t/is (re-find #"not a component copy head" (:error result)))
+    (t/is (empty? (:events result)))))
+
+(defn- plugin-errors-of
+  "The errors the plugin reports when `call` runs on the proxy of the shape
+   `shape-id` of `objects`, with every check passing but the shape's own."
+  [objects shape-id call]
+  (let [file-id (uuid/next)
+        page-id (uuid/next)
+        errors  (atom [])
+        emitted (atom [])]
+    (with-redefs [u/locate-shape      (fn [_ _ id] (get objects id))
+                  u/locate-objects    (fn ([] objects) ([_ _] objects))
+                  u/page-active?      (constantly true)
+                  r/check-permission  (constantly true)
+                  u/not-valid         (mock/stub (fn [_ prop msg] (swap! errors conj [prop msg])))
+                  st/emit!            (mock/stub (fn [& events] (swap! emitted into events)))]
+      (call (shape/shape-proxy plugin-id file-id page-id shape-id)))
+    {:errors @errors :emitted @emitted}))
+
+(defn- nested-copy-objects
+  "A copy root holding a nested copy head, which holds a child."
+  []
+  (let [root  (uuid/next)
+        head  (uuid/next)
+        child (uuid/next)]
+    {:root  root
+     :head  head
+     :child child
+     :objects {root  {:id root :type :frame :parent-id uuid/zero :shapes [head]
+                      :component-id (uuid/next) :component-file (uuid/next)
+                      :component-root true :shape-ref (uuid/next)}
+               head  {:id head :type :frame :parent-id root :shapes [child]
+                      :component-id (uuid/next) :component-file (uuid/next)
+                      :shape-ref (uuid/next)}
+               child {:id child :type :rect :parent-id head :shape-ref (uuid/next)}}}))
+
+(t/deftest swap-component-rejects-a-shape-that-is-no-copy-head
+  (let [{:keys [objects child]} (nested-copy-objects)
+        {:keys [errors emitted]} (plugin-errors-of objects child #(.swapComponent ^js % #js {}))]
+    (t/is (= [[:swapComponent "The shape is not a component copy head"]] errors))
+    (t/is (empty? emitted))))
+
+(t/deftest reset-overrides-rejects-a-shape-that-is-no-copy-head
+  (let [{:keys [objects child]} (nested-copy-objects)
+        {:keys [errors emitted]} (plugin-errors-of objects child #(.resetOverrides ^js %))]
+    (t/is (= [[:resetOverrides "The shape is not a component copy head"]] errors))
+    (t/is (empty? emitted))))
+
+(t/deftest detach-rejects-a-copy-nested-in-a-copy
+  (let [{:keys [objects head]} (nested-copy-objects)
+        {:keys [errors emitted]} (plugin-errors-of objects head #(.detach ^js %))]
+    (t/is (= [[:detach "Only a copy that is not inside another copy can be detached"]] errors))
+    (t/is (empty? emitted))))
+
+(t/deftest swap-component-keeps-overrides-only-within-a-variant-set
+  (let [set-a   (uuid/next)
+        set-b   (uuid/next)
+        variant #(hash-map :id (uuid/next) :variant-id %)]
+    (t/is (true? (shape/swap-keeps-touched? (variant set-a) (variant set-a))))
+    (t/is (false? (shape/swap-keeps-touched? (variant set-a) (variant set-b))))
+    (t/is (not (shape/swap-keeps-touched? {:id (uuid/next)} {:id (uuid/next)})))
+    (t/is (not (shape/swap-keeps-touched? (variant set-a) {:id (uuid/next)})))))
+
+(t/deftest is-variant-head-reads-the-component-file-of-the-shape
+  ;; a copy, in this file, of a variant of a library
+  (let [library-id (uuid/next)
+        copy-id    (uuid/next)
+        rect-id    (uuid/next)
+        objects    {copy-id {:id copy-id :type :frame :component-id (uuid/next)
+                             :component-file library-id :component-root true :shape-ref (uuid/next)}
+                    rect-id {:id rect-id :type :rect}}
+        head?      (fn [id]
+                     (with-redefs [u/locate-shape (fn [_ _ id] (get objects id))
+                                   u/locate-library-component
+                                   (fn [file-id _] (when (= file-id library-id) {:variant-id (uuid/next)}))]
+                       (.isVariantHead ^js (shape/shape-proxy "test-plugin" (uuid/next) (uuid/next) id))))]
+    (t/is (true? (head? copy-id)))
+    (t/is (false? (head? rect-id)))))
+
+(t/deftest swap-component-rejects-a-value-that-is-no-component
+  (let [{:keys [objects head]} (nested-copy-objects)
+        {:keys [errors emitted]} (plugin-errors-of objects head #(.swapComponent ^js % #js {}))]
+    (t/is (= [[:swapComponent "Component not valid"]] errors))
+    (t/is (empty? emitted))))
+
+(t/deftest switch-variant-into-a-nesting-loop-reports-it
+  ;; the error reaches the caller before the call returns
+  (t/async
+    done
+    (let [file   (-> (cthf/sample-file :file1)
+                     (cthv/add-variant :v01 :c01 :m01 :c02 :m02)
+                     (cthc/instantiate-component :c01 :nested :parent-label :m02))
+          store  (ths/setup-store file)
+          errors (atom [])]
+      (set! st/state store)
+      (mock/with-mocks
+        {u/not-valid                (fn [_ prop msg]
+                                      (swap! errors conj [prop msg])
+                                      (throw (js/Error. msg)))
+         u/throw-validation-errors? (constantly true)
+         r/check-permission         (constantly true)
+         u/page-active?             (constantly true)}
+        (fn [done']
+          (t/is (thrown? js/Error
+                         (.switchVariant (shape/shape-proxy plugin-id (:id file) (cthf/current-page-id file)
+                                                            (cthi/id :nested))
+                                         0 "Value2")))
+          (t/is (= [[:switchVariant "The switch would create a component nesting loop"]] @errors))
+          (done'))
+        done))))

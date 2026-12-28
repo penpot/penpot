@@ -12,8 +12,8 @@
    [app.main.data.workspace.drawing :as dwd]
    [app.main.store :as st]
    [app.main.ui.components.dropdown :refer [dropdown]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.icons :as deprecated-icon]
    [app.main.ui.workspace.sidebar.options.menus.measures :as measures]
@@ -88,7 +88,18 @@
         (mf/use-fn
          (fn [orientation]
            (let [orientation (keyword orientation)]
-             (st/emit! (dwd/change-orientation orientation)))))]
+             (st/emit! (dwd/change-orientation orientation)))))
+
+        orientation-options
+        (mf/with-memo []
+          [{:id "size-vertical"
+            :icon i/size-vertical
+            :label (tr "workspace.options.orientation.vertical")
+            :value "vertical"}
+           {:id "size-horizontal"
+            :icon i/size-horizontal
+            :label (tr "workspace.options.orientation.horizontal")
+            :value "horizontal"}])]
 
     [:div {:class (stl/css :presets)}
      [:div {:class (stl/css-case  :presets-wrapper true
@@ -137,15 +148,9 @@
                   (when preset-match
                     [:span {:class (stl/css :check-icon)} deprecated-icon/tick])]))))]]]]
 
-     [:& radio-buttons {:selected (or (d/name orientation) "")
-                        :on-change on-orientation-change
-                        :name "frame-orientation"
-                        :wide true
-                        :class (stl/css :radio-buttons)}
-      [:& radio-button {:icon i/size-vertical
-                        :value "vertical"
-                        :id "size-vertical"}]
-      [:& radio-button {:icon i/size-horizontal
-                        :value "horizontal"
-                        :id "size-horizontal"}]]]))
-
+     [:> radio-buttons* {:selected (d/name orientation)
+                         :on-change on-orientation-change
+                         :name "frame-orientation"
+                         :extended true
+                         :class (stl/css :radio-buttons)
+                         :options orientation-options}]]))

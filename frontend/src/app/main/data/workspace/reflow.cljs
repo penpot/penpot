@@ -20,15 +20,18 @@
   pipelines whose operation has to cross event or batching boundaries.
 
   Kinds correspond to the pipelines that schedule the work:
-    :layout        flex/grid layout reflow      (shape-layout)
-    :text-resize   text geometry resize         (wasm-text, texts)
-    :text-measure  DOM text measurement         (texts)
-    :text-position DOM text fragment geometry   (texts)
-    :text-bridge   change awaiting its pipeline (texts)
-    :font          font change measurement      (texts)
-    :sync-file     component/library propagation (libraries)"
+    :layout         flex/grid layout on the current page (shape-layout)
+    :layout-worker  flex/grid layout on another page via the WASM worker
+    :text-resize    text geometry resize         (wasm-text, texts)
+    :text-measure   DOM text measurement         (texts)
+    :text-position  DOM text fragment geometry   (texts)
+    :text-bridge    change awaiting its pipeline (texts)
+    :font           font change measurement      (texts)
+    :token          token resolution             (tokens application)
+    :sync-file      component/library propagation (libraries)"
   (:require
    [beicon.v2.core :as rx]
+   [beicon.v2.operators :as rxo]
    [promesa.core :as p]))
 
 ;; Feeder subject receiving task lifecycle messages, scanned into the
@@ -73,6 +76,9 @@
 ;; Reloads rebuild the scan with the latest reducer.
 (def ^:private pending-shapes (rx/behavior-subject {}))
 
+;; Snapshot for synchronous readers (persistence flush gate, unload guard).
+(defonce ^:private pending* (atom {}))
+
 (defonce ^:private pending-subscription (atom nil))
 
 (defn- install-pending-subscription!
@@ -82,12 +88,25 @@
   (rx/push! reflow-input {:op :reset})
   (when-let [subscription @pending-subscription]
     (rx/dispose! subscription))
+  (reset! pending* {})
   (reset! pending-subscription
-          (rx/sub! (->> reflow-input (rx/scan reducer {}))
+          (rx/sub! (->> reflow-input
+                        (rx/scan reducer {})
+                        (rx/tap #(reset! pending* %)))
                    pending-shapes))
   (rx/push! reflow-input {:op :reset}))
 
 (install-pending-subscription!)
+
+(defn pending-count
+  "Number of ids with work in flight now."
+  []
+  (count (.getValue ^js pending-shapes)))
+
+(defn pending-ids
+  "Set of the ids with work in flight now."
+  []
+  (set (keys (.getValue ^js pending-shapes))))
 
 (defn task
   "Creates an opaque task token without opening it."
@@ -229,6 +248,11 @@
                (finish-tasks! (map tasks-by-id @remaining))
                (reset! remaining #{})))))))))
 
+(defn pending
+  "The work pending right now, as `{id -> {kind -> #{task-id}}}`."
+  []
+  (.getValue ^js pending-shapes))
+
 (defn settled
   "Observable that emits once every id in `ids` has drained from the pending
   map, then completes. A nil `ids` waits for every pending id; an empty one has
@@ -245,3 +269,30 @@
     (->> pending-shapes
          (rx/filter done?)
          (rx/take 1))))
+
+(defn- pending-has-kind?
+  [pending kind]
+  (boolean (some (fn [[_ kinds]] (contains? kinds kind)) pending)))
+
+(defn pending?
+  []
+  (boolean (seq @pending*)))
+
+(defn pending-s
+  []
+  (->> pending-shapes
+       (rx/map (comp boolean seq))
+       (rx/pipe (rxo/distinct-contiguous))))
+
+(defn layout-worker-pending?
+  "True when any `:layout-worker` task is open (other-page WASM layout)."
+  []
+  (pending-has-kind? @pending* :layout-worker))
+
+(defn layout-worker-pending-s
+  "Emits whether any `:layout-worker` task is pending; replays the current
+  value."
+  []
+  (->> pending-shapes
+       (rx/map #(pending-has-kind? % :layout-worker))
+       (rx/pipe (rxo/distinct-contiguous))))

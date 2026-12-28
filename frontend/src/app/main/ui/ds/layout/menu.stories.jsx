@@ -15,7 +15,8 @@ import {
   expect,
 } from "storybook/test";
 
-const { Menu, MenuItem, MenuSeparator, SubMenu, Button } = Components;
+const { Menu, MenuItem, MenuSection, MenuSeparator, SubMenu, Button } =
+  Components;
 
 const MenuWrapper = ({ children, ...props }) => {
   const [open, setOpen] = React.useState(props.isOpen ?? false);
@@ -202,6 +203,41 @@ const getTrigger = (canvasElement) =>
 
 const expectMenuClosed = () =>
   waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+// A filter menu like the comments one: a single-choice section and an
+// on/off section, each keeping its own selection.
+const FilterMenu = (props) => {
+  const [mode, setMode] = React.useState("all");
+  const [hideResolved, setHideResolved] = React.useState(false);
+
+  return (
+    <MenuWrapper {...props}>
+      <MenuSection
+        title="Show"
+        selectionMode="single"
+        selectedKeys={[mode]}
+        onSelectionChange={(keys) => setMode([...keys][0] ?? mode)}
+      >
+        <MenuItem id="all">All comments</MenuItem>
+        <MenuItem id="mine">Only yours</MenuItem>
+      </MenuSection>
+      <MenuSeparator />
+      <MenuSection
+        selectionMode="multiple"
+        selectedKeys={hideResolved ? ["hide-resolved"] : []}
+        onSelectionChange={(keys) => setHideResolved(keys.has("hide-resolved"))}
+      >
+        <MenuItem id="hide-resolved" shouldCloseOnSelect>
+          Hide resolved
+        </MenuItem>
+      </MenuSection>
+    </MenuWrapper>
+  );
+};
+
+export const WithSelection = {
+  render: (args) => <FilterMenu {...args} />,
+};
 
 export const TestTriggerTogglesMenuClosed = {
   play: async ({ canvasElement, step }) => {
@@ -433,5 +469,95 @@ export const TestDrilldownFreezesRootEdgeAndSizesToContent = {
         });
       },
     );
+  },
+};
+
+export const TestSelectionShowsTickAndKeepsSectionsApart = {
+  render: (args) => <FilterMenu {...args} />,
+  play: async ({ canvasElement, step }) => {
+    const trigger = getTrigger(canvasElement);
+
+    await step("The chosen item is checked and shows the tick", async () => {
+      await userEvent.click(trigger);
+      await screen.findByRole("menu");
+      const all = screen.getByRole("menuitemradio", { name: "All comments" });
+      const mine = screen.getByRole("menuitemradio", { name: "Only yours" });
+
+      await expect(all).toHaveAttribute("aria-checked", "true");
+      await expect(all.querySelector("svg")).not.toBeNull();
+      await expect(mine).toHaveAttribute("aria-checked", "false");
+      await expect(mine.querySelector("svg")).toBeNull();
+    });
+
+    await step("The heading labels its group", async () => {
+      await expect(
+        screen.getByRole("group", { name: "Show" }),
+      ).toBeInTheDocument();
+    });
+
+    await step(
+      "Picking a single choice moves the tick and closes",
+      async () => {
+        await userEvent.click(
+          screen.getByRole("menuitemradio", { name: "Only yours" }),
+        );
+        await expectMenuClosed();
+        await userEvent.click(trigger);
+        await screen.findByRole("menu");
+        await expect(
+          screen.getByRole("menuitemradio", { name: "Only yours" }),
+        ).toHaveAttribute("aria-checked", "true");
+      },
+    );
+
+    await step(
+      "An on/off item closes the menu and keeps the other section",
+      async () => {
+        await userEvent.click(
+          screen.getByRole("menuitemcheckbox", { name: "Hide resolved" }),
+        );
+        await expectMenuClosed();
+        await userEvent.click(trigger);
+        await screen.findByRole("menu");
+        await expect(
+          screen.getByRole("menuitemcheckbox", { name: "Hide resolved" }),
+        ).toHaveAttribute("aria-checked", "true");
+        await expect(
+          screen.getByRole("menuitemradio", { name: "Only yours" }),
+        ).toHaveAttribute("aria-checked", "true");
+      },
+    );
+  },
+};
+
+export const TestShouldCloseOnSelectFalseKeepsMenuOpen = {
+  args: {
+    children: (
+      <>
+        <MenuItem id="stay" shouldCloseOnSelect={false}>
+          Stay open
+        </MenuItem>
+        <MenuItem id="close">Close</MenuItem>
+      </>
+    ),
+  },
+  play: async ({ canvasElement }) => {
+    await userEvent.click(getTrigger(canvasElement));
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Stay open" }),
+    );
+    await expect(screen.getByRole("menu")).toBeInTheDocument();
+  },
+};
+
+export const TestPlainMenuHasNoTick = {
+  play: async ({ canvasElement }) => {
+    await userEvent.click(getTrigger(canvasElement));
+    const items = await screen.findAllByRole("menuitem");
+
+    for (const item of items) {
+      await expect(item.querySelector("svg")).toBeNull();
+      await expect(item).not.toHaveAttribute("aria-checked");
+    }
   },
 };

@@ -11,7 +11,6 @@
    [app.common.types.profile :refer [schema:profile]]
    [app.common.uuid :as uuid]
    [app.config :as cf]
-   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.media :as di]
    [app.main.data.notifications :as ntf]
@@ -397,20 +396,19 @@
   (ptk/reify ::request-account-deletion
     ptk/WatchEvent
     (watch [_ _ _]
-      (if (cutover/paused?)
-        (rx/of (cutover/paused-notification))
-        (let [{:keys [on-error on-success]
-               :or {on-error rx/throw
-                    on-success identity}}
-              (meta params)]
-          (rx/concat
-           (delete-subscription)
-           (->> (rp/cmd! :delete-profile {})
-                (rx/tap on-success)
-                (rx/map (fn [_]
-                          (ptk/data-event ::profile-deleted params)))
-                (rx/catch on-error)
-                (rx/delay-at-least 300))))))))
+      (let [{:keys [on-error on-success]
+             :or {on-error rx/throw
+                  on-success identity}}
+            (meta params)]
+
+        (rx/concat
+         (delete-subscription)
+         (->> (rp/cmd! :delete-profile {})
+              (rx/tap on-success)
+              (rx/map (fn [_]
+                        (ptk/data-event ::profile-deleted params)))
+              (rx/catch on-error)
+              (rx/delay-at-least 300)))))))
 
 ;; --- EVENT: request-profile-recovery
 

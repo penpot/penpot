@@ -10,10 +10,7 @@ Each change is a map such as `{:type ... :id ... :page-id ...}`. Common families
 - `:add-component`, `:mod-component`, `:del-component`: component/library metadata.
 - `:add-children`, `:remove-children`, `:reg-objects`: tree and object-map edits.
 - `:set-option`, `:add-page`, `:mov-page`, and related file/page metadata changes.
-- `:set-flow` carries `:params nil` to delete a flow, or a flow map whose
-  `:starting-frame` is the UUID of a frame. Resolve the frame before building
-  the change: an interaction added to a shape outside a frame creates no
-  implicit flow, and duplication skips a flow whose copied frame id is unknown.
+- `:set-flow` carries `:params nil` to delete a flow, or a flow map whose `:starting-frame` is the UUID of a frame. Resolve the frame before building the change: an interaction added to a shape outside a frame creates no implicit flow, and duplication skips a flow whose copied frame id is unknown.
 
 Each transaction carries `:redo-changes` and inverse `:undo-changes`. The undo stack stores transactions and can move its index backward/forward.
 
@@ -36,7 +33,7 @@ The applier uses the same `process-operation` multimethod as production (`common
 
 ## :touched and geometry
 
-For component touched semantics and sync groups, read `mem:common/component-data-model`. For the exact `set-shape-attr` / second-pass behavior during change application, read `mem:common/file-change-validation-migration-subtleties`. For transform-specific ignore-geometry behavior, read `mem:frontend/workspace-transform-subtleties`.
+For component touched semantics and sync groups, read `mem:common/components`. For `set-shape-attr` and validation during change application, read `mem:common/changes`. For transform-specific behavior, read `mem:frontend/workspace-transforms`.
 
 ## Inspection
 

@@ -11,6 +11,11 @@ export BUILD_TS=$(date +%s);
 
 export VERSION=${1:-develop};
 export VERSION_TAG="${VERSION}-${BUILD_TS}";
+node --input-type=module -e 'import { validateBuildId } from "./scripts/asset-paths.js"; validateBuildId(process.env.VERSION_TAG);'
+export PENPOT_VERSIONED_ASSETS=true;
+export PENPOT_MAIN_OUTPUT_DIR="resources/public/js/$VERSION_TAG";
+export PENPOT_WORKER_OUTPUT_DIR="$PENPOT_MAIN_OUTPUT_DIR/worker";
+export PENPOT_WORKER_ASSET_PATH="/js/$VERSION_TAG/worker";
 
 # Some cljs reacts on this environment variable for define more
 # performant code on macros (example: rumext)
@@ -21,11 +26,16 @@ rm -rf node_modules;
 pnpm install;
 
 rm -rf target/dist;
-rm -rf resources/public;
-
-mkdir -p resources/public;
-mkdir -p resources/public/css;
 mkdir -p target/dist;
+
+# Clear generated files under resources/public without replacing the
+# directory tree or removing config.js, so owner, mode and ACL survive
+# (rootless hosts cannot write a directory recreated as the container user).
+mkdir -p resources/public/css resources/public/js
+find resources/public -mindepth 1 \( -type f -o -type l \) ! -name 'config.js' -delete
+find resources/public -depth -mindepth 1 -type d -empty \
+  ! -path 'resources/public/css' ! -path 'resources/public/js' -delete
+mkdir -p resources/public/css resources/public/js
 
 # Build render wasm binary
 pushd ../render-wasm;
@@ -52,8 +62,6 @@ popd
 pnpm run build:app:main $EXTRA_PARAMS;
 pnpm run build:app:libs;
 pnpm run build:app:assets;
-
-sed -i "s/\.\/render.js/.\/render.js?version=$VERSION_TAG/g" resources/public/js/worker/main*.js
 
 rsync -ar resources/public/ target/dist/
 

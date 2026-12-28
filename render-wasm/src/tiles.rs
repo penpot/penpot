@@ -1,8 +1,8 @@
 use crate::render::Surfaces;
 use crate::uuid::Uuid;
 use crate::view::Viewbox;
+use rustc_hash::{FxHashMap, FxHashSet};
 use skia_safe as skia;
-use std::collections::{HashMap, HashSet};
 #[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 pub struct Tile(pub i32, pub i32);
 
@@ -315,15 +315,15 @@ pub fn tile_atlas_compose_scale(slot_size: i32) -> f32 {
 
 // This structure is useful to keep all the shape uuids by shape id.
 pub struct TileHashMap {
-    grid: HashMap<Tile, HashSet<Uuid>>,
-    index: HashMap<Uuid, HashSet<Tile>>,
+    grid: FxHashMap<Tile, FxHashSet<Uuid>>,
+    index: FxHashMap<Uuid, FxHashSet<Tile>>,
 }
 
 impl TileHashMap {
     pub fn new() -> Self {
         TileHashMap {
-            grid: HashMap::new(),
-            index: HashMap::new(),
+            grid: FxHashMap::default(),
+            index: FxHashMap::default(),
         }
     }
 
@@ -334,7 +334,7 @@ impl TileHashMap {
         true
     }
 
-    pub fn get_shapes_at(&mut self, tile: Tile) -> Option<&HashSet<Uuid>> {
+    pub fn get_shapes_at(&mut self, tile: Tile) -> Option<&FxHashSet<Uuid>> {
         self.grid.get(&tile)
     }
 
@@ -348,7 +348,7 @@ impl TileHashMap {
         }
     }
 
-    pub fn get_tiles_of(&mut self, shape_id: Uuid) -> Option<&HashSet<Tile>> {
+    pub fn get_tiles_of(&mut self, shape_id: Uuid) -> Option<&FxHashSet<Tile>> {
         self.index.get(&shape_id)
     }
 

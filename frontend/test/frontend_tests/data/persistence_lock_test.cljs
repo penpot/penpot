@@ -52,7 +52,7 @@
 
 (defn- saved
   [revn]
-  #(rx/of {:revn revn}))
+  #(rx/of (thp/save-response revn)))
 
 (def ^:private lock
   "The lock a failed save leaves, set by hand."
@@ -83,7 +83,7 @@
                     (thp/open-file file-id page-id (thp/file-data page-id shape-id "B"))
                     (thp/rename-commit file-id page-id shape-id "A" "B")
                     ::dps/force-persist)
-         (await (async/wait-for #(plk/locked? @store) "the failed save locks the workspace"))
+         (await (async/wait-for-store store #(plk/locked? @store) "the failed save locks the workspace"))
          (reset! made [])
          (ptk/emit! store
                     (dch/commit-changes {:redo-changes [(thp/rename page-id shape-id "C")]
@@ -110,12 +110,7 @@
         rename  (fn [from to]
                   (dch/commit-changes {:redo-changes [(thp/rename page-id rect-id to)]
                                        :undo-changes [(thp/rename page-id rect-id from)]}))
-        group   (uuid/next)
-        entry   {:undo-changes [(thp/rename page-id rect-id "A")]
-                 :redo-changes [(thp/rename page-id rect-id "B")]
-                 :undo-group group
-                 :undo-groups #{group}
-                 :tags #{}}
+        entry   (thp/undo-entry (thp/rename-commit (:id file) page-id rect-id "A" "B"))
         name-of #(:name (cths/get-shape (ths/get-file-from-state @store) :rect1))]
     (ptk/emit! store (rename "A" "B") #(assoc % :workspace-undo {:items [entry] :index 0}))
     (await (async/wait-for #(= "B" (name-of)) "the shape is renamed"))
@@ -156,7 +151,7 @@
                                                       (thp/file-data page-id shape-id "B")
                                                       (thp/file-data page-id lshape-id "Y")))
          (ptk/emit! store linked commit ::dps/force-persist)
-         (await (async/wait-for #(plk/locked? @store) "this file's failed save locks the workspace"))
+         (await (async/wait-for-store store #(plk/locked? @store) "this file's failed save locks the workspace"))
          (reset! made [])
          (ptk/emit! store (ptk/data-event :app.main.data.common/change-team-role))
          (await (async/wait-for #(seq @made) "the library's rename is undone"))
@@ -164,13 +159,13 @@
          (t/is (= "X" (thp/shape-name store lib-id page-id lshape-id)))
          (t/is (= "A" (thp/shape-name store file-id page-id shape-id)))
          (ptk/emit! store ::dps/force-persist)
-         (await (async/wait-for #(= :saved (get-in @store [:persistence :status]))
-                                "the undo is saved"))
+         (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                                      "the undo is saved"))
          (rx/dispose! sub)
          (t/is (= 3 (count @requests)))
          (t/is (= lib-id (get-in (nth @requests 2) [1 :id])))
          (t/is (not (plk/locked? @store)))))
-     (answers (saved 1) server-error (saved 2)))))
+     (answers (saved 0) server-error (saved 1)))))
 
 ;; Scenario: texts without layout data are measured while the workspace is
 ;; locked, as on a reload during the lock. Proves: the derived layout still

@@ -617,6 +617,22 @@
 
     (t/is (= [child-id] (get-in data' [:components component-id :objects main-id :shapes])))))
 
+(t/deftest migration-legacy-5-completes-local-component-link-before-file-schema-check
+  (let [migration-id "legacy-5"
+        file         (-> (thf/sample-file :file1)
+                         (tho/add-simple-component :component1 :root1 :child1)
+                         (ths/update-shape :root1 :component-file nil)
+                         (assoc :migrations (disj cfm/available-migrations migration-id)))]
+    (t/is (thrown-with-msg? #?(:clj Exception :cljs js/Error)
+                            #"invalid file data"
+                            (ctf/check-file-data (:data file))))
+
+    (let [file' (cfm/migrate-file file {})
+          shape (ths/get-shape file' :root1)]
+      (t/is (contains? (:migrations file') migration-id))
+      (t/is (= (thi/id :component1) (:component-id shape)))
+      (t/is (= (:id file) (:component-file shape))))))
+
 (defn- make-path-shape
   [shape-id]
   (cts/setup-shape {:id shape-id

@@ -110,11 +110,35 @@
   "Load `objects` through `wasm.api/set-objects` without forcing, so a page
   with enough shapes takes the chunked async path. Resolves once the load
   has rendered."
-  [objects dims]
-  (run-with-wasm {:dims dims}
-                 #(let [rendered (p/deferred)]
-                    (wasm.api/set-objects objects (fn [] (p/resolve rendered nil)) nil false)
-                    rendered)))
+  ([objects dims]
+   (load-large-page objects dims nil))
+  ([objects dims host-attrs]
+   (run-with-wasm {:dims dims :host-attrs host-attrs}
+                  #(let [rendered (p/deferred)]
+                     (wasm.api/set-objects objects (fn [] (p/resolve rendered nil)) nil false)
+                     rendered))))
+
+(defn- recording-host-attrs
+  "Host attrs that record the `objects` each shape upload receives."
+  [received]
+  (fn [_shape objects & _]
+    (swap! received conj objects)
+    (no-pending-fonts)))
+
+(t/deftest ^:async page-load-uploads-shapes-with-the-page-objects
+  ;; Workers read svg-raw children from these objects (#13690)
+  (let [objects  (page-objects (rect-shape) (rect-shape))
+        received (atom [])]
+    (await (load-page objects {} (recording-host-attrs received)))
+    (t/is (seq @received))
+    (t/is (every? #(= objects %) @received))))
+
+(t/deftest ^:async large-page-load-uploads-shapes-with-the-page-objects
+  (let [objects  (apply page-objects (repeatedly wasm.api/ASYNC_THRESHOLD rect-shape))
+        received (atom [])]
+    (await (load-large-page objects {} (recording-host-attrs received)))
+    (t/is (seq @received))
+    (t/is (every? #(= objects %) @received))))
 
 (t/deftest ^:async page-load-requests-resize-for-stale-auto-height-text
   (let [text   (text-shape :auto-height 100 17)

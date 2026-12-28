@@ -21,13 +21,15 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
+   [app.main.ui.ds.foundations.typography :as t]
+   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.icons :as deprecated-icon]
+   [app.main.ui.modal :refer [dialog*]]
    [app.plugins.register :as preg]
    [app.util.avatars :as avatars]
    [app.util.dom :as dom]
-   [app.util.globals :as global]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as kbd]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -211,75 +213,69 @@
       (let [listener (preg/subscribe-registry! #(reset! plugins-state* (preg/plugins-list)))]
         (partial preg/unsubscribe-registry! listener)))
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :plugin-management)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click modal/hide!}]
-      [:div {:class (stl/css :modal-title)} (tr "workspace.plugins.title")]
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title (tr "workspace.plugins.title")}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :top-bar)}
-        [:> search-bar* {:on-change on-url-change
-                         :on-submit on-install
-                         :value plugin-url
-                         :placeholder (tr "workspace.plugins.search-placeholder")
-                         :class (stl/css-case :input-error error?)}]
+     [:> modal-content* {:class (stl/css :modal-content :management-content)}
+      [:div {:class (stl/css :top-bar)}
+       [:> search-bar* {:on-change on-url-change
+                        :on-submit on-install
+                        :value plugin-url
+                        :placeholder (tr "workspace.plugins.search-placeholder")
+                        :class (stl/css-case :input-error error?)}]
 
-        [:> button* {:variant "primary"
-                     :disabled @fetching-manifest?
-                     :on-click on-install}
-         (tr "workspace.plugins.install")]]
+       [:> button* {:variant "primary"
+                    :disabled @fetching-manifest?
+                    :on-click on-install}
+        (tr "workspace.plugins.install")]]
 
-       (when error-url?
-         [:div {:class (stl/css-case :info true :error error?)}
-          (tr "workspace.plugins.error.url")])
+      (when error-url?
+        [:div {:class (stl/css-case :info true :error error?)}
+         (tr "workspace.plugins.error.url")])
 
-       (when error-manifest?
-         [:div {:class (stl/css-case :info true :error error?)}
-          (tr "workspace.plugins.error.manifest")])
+      (when error-manifest?
+        [:div {:class (stl/css-case :info true :error error?)}
+         (tr "workspace.plugins.error.manifest")])
 
-       (when error-global?
-         [:div {:class (stl/css-case :info true :error error?)}
-          (tr "workspace.plugins.error.global-not-allowed")])
+      (when error-global?
+        [:div {:class (stl/css-case :info true :error error?)}
+         (tr "workspace.plugins.error.global-not-allowed")])
 
-       (when-not (empty? plugins-state)
-         [:> i18n/tr-html*
-          {:class (stl/css :discover)
-           :on-click #(st/emit! (ev/event {::ev/name "open-plugins-list"}))
-           :content (tr "workspace.plugins.discover" cfg/plugins-list-uri)}])
+      (when-not (empty? plugins-state)
+        [:> i18n/tr-html*
+         {:class (stl/css :discover)
+          :on-click #(st/emit! (ev/event {::ev/name "open-plugins-list"}))
+          :content (tr "workspace.plugins.discover" cfg/plugins-list-uri)}])
 
-       [:hr]
+      [:hr {:class (stl/css :separator)}]
 
-       (if (empty? plugins-state)
-         [:div {:class (stl/css :plugins-empty)}
-          [:div {:class (stl/css :plugins-empty-logo)}
-           [:> icon* {:icon-id i/puzzle :size "m"}]]
-          [:div {:class (stl/css :plugins-empty-text)} (tr "workspace.plugins.empty-plugins")]
-          [:a {:class (stl/css :plugins-link)
-               :href cfg/plugins-list-uri
-               :target "_blank"
-               :on-click #(st/emit! (ev/event {::ev/name "open-plugins-list"}))}
-           (tr "workspace.plugins.plugin-list-link")
-           [:> icon* {:icon-id i/external-link
-                      :size "s"
-                      :class (stl/css :plugins-link-icon)}]]]
+      (if (empty? plugins-state)
+        [:div {:class (stl/css :plugins-empty)}
+         [:div {:class (stl/css :plugins-empty-logo)}
+          [:> icon* {:icon-id i/puzzle :size "m"}]]
+         [:div {:class (stl/css :plugins-empty-text)} (tr "workspace.plugins.empty-plugins")]
+         [:a {:class (stl/css :plugins-link)
+              :href cfg/plugins-list-uri
+              :target "_blank"
+              :on-click #(st/emit! (ev/event {::ev/name "open-plugins-list"}))}
+          (tr "workspace.plugins.plugin-list-link")
+          [:> icon* {:icon-id i/external-link
+                     :size "s"
+                     :class (stl/css :plugins-link-icon)}]]]
 
-         [:*
-          [:> title-bar* {:collapsable false
-                          :title (tr "workspace.plugins.installed-plugins")}]
+        [:*
+         [:> title-bar* {:collapsable false
+                         :title (tr "workspace.plugins.installed-plugins")}]
 
-          [:div {:class (stl/css :plugins-list)}
-           (for [[idx manifest] (d/enumerate plugins-state)]
-             [:> plugin-entry* {:key (dm/str "plugin-" idx)
-                                :index idx
-                                :manifest manifest
-                                :user-can-edit user-can-edit?
-                                :remove-disabled (contains? @in-flight* (:plugin-id manifest))
-                                :on-open-plugin on-open-plugin
-                                :on-remove-plugin on-remove-plugin}])]])]]]))
+         [:div {:class (stl/css :plugins-list)}
+          (for [[idx manifest] (d/enumerate plugins-state)]
+            [:> plugin-entry* {:key (dm/str "plugin-" idx)
+                               :index idx
+                               :manifest manifest
+                               :user-can-edit user-can-edit?
+                               :remove-disabled (contains? @in-flight* (:plugin-id manifest))
+                               :on-open-plugin on-open-plugin
+                               :on-remove-plugin on-remove-plugin}])]])]]))
 
 (mf/defc plugins-permission-list*
   {::mf/private true}
@@ -386,17 +382,6 @@
       [:p {:class (stl/css :permissions-list-text)}
        (tr "workspace.plugins.permissions.clipboard-read")]])])
 
-(defn- accept-on-enter
-  "Keydown handler that accepts a plugin dialog with Enter only. Enter on a
-  button is left to that button, and a held Enter (repeated keydown) does
-  not accept a dialog that has just opened."
-  [on-accept]
-  (fn [event]
-    (when (and (kbd/enter? event)
-               (not (.-repeat ^js event))
-               (not= "BUTTON" (dom/get-tag-name (dom/get-target event))))
-      (on-accept event))))
-
 (mf/defc plugins-permissions-dialog
   {::mf/register modal/components
    ::mf/register-as :plugin-permissions}
@@ -408,16 +393,22 @@
         permissions
         (-> plugin :permissions set)
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "allow-plugin-permissions"
                                 :host host
                                 :permissions (str/join ", " permissions)})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -430,38 +421,28 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (let [on-key-down (accept-on-enter on-accept-dialog)]
-        (.addEventListener ^js global/document "keydown" on-key-down)
-        #(.removeEventListener ^js global/document "keydown" on-key-down)))
+    [:> dialog* {:size "medium"
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
+     [:> modal-header* {:title (tr "workspace.plugins.permissions.title" (str/upper (:name plugin)))}]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :plugin-permissions)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click on-close-dialog}]
-      [:div {:class (stl/css :modal-title)} (tr "workspace.plugins.permissions.title" (str/upper (:name plugin)))]
+     [:> modal-content* {:class (stl/css :modal-content :permissions-content)}
+      [:> plugins-permission-list* {:permissions permissions}]
 
-      [:div {:class (stl/css :modal-content)}
-       [:> plugins-permission-list* {:permissions permissions}]
+      (when-not (contains? cfg/plugins-whitelist host)
+        [:div {:class (stl/css :permissions-disclaimer)}
+         (tr "workspace.plugins.permissions.disclaimer")])]
 
-       (when-not (contains? cfg/plugins-whitelist host)
-         [:div {:class (stl/css :permissions-disclaimer)}
-          (tr "workspace.plugins.permissions.disclaimer")])]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :class (stl/css :button-expand)
+                   :on-click on-close-dialog}
+       (tr "ds.confirm-cancel")]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :class (stl/css :button-expand)
-                     :on-click on-close-dialog}
-         (tr "ds.confirm-cancel")]
-
-        [:> button* {:variant "primary"
-                     :class (stl/css :button-expand)
-                     :on-click on-accept-dialog}
-         (tr "ds.confirm-allow")]]]]]))
+      [:> button* {:variant "primary"
+                   :class (stl/css :button-expand)
+                   :on-click on-accept-dialog}
+       (tr "ds.confirm-allow")]]]))
 
 
 (mf/defc plugins-permissions-updated-dialog
@@ -475,16 +456,22 @@
         permissions
         (-> plugin :permissions set)
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "allow-plugin-permissions"
                                 :host host
                                 :permissions (->> permissions (str/join ", "))})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -497,37 +484,26 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (let [on-key-down (accept-on-enter on-accept-dialog)]
-        (.addEventListener ^js global/document "keydown" on-key-down)
-        #(.removeEventListener ^js global/document "keydown" on-key-down)))
+    [:> dialog* {:size "medium"
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
+     [:> modal-header* {:title (tr "workspace.plugins.permissions-update.title" (str/upper (:name plugin)))}]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :plugin-permissions)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click on-close-dialog}]
-      [:div {:class (stl/css :modal-title)}
-       (tr "workspace.plugins.permissions-update.title" (str/upper (:name plugin)))]
+     [:> modal-content* {:class (stl/css :modal-content :permissions-content)}
+      [:div {:class (stl/css :modal-paragraph)}
+       (tr "workspace.plugins.permissions-update.warning")]
+      [:> plugins-permission-list* {:permissions permissions}]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-paragraph)}
-        (tr "workspace.plugins.permissions-update.warning")]
-       [:> plugins-permission-list* {:permissions permissions}]]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :class (stl/css :button-expand)
+                   :on-click on-close-dialog}
+       (tr "ds.confirm-cancel")]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :class (stl/css :button-expand)
-                     :on-click on-close-dialog}
-         (tr "ds.confirm-cancel")]
-
-        [:> button* {:variant "primary"
-                     :class (stl/css :button-expand)
-                     :on-click on-accept-dialog}
-         (tr "ds.confirm-allow")]]]]]))
+      [:> button* {:variant "primary"
+                   :class (stl/css :button-expand)
+                   :on-click on-accept-dialog}
+       (tr "ds.confirm-allow")]]]))
 
 
 (mf/defc plugins-try-out-dialog
@@ -537,14 +513,20 @@
 
   (let [{:keys [icon host name]} plugin
 
-        on-accept-dialog
+        accept-dialog
         (mf/use-fn
          (mf/deps on-accept)
-         (fn [event]
-           (dom/prevent-default event)
+         (fn []
            (st/emit! (ev/event {::ev/name "try-out-accept"})
                      (modal/hide))
            (when on-accept (on-accept))))
+
+        on-accept-dialog
+        (mf/use-fn
+         (mf/deps accept-dialog)
+         (fn [event]
+           (dom/prevent-default event)
+           (accept-dialog)))
 
         on-close-dialog
         (mf/use-fn
@@ -555,37 +537,30 @@
                      (modal/hide))
            (when on-close (on-close))))]
 
-    (mf/with-effect [on-accept-dialog]
-      (let [on-key-down (accept-on-enter on-accept-dialog)]
-        (.addEventListener ^js global/document "keydown" on-key-down)
-        #(.removeEventListener ^js global/document "keydown" on-key-down)))
+    [:> dialog* {:size "medium"
+                 :on-close on-close-dialog
+                 :on-enter accept-dialog}
+     [:> modal-header* {:class (stl/css :try-out-header)}
+      [:div {:class (stl/css :plugin-icon)}
+       [:img {:src (if (some? icon)
+                     (icon-url host icon)
+                     (avatars/generate {:name name}))}]]
+      [:> heading* {:level 2
+                    :typography t/headline-medium
+                    :class (stl/css :try-out-title)}
+       (tr "workspace.plugins.try-out.title" (str/upper (:name plugin)))]]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog :plugin-try-out)}
-      [:> icon-button* {:variant "ghost"
-                        :tooltip-class (stl/css :close-btn)
-                        :aria-label (tr "labels.close")
-                        :icon i/close
-                        :on-click on-close-dialog}]
-      [:div {:class (stl/css :modal-title)}
-       [:div {:class (stl/css :plugin-icon)}
-        [:img {:src (if (some? icon)
-                      (icon-url host icon)
-                      (avatars/generate {:name name}))}]]
-       (tr "workspace.plugins.try-out.title" (str/upper (:name plugin)))]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:div {:class (stl/css :modal-message)}
+       (tr "workspace.plugins.try-out.message")]]
 
-      [:div {:class (stl/css :modal-content)}
-       [:div {:class (stl/css :modal-message)}
-        (tr "workspace.plugins.try-out.message")]]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :class (stl/css :button-expand)
+                   :on-click on-close-dialog}
+       (tr "workspace.plugins.try-out.cancel")]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:variant "secondary"
-                     :class (stl/css :button-expand)
-                     :on-click on-close-dialog}
-         (tr "workspace.plugins.try-out.cancel")]
-
-        [:> button* {:variant "primary"
-                     :class (stl/css :button-expand)
-                     :on-click on-accept-dialog}
-         (tr "workspace.plugins.try-out.try")]]]]]))
+      [:> button* {:variant "primary"
+                   :class (stl/css :button-expand)
+                   :on-click on-accept-dialog}
+       (tr "workspace.plugins.try-out.try")]]]))

@@ -186,6 +186,18 @@ debug.debug_all();
 debug.debug_none();
 ```
 
+## Release assets
+
+The release build places frontend JavaScript, worker files, WebAssembly and translation modules under a build-specific path such as `/js/<build-id>/`. The same build identifier must be used by the asset producers and the HTML that references them. Development and watch builds keep their existing unversioned paths.
+
+`frontend/scripts/build` sets `VERSION_TAG` to the version and build timestamp in seconds and configures all asset producers. For a direct release, set `PENPOT_VERSIONED_ASSETS=true` and a path-safe `VERSION_TAG` in the environment shared by the WASM build and the frontend build commands. The identifier `worker` is reserved for the development worker path. The frontend `build:app:main` and `build:app:worker` scripts derive their output paths from that identifier. Direct Shadow CLI calls also require `PENPOT_MAIN_OUTPUT_DIR`, `PENPOT_WORKER_OUTPUT_DIR` and `PENPOT_WORKER_ASSET_PATH` to match the identifier; prefer the package scripts. Do not reuse an identifier for different build output: builds of the same version started within the same second receive the same tag.
+
+Images, CSS, fonts and plugins keep their existing paths and cache behavior. These resources may come from a different build than the page, so the versioned directory does not guarantee cross-version consistency for them. Entry HTML and runtime-generated `js/config.js` remain at stable paths and are not immutable assets.
+
+The frontend server can cache successfully served versioned assets for a long time, but a missing versioned asset returns 404 with `no-store` rather than the application HTML. This layout does not retain old builds or configure Cloudflare. A CDN cache hit can serve an old asset, but a cache miss can return 404 after the origin has changed, including on self-hosted installations. It does not guarantee that an old session or a mixed-version deployment will keep working.
+
+The server does not honor HTTP Range requests for versioned assets: it returns the complete file instead. This prevents a range error from receiving the immutable asset cache header.
+
 ## Translations (I18N)
 
 ### How it works
@@ -201,24 +213,7 @@ msgid "auth.create-demo-account"
 msgstr "Create demo account"
 ```
 
-The files are automatically bundled into the <code class="language-bash">index.html</code> file on
-compile time (in development and production). The bundled content is a
-simplified version of this data structure to avoid loading unnecesary
-data. The development environment has a watch process that detect
-changes on that file and recompiles the <code class="language-bash">index.html</code>.
-
-**There are no hot reload for translations strings**, you just need to
-refresh the browser tab to refresh the translations in the running the
-application.
-
-Finally, when you have finished adding texts, execute the following command
-inside the devenv, to reformat the file before commiting the file into the
-repository:
-
-```bash
-# cd <repo>/frontend
-pnpm run translations
-```
+The asset build compiles the PO files into JavaScript translation modules. Release builds load these modules from the same build-specific asset directory as the frontend; development uses the unversioned paths. The asset watcher regenerates modules when translations change, but an already imported module does not necessarily reload. Refresh the browser tab to check updated translations.
 
 At Penpot core team we maintain manually the english and spanish .po files. All
 the others are managed in https://weblate.org.
@@ -228,7 +223,7 @@ you need to add it in two places:
 
 ```bash
 frontend/src/app/util/i18n.cljs (supported-locales)
-frontend/gulpfile.js (const langs)
+frontend/scripts/_helpers.js (langs)
 ```
 
 ### How to use it
@@ -303,15 +298,15 @@ Ensure your development environment docker image is up to date.
 
 **NOTE** You can learn more about how to set up, start and stop our development environment [here](/technical-guide/developer/devenv)
 
-#### Release mode
+#### Build the frontend
 
-This is not required, but it may be convenient to compile Penpot in release mode before running the tests. This way they will be much quicker and stable. For this, go to the frontend window in the tmux session (<code class="language-bash">Ctrl + b 1</code>), interrupt the watch process with <code class="language-bash">Ctrl + C</code> and type:
+Playwright serves the release bundle from <code class="language-bash">frontend/resources/public</code>, not the live sources. Before running the tests, build the frontend from the frontend window in the tmux session (<code class="language-bash">Ctrl + b 1</code>). Interrupt the watch process with <code class="language-bash">Ctrl + C</code> and run:
 
 ```bash
 ./scripts/e2e-lock ./scripts/build
 ```
 
-Obviously, in this mode if you make changes to the source code, you will need to repeat the build manually each time. It may be useful to use wath mode when debugging a single test, and use release mode to run all the suite.
+Rebuild after product code or asset changes, or after switching to a branch with different sources or assets. Changes only to integration specs do not require a rebuild. Watch mode does not replace the release build for these tests.
 
 
 ### Running the integration tests
@@ -637,6 +632,19 @@ page.getByText("Penpot is the free open-");
 ```
 
 To locate the rest of the elements we continue exploring the list of queries according to the order of priority. If none of the above options match the item, we resort to <code class="language-js">getByTestId</code> as a last resort.
+
+#### Keyboard shortcuts and modifier keys
+
+Penpot maps its shortcuts to the user's OS: <code class="language-js">Ctrl</code> on Linux and Windows, <code class="language-js">Command</code> on macOS. Playwright's Chromium reports the real host OS, so a test that presses a literal <code class="language-js">Control</code> passes on Linux and fails on macOS.
+
+Use <code class="language-js">ControlOrMeta</code> for the primary modifier, both in key presses and in clicks:
+
+```js
+await page.keyboard.press("ControlOrMeta+d");
+await layer.click({ modifiers: ["ControlOrMeta"] });
+```
+
+Keep <code class="language-js">Control</code> only when the app reads the Ctrl key itself on every OS, or when the test records a raw key combination, such as a custom shortcut.
 
 #### Assertions
 

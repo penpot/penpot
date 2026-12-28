@@ -14,7 +14,7 @@ pushd "$_SCRIPT_DIR" > /dev/null
 
 . ./_build_env frontend
 
-node --test scripts/cargo-build.test.cjs || exit $?
+node --test scripts/cargo-build.test.js || exit $?
 
 setup
 

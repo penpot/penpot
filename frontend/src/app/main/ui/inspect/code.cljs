@@ -12,7 +12,9 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
    [app.common.types.shape-tree :as ctst]
+   [app.common.uuid :as uuid]
    [app.config :as cfg]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
@@ -20,13 +22,12 @@
    [app.main.store :as st]
    [app.main.ui.components.code-block :refer [code-block*]]
    [app.main.ui.components.copy-button :refer [copy-button*]]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks.resize :refer [use-resize-hook]]
    [app.main.ui.shapes.text.fontfaces :refer [shapes->fonts]]
-   [app.util.clipboard :as clipboard]
    [app.util.code-beautify :as cb]
    [app.util.code-gen :as cg]
    [app.util.code-gen.markup-svg-wasm :as svg.wasm]
@@ -58,7 +59,8 @@
 (defn get-viewer-objects
   ([]
    (let [route      (deref refs/route)
-         page-id    (:page-id (:query-params route))]
+         page-id    (let [id (-> route :query-params :page-id)]
+                      (if (uuid? id) id (uuid/parse* id)))]
      (get-viewer-objects page-id)))
   ([page-id]
    (l/derived
@@ -209,18 +211,29 @@
          (fn [value]
            (reset! markup-type* value)))
 
+        markup-options
+        (mf/with-memo []
+          [{:id "html"
+            :label (tr "labels.html")
+            :value "html"}
+           {:id "svg"
+            :label (tr "labels.svg")
+            :value "svg"}])
+
         handle-copy-all-code
         (mf/use-fn
          (mf/deps style-code markup-code images-data fonts-data)
          (fn []
-           (clipboard/to-clipboard (gen-all-code style-code markup-code images-data fonts-data))
-           (let [origin (if (= :workspace from)
-                          "workspace"
-                          "viewer")]
-             (st/emit! (ev/event
-                        {::ev/name "copy-inspect-code"
-                         ::ev/origin origin
-                         :type "all"})))))
+           (dclp/copy-text
+            (gen-all-code style-code markup-code images-data fonts-data)
+            (fn []
+              (let [origin (if (= :workspace from)
+                             "workspace"
+                             "viewer")]
+                (st/emit! (ev/event
+                           {::ev/name "copy-inspect-code"
+                            ::ev/origin origin
+                            :type "all"})))))))
 
         ;;handle-open-review
         ;;(mf/use-fn
@@ -350,15 +363,12 @@
                    :size "s"
                    :class (stl/css :collapsabled-icon)}]]
 
-       [:& radio-buttons {:selected markup-type
-                          :on-change set-markup
-                          :class (stl/css :code-lang-options)
-                          :wide true
-                          :name "listing-style"}
-        [:& radio-button {:value "html"
-                          :id :html}]
-        [:& radio-button {:value "svg"
-                          :id :svg}]]
+       [:> radio-buttons* {:selected markup-type
+                           :on-change set-markup
+                           :class (stl/css :code-lang-options)
+                           :extended true
+                           :name "listing-style"
+                           :options markup-options}]
 
        [:div {:class (stl/css :action-btns)}
         [:> icon-button* {:variant "ghost"

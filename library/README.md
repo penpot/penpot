@@ -78,6 +78,10 @@ Older versions ignored `flows`. If you previously passed an array or `null`, omi
 
 The export methods check that each flow starts on a different board on its own page before writing the archive, even if the page is still open. If that check fails, they reject with a `BuilderError`. This is not a full validation of the file.
 
+`exportAsBytes()`, `exportAsBlob()` and `exportStream()` accept the same export options. `version` defaults to `1`, which writes a separate entry for each shape. Pass `version: 2` for a compact archive with chunked pages and packed resources. Older Penpot importers that do not support the compact layout reject these archives.
+
+`chunkSize` sets the compact chunk budget in uncompressed JSON bytes. It must be a positive integer no greater than the default, 5 MiB. An unsupported `version` or invalid `chunkSize` throws synchronously. In contrast, invalid page identities or flow destinations reject the export promise with `BuilderError` before any archive bytes are written. `onProgress` receives `{total, item, path}` after each step: an entry in version `1`, or a whole page or resource family for chunked content in version `2`.
+
 ## Developer Guide
 
 ### How to publish

@@ -20,9 +20,11 @@ The `.penpot` format (version 3) uses a ZIP container with JSON files for metada
 
 | Version | Description | Status |
 |---------|-------------|--------|
-| v1 | Custom binary format | Deprecated |
+| v1 | Custom binary format | Deprecated; imports off by default, opt in with `enable-binfile-v1` |
 | v2 | SQLite-based format | Removed (never released) |
 | v3 | ZIP + JSON format | **Current** |
+
+Do not confuse this file-format version with the `version` of the manifest, which names the layout of the pages and collections of one package; see [Manifest Specification](#manifest-specification).
 
 ## File Structure
 
@@ -31,26 +33,31 @@ A `.penpot` file contains the following structure:
 ```
 pencil.penpot (ZIP archive)
 ├── manifest.json                          # Root metadata
+├── objects.json                           # Storage object metadata, packed (2 and 3)
 ├── files/
 │   ├── {file-id}.json                     # File metadata
 │   └── {file-id}/
 │       ├── pages/
 │       │   ├── {page-id}.json             # Page metadata
 │       │   └── {page-id}/
-│       │       └── {shape-id}.json        # Individual shapes
-│       ├── media/
-│       │   └── {media-id}.json            # Media references
-│       ├── colors/
-│       │   └── {color-id}.json            # Library colors
-│       ├── components/
-│       │   └── {component-id}.json        # Library components
-│       ├── typographies/
-│       │   └── {typography-id}.json       # Library typographies
+│       │       ├── {shape-id}.json        # Individual shapes (version 1)
+│       │       └── chunks/{i}.json        # Page chunks (2 and 3)
+│       │                                  #   .json.{codec} in version 3
+│       ├── media.json                     # Media references, packed (2 and 3)
+│       ├── colors.json                    # Library colors, packed (2 and 3)
+│       ├── components.json                # Library components, packed (2 and 3)
+│       ├── typographies.json              # Library typographies, packed (2 and 3)
+│       ├── thumbnails.json                # Thumbnail metadata, packed (2 and 3)
+│       ├── {family}/chunks/{i}.json       # Parts of a packed family (2 and 3)
 │       ├── tokens.json                    # Design tokens library
-│       └── thumbnails/
-│           └── {tag}/{page-id}/{frame-id}.json  # Thumbnail metadata
+│       ├── media/{media-id}.json          # One entry per object: version 1;
+│       ├── colors/{color-id}.json         #   also accepted on import in 2 and 3
+│       ├── components/{component-id}.json
+│       ├── typographies/{typography-id}.json
+│       └── thumbnails/{tag}/{page-id}/{frame-id}.json
 └── objects/
-    ├── {uuid}.json                        # Storage object metadata
+    ├── chunks/{i}.json                    # Parts of objects.json (2 and 3)
+    ├── {uuid}.json                        # Storage object metadata (version 1)
     └── {uuid}.{ext}                       # Binary media files (png, jpg, etc.)
 ```
 
@@ -81,7 +88,7 @@ The `manifest.json` file is the root of the archive and contains metadata about 
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `version` | integer | Yes | Format version (currently `1`) |
+| `version` | integer | Yes | Version of the layout: `1` writes one JSON entry per shape and packs nothing; `2` writes chunked pages and packs the per-object families as plain JSON; `3` writes the same layouts with chunks and packed families compressed by a codec. This is the manifest version, not the file-format version of the table above |
 | `type` | string | Yes | Must be `"penpot/export-files"` |
 | `generatedBy` | string | No | Penpot version that created the file |
 | `refer` | string | No | Source system (typically `"penpot"`) |
@@ -90,6 +97,12 @@ The `manifest.json` file is the root of the archive and contains metadata about 
 | `files[].name` | string | Yes | File name |
 | `files[].features` | array | Yes | Set of feature flags |
 | `relations` | array | No | Library relationships `[file-id, library-id]` |
+
+New exports with manifest version `2` or `3` add `binfile/compact-v1` to each file's manifest features. This package-only signal makes older importers that check supported features reject the package instead of silently importing incomplete files. The signal is not written to the exported file's own features or persisted on import. Compact packages generated before this signal was added remain readable by the new importer but do not gain this protection on older installations.
+
+The public SSE `import-binfile` RPC is removed. Clients that used it must upload in chunks, call `create-import-binfile-job`, and monitor the job outcome. Requests to the removed RPC return 404.
+
+Compact is the default export layout for both the frontend and the backend when no `:variant` is requested. `disable-binfile-v3-compact` only stops the frontend from sending `:variant :compact`; it does not restore the verbose backend default. Upgrade every RPC server and `binfile` worker before deploying this default: older workers reject the `:variant` job parameter, and older importers reject compact packages through the `binfile/compact-v1` signal. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
 
 ### Example
 
@@ -207,8 +220,36 @@ V3 import requires at least one page per file. The file and page UUIDs in each p
 | `background` | string | No | Background color (hex) |
 | `flows` | object | No | Prototype flows keyed by their UUIDs |
 | `guides` | object | No | Ruler guides |
+| `chunks` | integer | Only in versions 2 and 3 | How many chunk entries the page has |
 
-When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. Both v1 and v3 imports check flow identity and board references for objects and lists.
+A manifest with `version: 2` or `3` stores the shapes of a page in chunks and writes no per-shape files: the entry of the page names them with `chunks`, and chunk `i` lives at `files/{file-id}/pages/{page-id}/chunks/{i}.json` as a stream of `[id, shape]` pairs, one json value per line (a JSONL file); in `version: 3` the chunk is `chunks/{i}.json.{codec}` and its payload is a frame of that codec. A plain chunk holds at most 5 MiB of uncompressed JSON — a quarter of the 20 MiB an importer accepts per text entry — and a codec chunk at most 18 MiB of uncompressed JSON, 2 MiB under the same cap; both count the line breaks of the chunk, so a big page stays importable. A chunk that carries a single shape bigger than that is the exception, because a shape cannot be split. A shape omits what the reader rebuilds: its `id` (the key of the chunk is the identity), `:page-id`, the geometry that follows from its transform, the `constraints-h`/`constraints-v` that follow from the tree, the default values and the empty collections. `:grow-type` is **not** one of them: an absent value and `:fixed` take different branches in the text resize path, so it is written as it is and the reader never invents it. Versions `2` and `3` also round every float to 4 decimals, so the same shape carries slightly different numbers than in version `1`. The importer reads both layouts and picks the layout of a page by the manifest version, so a `version: 1` package keeps opening, and so does a `version: 2` one written before the chunks, which carries the shapes in the entry of the page.
+
+The manifest declares the layout of the whole package, and the content must match it: a `version: 1` package that carries page chunks, a packed family main entry or the packed storage metadata is refused, because the verbose reader would import fewer objects than the package holds. A `version: 2` or `3` package is also refused if it carries individual shape entries for a page it imports. Earlier compact pages with inline shapes remain supported when they have no individual shape entries. Entries whose path matches nothing the importer knows (`foobar.json`) are ignored, and so is a family or storage chunk whose main entry is missing, in every version: no layout would read them.
+
+A chunk is JSONL: each line is one `[id, shape]` pair, so a tool that expects a single json document must read it as a stream. `jq` already does, and prints the shape of every line:
+
+```bash
+unzip -p pencil.penpot 'files/*/pages/*/chunks/0.json' | jq -c '.[1]'
+```
+
+
+### Packed Collections
+
+Versions `2` and `3` also pack the collections of a file into one entry each: `files/{file-id}/components.json`, `.../colors.json`, `.../typographies.json`, `.../media.json`, `.../thumbnails.json` (keyed by `tag/page-id/frame-id`) and the top-level `objects.json` for the storage-object metadata. A non-empty family always writes a `{"chunks": n}` header and its parts at `<family>/chunks/{i}.json[.{codec}]`, each a stream of `[key, value]` lines like a page chunk; the header is always plain `.json`, because it only carries the count, and it is written after its chunks. An empty family writes no entry.
+
+The reader also accepts an inline entry: a family entry without chunk entries is read as a json object keyed by object id. The writers never produce one, but a package written while the layout was being settled still opens.
+
+A family exists because its main entry exists: chunk entries whose main entry is missing are ignored, like any other path the importer does not manage. Inside a packed family the key of an object must match its `id` (for thumbnails, the key is `tag/page-id/frame-id`: three segments, parseable uuids and a tag that is neither blank nor carries a control character, with no trailing separator); a package where they disagree or carries an invalid tag is refused instead of dropping the object. The same rule applies to a per-entry thumbnail, whose tag is a path segment, and to a per-entry media descriptor, whose `id` must match the ID in its path. The descriptor's `file-id` and storage `media-id` are separate fields and need not match that ID. Pages keep the opposite rule on purpose: a page written before the shape pruning carries the `id` inside every shape, and it wins over the key.
+
+`@penpot/library` writes version `2` with the same packed families and the same header-plus-chunks rule, and version `1` with one entry per object (`files/{file-id}/components/{component-id}.json` and so on). It writes no thumbnails, because a build context has none. The importer accepts the packed layout and the per-entry layout in versions `2` and `3`; a package that carries the same family both packed and per entry is refused.
+
+### Codecs
+
+Version `3` writes the chunks and the packed families as frames of a codec, and names the codec in the entry suffix: `chunks/{i}.json.zstd`, `components/chunks/{i}.json.zstd`, `objects/chunks/{i}.json.zstd`. A family header (`components.json`) stays plain, because it only carries the count. A name ending in `.json` is plain JSON; a name ending in `.json.{codec}` is a frame of that codec, decompressed while reading, so the size limits count decompressed bytes. Adding a codec does not bump the manifest version: `3` means "the chunked layout, whose entries may carry a codec suffix". An unknown codec fails the import, naming the entry, instead of being skipped.
+
+### Prototype Flows
+
+When writing a file, give each flow an `id` that matches its key, a `name`, and a `startingFrame` UUID for its starting board on the same page. Use `flows` on the page, not `options.flows`. The binary v1 and ZIP-based v3 importers check flow identity and board references for objects and lists. The check also applies to pages stored in chunks.
 
 V3 import can convert a list in page-level `flows` without changing its order or destinations. Each entry must have a distinct flow ID and start on a distinct board on the same page. If page-level `flows` is present, it takes precedence even if invalid. If it is absent, Penpot recovers a list from `options.flows` only when the file's migration history shows that `legacy-55` was still pending. The importer uses the migration IDs from the file, not the manifest. If the file has no migration IDs, it uses the file's numeric version: 54 is before `legacy-55`, and 55 already includes it. A leftover copy from a migrated file does not restore deleted flows.
 
@@ -222,13 +263,13 @@ The viewer uses page-level `flows` to pick the first navigable starting board wh
 
 ### Shapes
 
-Individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json`.
+With a manifest `version: 1`, individual shapes are stored at `files/{file-id}/pages/{page-id}/{shape-id}.json`.
 
 Use the canonical lowercase UUIDs for the `file-id` and `page-id` path segments. The `shape-id` in the filename and the `id` in the JSON must identify the same UUID, and that UUID can appear only once on the page. Penpot and Library refuse to export a page when an object key is not a UUID or does not match the shape's `id`. The v3 importer rejects invalid or duplicate shape IDs rather than skipping or replacing a layer.
 
 For a page being imported, Penpot also rejects shape paths that use a different spelling of its file or page UUID, such as an uppercase or abbreviated UUID, or that put a slash between the shape UUID and `.json`. Penpot rejects these paths even if the ZIP also contains the shape at the expected path. On failure, Penpot does not save a partial import.
 
-If a page's root shape is absent, v3 import rebuilds it. If a shape with the reserved zero UUID is present but is not a root frame, import fails instead of replacing that shape.
+In any layout, if a page's root shape is absent, v3 import rebuilds it. If a shape is present at the reserved zero UUID but is not a root frame, import fails instead of replacing that shape.
 
 #### Shape Types
 
@@ -248,11 +289,11 @@ Penpot supports 9 shape types:
 
 #### Base Shape Attributes
 
-All shapes share these base attributes:
+All shapes share these base attributes. A version 2 shape also omits the ones the reader rebuilds (derived `selrect`/`points`, the default values and the empty collections), so the tables below describe version 1.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `id` | UUID | Yes | Shape identifier |
+| `id` | UUID | Yes in version 1 | Shape identifier; in versions 2 and 3 it is the key of the chunk and the shape does not carry it |
 | `name` | string | Yes | Shape name |
 | `type` | string | Yes | Shape type (see above) |
 | `selrect` | object | Yes | Selection rectangle `{x, y, width, height, x1, y1, x2, y2}` |
@@ -264,9 +305,9 @@ All shapes share these base attributes:
 
 Write matrices as objects with keys `a` through `f`, as in the example. The `.penpot` v3 reader also accepts a comma-separated coefficient string or an array `[a, b, c, d, e, f]`. An array must contain exactly six finite numbers, each between -2147483648 and 2147483647 inclusive. Penpot writes objects, not arrays or strings.
 
-Supply all eight `selrect` fields: `x1 = x`, `y1 = y`, `x2 = x + width`, and `y2 = y + height`. During v3 import, Penpot can fill in the corners of a page text's selection rectangle only if all four corner fields are missing or `null`, both matrices are exactly identity, there is no rotation or flip, and the stored position, positive dimensions, and four points corroborate the rectangle. The points must run clockwise from the top left. Even for very small text, both left points must lie strictly to the left of both right points, and both top points strictly above both bottom points. This does not change the stored points and does not apply to text inside a component definition.
+For an individual shape entry, supply all eight `selrect` fields: `x1 = x`, `y1 = y`, `x2 = x + width`, and `y2 = y + height`. During v3 import, Penpot can fill in the corners of a page text's selection rectangle only if all four corner fields are missing or `null`, both matrices are exactly identity, there is no rotation or flip, and the stored position, positive dimensions, and four points corroborate the rectangle. The points must run clockwise from the top left. Even for very small text, both left points must lie strictly to the left of both right points, and both top points strictly above both bottom points. This does not change the stored points. Penpot rejects invalid text rectangles inside a component definition instead of repairing their corners. Compact pages reconstruct geometry through their own expansion path.
 
-The v3 exporter rejects page roots and page text shapes with invalid matrix arrays, and page text shapes with a selection rectangle that has missing or `null` corners. It does not publish a ZIP or repair the stored file in these cases.
+When writing individual shape entries (manifest `version: 1`), the v3 exporter rejects page roots and page text shapes with invalid matrix arrays, and page text shapes with a selection rectangle that has missing or `null` corners. It does not publish a ZIP or repair the stored file in these cases.
 
 #### Geometry Attributes
 
@@ -297,15 +338,14 @@ Optional attributes available on all shapes:
 | `blocked` | boolean | Shape is locked |
 | `hidden` | boolean | Shape is hidden |
 | `collapsed` | boolean | Shape is collapsed |
-| `componentId` | UUID | Component reference |
-| `componentFile` | UUID | Component library file |
+| `componentId` | UUID | ID of the component |
+| `componentFile` | UUID | ID of the file that defines the component |
 | `shapeRef` | UUID | Shape reference for components |
 | `touched` | array | Modified component properties |
 | `interactions` | array | Prototype interactions |
 | `exports` | array | Export settings |
 | `grids` | array | Grid configurations |
 | `appliedTokens` | object | Applied design tokens |
-| `pluginData` | object | Plugin-specific data |
 
 When writing a stroke, use `strokeAlignment: "center"`, `"inner"`, or `"outer"`. During v3 import, Penpot converts `"inside"` to `"inner"` and `"outside"` to `"outer"` on page and component shapes. The conversion changes only the alignment. Other stroke settings still follow the normal import rules. Penpot cannot guarantee that the stroke looks the same as it did in the tool that created the file.
 
@@ -314,6 +354,8 @@ When writing a file, use `constraintsH: "leftright"` to keep both horizontal mar
 Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
 
 To navigate without a transition, omit `animation` from a `navigate` interaction. For v3 imports, Penpot treats `animation: null`, `animation: {}`, and `animation: { "animationType": null }` with no other animation fields as omission. It removes only the `animation` field, so the interaction can survive the migration that drops invalid interactions. This rule does not apply to other actions, unknown animation types, or animations with settings.
+
+A stored shape either includes both `componentId` and `componentFile` as UUIDs or omits both. Neither field can be `null`.
 
 #### Type-Specific Attributes
 
@@ -515,6 +557,8 @@ Each storage object has:
 - `objects/{uuid}.json` - Metadata
 - `objects/{uuid}.{ext}` - Binary content (png, jpg, svg, etc.)
 
+In versions `2` and `3` the metadata travels packed in the top-level `objects.json` header plus its `objects/chunks/{i}.json` parts, keyed by object id; the binary keeps one entry per object. A non-empty family always writes its header and its chunks, one chunk per budget; a family with no objects writes no entry.
+
 #### Metadata Schema
 
 | Field | Type | Required | Description |
@@ -570,22 +614,9 @@ Page thumbnails are stored at `files/{file-id}/thumbnails/{tag}/{page-id}/{frame
 
 ## Plugin Data
 
-Plugins can store custom data on files, pages, shapes, components, colors, and typographies using the `pluginData` field.
+Plugins can store custom data on files, pages, shapes, components, colors, and typographies in Penpot.
 
-### Structure
-
-```json
-{
-  "pluginData": {
-    "plugin-id": {
-      "key1": "value1",
-      "key2": "value2"
-    }
-  }
-}
-```
-
-The plugin ID is a keyword (e.g., `"my-plugin"`), and the values are string key-value pairs.
+Penpot excludes this data when it exports a `.penpot` file and discards it when it imports a package, including an older package that contains plugin data. The original file remains unchanged, but plugins cannot access that data in the imported copy.
 
 ## Inspecting a .penpot File
 
@@ -615,6 +646,8 @@ cat /tmp/penpot-inspect/files/*/pages/*/*.json | jq .
 
 For an interactive way to explore a `.penpot` file, try the [**Penpot file inspector**](/technical-guide/developer/data-model/penpot-file-inspector/). It runs entirely in your browser, displays a collapsible file tree, syntax-highlighted JSON, image previews, and clickable cross-references between shapes, components, colors, and media.
 
+It reads packages in the verbose layout (manifest version `1`), which is the one without a compact variant: one JSON entry per shape and one per object of every family. A package exported with a compact layout (manifest versions `2` and `3`) keeps the shapes in `chunks/{i}.json` JSONL entries and the families in a header plus their chunks, which the inspector does not read, so it shows no shapes and no assets for them. Default Penpot exports are compact, so the inspector needs a package written with `:variant :verbose`. To inspect a compact package, unzip it and read the chunks: a version `2` package keeps them as plain `chunks/{i}.json`, one JSON value per line; a version `3` package keeps them as `chunks/{i}.json.{codec}` frames (today `.json.zstd`), which must be decompressed first (`zstd -d` or `unzstd`) — see [Codecs](#codecs). Importing the package into Penpot works for both.
+
 ### Quick Inspection Script
 
 ```bash
@@ -639,6 +672,14 @@ for f in "$TMPDIR"/files/*/pages/*.json; do
   echo "- $(jq -r '.name' "$f")"
 done
 
+echo -e "\n=== Packed collections (versions 2 and 3) ==="
+ls "$TMPDIR"/files/*/components.json "$TMPDIR"/files/*/colors.json \
+   "$TMPDIR"/files/*/typographies.json "$TMPDIR"/files/*/media.json \
+   "$TMPDIR"/files/*/thumbnails.json "$TMPDIR"/objects.json 2>/dev/null
+
+echo -e "\n=== Codec entries (version 3) ==="
+unzip -l "$FILE" | grep -E '\.json\.[a-z0-9]+$' || echo "none"
+
 echo -e "\n=== Storage Objects ==="
 ls -lh "$TMPDIR"/objects/*.{png,jpg,svg} 2>/dev/null | wc -l
 echo "media files"
@@ -648,7 +689,7 @@ rm -rf "$TMPDIR"
 
 ## Cross-References
 
-- [Penpot file inspector](/technical-guide/developer/data-model/penpot-file-inspector/) - Browser-based interactive inspector
+- [Penpot file inspector](/technical-guide/developer/data-model/penpot-file-inspector/) - Browser-based interactive inspector for verbose (version 1) packages
 - [Data Model](/technical-guide/developer/data-model/) - Conceptual data model
 - [Data Guide](/technical-guide/developer/data-guide/) - Working with data structures
 - [Export/Import Files](/user-guide/export-import/export-import-files/) - User guide for exporting and importing

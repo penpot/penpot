@@ -26,14 +26,9 @@
   "Editor data that `dwt/current-text-values` needs for `shape-id`,
   taken from the text editor that is active in `state`."
   [state shape-id]
-  (let [wasm? (features/active-feature? state "text-editor-wasm/v1")
-        v2?   (features/active-feature? state "text-editor/v2")
-        state-map (if wasm?
-                    (:workspace-wasm-editor-styles state)
-                    (:workspace-editor-state state))]
-    {:editor-styles   (when wasm? (get state-map shape-id))
-     :editor-state    (when-not v2? (get state-map shape-id))
-     :editor-instance (when v2? (:workspace-editor state))}))
+  (if (features/active-feature? state "text-editor-wasm/v1")
+    {:editor-styles (get-in state [:workspace-wasm-editor-styles shape-id])}
+    {:editor-state (get-in state [:workspace-editor-state shape-id])}))
 
 ;; This function must be separated from app.main.data.workspace.texts to avoid a circular
 ;; dependency due main.data.workspace.libraries eventually calling app.main.data.workspace.texts.

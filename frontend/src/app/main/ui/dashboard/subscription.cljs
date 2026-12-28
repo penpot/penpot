@@ -17,6 +17,7 @@
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.ds.product.cta :refer [cta*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -49,6 +50,21 @@
   (or (some? (dm/get-in team [:organization :id]))
       (not (contains? #{"enterprise" "nitrate"}
                       (get-subscription-type (:subscription team))))))
+
+(defn show-manage-subscription-link?
+  "Only the owner of a plan other than professional manages the subscription
+  from the team settings; a professional plan has its own upgrade path."
+  [is-owner subscription]
+  (and (boolean is-owner)
+       (not= "professional" (get-subscription-type subscription))))
+
+(defn show-main-menu-power-up?
+  "The workspace menu offers the plan upsell on every plan but enterprise;
+  the admin console keeps it as the way into the subscription settings."
+  [flags subscription-type]
+  (or (and (contains? flags :subscriptions)
+           (not= "enterprise" subscription-type))
+      (contains? flags :admin-console)))
 
 (mf/defc cta-power-up*
   [{:keys [top-title top-description bottom-description bottom-button bottom-button-href has-dropdown is-highlighted]}]
@@ -334,7 +350,6 @@
 (mf/defc team*
   [{:keys [is-owner team]}]
   (let [subscription          (:subscription team)
-        subscription-type     (get-subscription-type subscription)
         team-plan-type        (get-team-plan-type team)
         subscription-is-trial (= "trialing" (:status subscription))
 
@@ -362,7 +377,7 @@
                         (tr "subscription.settings.unlimited"))
 
           "enterprise" (tr "subscription.settings.enterprise"))]
-       (when (and is-owner (not= subscription-type "professional"))
+       (when (show-manage-subscription-link? is-owner subscription)
          [:button {:class (stl/css :manage-subscription-link)
                    :on-click go-to-manage-subscription
                    :data-testid "manage-subscription-link"}
@@ -370,16 +385,16 @@
 
 (mf/defc menu-team-icon*
   [{:keys [subscription-type]}]
-  [:span {:class (stl/css :subscription-icon-wrapper)}
-   [:> icon* {:icon-id (case subscription-type
-                         "unlimited" i/character-u
-                         "enterprise" i/character-e)
-              :class (stl/css :subscription-icon)
-              :size "s"
-              :title (if (= subscription-type "unlimited")
-                       (tr "subscription.dashboard.power-up.unlimited-plan")
-                       (tr "subscription.dashboard.power-up.enterprise-plan"))
-              :data-testid "subscription-icon"}]])
+  [:> tooltip* {:content (if (= subscription-type "unlimited")
+                           (tr "subscription.dashboard.power-up.unlimited-plan")
+                           (tr "subscription.dashboard.power-up.enterprise-plan"))}
+   [:span {:class (stl/css :subscription-icon-wrapper)}
+    [:> icon* {:icon-id (case subscription-type
+                          "unlimited" i/character-u
+                          "enterprise" i/character-e)
+               :class (stl/css :subscription-icon)
+               :size "s"
+               :data-testid "subscription-icon"}]]])
 
 (mf/defc main-menu-power-up*
   [{:keys [close-sub-menu]}]

@@ -387,38 +387,37 @@
                (t/is (= (count-shapes file' "rect-simple-1" "#333333") 2)))))))
       done)))
 
-;; FIXME: this test does not calls done consistently, so it break all the test suite
-#_(t/deftest copy-nested-3
-    (t/async done
-      (mock/with-mocks {uuid/next cthi/next-uuid}
-        (fn [done']
-          (let [;; ==== Setup
-                file     (setup-file)
-                store    (ths/setup-store file)
+(t/deftest copy-nested-3
+  (t/async done
+    (mock/with-mocks {uuid/next cthi/next-uuid}
+      (fn [done']
+        (let [;; ==== Setup
+              file     (setup-file)
+              store    (ths/setup-store file)
 
-                ;; ==== Action
-                ;; For each copy of Simple1 nested in a main or other copy, and the group inside Composed3
-                ;; main and copy:
-                ;;   - Duplicate it two times, moving the duplicates to another page
-                events
-                (concat
-                 (duplicate-copy-nested-and-group-out-of-the-main file :target-page-label :page-2)
-                 ;; - Change color of Simple1
-                 (set-color-bottom-shape :frame-simple-1 file {:color "#111111"})
-                 ;; - Change color of the previous main
-                 (set-color-bottom-shape :frame-composed-1 file {:color "#222222"})
-                 (set-color-bottom-shape :group-3 file {:color "#333333"}))]
-            `(ths/run-store
-              store done' events
-              (fn [new-state]
-                (let [file' (-> (ths/get-file-from-state new-state)
-                                (cthf/switch-to-page :page-2))]
-                  (cthf/validate-file! file')
-                  ;; Check that it's NOT PROPAGATED.
-                  (t/is (= (count-shapes file' "rect-simple-1" "#111111") 10))
-                  (t/is (= (count-shapes file' "rect-simple-1" "#222222") 4))
-                  (t/is (= (count-shapes file' "rect-simple-1" "#333333") 0)))))))
-        done)))
+              ;; ==== Action
+              ;; For each copy of Simple1 nested in a main or other copy, and the group inside Composed3
+              ;; main and copy:
+              ;;   - Duplicate it two times, moving the duplicates to another page
+              events
+              (concat
+               (duplicate-copy-nested-and-group-out-of-the-main file :target-page-label :page-2)
+               ;; - Change color of Simple1
+               (set-color-bottom-shape :frame-simple-1 file {:color "#111111"})
+               ;; - Change color of the previous main
+               (set-color-bottom-shape :frame-composed-1 file {:color "#222222"})
+               (set-color-bottom-shape :group-3 file {:color "#333333"}))]
+          (ths/run-store
+           store done' events
+           (fn [new-state]
+             (let [file' (-> (ths/get-file-from-state new-state)
+                             (cthf/switch-to-page :page-2))]
+               (cthf/validate-file! file')
+               ;; Check that it's NOT PROPAGATED.
+               (t/is (= (count-shapes file' "rect-simple-1" "#111111") 10))
+               (t/is (= (count-shapes file' "rect-simple-1" "#222222") 4))
+               (t/is (= (count-shapes file' "rect-simple-1" "#333333") 0)))))))
+      done)))
 
 (t/deftest duplicate-page-integrity-frame-group-component
   ;; This test covers the bug fixed in 2.9.0: duplicating a page with a mainInstance inside a group
@@ -579,46 +578,6 @@
                ;;  pasted copy of :swapped-simple-2-rect: 1 shapes
                ;;  Total = 1 + 2 + 3 + 4 + 2 + 3 + 4 + 4 + 3 + 2 + 1 = 29
                (t/is (= (count (:objects page')) 29)))))))
-      done)))
-
-(defn- mark-as-newer-swap
-  "Stores the swap of `setup-swapped-copies-file` as a newer version does: with
-  the group `:swap-group` and the ref at the replaced shape."
-  [file]
-  (update-in file [:data :pages-index (cthf/current-page-id file) :objects (cthi/id :swapped-composed-3)]
-             #(-> (ctk/remove-swap-slot %)
-                  (assoc :shape-ref (cthi/id :copy-composed-1-in-composed-2))
-                  (update :touched (fnil conj #{}) :swap-group))))
-
-(t/deftest paste-copies-swapped-by-a-newer-version
-  (t/async done
-    (mock/with-mocks {uuid/next cthi/next-uuid}
-      (fn [done']
-        (let [file   (mark-as-newer-swap (setup-swapped-copies-file))
-              store  (ths/setup-store file)
-              events (concat (copy-paste-shape :copy-composed-2 file :target-container-id uuid/zero)
-                             (copy-paste-shape :swapped-composed-3 file :target-container-id uuid/zero)
-                             (copy-paste-shape :swapped-simple-2-frame file :target-container-id uuid/zero))]
-          (ths/run-store
-           store done' events
-           (fn [new-state]
-             (let [file'  (ths/get-file-from-state new-state)
-                   before (:objects (cthf/current-page file))
-                   pasted (->> (:objects (cthf/current-page file'))
-                               (vals)
-                               (remove #(contains? before (:id %))))
-                   swaps  (->> pasted
-                               (filter #(= (:component-id %) (:id (cthc/get-component file :composed-3))))
-                               (group-by (comp boolean :component-root)))]
-               (cthf/validate-file! file')
-               ;; 4 shapes of the whole copy, 3 of the swapped head and 2 of the head inside it
-               (t/is (= 9 (count pasted)))
-               ;; Pasted alone, the head is a plain copy of its own component
-               (t/is (= [[(cthi/id :frame-composed-3) false]]
-                        (map (juxt :shape-ref (comp boolean ctk/newer-swap?)) (get swaps true))))
-               ;; Pasted inside its copy, it is still a swap
-               (t/is (= [[(cthi/id :copy-composed-1-in-composed-2) true]]
-                        (map (juxt :shape-ref (comp boolean ctk/newer-swap?)) (get swaps false)))))))))
       done)))
 
 ;; ---------------------------------------------------------------------------
@@ -788,7 +747,7 @@
   no :shape-ref."
   []
   (let [file       (-> (cthf/sample-file :file1 :page-label :page-1)
-                       (cths/add-sample-shape :variant :type :frame :is-variant-container true))
+                       (cths/add-sample-shape :variant :type :frame :name "grid" :is-variant-container true))
         variant-id (cthi/id :variant)]
     (-> file
         (add-grid-with-child :grid-main :rect-main

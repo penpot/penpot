@@ -27,6 +27,7 @@
  * - Use ES6+.
  * - Add the Node class for manage childs.
  * - Use generators where is possible.
+ * - Keep the nodes by id and remove them in place.
  **/
 
 "use strict";
@@ -36,8 +37,9 @@ goog.require("cljs.core");
 
 goog.scope(function() {
   const self = app.util.quadtree;
-  const eq = cljs.core._EQ_;
-  const contains = cljs.core.contains_QMARK_;
+  const seq = cljs.core.seq;
+  const first = cljs.core.first;
+  const next = cljs.core.next;
 
   class Node {
     constructor(id, bounds, data) {
@@ -55,7 +57,7 @@ goog.scope(function() {
       this.level = level || 0;
       this.bounds = bounds;
 
-      this.objects = [];
+      this.objects = new Set();
       this.indexes = [];
     }
 
@@ -137,10 +139,10 @@ goog.scope(function() {
         }
       } else {
         //otherwise, store object here
-        this.objects.push(node);
+        this.objects.add(node);
 
         // max objects reached
-        if (this.objects.length > this.maxObjects
+        if (this.objects.size > this.maxObjects
             && this.level < this.maxLevels) {
 
           //split if we don't already have subindexes
@@ -155,14 +157,24 @@ goog.scope(function() {
             }
           }
 
-          this.objects = [];
+          this.objects = new Set();
         }
+      }
+    }
+
+    remove(node) {
+      if (this.indexes.length > 0) {
+        for (const index of this.getIndexes(node.bounds)) {
+          index.remove(node);
+        }
+      } else {
+        this.objects.delete(node);
       }
     }
 
     count() {
       if (this.indexes.length === 0) {
-        return this.objects.length;
+        return this.objects.size;
       } else {
         let sum = 0;
         for (const index of this.indexes) {
@@ -184,27 +196,29 @@ goog.scope(function() {
     }
 
     clear() {
-      this.objects = [];
+      this.objects = new Set();
       this.indexes = [];
-    }
-
-    getObjects() {
-      return this.objects;
     }
   }
 
   self.create = function(rect) {
-    return new Quadtree(rect, 10, 4, 0);
+    const index = new Quadtree(rect, 10, 4, 0);
+    index.nodes = new Map();
+    return index;
   };
 
+  // Inserting an id that is already in the index replaces its node.
   self.insert = function(index, id, bounds, data) {
+    self.remove(index, id);
     const node = new Node(id, bounds, data);
+    index.nodes.set(String(id), node);
     index.insert(node);
     return index;
   };
 
   self.clear = function(index) {
     index.clear();
+    index.nodes.clear();
     return index;
   };
 
@@ -218,29 +232,24 @@ goog.scope(function() {
     }
   };
 
+  // Removes in place and returns the same index.
   self.remove = function(index, id) {
-    const result = self.create(index.bounds);
-
-    for (let node of index.objects) {
-      if (!eq(id, node.id)) {
-        self.insert(result, node.id, node.bounds, node.data);
-      }
+    const key = String(id);
+    const node = index.nodes.get(key);
+    if (node !== undefined) {
+      index.nodes.delete(key);
+      index.remove(node);
     }
+    return index;
+  };
 
-    return result;
-  }
-
-  // FIXME: Inefficient to recreate the index. Needs to be improved
+  // Removes in place every id of the `ids` collection and returns the
+  // same index.
   self.remove_all = function(index, ids) {
-    const result = self.create(index.bounds);
-
-    for (let node of self.search(index, index.bounds)) {
-      if (!contains(ids, node.id)) {
-        self.insert(result, node.id, node.bounds, node.data);
-      }
+    for (let s = seq(ids); s != null; s = next(s)) {
+      self.remove(index, first(s));
     }
-
-    return result;
-  }
+    return index;
+  };
 
 });

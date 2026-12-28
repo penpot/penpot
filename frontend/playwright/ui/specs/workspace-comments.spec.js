@@ -19,7 +19,7 @@ test("Group bubbles when zooming out if they overlap", async ({ page }) => {
   await expect(page.getByTestId("floating-thread-bubble-2")).toBeVisible();
   await expect(page.getByTestId("floating-thread-bubble-1-2")).toBeHidden();
 
-  const zoom = page.getByTitle("Zoom");
+  const zoom = page.getByLabel("Zoom", { exact: true });
   await zoom.click();
 
   const zoomOut = page.getByRole("button", { name: "Zoom out" });

@@ -18,7 +18,6 @@
    [app.config :as cf]
    [app.main.constants :as mconst]
    [app.main.data.common :as dcm]
-   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.fonts :as df]
    [app.main.data.helpers :as dsh]
@@ -28,7 +27,8 @@
    [app.main.data.team :as dtm]
    [app.main.data.websocket :as dws]
    [app.main.repo :as rp]
-   [app.main.store :as st]
+   [app.main.router :as rt]
+   [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.sse :as sse]
    [beicon.v2.core :as rx]
@@ -220,7 +220,12 @@
         (if (or (nil? selected-project-id)
                 (= selected-project-id project-id))
           (-> state
-              (update :selected-files #(if (contains? % id) (disj % id) (conj % id)))
+              (update :selected-files
+                      (fn [selected]
+                        (let [selected (set selected)]
+                          (if (contains? selected id)
+                            (disj selected id)
+                            (conj selected id)))))
               (assoc :selected-project project-id))
           state)))))
 
@@ -360,6 +365,26 @@
         (->> (rp/cmd! :update-project-pin params)
              (rx/ignore))))))
 
+;; --- EVENT: copy-link
+
+(defn copy-link
+  "Copy the absolute URL of the route `id` with `params` to the
+  clipboard and confirm it with a toast."
+  [id params]
+  (ptk/reify ::copy-link
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [url (rt/resolve-uri (:router state) id params)]
+        (->> (rx/from (clipboard/to-clipboard url))
+             (rx/map (fn [_]
+                       (ntf/success (tr "dashboard.success-copy-link"))))
+             (rx/catch (fn [cause]
+                         (let [message (clipboard/error-message cause)]
+                           (when-not message
+                             (log/error :hint "unable to copy link" :cause cause))
+                           (rx/of (ntf/error (or message (tr "errors.generic"))
+                                             {:timeout ntf/default-timeout}))))))))))
+
 ;; --- EVENT: rename-project
 
 (defn rename-project
@@ -380,57 +405,40 @@
 ;; --- EVENT: delete-project
 
 (defn delete-project
-  [{:keys [id team-id]}]
+  [{:keys [id] :as params}]
   (ptk/reify ::delete-project
+    ptk/UpdateEvent
+    (update [_ state]
+      (update state :projects dissoc id))
+
     ptk/WatchEvent
     (watch [_ _ _]
-      (if (cutover/paused?)
-        (rx/of (cutover/paused-notification))
-        (->> (rp/cmd! :delete-project {:id id})
-             (rx/mapcat
-              (fn [_]
-                (rx/of #(update % :projects dissoc id)
-                       (dcm/go-to-dashboard-recent :team-id team-id)
-                       (ntf/success (tr "dashboard.success-delete-project"))))))))))
+      (->> (rp/cmd! :delete-project {:id id})
+           (rx/ignore)))))
 
-;; --- EVENT: delete-files
+;; --- EVENT: delete-file
 
 (defn file-deleted
-  [{:keys [id project-id]}]
+  [project-id]
   (ptk/reify ::file-deleted
+    ptk/UpdateEvent
+    (update [_ state]
+      (d/update-in-when state [:projects project-id :count] dec))))
+
+(defn delete-file
+  [{:keys [id project-id] :as params}]
+  (ptk/reify ::delete-file
     ptk/UpdateEvent
     (update [_ state]
       (-> state
           (d/update-when :files dissoc id)
           (d/update-when :shared-files dissoc id)
-          (d/update-when :recent-files dissoc id)
-          (d/update-in-when [:projects project-id :count] dec)))))
+          (d/update-when :recent-files dissoc id)))
 
-(defn delete-dashboard-files
-  [files]
-  (ptk/reify ::delete-dashboard-files
     ptk/WatchEvent
     (watch [_ _ _]
-      (if (cutover/paused?)
-        (rx/of (cutover/paused-notification))
-        (->> (rx/from files)
-             (rx/merge-map
-              (fn [{:keys [id] :as file}]
-                (->> (rp/cmd! :delete-file {:id id})
-                     (rx/map (constantly [:deleted file]))
-                     (rx/catch #(rx/of [:errors %])))))
-             (rx/reduce (fn [result [kind value]] (update result kind conj value))
-                        {:deleted [] :errors []})
-             (rx/mapcat
-              (fn [{:keys [deleted errors]}]
-                (rx/concat
-                 (rx/from (map file-deleted deleted))
-                 (when (seq deleted)
-                   (rx/of (clear-selected-files)))
-                 (if-let [error (first errors)]
-                   (rx/throw error)
-                   (when (seq deleted)
-                     (rx/of (ntf/success (tr "dashboard.success-delete-file" (i18n/c (count deleted)))))))))))))))
+      (->> (rp/cmd! :delete-file {:id id})
+           (rx/map (partial file-deleted project-id))))))
 
 ;; --- Rename File
 
@@ -458,14 +466,6 @@
 
 ;; --- Set File shared
 
-(defn- update-file-shared
-  [state id is-shared]
-  (-> state
-      (d/update-in-when [:files id :is-shared] (constantly is-shared))
-      (d/update-in-when [:recent-files id :is-shared] (constantly is-shared))
-      (cond-> (not is-shared)
-        (d/update-when :shared-files dissoc id))))
-
 (defn set-file-shared
   [{:keys [id is-shared] :as params}]
   (ptk/reify ::set-file-shared
@@ -477,27 +477,26 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (if is-shared
-        (update-file-shared state id true)
-        state))
+      (-> state
+          (d/update-in-when [:files id :is-shared] (constantly is-shared))
+          (d/update-in-when [:recent-files id :is-shared] (constantly is-shared))
+          (cond-> (not is-shared)
+            (d/update-when :shared-files dissoc id))))
 
     ptk/WatchEvent
     (watch [_ _ _]
-      (if (and (not is-shared) (cutover/paused?))
-        (rx/throw (ex-info "Cutover operation is paused"
-                           {:type :restriction :code :cutover-operation-paused}))
-        (let [mdata   (meta params)
-              request (rp/cmd! :set-file-shared (with-meta {:id id :is-shared is-shared} mdata))]
-          (if is-shared
-            (rx/concat
-             (rx/ignore request)
-             (->> (rp/cmd! :get-file-summary {:id id})
-                  (rx/map (fn [summary]
-                            (when (-> summary :variants :count pos?)
-                              (ev/event (merge {::ev/name "set-file-variants-shared"
-                                                ::ev/origin (::ev/origin mdata "dashboard")}
-                                               (select-keys mdata [::ev/context]))))))))
-            (rx/map (fn [_] #(update-file-shared % id false)) request)))))))
+      (let [mdata  (meta params)
+            origin (::ev/origin mdata "dashboard")]
+        (rx/concat
+         (->> (rp/cmd! :set-file-shared (with-meta {:id id :is-shared is-shared} mdata))
+              (rx/ignore))
+         (when is-shared
+           (->> (rp/cmd! :get-file-summary {:id id})
+                (rx/map (fn [summary]
+                          (when (-> summary :variants :count pos?)
+                            (ev/event (merge {::ev/name "set-file-variants-shared"
+                                              ::ev/origin origin}
+                                             (select-keys mdata [::ev/context])))))))))))))
 
 (defn set-file-thumbnail
   [file-id thumbnail-id]
@@ -623,7 +622,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id] :as params}]
+  [{:keys [ids project-id origin-project team-id source-team-id] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -631,11 +630,15 @@
     ev/Event
     (-data [_]
       {:num-files (count ids)
-       :project-id project-id})
+       :project-id project-id
+       :team-id team-id
+       :source-team-id source-team-id
+       :dest-team-id team-id})
 
     ptk/UpdateEvent
     (update [_ state]
-      (let [origin-project (get-in state [:files (first ids) :project-id])
+      (let [origin-project (or origin-project
+                               (get-in state [:files (first ids) :project-id]))
             update-project (fn [project delta op]
                              (-> project
                                  (update :count #(op % (count ids)))
@@ -652,6 +655,35 @@
         (->> (rp/cmd! :move-files {:ids ids :project-id project-id})
              (rx/tap on-success)
              (rx/catch on-error))))))
+
+(defn move-selected-files
+  "Move the files currently selected in the dashboard to `project-id`.
+
+  The destination project id travels in `params`; the callbacks
+  (`:on-success` and `:on-error`) travel in its metadata. The selection,
+  origin project and known team ids are read from the store snapshot that
+  Potok passes to the watch, so a drag that ends before the next React render
+  still uses the current state. Do nothing when there is no selection, the origin is
+  unknown or the destination is the origin: `move-files` updates projects
+  optimistically even with an empty id set."
+  [{:keys [project-id] :as params}]
+  (ptk/reify ::move-selected-files
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [ids            (set (get state :selected-files))
+            origin-project (:selected-project state)
+            team-id        (get-in state [:projects project-id :team-id])
+            source-team-id (get-in state [:projects origin-project :team-id])]
+        (if (and (seq ids)
+                 (some? origin-project)
+                 (not= origin-project project-id))
+          (rx/of (move-files (with-meta (cond-> {:ids ids
+                                                 :project-id project-id
+                                                 :origin-project origin-project}
+                                          (uuid? team-id) (assoc :team-id team-id)
+                                          (uuid? source-team-id) (assoc :source-team-id source-team-id))
+                               (meta params))))
+          (rx/empty))))))
 
 ;; --- EVENT: clone-template
 
@@ -716,9 +748,9 @@
   (ptk/reify ::open-selected-file
     ptk/WatchEvent
     (watch [_ state _]
-      (let [[file-id :as files] (get state :selected-files)]
+      (let [files (get state :selected-files)]
         (if (= 1 (count files))
-          (rx/of (dcm/go-to-workspace :file-id file-id))
+          (rx/of (dcm/go-to-workspace :file-id (first files)))
           (rx/empty))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -726,12 +758,35 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn- handle-change-team-role
-  [params]
+  [{:keys [team-id] :as params}]
   (ptk/reify ::handle-change-team-role
     ptk/WatchEvent
-    (watch [_ _ _]
-      (rx/of (dcm/change-team-role params)
-             (modal/hide)))))
+    (watch [_ state _]
+      (rx/concat
+       (rx/of (dcm/change-team-role params)
+              (modal/hide))
+       ;; The open members list shows the old role (and, after an
+       ;; ownership transfer, the old owner) until it is fetched again
+       (when (= team-id (:current-team-id state))
+         (rx/of (dtm/fetch-members team-id)))))))
+
+(defn- handle-organization-member-role-change
+  "Handle :organization-member-role-change websocket messages: the
+  organization owner changed a member between Editor and Viewer, so the
+  role selectors of the current team lock or unlock. The message comes on
+  the organization topic, which the dashboard only follows for a team of
+  that organization."
+  []
+  (ptk/reify ::handle-organization-member-role-change
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [team-id (:current-team-id state)
+            admin?  (dm/get-in state [:teams team-id :permissions :is-admin])]
+        (rx/concat
+         (rx/of (dtm/fetch-members team-id))
+         ;; The pending invitations are an admin only list
+         (when admin?
+           (rx/of (dtm/fetch-invitations))))))))
 
 (defn- handle-user-organization-change
   "Handle :user-organization-change websocket messages.
@@ -791,21 +846,26 @@
   (case type
     :notification            (dcm/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
+    :team-permissions-change (dcm/change-team-permissions msg)
     :team-membership-change  (dcm/team-membership-change msg)
     :team-organization-change         (dcm/handle-change-team-organization msg)
     :user-organization-change         (handle-user-organization-change msg)
     :organization-deleted    (handle-organization-deleted msg)
     :organization-change-sso (dcm/handle-organization-change-sso msg)
+    :organization-member-role-change (handle-organization-member-role-change)
     nil))
 
 
 ;; --- Delete files immediately
 
 (defn- delete-files
-  [{:keys [team-id ids on-success on-error]}]
+  "Deletes the files `ids` forever, and the trashed projects
+  `project-ids` with them."
+  [{:keys [team-id ids project-ids on-success on-error]}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
   (assert (fn? on-success))
   (assert (fn? on-error))
 
@@ -814,14 +874,16 @@
     (watch [_ _ _]
       (let [progress-hint #(tr "dashboard.progress-notification.deleting-files")
             slow-hint     #(tr "dashboard.progress-notification.slow-delete")
-            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files {:team-id team-id :ids ids})
+            params        (cond-> {:team-id team-id :ids ids}
+                            (seq project-ids) (assoc :project-ids (set project-ids)))
+            stream        (->> (rp/cmd! ::sse/permanently-delete-team-files params)
                                (rx/share))]
         (rx/merge
          (rx/of (dcm/initialize-progress
                  {:slow-progress-threshold
                   mconst/default-slow-progress-threshold
                   :total (count ids)
-                  :hints {:progress progress-hint
+                  :hints {:normal progress-hint
                           :slow slow-hint}}))
 
          (->> stream
@@ -849,15 +911,14 @@
               (rx/catch (fn [error]
                           (rx/concat
                            (rx/of (dcm/clear-progress))
-                           (if (cutover/paused-error? (ex-data error))
-                             (rx/of (cutover/paused-notification))
-                             (on-error error)))))))))))
+                           (on-error error))))))))))
 
 (defn delete-files-immediately
-  [{:keys [team-id ids] :as params}]
+  [{:keys [team-id ids project-ids] :as params}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
+  (assert (every? uuid? project-ids))
 
   (ptk/reify ::delete-files-immediately
     ptk/WatchEvent
@@ -883,6 +944,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids project-ids
                  :on-success on-success
                  :on-error on-error}))))))
 
@@ -917,6 +979,7 @@
                (delete-files
                 {:team-id team-id
                  :ids ids
+                 :project-ids #{id}
                  :on-success on-success
                  :on-error on-error}))))))
 
@@ -943,7 +1006,7 @@
                  {:slow-progress-threshold
                   mconst/default-slow-progress-threshold
                   :total (count ids)
-                  :hints {:progress progress-hint
+                  :hints {:normal progress-hint
                           :slow slow-hint}}))
 
          (let [stream (->> (rp/cmd! ::sse/restore-deleted-team-files {:team-id team-id :ids ids})
@@ -964,20 +1027,19 @@
             (->> stream
                  (rx/filter sse/end-of-stream?)
                  (rx/map sse/get-payload)
-                 (rx/mapcat (fn [_]
+                 (rx/mapcat (fn [restored-ids]
                               (rx/concat
                                (rx/of (dcm/clear-progress)
-                                      ;; (ntf/success (tr "dashboard.restore-success-notification"))
                                       (fetch-projects team-id)
                                       (fetch-deleted-files team-id)
                                       (fetch-projects team-id))
-                               (on-success))))
-                 (rx/catch (fn [error]
+                               (if (seq restored-ids)
+                                 (on-success restored-ids)
+                                 (on-error)))))
+                 (rx/catch (fn [_]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
-                              (if (cutover/paused-error? (ex-data error))
-                                (rx/of (cutover/paused-notification))
-                                (on-error error)))))))))))))
+                              (on-error))))))))))))
 
 
 
@@ -993,14 +1055,15 @@
             (get state :deleted-files)
 
             on-success
-            (fn []
-              (if (= 1 (count ids))
-                (let [fname (get-in deleted-files [(first ids) :name])]
-                  (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
-                (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" (count ids))))))
+            (fn [restored-ids]
+              (let [restored-count (count restored-ids)]
+                (if (= 1 restored-count)
+                  (let [fname (get-in deleted-files [(first restored-ids) :name])]
+                    (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
+                  (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" restored-count))))))
 
             on-error
-            (fn [_cause]
+            (fn []
               (if (= 1 (count ids))
                 (let [fname (get-in deleted-files [(first ids) :name])]
                   (rx/of (ntf/error (tr "dashboard.errors.error-on-restore-file" fname))))
@@ -1033,10 +1096,11 @@
                        (get state :deleted-files))
 
             on-success
-            #(st/emit! (ntf/success (tr "dashboard.restore-success-notification" name)))
+            (fn [_]
+              (rx/of (ntf/success (tr "dashboard.restore-success-notification" name))))
 
             on-error
-            #(st/emit! (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
+            #(rx/of (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
 
         (rx/of (ev/event
                 {::ev/name "restore-files"

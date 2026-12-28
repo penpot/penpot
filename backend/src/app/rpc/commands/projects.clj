@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.types.team :as ctt]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.db.sql :as-alias sql]
@@ -22,6 +23,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.util.services :as sv]))
@@ -51,17 +53,11 @@
 
 (defn- get-permissions
   [conn profile-id project-id]
-  (let [rows     (db/exec! conn [sql:project-permissions
-                                 project-id profile-id
-                                 project-id profile-id])
-        is-owner (boolean (some :is-owner rows))
-        is-admin (boolean (some :is-admin rows))
-        can-edit (boolean (some :can-edit rows))]
+  (let [rows (db/exec! conn [sql:project-permissions
+                             project-id profile-id
+                             project-id profile-id])]
     (when (seq rows)
-      {:is-owner is-owner
-       :is-admin (or is-owner is-admin)
-       :can-edit (or is-owner is-admin can-edit)
-       :can-read true})))
+      (assoc (ctt/derive-role-flags rows) :can-read true))))
 
 (defn- get-read-permissions
   [cfg profile-id project-id]
@@ -74,8 +70,14 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn get-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn get-permissions))
+
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-read-permissions!
   (perms/make-check-fn has-read-permissions?))
@@ -136,6 +138,9 @@
   (dm/with-open [conn (db/open pool)]
     (get-all-projects conn profile-id)))
 
+;; Only the projects the profile can edit. A read-only owner team row
+;; denies it even when a project row grants it (see
+;; `app.common.types.team/derive-role-flags`).
 (def sql:all-projects
   "select p1.*, t.name as team_name, t.is_default as is_default_team
      from project as p1
@@ -145,7 +150,10 @@
                     where tpr.profile_id = ?
                       and (tpr.can_edit = true or
                            tpr.is_owner = true or
-                           tpr.is_admin = true))
+                           tpr.is_admin = true)
+                      and not (tpr.is_owner is true and
+                               tpr.is_admin is false and
+                               tpr.can_edit is false))
       and t.deleted_at is null
       and p1.deleted_at is null
    union
@@ -159,7 +167,10 @@
                       and exists (select 1
                                     from team_profile_rel as tpr
                                    where tpr.team_id = p.team_id
-                                     and tpr.profile_id = ppr.profile_id)
+                                     and tpr.profile_id = ppr.profile_id
+                                     and not (tpr.is_owner is true and
+                                              tpr.is_admin is false and
+                                              tpr.can_edit is false))
                       and (ppr.can_edit = true or
                            ppr.is_owner = true or
                            ppr.is_admin = true))
@@ -288,13 +299,16 @@
 
 ;; --- MUTATION: Delete Project
 
+(def ^:private sql:mark-project-deleted
+  "UPDATE project
+      SET deleted_at = LEAST(deleted_at, ?::timestamptz)
+    WHERE id = ?
+   RETURNING id, is_default, team_id, name, created_at, modified_at, deleted_at")
+
 (defn- delete-project
   [{:keys [::db/conn] :as cfg} team project-id]
   (let [delay   (ldel/get-deletion-delay team)
-        project (db/update! conn :project
-                            {:deleted-at (ct/in-future delay)}
-                            {:id project-id}
-                            {::db/return-keys true})]
+        project (db/exec-one! conn [sql:mark-project-deleted (ct/in-future delay) project-id])]
 
     (when (:is-default project)
       (ex/raise :type :validation
@@ -320,11 +334,17 @@
    ::webhooks/event? true
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
-  (check-edition-permissions! conn profile-id id)
+  (check-delete-permissions conn profile-id id)
   (let [team    (teams/get-team conn
                                 :profile-id profile-id
                                 :project-id id)
         project (delete-project cfg team id)]
+
+    ;; Deleting the project ends read access for whoever had one of its
+    ;; files open, so the whole team is announced and the watcher
+    ;; re-checks each member against the subscriptions they hold.
+    (ntf/notify-team-permissions-changed cfg (:id team))
+
     (rph/with-meta (rph/wrap)
       {::audit/props {:team-id (:team-id project)
                       :name (:name project)

@@ -15,11 +15,13 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.clipboard :as dclp]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.media :as di]
    [app.main.data.modal :as modal]
    [app.main.data.nitrate-audit :as nitrate-audit]
+   [app.main.data.notifications :as ntf]
    [app.main.data.profile :as dp]
    [app.main.features :as features]
    [app.main.repo :as rp]
@@ -100,6 +102,23 @@
     :else
     state))
 
+(defn can-delete-content?
+  "True when `permissions` allow deleting projects and files, and deleting
+  them forever from the trash. Restoring them still needs `:can-edit`."
+  [permissions]
+  (or (true? (:can-edit permissions))
+      (true? (:is-owner permissions))))
+
+(defn get-viewer-organization
+  "The organization of `team` when `team` is the Personal Projects of a
+  Viewer in that organization, nil otherwise."
+  [team]
+  (let [organization (:organization team)]
+    (when (and (:is-default team)
+               (some? organization)
+               (ctt/read-only-owner? (:permissions team)))
+      organization)))
+
 (defn with-refreshed-team
   "Fetches fresh team data from the server to ensure up-to-date organization
   permissions, updates the app state, and calls f with the fresh team data.
@@ -136,8 +155,16 @@
                                                             :organization-name (:name organization)}
                                                            {}))]
               (cond
+                (and in-organization? (cto/viewer? organization))
+                (rx/of (modal/show
+                        {:type :alert
+                         :title (tr "labels.create-team")
+                         :message (tr "dashboard.create-team.organization-viewer" (:name organization))
+                         :accept-style :secondary}))
+
                 (not can-create?)
-                (rx/of (modal/show :no-permission-modal {:type :create-team}))
+                (rx/of (modal/show :no-permission-modal {:type :create-team
+                                                         :organization-name (:name organization)}))
 
                 (not in-organization?)
                 (rx/of team-form-modal)
@@ -276,11 +303,22 @@
               (rx/map (partial members-fetched team-id))
               (rx/catch (fn [cause]
                           (let [{:keys [type]} (ex-data cause)]
-                            (if (= :not-found type)
+                            (cond
+                              (= :not-found type)
                               (do
                                 (log/warn :hint "fetch-members: team not found, skipping"
                                           :team-id (str team-id))
                                 (rx/empty))
+
+                              ;; The members stay as they were while the
+                              ;; backend can't be reached
+                              (rp/retryable-error? cause)
+                              (do
+                                (log/warn :hint "fetch-members: backend not reachable, skipping"
+                                          :team-id (str team-id))
+                                (rx/empty))
+
+                              :else
                               (rx/throw cause)))))))))))
 
 (defn- invitations-fetched
@@ -375,6 +413,19 @@
 
 ;; --- ROLES
 
+(defn handle-organization-viewer-error
+  "Handles a role change rejected because the person is a Viewer of the
+  organization: the list on screen was out of date, so it tells why and
+  reads the members and invitations again. Rethrows any other error."
+  [cause]
+  (let [{:keys [type code]} (ex-data cause)]
+    (if (and (= :validation type)
+             (= :member-is-organization-viewer code))
+      (rx/of (ntf/error (tr "dashboard.organization-viewer-role"))
+             (fetch-members)
+             (fetch-invitations))
+      (rx/throw cause))))
+
 (defn update-member-role
   [{:keys [role member-id] :as params}]
 
@@ -394,7 +445,8 @@
                                  (ev/event {::ev/name "update-team-member-role"
                                             :team-id team-id
                                             :role role
-                                            :member-id member-id})))))))))
+                                            :member-id member-id}))))
+             (rx/catch handle-organization-viewer-error))))))
 
 (defn delete-member
   [{:keys [member-id] :as params}]
@@ -733,10 +785,16 @@
         (->> (rp/cmd! :get-team-invitation-token params)
              (rx/map (fn [params]
                        (rt/resolve-uri router :auth-verify-token params)))
-             (rx/tap (fn [uri]
-                       (clipboard/to-clipboard uri)))
-             (rx/tap on-success)
-             (rx/ignore)
+             ;; A clipboard failure becomes a toast and skips both
+             ;; callbacks. The copied uri goes on to `on-success`
+             ;; outside that catch, so an error of the RPC or of
+             ;; `on-success` reaches `on-error`.
+             (rx/mapcat (fn [uri]
+                          (->> (rx/from (clipboard/to-clipboard uri))
+                               (rx/map (constantly uri))
+                               (rx/catch #(rx/of (dclp/copy-error %))))))
+             (rx/tap #(when (string? %) (on-success %)))
+             (rx/filter (ptk/type? ::ntf/show))
              (rx/catch on-error))))))
 
 (defn update-invitation-role

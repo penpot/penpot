@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.geom.point :as gpt]
    [app.common.json :as json]
+   [app.common.types.color :as ctc]
    [app.common.types.path :as path]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.stroke :as cts]
@@ -28,8 +29,14 @@
   (when kw (keyword kw)))
 
 (defn parse-hex
+  "Lowercases a hex colour and expands the CSS shorthand `#abc` to `#aabbcc`."
   [color]
-  (if (string? color) (-> color str/lower) color))
+  (if (string? color)
+    (let [color (str/lower color)]
+      (if (re-matches #"^#[0-9a-f]{3}$" color)
+        (str "#" (ctc/expand-hex (subs color 1)))
+        color))
+    color))
 
 (defn parse-point
   "Parses a point-like JS object into a `gpt/point` record.

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 use super::filters;
 use super::{RenderState, SurfaceId};
@@ -16,7 +16,7 @@ use skia_safe::{self as skia, canvas::SaveLayerRec, Paint, Path, Rect};
 // ---------------------------------------------------------------------------
 
 pub(crate) struct DropShadowFilterCache {
-    entries: HashMap<DropShadowFilterCacheKey, CachedDropShadowFilter>,
+    entries: FxHashMap<DropShadowFilterCacheKey, CachedDropShadowFilter>,
 }
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
@@ -103,7 +103,7 @@ impl DropShadowFilterCacheKey {
 impl DropShadowFilterCache {
     pub fn new() -> Self {
         Self {
-            entries: HashMap::default(),
+            entries: FxHashMap::default(),
         }
     }
 

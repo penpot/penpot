@@ -55,6 +55,42 @@
   (dom/prevent-default event)
   (dom/stop-propagation event))
 
+;; Distance in pixels kept between a submenu and the bottom of the window
+(def ^:private submenu-margin 8)
+
+;; Distance in pixels kept between a submenu and the menu it opens from
+(def ^:private submenu-gap 10)
+
+(defn submenu-position
+  "The `{:left :top}` position, in window pixels, of a submenu of size
+  `submenu` (`:width` and `:height`) opened from the entry at `entry`
+  of the menu at `menu` (bounding rects), in a window of size `window`.
+
+  It goes on the right of the menu, or on its left when it would
+  overflow the window, without going past its left edge. It is aligned
+  with the top of the entry, moved up to stay `submenu-margin` above the
+  bottom of the window, and never above `submenu-margin` from its top."
+  [{:keys [menu entry submenu window]}]
+  (let [right (+ (:right menu) submenu-gap)
+        left  (if (> (+ right (:width submenu)) (:width window))
+                (max 0 (- (:left menu) submenu-gap (:width submenu)))
+                right)
+        top   (max submenu-margin
+                   (min (:top entry)
+                        (- (:height window) (:height submenu) submenu-margin)))]
+    {:left left :top top}))
+
+(defn context-menu-position
+  "The `{:left :top}` position of a context menu, keeping submenu margins
+  and room for a submenu."
+  [{:keys [top left menu window]}]
+  (let [menu-width    (- (:right menu) (:left menu))
+        submenu-right (+ (:right menu) menu-width submenu-gap)
+        delta-x       (max (- submenu-right (:width window)) 0)
+        delta-y       (max (- (:bottom menu) (:height window)) 0)]
+    {:top (max submenu-margin (- top delta-y))
+     :left (max submenu-margin (- left delta-x))}))
+
 (mf/defc menu-entry*
   {::mf/private true}
   [{:keys [title shortcut shortcut-key on-click on-pointer-enter on-pointer-leave
@@ -74,13 +110,36 @@
            (st/emit! dw/hide-context-menu)
            (when on-click (on-click event))))
 
+        entry-ref (mf/use-ref nil)
+
         on-pointer-enter
         (mf/use-fn
          (fn []
            (mf/set-ref-val! hovering? true)
-           (let [submenu-node (mf/ref-val submenu-ref)]
-             (when (some? submenu-node)
-               (dom/set-css-property! submenu-node "display" "block")))
+           (let [submenu-node (mf/ref-val submenu-ref)
+                 entry-node   (mf/ref-val entry-ref)]
+             ;; Close at once the submenus of the sibling entries, which
+             ;; would otherwise stay open for the delay of their leave
+             (when (some? entry-node)
+               (doseq [node (array-seq (.from js/Array (dom/query-all (dom/get-parent entry-node) ":scope > li > ul")))]
+                 (when-not (identical? node submenu-node)
+                   (dom/set-css-property! node "display" "none"))))
+             (when (and (some? submenu-node) (some? entry-node))
+               ;; Fixed to the window from the entry's position: an
+               ;; absolute submenu would be clipped by its parent
+               ;; submenu, which scrolls, when menus nest more than
+               ;; twice
+               (dom/set-css-property! submenu-node "display" "block")
+               (let [{:keys [left top]}
+                     (submenu-position
+                      {:entry   (dom/get-bounding-rect entry-node)
+                       ;; Beside the menu of the entry, not its entry, which
+                       ;; sits inside the menu's padding and border
+                       :menu    (dom/get-bounding-rect (dom/get-parent entry-node))
+                       :submenu (dom/get-bounding-rect submenu-node)
+                       :window  (dom/get-window-size)})]
+                 (dom/set-css-property! submenu-node "left" (str left "px"))
+                 (dom/set-css-property! submenu-node "top" (str top "px")))))
            (when on-pointer-enter (on-pointer-enter))))
 
         on-pointer-leave
@@ -98,9 +157,7 @@
         set-dom-node
         (mf/use-fn
          (fn [dom]
-           (let [submenu-node (mf/ref-val submenu-ref)]
-             (when (and (some? dom) (some? submenu-node))
-               (dom/set-css-property! submenu-node "top" (str (.-offsetTop dom) "px"))))))]
+           (mf/set-ref-val! entry-ref dom)))]
 
     (mf/use-effect
      (mf/deps on-unmount)
@@ -146,7 +203,7 @@
        (when (> (count children) 1)
          [:ul {:class (stl/css :submenu)
                :ref submenu-ref
-               :style {:display "none" :left 250}
+               :style {:display "none"}
                :on-context-menu prevent-default}
           children])])))
 
@@ -162,15 +219,16 @@
         get-tt           #(sc/get-effective-tooltip % custom-shortcuts)
 
         multiple?         (> (count shapes) 1)
+        v3-editor?        (features/use-feature "text-editor-wasm/v1")
 
         do-copy           #(st/emit! (dw/copy-selected))
         do-copy-link      #(st/emit! (dw/copy-link-to-clipboard))
         do-copy-id        #(st/emit! (dw/copy-id-to-clipboard (-> shapes first :id str)))
 
-        do-cut            #(st/emit! (dw/copy-selected)
-                                     (dw/delete-selected))
-        do-paste          #(st/emit! (dw/paste-from-clipboard))
-        do-duplicate      #(st/emit! (dwv/duplicate-or-add-variant))
+        do-cut               #(st/emit! (dw/cut-selected))
+        do-paste             #(st/emit! (dw/paste-from-clipboard))
+        do-paste-unformatted #(st/emit! (dw/paste-from-clipboard {:without-formatting true}))
+        do-duplicate         #(st/emit! (dwv/duplicate-or-add-variant))
 
         enabled-paste-props* (mf/use-state false)
 
@@ -241,6 +299,11 @@
                       :shortcut (get-tt :paste)
                       :shortcut-key :paste
                       :on-click do-paste}]
+     (when v3-editor?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-entry* {:title (tr "workspace.shape.menu.duplicate")
                       :shortcut (get-tt :duplicate)
                       :shortcut-key :duplicate
@@ -602,7 +665,7 @@
     (when (and prototype? is-frame?)
       (if-let [flow (ctp/get-frame-flow flows (-> shapes first :id))]
         [:> menu-entry* {:title (tr "workspace.shape.menu.delete-flow-start")
-                         :on-click (do-remove-flow flow)}]
+                         :on-click #(do-remove-flow flow)}]
         [:> menu-entry* {:title (tr "workspace.shape.menu.flow-start")
                          :on-click do-add-flow}]))))
 
@@ -684,7 +747,7 @@
         single?                    (= (count shapes) 1)
         objects                    (deref refs/workspace-page-objects)
         can-make-component         (every? true? (map #(ctn/valid-shape-for-component? objects %) shapes))
-        components-menu-entries    (cmm/generate-components-menu-entries shapes)
+        components-menu-entries    (cmm/use-components-menu-entries shapes)
         variant-container?         (and single? (ctk/is-variant-container? (first shapes)))
         all-main?                  (every? ctk/main-instance? shapes)
         any-variant?               (some ctk/is-variant? shapes)
@@ -719,6 +782,7 @@
                              :title (:title entry)
                              :shortcut (when sc-key (get-tt sc-key))
                              :shortcut-key sc-key
+                             :disabled (:disabled entry)
                              :on-click (:action entry)}]))])
 
      (when variant-container?
@@ -848,7 +912,9 @@
 
         focus      (mf/deref refs/workspace-focus-selected)
         read-only? (mf/use-ctx ctx/workspace-read-only?)
+        v3-editor? (features/use-feature "text-editor-wasm/v1")
         do-paste   #(st/emit! (dw/paste-from-clipboard))
+        do-paste-unformatted #(st/emit! (dw/paste-from-clipboard {:without-formatting true}))
         do-hide-ui #(st/emit! (-> (dw/toggle-layout-flag :hide-ui)
                                   (vary-meta assoc ::ev/origin "workspace-context-menu")))
         do-toggle-focus-mode #(st/emit! (dw/toggle-focus-mode))]
@@ -858,6 +924,11 @@
                         :shortcut (get-tt :paste)
                         :shortcut-key :paste
                         :on-click do-paste}])
+     (when (and v3-editor? (not ^boolean read-only?))
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-entry* {:title (tr "workspace.shape.menu.hide-ui")
                       :shortcut (get-tt :hide-ui)
                       :shortcut-key :hide-ui
@@ -1064,11 +1135,13 @@
         get-tt           #(sc/get-effective-tooltip % custom-shortcuts)
 
         has-selection?   (get mdata :has-selection?)
+        v3-editor?       (features/use-feature "text-editor-wasm/v1")
 
-        do-cut           (mf/use-fn #(st/emit! (dwt/v3-cut-selection)))
-        do-copy          (mf/use-fn #(st/emit! (dwt/v3-copy-selection)))
-        do-paste         (mf/use-fn #(st/emit! (dwt/v3-paste-text)))
-        do-select-all    (mf/use-fn #(st/emit! (dwt/v3-select-all)))]
+        do-cut               (mf/use-fn #(st/emit! (dwt/v3-cut-selection)))
+        do-copy              (mf/use-fn #(st/emit! (dwt/v3-copy-selection)))
+        do-paste             (mf/use-fn #(st/emit! (dwt/v3-paste-text)))
+        do-paste-unformatted (mf/use-fn #(st/emit! (dwt/v3-paste-text :without-formatting true)))
+        do-select-all        (mf/use-fn #(st/emit! (dwt/v3-select-all)))]
 
     [:*
      [:> menu-entry* {:title (tr "workspace.shape.menu.cut")
@@ -1085,6 +1158,11 @@
                       :shortcut (get-tt :paste)
                       :shortcut-key :paste
                       :on-click do-paste}]
+     (when v3-editor?
+       [:> menu-entry* {:title (tr "workspace.shape.menu.paste-without-formatting")
+                        :shortcut (get-tt :paste-without-formatting)
+                        :shortcut-key :paste-without-formatting
+                        :on-click do-paste-unformatted}])
      [:> menu-separator* {}]
      [:> menu-entry* {:title (tr "workspace.header.menu.select-all")
                       :shortcut (get-tt :select-all)
@@ -1117,12 +1195,15 @@
     (mf/with-effect [mdata]
       (when-let [dropdown (mf/ref-val dropdown-ref)]
         (let [bounding-rect (dom/get-bounding-rect dropdown)
-              window-size (dom/get-window-size)
-              delta-x (max (- (+ (:right bounding-rect) 250) (:width window-size)) 0)
-              delta-y (max (- (:bottom bounding-rect) (:height window-size)) 0)
-              new-style (str "top: " (- top delta-y) "px; "
-                             "left: " (- left delta-x) "px;")]
-          (when (or (> delta-x 0) (> delta-y 0))
+              window-size   (dom/get-window-size)
+              position      (context-menu-position {:top top
+                                                    :left left
+                                                    :menu bounding-rect
+                                                    :window window-size})
+              new-style     (str "top: " (:top position) "px; "
+                                 "left: " (:left position) "px;")]
+          (when (or (not= top (:top position))
+                    (not= left (:left position)))
             (.setAttribute ^js dropdown "style" new-style)))))
 
     [:& dropdown {:show (boolean mdata)

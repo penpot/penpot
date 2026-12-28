@@ -9,7 +9,10 @@
   (:require-macros
    [app.main.style :as stl])
   (:require
+   [app.common.data :as d]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
+   [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
 (def ^:private schema:option
@@ -24,6 +27,8 @@
     [:dimmed {:optional true} :boolean]
     [:label {:optional true} :string]
     [:title {:optional true} [:maybe :string]]
+    [:hint {:optional true} [:maybe :string]]
+    [:info {:optional true} [:maybe :string]]
     [:avatar {:optional true}
      [:maybe
       [:map
@@ -41,13 +46,26 @@
 
 (mf/defc option*
   {::mf/schema schema:option}
-  [{:keys [id ref label icon avatar aria-label on-click selected focused disabled dimmed title] :rest props}]
+  [{:keys [id ref label icon avatar aria-label on-click selected focused disabled dimmed title hint info] :rest props}]
   (let [render-avatar-fn (when avatar
                            (get avatar :render-fn))
+
+        has-aside        (or (some? hint) (some? info))
+
+        info-id          (when (some? info) (str id "-info"))
+
+        title-id         (when (some? title) (str id "-title"))
+
+        described-by     (some->> [info-id title-id]
+                                  (remove nil?)
+                                  (seq)
+                                  (str/join " "))
 
         class (stl/css-case :option true
                             :option-with-icon (some? icon)
                             :option-with-avatar (fn? render-avatar-fn)
+                            :option-with-aside has-aside
+                            :option-with-info (some? info)
                             :option-disabled disabled
                             :option-selected selected
                             :option-current focused)]
@@ -59,7 +77,10 @@
           :ref ref
           :role "option"
           :id id
-          :title title
+          :aria-describedby described-by
+          ;; The tooltip trigger around the label carries the title as
+          ;; its aria-label: keep the label as the option's name.
+          :aria-label (when (some? title) (d/nilv aria-label label))
           :on-click (when-not disabled on-click)
           :data-id id
           :data-testid "dropdown-option"}
@@ -75,9 +96,38 @@
      (when (fn? render-avatar-fn)
        [:> render-avatar-fn {:avatar avatar}])
 
-     [:span {:class (stl/css-case :option-text true
-                                  :option-text-dimmed dimmed)}
-      label]
+     (if (some? title)
+       ;; The inline style fills the label's grid cell: a class would tie
+       ;; with the trigger class and depend on the stylesheet order.
+       [:> tooltip* {:content title
+                     :style #js {:inlineSize "100%" :minInlineSize 0}}
+        [:span {:class (stl/css-case :option-text true
+                                     :option-text-dimmed dimmed)}
+         label]]
+       [:span {:class (stl/css-case :option-text true
+                                    :option-text-dimmed dimmed)}
+        label])
+
+     (when ^boolean has-aside
+       [:div {:class (stl/css :option-aside)}
+        (when (some? hint)
+          [:span {:class (stl/css :option-hint)} hint])
+        (when (some? info)
+          [:> tooltip* {:content info
+                        :class (stl/css :option-info)}
+           [:> icon* {:icon-id i/info
+                      :size "s"
+                      :aria-hidden true}]])])
+
+     (when (some? info)
+       [:span {:id info-id
+               :aria-hidden true
+               :class (stl/css-case :option-info-text true
+                                    :option-info-text-visible focused)}
+        info])
+
+     (when (some? title)
+       [:span {:id title-id :hidden true} title])
 
      (when ^boolean selected
        [:> icon*

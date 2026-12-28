@@ -13,11 +13,11 @@
    [app.common.transit :as t]
    [app.config :as cf]
    [app.http :as-alias http]
+   [app.http.content-negotiation :as cnegot]
    [app.http.errors :as errors]
    [app.metrics :as mtx]
    [app.tokens :as tokens]
    [app.util.inet :as inet]
-   [app.util.pointer-map :as pmap]
    [cuerdas.core :as str]
    [yetti.adapter :as yt]
    [yetti.middleware :as ymw]
@@ -34,6 +34,30 @@
 (def server-timing
   {:name ::server-timing
    :compile (constantly ymw/wrap-server-timing)})
+
+(defn- resolve-trusted-origin
+  "Prefer the `x-penpot-origin` header sent by the frontend; fall back to
+  the browser's `origin` header. Both are checked against the same
+  allowlist, so neither can widen the base on its own."
+  [request]
+  (or (cf/get-trusted-origin (yreq/get-header request "x-penpot-origin"))
+      (cf/get-trusted-origin (yreq/get-header request "origin"))))
+
+(defn wrap-trusted-origin
+  "When the request carries a trusted origin, stamp it on the request and
+  bind the config :public-uri to it for the dynamic extent of the request.
+  Otherwise the request is left untouched and the canonical :public-uri
+  is used."
+  [handler]
+  (fn [request]
+    (if-let [origin (resolve-trusted-origin request)]
+      (binding [cf/config (cf/with-public-origin origin cf/config)]
+        (handler (assoc request ::http/trusted-origin origin)))
+      (handler request))))
+
+(def trusted-origin
+  {:name ::trusted-origin
+   :compile (constantly wrap-trusted-origin)})
 
 (def params
   {:name ::params
@@ -186,12 +210,6 @@
 
 (def ^:const buffer-size (:xnio/buffer-size yt/defaults))
 
-(defn- write-json-value
-  [_ val]
-  (if (pmap/pointer-map? val)
-    [(pmap/get-id val) (meta val)]
-    val))
-
 (defn wrap-format-response
   [handler]
   (letfn [(transit-streamable-body [data opts _ output-stream]
@@ -213,7 +231,7 @@
                     data   (encode data)]
                 (with-open [^OutputStream bos (buffered-output-stream output-stream buffer-size)]
                   (with-open [^java.io.OutputStreamWriter writer (java.io.OutputStreamWriter. bos)]
-                    (json/write writer data :key-fn json/write-camel-key :value-fn write-json-value))))
+                    (json/write writer data :key-fn json/write-camel-key :value-fn cnegot/write-json-value))))
               (catch java.io.IOException _)
               (catch Throwable cause
                 (binding [l/*context* {:value data}]
@@ -243,23 +261,11 @@
                       (assoc ::yres/body (yres/stream-body (partial transit-streamable-body body opts)))))
                 response)))
 
-          (format-from-params [{:keys [query-params] :as request}]
-            (and (= "json" (get query-params :_fmt))
-                 "application/json"))
-
           (format-response [response request]
-            (let [accept (or (format-from-params request)
-                             (yreq/get-header request "accept"))]
-              (cond
-                (or (= accept "application/transit+json")
-                    (str/includes? accept "application/transit+json"))
-                (format-response-with-transit response request)
-
-                (or (= accept "application/json")
-                    (str/includes? accept "application/json"))
-                (format-response-with-json response request)
-
-                :else
+            (let [format (cnegot/negotiate-format request)]
+              (case format
+                :transit (format-response-with-transit response request)
+                :json    (format-response-with-json response request)
                 (format-response-with-transit response request))))
 
           (process-response [response request]
@@ -298,7 +304,7 @@
         (assoc "access-control-allow-credentials" "true")
         (assoc "access-control-allow-methods" "GET,POST,DELETE,OPTIONS,PUT,HEAD,PATCH")
         (assoc "access-control-expose-headers" "content-type, retry-after, x-rate-limit-remaining, x-rate-limit-reset")
-        (assoc "access-control-allow-headers" "x-frontend-version, x-client, content-type, accept"))))
+        (assoc "access-control-allow-headers" "x-frontend-version, x-client, x-penpot-origin, content-type, accept"))))
 
 (defn wrap-cors
   [handler allowed]

@@ -14,6 +14,7 @@
   run identically in the browser and under Node. Setters that need host-specific
   data sources (fonts, image bytes, SVG static markup) stay in `app.render-wasm.api`."
   (:require
+   [app.common.data.macros :as dm]
    [app.common.math :as mth]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.mem :as mem]
@@ -25,6 +26,31 @@
    [app.common.types.path :as path]))
 
 (def ^:const MAX_BUFFER_CHUNK_SIZE (* 256 1024))
+
+(defn set-shape-selrect
+  "Sets the selection rectangle of the selected shape."
+  [selrect]
+  (h/call wasm/internal-module "_set_shape_selrect"
+          (dm/get-prop selrect :x1)
+          (dm/get-prop selrect :y1)
+          (dm/get-prop selrect :x2)
+          (dm/get-prop selrect :y2)))
+
+(defn set-shape-transform
+  "Sets the affine transform of the selected shape."
+  [transform]
+  (h/call wasm/internal-module "_set_shape_transform"
+          (dm/get-prop transform :a)
+          (dm/get-prop transform :b)
+          (dm/get-prop transform :c)
+          (dm/get-prop transform :d)
+          (dm/get-prop transform :e)
+          (dm/get-prop transform :f)))
+
+(defn set-shape-rotation
+  "Sets the rotation angle of the selected shape."
+  [rotation]
+  (h/call wasm/internal-module "_set_shape_rotation" rotation))
 
 (defn set-shape-bool-type
   [bool-type]
@@ -163,6 +189,17 @@
         stroke-linejoin (-> (or (:stroke-linejoin style) (:stroke-linejoin attrs)) sr/translate-stroke-linejoin)
         fill-none       (= "none" (or (:fill style) (:fill attrs)))]
     (h/call wasm/internal-module "_set_shape_svg_attrs" fill-rule stroke-linecap stroke-linejoin fill-none)))
+
+(defn set-shape-grids
+  "Sends the grids of the current shape, a board. Only the displayed ones are
+  sent; an empty or nil `grids` clears them."
+  [grids]
+  (let [grids   (sr/displayed-frame-grids grids)
+        offset  (mem/alloc->offset-32 (sr/get-frame-grids-byte-size grids))
+        heapu32 (mem/get-heap-u32)
+        heapf32 (mem/get-heap-f32)]
+    (sr/write-frame-grids grids heapu32 heapf32 offset)
+    (h/call wasm/internal-module "_set_shape_grids")))
 
 (defn set-shape-svg-raw-content
   [content]

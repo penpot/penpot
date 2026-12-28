@@ -31,6 +31,8 @@
    [app.rpc.commands.profile :as profile]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.nitrate.organization-helper :as noh]
+   [app.rpc.notifications :as ntf]
    [app.rpc.permissions :as perms]
    [app.rpc.quotes :as quotes]
    [app.setup :as-alias setup]
@@ -52,15 +54,9 @@
 
 (defn get-permissions
   [conn profile-id team-id]
-  (let [rows     (db/exec! conn [sql:team-permissions profile-id team-id])
-        is-owner (boolean (some :is-owner rows))
-        is-admin (boolean (some :is-admin rows))
-        can-edit (boolean (some :can-edit rows))]
+  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
     (when (seq rows)
-      {:is-owner is-owner
-       :is-admin (or is-owner is-admin)
-       :can-edit (or is-owner is-admin can-edit)
-       :can-read true})))
+      (assoc (types.team/derive-role-flags rows) :can-read true))))
 
 (defn get-read-permissions
   [cfg profile-id team-id]
@@ -76,8 +72,14 @@
 (def has-read-permissions?
   (perms/make-read-predicate-fn get-read-permissions))
 
+(def has-delete-permissions?
+  (perms/make-deletion-predicate-fn get-permissions))
+
 (def check-admin-permissions!
   (perms/make-check-fn has-admin-permissions?))
+
+(def check-delete-permissions
+  (perms/make-check-fn has-delete-permissions?))
 
 (def check-edition-permissions!
   (perms/make-check-fn has-edit-permissions?))
@@ -95,6 +97,65 @@
       (ex/raise :type :validation
                 :code :insufficient-permissions))
     perms))
+
+(def ^:private sql:restore-read-only-owners
+  "UPDATE team_profile_rel
+      SET is_admin = TRUE,
+          can_edit = TRUE
+    WHERE team_id = ANY(?)
+      AND is_owner IS TRUE
+      AND is_admin IS FALSE
+      AND can_edit IS FALSE
+    RETURNING team_id, profile_id")
+
+(defn- membership-flags-changed?
+  [row flags]
+  (not= (select-keys row [:is-owner :is-admin :can-edit])
+        (select-keys flags [:is-owner :is-admin :can-edit])))
+
+(defn- params->role
+  "Derive the team role from membership flags."
+  [{:keys [is-owner is-admin can-edit]}]
+  (cond is-owner :owner is-admin :admin can-edit :editor :else :viewer))
+
+(defn submit-membership-change-event
+  "Emit `update-team-member-role` with the member's new role and flags.
+  Callers emit only when the flags change, inside the mutation transaction.
+  Event options carry the actor, request context and previous owner."
+  [cfg {:keys [profile-id team-id] :as params} {:keys [actor-id rpc-params prev-owner-id]}]
+  (when cf/audit-persist?
+    (audit/submit cfg
+                  (-> (audit/event-from-rpc-params (or rpc-params {}))
+                      (assoc :name "update-team-member-role"
+                             :type "action"
+                             :profile-id (or actor-id profile-id))
+                      (assoc :props (d/without-nils
+                                     {:team-id team-id
+                                      :member-id profile-id
+                                      :role (params->role params)
+                                      :is-owner (boolean (:is-owner params))
+                                      :is-admin (boolean (:is-admin params))
+                                      :can-edit (boolean (:can-edit params))
+                                      :prev-owner-id prev-owner-id}))))))
+
+(defn restore-read-only-owners
+  "Gives the read-only owners of `team-ids` full ownership back. A
+  read-only owner marks the Personal Projects team of an organization
+  Viewer, so a team that leaves its organization must not keep one.
+   Emits one membership-change event per affected member, in the same
+   transaction, so projections can follow
+  the flag change; `:actor-id` defaults to each subject member."
+  [cfg team-ids & {:keys [actor-id]}]
+  (when (seq team-ids)
+    (let [conn     (::db/conn cfg)
+          ids      (db/create-array conn "uuid" team-ids)
+          affected (db/exec! conn [sql:restore-read-only-owners ids])]
+      (doseq [{:keys [team-id profile-id]} affected]
+        (submit-membership-change-event
+         cfg
+         (merge (get types.team/permissions-for-role :owner)
+                {:team-id team-id :profile-id profile-id})
+         {:actor-id actor-id})))))
 
 (defn decode-row
   [{:keys [features subscription] :as row}]
@@ -176,13 +237,8 @@
 
 (defn process-permissions
   [team]
-  (let [is-owner    (:is-owner team)
-        is-admin    (:is-admin team)
-        can-edit    (:can-edit team)
-        permissions {:type :membership
-                     :is-owner is-owner
-                     :is-admin (or is-owner is-admin)
-                     :can-edit (or is-owner is-admin can-edit)}]
+  (let [permissions (-> (types.team/derive-role-flags [team])
+                        (assoc :type :membership))]
     (-> team
         (dissoc :is-owner :is-admin :can-edit)
         (assoc :permissions permissions))))
@@ -271,13 +327,14 @@
   [cfg profile-id default-team-id params]
   (when-let [team-id (perms/resolve-team-id cfg params)]
     (when (nitrate/organization-owner-of-team? cfg profile-id team-id)
+      ;; resolve-team-id already proved the team row live; the guard
+      ;; that used to live here (when-not is-row-deleted?) was dead.
       (when-let [team (db/get* cfg :team {:id team-id})]
-        (when-not (db/is-row-deleted? team)
-          (-> team
-              (decode-row)
-              (merge perms/viewer-role-flags)
-              (assoc :is-default (= team-id default-team-id))
-              (process-permissions)))))))
+        (-> team
+            (decode-row)
+            (merge perms/viewer-role-flags)
+            (assoc :is-default (= team-id default-team-id))
+            (process-permissions))))))
 
 (defn get-team
   [cfg & {:keys [profile-id team-id project-id file-id] :as params}]
@@ -325,6 +382,22 @@
           (ex/raise :type :not-found
                     :code :team-does-not-exist)))))
 
+;; --- Organization Viewers
+
+(defn check-organization-viewer-role
+  "Raises `:member-is-organization-viewer` when `role` is not viewer and
+  `profile-id` is a Viewer in the organization of the team: a Viewer can
+  only be viewer in its teams, and only the organization owner changes
+  that, by making them an Editor. Fails closed when Nitrate cannot answer.
+
+  Calls Nitrate over HTTP: use it outside a transaction when possible."
+  [cfg team-id profile-id role]
+  (when (and (not= :viewer role)
+             (contains? (nitrate/get-team-organization-viewer-ids-strict cfg team-id) profile-id))
+    (ex/raise :type :validation
+              :code :member-is-organization-viewer
+              :hint "a Viewer of the organization can only be viewer in its teams")))
+
 ;; --- Query: Team Members
 
 (def sql:team-members
@@ -347,13 +420,28 @@
   [:map {:title "get-team-members"}
    [:team-id ::sm/uuid]])
 
+(defn mark-organization-viewers
+  "Flags with `:is-organization-viewer` the rows whose profile, read with
+  `get-profile-id`, is a Viewer in the organization of the team: their role
+  in the team cannot be changed. Only to show it: a failed Nitrate lookup
+  flags nobody, and the role changes check it again strictly."
+  [cfg team-id get-profile-id rows]
+  (if (contains? cf/flags :admin-console)
+    (let [viewer-ids (nitrate/get-team-organization-viewer-ids cfg team-id)]
+      (mapv #(assoc % :is-organization-viewer (contains? viewer-ids (get-profile-id %)))
+            rows))
+    rows))
+
 (sv/defmethod ::get-team-members
   {::doc/added "1.17"
+   ::doc/changes [["3.0" "Members flag `:is-organization-viewer` when the organization of the team limits them to viewer"]]
    ::sm/params schema:get-team-memebrs}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id]}]
-  (dm/with-open [conn (db/open pool)]
-    (check-read-permissions! cfg profile-id team-id)
-    (get-team-members conn team-id)))
+  (let [members (dm/with-open [conn (db/open pool)]
+                  (check-read-permissions! cfg profile-id team-id)
+                  (get-team-members conn team-id))]
+    ;; Nitrate is asked outside the connection: it is an HTTP call.
+    (mark-organization-viewers cfg team-id :id members)))
 
 ;; --- Query: Team Users
 
@@ -486,14 +574,20 @@
    [:team-id ::sm/uuid]])
 
 (def sql:team-invitations
-  "SELECT email_to AS email,
-          role,
-          (valid_until < ?::timestamptz) AS expired
-     FROM team_invitation
-    WHERE team_id = ?
-    ORDER BY valid_until DESC, created_at DESC")
+  "SELECT ti.email_to AS email,
+          ti.role,
+          (ti.valid_until < ?::timestamptz) AS expired,
+          p.id AS profile_id
+     FROM team_invitation AS ti
+     LEFT JOIN profile AS p
+            ON p.email = ti.email_to
+           AND p.deleted_at IS NULL
+    WHERE ti.team_id = ?
+    ORDER BY ti.valid_until DESC, ti.created_at DESC")
 
 (defn get-team-invitations
+  "The invitations of the team. Each one carries the `:profile-id` of the
+  invited email when it already has a profile."
   [conn team-id]
   (let [now (ct/now)]
     (->> (db/exec! conn [sql:team-invitations now team-id])
@@ -501,12 +595,16 @@
 
 (sv/defmethod ::get-team-invitations
   {::doc/added "1.17"
+   ::doc/changes [["3.0" "Invitations flag `:is-organization-viewer` when the organization of the team limits the invited person to viewer"]]
    ::sm/params schema:get-team-invitations}
   [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id]}]
   (check-invitation-permissions cfg profile-id team-id)
 
-  (dm/with-open [conn (db/open pool)]
-    (get-team-invitations conn team-id)))
+  (let [invitations (dm/with-open [conn (db/open pool)]
+                      (get-team-invitations conn team-id))]
+    ;; The profile id only serves to find the Viewers: the list shows emails.
+    (->> (mark-organization-viewers cfg team-id :profile-id invitations)
+         (mapv #(dissoc % :profile-id)))))
 
 
 ;; --- COMMAND QUERY: get-team-info
@@ -582,69 +680,106 @@
 
     (with-meta team
       {::audit/props {:id (:id team)
+                      :team-id (:id team)
+                      :is-default (:is-default team)
                       :created-at (:created-at team)
                       :modified-at (:modified-at team)}})))
 
 
 (defn create-default-organization-team
-  [cfg profile-id organization-id]
-  (quotes/check! cfg {::quotes/id ::quotes/teams-per-profile
-                      ::quotes/profile-id profile-id})
+  ([cfg profile-id organization-id]
+   (create-default-organization-team cfg profile-id organization-id uuid/zero))
+  ([cfg profile-id organization-id actor-id]
+   (quotes/check! cfg {::quotes/id ::quotes/teams-per-profile
+                       ::quotes/profile-id profile-id})
 
-  (let [features (-> (cfeat/get-enabled-features cf/flags)
-                     (set/difference cfeat/frontend-only-features)
-                     (set/difference cfeat/no-team-inheritable-features))
-        params   {:profile-id profile-id
-                  :name "Personal Projects"
-                  :features features
-                  :organization-id organization-id
-                  :is-default true}
-        team     (create-team cfg params)]
-    (select-keys team [:id])))
+   (let [features (-> (cfeat/get-enabled-features cf/flags)
+                      (set/difference cfeat/frontend-only-features)
+                      (set/difference cfeat/no-team-inheritable-features))
+         params   {:profile-id profile-id
+                   :name "Personal Projects"
+                   :features features
+                   :organization-id organization-id
+                   :is-default true}
+         team     (create-team cfg params {:actor-id (or actor-id uuid/zero)
+                                           :emit-team-event true})]
+     (select-keys team [:id]))))
+
+(declare limit-invitations-to-viewer)
+
+(defn- join-organization
+  "If needed, create a default team for the user on the organization,
+  and initialize the user in the organization with the org `role` or,
+  when nil, the one their pending invitations to it carry, Editor
+  without any. The pending editor or admin team invitations of a Viewer
+  become viewer invitations. Answers the `:default-team-id` and the
+  `:role`, or nil when the user already belongs to the organization."
+  [cfg profile-id organization-id email role actor-id]
+  (assert (db/connection-map? cfg)
+          "expected cfg with valid connection")
+  (when (contains? cf/flags :admin-console)
+    (db/tx-run!
+     cfg
+     (fn [{:keys [::db/conn] :as tx-cfg}]
+
+       (let [membership (nitrate/call cfg :get-organization-membership {:profile-id profile-id
+                                                                        :organization-id organization-id})]
+         ;; Only when the user doesn't belong to the organization yet
+         (when (and
+                (some? (:organization-id membership)) ;; the organization exists
+                (not (:is-member membership)))        ;; the user is not a member of the organization yet
+
+           (let [summary          (nitrate/call cfg :get-organization-summary {:organization-id organization-id})
+                 team-ids         (noh/get-organization-team-ids summary)
+                 member-email     (or email (:email (db/get conn :profile {:id profile-id} {:columns [:email]})))
+                 role             (or role
+                                      (noh/get-pending-organization-role conn organization-id team-ids member-email)
+                                      :editor)
+                 default-team     (create-default-organization-team (assoc tx-cfg ::db/conn conn) profile-id organization-id actor-id)
+                 default-team-id  (:id default-team)
+                 result           (nitrate/call tx-cfg :add-profile-to-organization (cond-> {:profile-id profile-id
+                                                                                             :team-id default-team-id
+                                                                                             :organization-id organization-id
+                                                                                             :role role}
+                                                                                      (some? email) (assoc :email email)))]
+             (when (not (:is-member result))
+               (ex/raise :type :internal
+                         :code :failed-add-profile-organization-nitrate
+                         :context {:profile-id profile-id
+                                   :organization-id organization-id
+                                   :default-team-id default-team-id}))
+             (when (= :viewer role)
+               ;; A Viewer keeps their Personal Projects as a read-only
+               ;; owner, as when a member becomes a Viewer.
+               (let [current (db/get* conn :team-profile-rel {:team-id default-team-id :profile-id profile-id})]
+                 (db/update! conn :team-profile-rel
+                             types.team/read-only-owner-flags
+                             {:team-id default-team-id :profile-id profile-id})
+                 (when (membership-flags-changed? current types.team/read-only-owner-flags)
+                   (submit-membership-change-event
+                    tx-cfg
+                    (merge types.team/read-only-owner-flags
+                           {:team-id default-team-id :profile-id profile-id})
+                    {:actor-id profile-id})))
+               (limit-invitations-to-viewer tx-cfg {:email member-email
+                                                    :team-ids team-ids
+                                                    :organization-id organization-id
+                                                    :organization-owner-id (or (:owner-id summary) profile-id)}))
+             {:default-team-id default-team-id
+              :role role})))))))
 
 (defn initialize-user-in-organization
   "If needed, create a default team for the user on the organization,
-   and initialize the user in the organization."
+   and initialize the user in the organization, with the org `role`
+   when given: see `join-organization`."
   ([cfg profile-id organization-id]
-   (initialize-user-in-organization cfg profile-id organization-id nil))
+   (initialize-user-in-organization cfg profile-id organization-id nil nil))
   ([cfg profile-id organization-id email]
-   (assert (db/connection-map? cfg)
-           "expected cfg with valid connection")
-   (when (contains? cf/flags :admin-console)
-     (db/tx-run!
-      cfg
-      (fn [{:keys [::db/conn] :as tx-cfg}]
-
-        (let [membership (nitrate/call cfg :get-organization-membership {:profile-id profile-id
-                                                                         :organization-id organization-id})]
-          ;; Only when the user doesn't belong to the organization yet
-          (when (and
-                 (some? (:organization-id membership)) ;; the organization exists
-                 (not (:is-member membership)))        ;; the user is not a member of the organization yet
-
-
-            (let [organization-id           organization-id
-                  default-team     (create-default-organization-team (assoc tx-cfg ::db/conn conn) profile-id organization-id)
-                  default-team-id  (:id default-team)
-                  result           (nitrate/call tx-cfg :add-profile-to-organization (cond-> {:profile-id profile-id
-                                                                                              :team-id default-team-id
-                                                                                              :organization-id organization-id}
-                                                                                       (some? email) (assoc :email email)))]
-              (when (not (:is-member result))
-                (ex/raise :type :internal
-                          :code :failed-add-profile-organization-nitrate
-                          :context {:profile-id profile-id
-                                    :organization-id organization-id
-                                    :default-team-id default-team-id}))
-              default-team-id))))))))
-
-(defn- params->role
-  "Derive the team role from membership flags, inverse of
-  `types.team/permissions-for-role`. `team_profile_rel` carries no role
-  column, so no caller can pass it in `params`: derive it here so the event
-  always carries one."
-  [{:keys [is-owner is-admin can-edit]}]
-  (cond is-owner :owner is-admin :admin can-edit :editor :else :viewer))
+   (initialize-user-in-organization cfg profile-id organization-id email nil))
+  ([cfg profile-id organization-id email role]
+   (initialize-user-in-organization cfg profile-id organization-id email role nil))
+  ([cfg profile-id organization-id email role actor-id]
+   (:default-team-id (join-organization cfg profile-id organization-id email role actor-id))))
 
 (defn- submit-membership-event
   "Emits an audit event for a new team membership, so the event stream carries
@@ -676,14 +811,18 @@
   ([{:keys [::db/conn] :as cfg} {:keys [:profile-id :team-id] :as params} options event-opts]
    (assert (db/connection-map? cfg)
            "expected cfg with valid connection")
-   (when (contains? cf/flags :admin-console)
-     (let [membership (nitrate/call cfg :get-organization-membership-by-team {:profile-id profile-id :team-id team-id})]
-       ;; Only when the team belong to an organization and the user is not a member
-       (when (and
-              (some? (:organization-id membership)) ;; the team do belong to an organization
-              (not (:is-member membership)))        ;; the user is not a member of the organization yet
-         (initialize-user-in-organization cfg profile-id (:organization-id membership)))))
-   (let [options (merge options {::db/return-keys [:id]})
+   (let [joined  (when (contains? cf/flags :admin-console)
+                   (let [membership (nitrate/call cfg :get-organization-membership-by-team {:profile-id profile-id :team-id team-id})]
+                     ;; Only when the team belong to an organization and the user is not a member
+                     (when (and
+                            (some? (:organization-id membership)) ;; the team do belong to an organization
+                            (not (:is-member membership)))        ;; the user is not a member of the organization yet
+                       (join-organization cfg profile-id (:organization-id membership) nil nil (:actor-id event-opts)))))
+         ;; Who joins the organization as a Viewer joins the team as viewer.
+         params  (cond-> params
+                   (= :viewer (:role joined))
+                   (merge (get types.team/permissions-for-role :viewer)))
+         options (merge options {::db/return-keys [:id]})
          result  (db/insert! conn :team-profile-rel (assoc params :id (uuid/next)) options)]
      ;; Only emit when a row was actually inserted: with `on-conflict-do-nothing`
      ;; an existing membership returns nil and must not be reported twice.
@@ -694,19 +833,32 @@
 (defn create-team
   "This is a complete team creation process, it creates the team
   object and all related objects (default role and default project)."
-  [{:keys [::db/conn] :as cfg} params]
-  (assert (db/connection-map? cfg)
-          "expected cfg with valid connection")
-  (let [team    (create-team* conn params)
-        params  (assoc params
-                       :team-id (:id team)
-                       :role :owner)
-        project (create-team-default-project conn params)]
-    (create-team-role cfg params)
-    ;; Set team organization in Nitrate if organization-id is provided
-    (when (and (contains? cf/flags :admin-console) (:organization-id params))
-      (nitrate/set-team-organization cfg team params))
-    (assoc team :default-project-id (:id project))))
+  ([cfg params]
+   (create-team cfg params {}))
+  ([{:keys [::db/conn] :as cfg} params {:keys [actor-id emit-team-event]}]
+   (assert (db/connection-map? cfg)
+           "expected cfg with valid connection")
+   (let [team    (create-team* conn params)
+         params  (assoc params
+                        :team-id (:id team)
+                        :role :owner)
+         project (create-team-default-project conn params)
+         actor   (or actor-id (::rpc/profile-id params) (:profile-id params) uuid/zero)]
+     (create-team-role cfg params actor)
+     (when emit-team-event
+       (audit/submit-create-event cfg {::rpc/profile-id actor}
+                                  "create-team"
+                                  (assoc (select-keys team [:id :name :is-default :created-at :modified-at])
+                                         :team-id (:id team)
+                                         :organization-id (:organization-id params)
+                                         :features (:features params))))
+     (audit/submit-create-event cfg {::rpc/profile-id actor}
+                                "create-project"
+                                (select-keys project [:id :team-id :name :is-default :created-at :modified-at]))
+     ;; Set team organization in Nitrate if organization-id is provided
+     (when (and (contains? cf/flags :admin-console) (:organization-id params))
+       (nitrate/set-team-organization cfg team params))
+     (assoc team :default-project-id (:id project)))))
 
 (defn- create-team*
   [conn {:keys [id name is-default features]}]
@@ -722,13 +874,13 @@
     (decode-row team)))
 
 (defn- create-team-role
-  [cfg {:keys [profile-id team-id role] :as params}]
+  [cfg {:keys [profile-id team-id role]} actor-id]
   (assert (db/connection-map? cfg)
           "expected cfg with valid connection")
   (let [params {:team-id team-id
-                :profile-id profile-id}]
-    (->> (perms/assign-role-flags params role)
-         (add-profile-to-team! cfg))))
+                :profile-id profile-id}
+        params (perms/assign-role-flags params role)]
+    (add-profile-to-team! cfg params nil {:actor-id actor-id})))
 
 (defn- create-team-default-project
   [conn {:keys [profile-id team-id] :as params}]
@@ -788,7 +940,8 @@
     (db/update! conn :team
                 {:name name}
                 {:id id}))
-  nil)
+  (rph/with-meta (rph/wrap)
+    {::audit/props {:team-id id}}))
 
 
 ;; --- Mutation: Leave Team
@@ -824,10 +977,49 @@
   (db/delete! conn :team-profile-rel {:profile-id profile-id
                                       :team-id team-id}))
 
+(defn assign-team-owner
+  "Makes `owner-id` the owner of the team, adding them to it when they
+  are not a member yet. Expects a transaction in `cfg`. When the new
+  owner is already a member, emits a membership-change event if their
+  flags actually changed, carrying the caller's `:prev-owner-id`; when
+  they are added, the usual `add-team-member` event carries the actor."
+  [{:keys [::db/conn] :as cfg} team-id owner-id {:keys [actor-id rpc-params prev-owner-id]}]
+  (let [owner-flags (get types.team/permissions-for-role :owner)
+        current     (db/get* conn :team-profile-rel {:team-id team-id :profile-id owner-id})]
+    (if current
+      (do
+        (db/update! conn :team-profile-rel
+                    owner-flags
+                    {:team-id team-id :profile-id owner-id})
+        (when (membership-flags-changed? current owner-flags)
+          (submit-membership-change-event
+           cfg
+           (merge owner-flags {:team-id team-id :profile-id owner-id})
+           {:actor-id actor-id
+            :rpc-params rpc-params
+            :prev-owner-id prev-owner-id})))
+      (add-profile-to-team! cfg (assoc owner-flags
+                                       :team-id team-id
+                                       :profile-id owner-id)
+                            nil
+                            {:actor-id actor-id :rpc-params rpc-params}))))
+
+(defn- get-organization-owner-id
+  "The owner of the organization of `team`, who can take it over without
+  being a member of it. Nil when the team belongs to no organization or
+  the admin console is disabled. Fails closed when Nitrate cannot answer.
+
+  Calls Nitrate over HTTP: use it only when the answer is needed."
+  [cfg team]
+  (when (contains? cf/flags :admin-console)
+    (-> (nitrate/add-organization-info-to-team-strict cfg team nil)
+        (get-in [:organization :owner-id]))))
+
 (defn leave-team
-  [{:keys [::db/conn ::mbus/msgbus]} {:keys [profile-id id reassign-to]}]
+  [{:keys [::db/conn ::mbus/msgbus] :as cfg} {:keys [profile-id id reassign-to actor-id] :as params}]
   (let [perms   (get-permissions conn profile-id id)
-        members (get-team-members conn id)]
+        members (get-team-members conn id)
+        team    (db/get conn :team {:id id})]
 
     (cond
       ;; we can only proceed if there are more members in the team
@@ -841,11 +1033,21 @@
       ;; than the current profile-id, we proceed to reassing the
       ;; owner role to profile identified by the `reassign-to`.
       ;; Ignore the reasignation if the current profile is not
-      ;; the owner
-      (and reassign-to (not= reassign-to profile-id) (:is-owner perms))
+      ;; the owner. A read-only owner works in the team as a viewer and
+      ;; cannot hand it over either.
+      (and reassign-to
+           (not= reassign-to profile-id)
+           (:is-owner perms)
+           (not (types.team/read-only-owner? perms)))
       (let [member (d/seek #(= reassign-to (:id %)) members)]
-        (when-not member
+        ;; Besides a member, the organization owner can take the team
+        ;; over: with only Viewers of the organization left, nobody else can
+        (when-not (or member
+                      (= reassign-to (get-organization-owner-id cfg team)))
           (ex/raise :type :not-found :code :member-does-not-exist))
+
+        ;; A Viewer of the organization cannot own one of its teams
+        (check-organization-viewer-role cfg id reassign-to :owner)
 
         ;; unasign owner role to current profile
         (db/update! conn :team-profile-rel
@@ -854,9 +1056,9 @@
                      :profile-id profile-id})
 
         ;; assign owner role to new profile
-        (db/update! conn :team-profile-rel
-                    (get types.team/permissions-for-role :owner)
-                    {:team-id id :profile-id reassign-to})
+        (assign-team-owner cfg id reassign-to {:actor-id (or actor-id profile-id)
+                                               :rpc-params params
+                                               :prev-owner-id profile-id})
 
         ;; notify new owner
         (mbus/pub! msgbus
@@ -876,6 +1078,18 @@
 
     (delete-team-rels conn profile-id id)
 
+    ;; The leaver is told so, exactly as a removed member is, so the
+    ;; session stops asking for content it can no longer read.
+    (db/after-commit
+     (fn []
+       (mbus/pub! msgbus
+                  :topic profile-id
+                  :message {:type :team-membership-change
+                            :change :removed
+                            :team-id id
+                            :team-name (:name team)})))
+    (ntf/notify-permissions-changed cfg profile-id)
+
     nil))
 
 (def ^:private schema:leave-team
@@ -888,8 +1102,10 @@
    ::rpc/id-type :team
    ::sm/params schema:leave-team
    ::db/transaction true}
-  [cfg {:keys [::rpc/profile-id] :as params}]
-  (leave-team cfg (assoc params :profile-id profile-id)))
+  [cfg {:keys [::rpc/profile-id id] :as params}]
+  (rph/with-meta (rph/wrap (leave-team cfg (assoc params :profile-id profile-id)))
+    {::audit/props {:member-id profile-id
+                    :team-id id}}))
 
 
 ;; --- Mutation: Delete Team
@@ -941,6 +1157,10 @@
                     ::jobs/params {:object :team
                                    :deleted-at (:deleted-at team)
                                    :id team-id}})
+      ;; The team is soft-deleted, so every subscription its members hold
+      ;; loses its authorization at once. One event: the watcher resolves
+      ;; the members itself.
+      (ntf/notify-team-permissions-changed cfg team-id)
       (rph/with-meta (rph/wrap team)
         {::audit/props {:organization-id organization-id
                         :team-id team-id
@@ -951,11 +1171,16 @@
    [:id ::sm/uuid]])
 
 (sv/defmethod ::delete-team
+  "Marks a team for deletion. A read-only owner can delete the projects
+  and files of their Personal Projects, but not the team itself."
   {::doc/added "1.17"
    ::rpc/id-type :team
    ::sm/params schema:delete-team
    ::db/transaction true}
-  [cfg {:keys [::rpc/profile-id id] :as params}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id] :as params}]
+  (when (types.team/read-only-owner? (get-permissions conn profile-id id))
+    (ex/raise :type :validation
+              :code :only-owner-can-delete-team))
   (let [result (delete-team cfg {:team-id id :profile-id profile-id})
         team   (rph/unwrap result)]
     ;; The client keeps receiving nil; the audit event carries the deleted row.
@@ -973,7 +1198,7 @@
 ;; --- Mutation: Team Update Role
 
 (defn update-team-member-role
-  [{:keys [::db/conn ::mbus/msgbus]} {:keys [profile-id team-id member-id role] :as params}]
+  [{:keys [::db/conn ::mbus/msgbus] :as cfg} {:keys [profile-id team-id member-id role] :as params}]
   ;; We retrieve all team members instead of query the
   ;; database for a single member. This is just for
   ;; convenience, if this becomes a bottleneck or problematic,
@@ -989,8 +1214,9 @@
       (ex/raise :type :not-found
                 :code :member-does-not-exist))
 
-    ;; First check if we have permissions to change roles
-    (when-not (or is-owner? is-admin?)
+    ;; First check if we have permissions to change roles. An owner is
+    ;; always an admin too, except a read-only owner, who cannot.
+    (when-not is-admin?
       (ex/raise :type :validation
                 :code :insufficient-permissions))
 
@@ -1023,6 +1249,12 @@
                   params
                   {:team-id team-id
                    :profile-id member-id})
+
+      ;; A role change never removes read access on its own, but the open
+      ;; subscriptions are re-checked rather than assumed: the watcher
+      ;; decides from fresh data, which is also what keeps a downgrade to
+      ;; viewer from being mistaken for a revocation.
+      (ntf/notify-permissions-changed cfg member-id)
       nil)))
 
 (def ^:private schema:update-team-member-role
@@ -1034,14 +1266,149 @@
 (sv/defmethod ::update-team-member-role
   {::doc/added "1.17"
    ::sm/params schema:update-team-member-role}
-  [cfg {:keys [::rpc/profile-id] :as params}]
+  [cfg {:keys [::rpc/profile-id team-id member-id role] :as params}]
+  ;; Checked before the transaction because it asks Nitrate. Only for who
+  ;; can change roles: anybody else gets the usual permission error.
+  (let [perms (get-permissions cfg profile-id team-id)]
+    (when (or (:is-owner perms) (:is-admin perms))
+      (check-organization-viewer-role cfg team-id member-id role)))
   (db/tx-run! cfg update-team-member-role (assoc params :profile-id profile-id))
   ;; The client keeps receiving nil; when ownership moves, the audit event
   ;; names the demoted member so a projection can keep a single owner.
   (rph/with-meta (rph/wrap)
-    (if (= :owner (:role params))
-      {::audit/props {:prev-owner-id profile-id}}
-      {})))
+    {::audit/props (merge (get types.team/permissions-for-role (:role params))
+                          (when (= :owner (:role params))
+                            {:prev-owner-id profile-id}))}))
+
+;; --- Limit an organization Viewer to viewer
+
+;; The teams where the member can still edit: the ones whose role has to
+;; drop to viewer. Default teams stay out: this check covers the
+;; profile's own default team. An organization's "Your Penpot" team is
+;; not flagged `is_default` here: Nitrate leaves it out of `team-ids`
+;; when it limits a member, and a team joining an organization is never
+;; one.
+(def ^:private sql:get-member-editable-teams
+  "SELECT t.id, t.name, t.photo_id, tpr.is_owner
+     FROM team_profile_rel AS tpr
+     JOIN team AS t ON t.id = tpr.team_id
+    WHERE tpr.profile_id = ?
+      AND t.id = ANY(?)
+      AND t.deleted_at IS NULL
+      AND t.is_default IS FALSE
+      AND tpr.can_edit IS TRUE
+      FOR UPDATE OF tpr")
+
+(def ^:private sql:downgrade-member-team-invitations
+  "UPDATE team_invitation AS ti
+      SET role = 'viewer',
+          updated_at = now()
+     FROM profile AS p
+    WHERE p.id = ?
+      AND lower(ti.email_to) = lower(p.email)
+      AND ti.team_id = ANY(?)
+      AND ti.role IN ('editor', 'admin')
+RETURNING ti.team_id, ti.email_to")
+
+(defn- submit-invitation-role-event
+  "Records a pending invitation turned into a viewer invitation with the
+  event and props of the same change made by hand, attributed to who
+  asked for it: the member who brings the team into the organization, or
+  the organization owner when Nitrate asks with its shared key. The
+  organization travels with it: the team could leave it before the event
+  is archived."
+  [cfg {:keys [::rpc/profile-id organization-owner-id organization-id] :as params} {:keys [team-id email-to]}]
+  (when cf/audit-persist?
+    (audit/submit cfg
+                  (-> (audit/event-from-rpc-params params)
+                      (assoc :name "update-team-invitation-role"
+                             :profile-id (if (or (nil? profile-id) (= uuid/zero profile-id))
+                                           organization-owner-id
+                                           profile-id)
+                             :props (d/without-nils
+                                     {:organization-id organization-id
+                                      :team-id team-id
+                                      :email email-to
+                                      :role :viewer}))))))
+
+(defn limit-member-to-viewer
+  "Limits a Viewer of an organization to viewer in the given teams of the
+  organization: their team roles drop to viewer, the teams they own pass
+  to the organization owner and their pending editor or admin team
+  invitations become viewer invitations. Answers the teams whose
+  ownership moved, as rows with `:id`, `:name` and `:photo-id`.
+
+  Expects a transaction in `cfg`."
+  [{:keys [::db/conn ::mbus/msgbus] :as cfg} {:keys [profile-id organization-owner-id team-ids] :as params}]
+  (when (= profile-id organization-owner-id)
+    (ex/raise :type :validation
+              :code :cant-change-organization-owner-role))
+
+  (let [team-ids-array (db/create-array conn "uuid" team-ids)
+        teams          (db/exec! conn [sql:get-member-editable-teams profile-id team-ids-array])
+        owned-teams    (filterv :is-owner teams)
+        owner-name     (when (seq owned-teams)
+                         (:fullname (db/get conn :profile {:id organization-owner-id})))
+        viewer-flags   (get types.team/permissions-for-role :viewer)]
+
+    ;; The organization owner's sessions get no message: the dashboard
+    ;; reads the team again the next time they open it.
+    (doseq [{:keys [id]} owned-teams]
+      (assign-team-owner cfg id organization-owner-id {:actor-id organization-owner-id
+                                                       :rpc-params params
+                                                       :prev-owner-id profile-id}))
+
+    (doseq [{:keys [id]} teams]
+      (db/update! conn :team-profile-rel
+                  viewer-flags
+                  {:team-id id :profile-id profile-id})
+      (submit-membership-change-event
+       cfg
+       (merge viewer-flags {:team-id id :profile-id profile-id})
+       {:actor-id organization-owner-id :rpc-params params}))
+
+    (doseq [invitation (db/exec! conn [sql:downgrade-member-team-invitations profile-id team-ids-array])]
+      (submit-invitation-role-event cfg params invitation))
+
+    ;; Deferred past the commit: the member's sessions read the team
+    ;; again when told, and a rolled back change must not be announced.
+    ;; The former owner learns who owns the team now; everybody else
+    ;; gets the plain role change.
+    (db/after-commit
+     (fn []
+       (doseq [{:keys [id name is-owner]} teams]
+         (mbus/pub! msgbus
+                    :topic profile-id
+                    :message (cond-> {:type :team-role-change
+                                      :topic profile-id
+                                      :team-id id
+                                      :role :viewer}
+                               is-owner
+                               (assoc :team-name name
+                                      :new-owner-name owner-name))))))
+
+    (when (seq teams)
+      (ntf/notify-permissions-changed cfg profile-id))
+
+    (mapv #(select-keys % [:id :name :photo-id]) owned-teams)))
+
+(def ^:private sql:downgrade-email-team-invitations
+  "UPDATE team_invitation
+      SET role = 'viewer',
+          updated_at = now()
+    WHERE email_to = lower(?)
+      AND team_id = ANY(?)
+      AND role IN ('editor', 'admin')
+RETURNING team_id, email_to")
+
+(defn limit-invitations-to-viewer
+  "Turns the pending editor or admin invitations of `email` to the given
+  teams of an organization into viewer invitations, for a person who is,
+  or is invited to be, a Viewer of it. Expects a connection in `cfg`."
+  [{:keys [::db/conn] :as cfg} {:keys [email team-ids] :as params}]
+  (let [team-ids-array (db/create-array conn "uuid" team-ids)]
+    (doseq [invitation (db/exec! conn [sql:downgrade-email-team-invitations email team-ids-array])]
+      (submit-invitation-role-event cfg params invitation))))
 
 ;; --- Mutation: Delete Team Member
 
@@ -1059,8 +1426,9 @@
         perms   (get-permissions conn profile-id team-id)
         members (get-team-members conn team-id)
         member  (d/seek #(= member-id (:id %)) members)]
-    (when-not (or (:is-owner perms)
-                  (:is-admin perms))
+    ;; An owner is always an admin too, except a read-only owner, who
+    ;; cannot remove members.
+    (when-not (:is-admin perms)
       (ex/raise :type :validation
                 :code :insufficient-permissions))
 
@@ -1096,6 +1464,11 @@
                            :team-id team-id
                            :team-name (:name team)}))
 
+    ;; Whatever this member may still read through another path (an
+    ;; organization owner keeps read-only access), the subscriptions they
+    ;; already hold have to be re-checked, not trusted from here on.
+    (ntf/notify-permissions-changed cfg member-id)
+
     nil))
 
 ;; --- Mutation: Update Team Photo
@@ -1117,9 +1490,9 @@
   [cfg {:keys [::rpc/profile-id file] :as params}]
   ;; Validate incoming mime type
 
+  (media.v/check-upload-path file)
   (media.v/check-media-type file #{"image/jpeg" "image/png" "image/webp"})
   (media.v/check-media-size file)
-  (media.v/check-upload-path file)
   (update-team-photo cfg (assoc params :profile-id profile-id)))
 
 (defn update-team-photo

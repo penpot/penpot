@@ -73,19 +73,44 @@ ignore_all_files_in_gitignore: true
 # Maps the language key to the options.
 # The settings are considered only if the project is trusted (see global configuration to define trusted projects).
 # See https://oraios.github.io/serena/02-usage/050_configuration.html#language-server-specific-settings
-ls_specific_settings: {}
+#
+# Clojure source-paths are listed explicitly. Serena's auto-scan walks the
+# tree for deps.edn / shadow-cljs.edn and does not honour .gitignore, so a
+# disposable checkout under tmp/ or external/ (gitignored) gets indexed and
+# can push clojure-lsp past several GiB until Serena kills it. An explicit
+# list skips that walk. Keep this list aligned with the :paths / :extra-paths
+# of backend, common, frontend, exporter and library (no target/classes).
+ls_specific_settings:
+  clojure:
+    source_paths:
+      - backend/src
+      - backend/test
+      - backend/dev
+      - backend/test/resources
+      - common/src
+      - common/test
+      - common/dev
+      - common/vendor
+      - frontend/src
+      - frontend/test
+      - frontend/dev
+      - frontend/vendor
+      - frontend/performance
+      - exporter/src
+      - exporter/test
+      - exporter/vendor
+      - library/src
+      - library/test
 
 # list of additional paths to ignore in this project.
 # Same syntax as gitignore, so you can use * and **.
 # Important: quote patterns that start with `*`, otherwise YAML treats them as aliases.
-# Example:
-#   ignored_paths:
-#     - "examples/**"
-#     - ".worktrees/**"
-#     - "**/bin/**"
-#     - "**/obj/**"
 # Note: global ignored_paths from serena_config.yml are also applied additively.
-ignored_paths: []
+# These do not stop Serena's Clojure project-descriptor scan (see source_paths
+# above); they keep Serena's own file tools and symbol index off those trees.
+ignored_paths:
+  - tmp/**
+  - external/**
 
 # whether the project is in read-only mode
 # If set to true, all editing tools will be disabled and attempts to use them will result in an error

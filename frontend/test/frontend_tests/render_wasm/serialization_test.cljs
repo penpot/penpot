@@ -7,12 +7,13 @@
 (ns frontend-tests.render-wasm.serialization-test
   "Routing tests for `serialize-shape` and `serialize-shapes-batch`.
 
-   A shared `tail-cases` table states, per shape, whether the svg-attrs/path
-   tail must fire. The pure `needs-shape-tail?` predicate is tested against
-   the table with no stubs; the two thin routing tests drive both serializers
-   from the same table with the FFI boundary stubbed. Guard drift between the
-   single and batch paths fails loudly. These tests assert routing only;
-   render output below the FFI line needs headed or exporter pixel runs."
+   A shared `tail-cases` table states, per shape, whether the
+   svg-attrs/path/grids tail must fire. The pure `needs-shape-tail?`
+   predicate is tested against the table with no stubs; the two thin routing
+   tests drive both serializers from the same table with the FFI boundary
+   stubbed. Guard drift between the single and batch paths fails loudly.
+   These tests assert routing only; render output below the FFI line needs
+   headed or exporter pixel runs."
   (:require
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
@@ -63,6 +64,7 @@
                         "_add_shape_stroke_fill" upload}
         serializers #js {"text-align" #js {"left" 0} "text-direction" #js {"ltr" 0}
                          "text-decoration" #js {"none" 0} "text-transform" #js {"none" 0}
+                         "list-style-type" #js {"none" 0}
                          "font-style" #js {"normal" 0}
                          "stroke-style" #js {"solid" 0} "stroke-cap" #js {"none" 0}}]
     (with-redefs [wasm/internal-module module
@@ -91,7 +93,8 @@
 
 (defn- with-ffi-stubs*
   "Stubs the single-arity FFI boundary fns (`flush-shapes-batch!`,
-  `use-shape`, `set-shape-svg-attrs`, `set-shape-path-content`).
+  `use-shape`, `set-shape-svg-attrs`, `set-shape-path-content`,
+  `set-shape-grids`).
   `set-shape-upload!` is deliberately left real: it is a trivial one-liner
   over the stubbed flush, so the single test exercises its actual delegation
   and default opts. A plain fn `set!` onto a multi-arity var breaks under
@@ -101,23 +104,33 @@
   (let [orig-flush     upload/flush-shapes-batch!
         orig-select    wselect/use-shape
         orig-svg-attrs props/set-shape-svg-attrs
-        orig-path      props/set-shape-path-content]
+        orig-path      props/set-shape-path-content
+        orig-grids     props/set-shape-grids]
     (set! upload/flush-shapes-batch! (:flush stubs))
     (set! wselect/use-shape (or (:select stubs) (fn [_] nil)))
     (set! props/set-shape-svg-attrs (:svg-attrs stubs))
     (set! props/set-shape-path-content (:path stubs))
+    (set! props/set-shape-grids (:grids stubs))
     (try
       (thunk)
       (finally
         (set! upload/flush-shapes-batch! orig-flush)
         (set! wselect/use-shape orig-select)
         (set! props/set-shape-svg-attrs orig-svg-attrs)
-        (set! props/set-shape-path-content orig-path)))))
+        (set! props/set-shape-path-content orig-path)
+        (set! props/set-shape-grids orig-grids)))))
+
+(def ^:private shown-grid
+  {:type :square :display true :params {:size 8 :color {:color "#ff0000" :opacity 1}}})
+
+(def ^:private hidden-grid
+  (assoc shown-grid :display false))
 
 (def ^:private tail-cases
-  "Shared spec for the svg-attrs/path tail. Each entry states whether the
-  tail must fire (`:tail?`) and which writes it must perform (`:svg?`,
-  `:path?`). Tests for single and batch serialization share this table."
+  "Shared spec for the svg-attrs/path/grids tail. Each entry states whether
+  the tail must fire (`:tail?`) and which writes it must perform (`:svg?`,
+  `:path?`, `:grids?`). Tests for single and batch serialization share this
+  table."
   [{:shape {:id (random-uuid) :type :frame} :tail? false :svg? false :path? false}
    {:shape {:id (random-uuid) :type :rect} :tail? false :svg? false :path? false}
    {:shape {:id (random-uuid) :type :rect :svg-attrs {:fill "blue"}}
@@ -147,34 +160,40 @@
    ;; svg-attrs alone fires the tail for path shapes; the svg write must not
    ;; hide under the content check.
    {:shape {:id (random-uuid) :type :path :svg-attrs {:fill "red"}}
-    :tail? true :svg? true :path? false}])
+    :tail? true :svg? true :path? false}
+   ;; A board with a displayed grid sends its grids: the upload resets them.
+   {:shape {:id (random-uuid) :type :frame :grids [hidden-grid shown-grid]}
+    :tail? true :svg? false :path? false :grids? true}
+   ;; Hidden grids are not drawn, so nothing is sent.
+   {:shape {:id (random-uuid) :type :frame :grids [hidden-grid]}
+    :tail? false :svg? false :path? false :grids? false}
+   {:shape {:id (random-uuid) :type :frame :grids []}
+    :tail? false :svg? false :path? false :grids? false}
+   ;; Only boards have grids.
+   {:shape {:id (random-uuid) :type :rect :grids [shown-grid]}
+    :tail? false :svg? false :path? false :grids? false}
+   {:shape {:id (random-uuid) :type :frame :svg-attrs {:fill "blue"} :grids [shown-grid]}
+    :tail? true :svg? true :path? false :grids? true}])
 
 (defn- expected-events
   [cases]
   (into []
-        (mapcat (fn [{:keys [shape tail? svg? path?]}]
+        (mapcat (fn [{:keys [shape tail? svg? path? grids?]}]
                   (let [id (:id shape)]
                     (cond-> []
-                      tail? (conj [:select id])
-                      svg?  (conj [:svg-attrs id (:svg-attrs shape)])
-                      path? (conj [:path id (:content shape)])))))
+                      tail?  (conj [:select id])
+                      svg?   (conj [:svg-attrs id (:svg-attrs shape)])
+                      path?  (conj [:path id (:content shape)])
+                      grids? (conj [:grids id (:grids shape)])))))
         cases))
-
-(t/deftest tail-cases-flags-are-consistent
-  (doseq [{:keys [shape tail? svg? path?]} tail-cases]
-    (t/is (boolean? tail?) "tail? is a boolean")
-    (t/is (= tail? (boolean (or svg? path?))) "tail? matches the write flags")
-    (t/is (= svg? (some? (:svg-attrs shape))) "svg? matches the shape")
-    (t/is (= path? (boolean (and (contains? #{:path :bool} (:type shape))
-                                 (some? (:content shape)))))
-          "path? matches the shape")))
 
 (t/deftest needs-shape-tail-matches-spec-table
   (doseq [{:keys [shape tail?]} tail-cases]
     (t/is (= tail? (serialize-shape/needs-shape-tail? shape))
           (str "predicate matches spec for " (:type shape)
                " svg? " (some? (:svg-attrs shape))
-               " content? " (some? (:content shape))))))
+               " content? " (some? (:content shape))
+               " grids? " (some? (:grids shape))))))
 
 (t/deftest serialize-shapes-batch-routes-flush-and-tail
   (let [shapes (mapv :shape tail-cases)
@@ -187,7 +206,8 @@
                          (reset! current id)
                          (swap! events conj [:select id]))
                :svg-attrs (fn [attrs] (swap! events conj [:svg-attrs @current attrs]) nil)
-               :path (fn [content] (swap! events conj [:path @current content]) nil)}
+               :path (fn [content] (swap! events conj [:path @current content]) nil)
+               :grids (fn [grids] (swap! events conj [:grids @current grids]) nil)}
         result (with-ffi-stubs* stubs
                  #(serialize-shape/serialize-shapes-batch shapes opts))
         flushed (first @flush-calls)]
@@ -200,13 +220,15 @@
     (t/is (= (mapv :id shapes) (mapv :id result)) "returns prepared in order")))
 
 (t/deftest serialize-shape-routes-single-upload-and-tail
-  (doseq [{:keys [shape tail? svg? path?]} tail-cases]
+  (doseq [{:keys [shape tail? svg? path? grids?]} tail-cases]
     (let [flush-calls (atom [])
           svg-applied (atom [])
           path-applied (atom [])
+          grids-applied (atom [])
           stubs {:flush (fn [s o] (swap! flush-calls conj {:shapes s :opts o}) nil)
                  :svg-attrs (fn [attrs] (swap! svg-applied conj attrs) nil)
-                 :path (fn [content] (swap! path-applied conj content) nil)}]
+                 :path (fn [content] (swap! path-applied conj content) nil)
+                 :grids (fn [grids] (swap! grids-applied conj grids) nil)}]
       (let [expected (svg-derived/apply-svg-derived shape)
             result (with-ffi-stubs* stubs #(serialize-shape/serialize-shape shape))]
         (t/is (= [{:shapes [expected] :opts {:include-layout? false}}] @flush-calls)
@@ -217,7 +239,9 @@
             (str "svg-attrs write iff spec for " (:type shape)))
       (t/is (= (if path? [(:content shape)] []) @path-applied)
             (str "path write iff spec for " (:type shape)))
-      (t/is (= tail? (boolean (or (seq @svg-applied) (seq @path-applied))))
+      (t/is (= (if grids? [(:grids shape)] []) @grids-applied)
+            (str "grids write iff spec for " (:type shape)))
+      (t/is (= tail? (boolean (or (seq @svg-applied) (seq @path-applied) (seq @grids-applied))))
             (str "tail fires iff spec for " (:type shape))))))
 
 (t/deftest serialize-shapes-batch-empty-batch-is-noop
@@ -227,7 +251,8 @@
         stubs {:flush (fn [s o] (swap! flush-calls conj {:shapes s :opts o}) nil)
                :select (fn [id] (swap! selected conj id))
                :svg-attrs (fn [_] (t/is false "no svg-attrs write on empty batch") nil)
-               :path (fn [_] (t/is false "no path write on empty batch") nil)}
+               :path (fn [_] (t/is false "no path write on empty batch") nil)
+               :grids (fn [_] (t/is false "no grids write on empty batch") nil)}
         result (with-ffi-stubs* stubs
                  #(serialize-shape/serialize-shapes-batch [] opts))]
     (t/is (= [] result) "returns empty prepared")

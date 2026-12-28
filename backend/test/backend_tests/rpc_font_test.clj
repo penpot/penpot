@@ -88,8 +88,10 @@
 
 (t/deftest concurrent-font-uploads-lock-sessions-in-a-stable-order
   (let [profile (th/create-profile* 1)
-        sid-a   (upload-font-chunked! profile (.getBytes "first") "font/ttf" 100)
-        sid-b   (upload-font-chunked! profile (.getBytes "second") "font/otf" 100)
+        ttf     (io/read* (io/resource "backend_tests/test_files/font-1.ttf"))
+        otf     (io/read* (io/resource "backend_tests/test_files/font-1.otf"))
+        sid-a   (upload-font-chunked! profile ttf "font/ttf" (* 4 1024 1024))
+        sid-b   (upload-font-chunked! profile otf "font/otf" (* 4 1024 1024))
         entries (sort-by second [["font/ttf" sid-a] ["font/otf" sid-b]])
         [[type-a id-a] [type-b id-b]] entries
         first-map  (into (array-map) entries)
@@ -152,8 +154,8 @@
                     other  (await second-run)]
                 (t/is (map? result))
                 (when (map? result)
-                  (t/is (= "first" (slurp (fs/file (get-in result [:data "font/ttf"])))))
-                  (t/is (= "second" (slurp (fs/file (get-in result [:data "font/otf"]))))))
+                  (t/is (= (vec ttf) (vec (io/read* (fs/file (get-in result [:data "font/ttf"]))))))
+                  (t/is (= (vec otf) (vec (io/read* (fs/file (get-in result [:data "font/otf"])))))))
                 (t/is (= :not-found (:type (ex-data other)))))
               (finally
                 (deliver release true)
@@ -236,7 +238,7 @@
       (t/is (= 0 (:delete res))))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 4: the 2 font variants plus the 2 consumed upload sessions
         (t/is (= 4 (:processed res)))))
 
@@ -305,7 +307,7 @@
       (t/is (= 0 (:delete res))))
 
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 3: the font plus the 2 consumed upload sessions
         (t/is (= 3 (:processed res)))))
 
@@ -355,7 +357,7 @@
 
     ;; objects-gc at days 8, then storage-gc-touched at days 8 + 3h
     (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         ;; processed = 3: the font variant plus the 2 consumed upload sessions
         (t/is (= 3 (:processed res)))))
 
@@ -646,6 +648,26 @@
       (t/is (= :validation (-> out :error ex-data :type)))
       (t/is (= :media-type-not-allowed (-> out :error ex-data :code))))))
 
+(t/deftest create-font-variant-png-bytes-chunked-upload
+  "PNG bytes uploaded in chunks but declared as font/ttf are rejected."
+  (with-mocks [_mock {:target 'app.rpc.quotes/check! :return nil}]
+    (let [prof       (th/create-profile* 1 {:is-active true})
+          team-id    (:default-team-id prof)
+          font-id    (uuid/custom 10 63)
+          png-bytes  (-> (io/resource "backend_tests/test_files/sample.png") (io/read*))
+          session-id (upload-font-chunked! prof png-bytes "font/ttf" (* 4 1024 1024))
+          out        (th/command! {::th/type    :create-font-variant
+                                   ::rpc/profile-id (:id prof)
+                                   :team-id     team-id
+                                   :font-id     font-id
+                                   :font-family "png-as-font"
+                                   :font-weight 400
+                                   :font-style  "normal"
+                                   :uploads     {"font/ttf" session-id}})]
+      (t/is (some? (:error out)))
+      (t/is (= :validation (-> out :error ex-data :type)))
+      (t/is (= :media-type-mismatch (-> out :error ex-data :code))))))
+
 ;; --- Font family name validation / XSS prevention
 
 (t/deftest create-font-variant-with-invalid-family
@@ -668,12 +690,12 @@
         (t/is (th/ex-of-type? (:error out) :validation))
         (t/is (th/ex-of-code? (:error out) :params-validation)))
 
-      ;; name with ' should fail
+      ;; name with " should fail
       (let [session-id (upload-font-chunked! prof data "font/ttf" (* 4 1024 1024))
             params {::th/type :create-font-variant
                     ::rpc/profile-id (:id prof)
                     :team-id team-id :font-id font-id
-                    :font-family "evil'name"
+                    :font-family "evil\"name"
                     :font-weight 400 :font-style "normal"
                     :uploads {"font/ttf" session-id}}
             out    (th/command! params)]
@@ -698,6 +720,17 @@
                     ::rpc/profile-id (:id prof)
                     :team-id team-id :font-id (uuid/custom 10 101)
                     :font-family "Source Sans Pro"
+                    :font-weight 400 :font-style "normal"
+                    :uploads {"font/ttf" session-id}}
+            out    (th/command! params)]
+        (t/is (th/success? out)))
+
+      ;; name with an apostrophe should succeed
+      (let [session-id (upload-font-chunked! prof data "font/ttf" (* 4 1024 1024))
+            params {::th/type :create-font-variant
+                    ::rpc/profile-id (:id prof)
+                    :team-id team-id :font-id (uuid/custom 10 103)
+                    :font-family "Suisse Int'l"
                     :font-weight 400 :font-style "normal"
                     :uploads {"font/ttf" session-id}}
             out    (th/command! params)]
@@ -731,11 +764,11 @@
         (t/is (th/ex-of-type? (:error out) :validation))
         (t/is (th/ex-of-code? (:error out) :params-validation)))
 
-      ;; rename with ' should fail
+      ;; rename with " should fail
       (let [params {::th/type :update-font
                     ::rpc/profile-id (:id prof)
                     :team-id team-id :id font-id
-                    :name "evil'name"}
+                    :name "evil\"name"}
             out    (th/command! params)]
         (t/is (not (th/success? out)))
         (t/is (th/ex-of-type? (:error out) :validation)))
@@ -745,6 +778,14 @@
                     ::rpc/profile-id (:id prof)
                     :team-id team-id :id font-id
                     :name "Valid Font Name"}
+            out    (th/command! params)]
+        (t/is (th/success? out)))
+
+      ;; rename with an apostrophe should succeed
+      (let [params {::th/type :update-font
+                    ::rpc/profile-id (:id prof)
+                    :team-id team-id :id font-id
+                    :name "Suisse Int'l"}
             out    (th/command! params)]
         (t/is (th/success? out))))))
 

@@ -4,7 +4,7 @@
   "license": "MPL-2.0",
   "author": "Kaleidos INC Sucursal en España SL",
   "private": true,
-  "packageManager": "pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0",
+  "packageManager": "pnpm@12.31.0+sha512.90cdfee8c65ef9820815252693b0ca14d16bb15283fb5729d82b37dc33c46f69a0dc2539c0cca8a7f737a5a1e20a351d630611ce0809504f824daa7e36f4b9d0",
   "repository": {
     "type": "git",
     "url": "https://github.com/penpot/penpot"
@@ -20,7 +20,7 @@
     "ws": "^8.21.1"
   },
   "scripts": {
-    "lint:clj": "clj-kondo --fail-level error --config-dir ../.clj-kondo --lint ../common/src src/",
+    "lint:clj": "clj-kondo --parallel --fail-level warning --config-dir ../.clj-kondo --lint ../common/src src/",
     "check-fmt:clj": "cljfmt check --parallel=true src/ test/",
     "fmt:clj": "cljfmt fix --parallel=true src/ test/",
     "test:e2e": "node --test --test-concurrency=1 test/e2e/*.test.mjs"

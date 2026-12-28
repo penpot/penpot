@@ -3,9 +3,9 @@ use skia_safe::{self as skia};
 use indexmap::IndexSet;
 
 use crate::uuid::Uuid;
+use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
 use std::iter::once;
 
 mod blend;
@@ -28,6 +28,7 @@ mod svg_attrs;
 mod svgraw;
 mod text;
 pub mod text_paths;
+mod text_presentation;
 mod transform;
 
 pub use blend::*;
@@ -127,7 +128,9 @@ impl Type {
             }) => {
                 corners::scale_corners(corners, value);
             }
-            Type::Frame(Frame { corners, layout }) => {
+            Type::Frame(Frame {
+                corners, layout, ..
+            }) => {
                 if let Some(corners) = corners {
                     corners::scale_corners(corners, value);
                 }
@@ -226,7 +229,7 @@ pub fn all_with_ancestors(
 ) -> Vec<Uuid> {
     let mut pending = Vec::from_iter(shapes.iter());
     let mut result = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
 
     while !pending.is_empty() {
         let Some(current_id) = pending.pop() else {
@@ -428,6 +431,21 @@ impl Shape {
     pub fn set_clip(&mut self, value: bool) {
         self.clip_content = value;
         self.invalidate_extrect();
+    }
+
+    /// Replaces the displayed grids of a board. Other shapes have no grids,
+    /// so it does nothing on them.
+    pub fn set_frame_grids(&mut self, grids: Vec<FrameGrid>) {
+        if let Type::Frame(frame) = &mut self.shape_type {
+            frame.grids = grids;
+        }
+    }
+
+    pub fn frame_grids(&self) -> &[FrameGrid] {
+        match &self.shape_type {
+            Type::Frame(frame) => &frame.grids,
+            _ => &[],
+        }
     }
 
     pub fn set_rotation(&mut self, angle: f32) {
@@ -683,8 +701,8 @@ impl Shape {
     }
 
     pub fn compute_children_differences(&mut self, children: &[Uuid]) -> (Vec<Uuid>, Vec<Uuid>) {
-        let current_set: HashSet<Uuid> = self.children.iter().copied().collect();
-        let new_set: HashSet<Uuid> = children.iter().copied().collect();
+        let current_set: FxHashSet<Uuid> = self.children.iter().copied().collect();
+        let new_set: FxHashSet<Uuid> = children.iter().copied().collect();
 
         let added: Vec<Uuid> = new_set.difference(&current_set).copied().collect();
         let removed: Vec<Uuid> = current_set.difference(&new_set).copied().collect();
@@ -1303,8 +1321,10 @@ impl Shape {
         self.cap_bounds_margin() > 0.0
     }
 
-    pub fn mask_id(&self) -> Option<&Uuid> {
-        self.children.first()
+    pub fn mask_id(&self) -> Option<Uuid> {
+        self.is_masked_group()
+            .then(|| self.children.first().copied())
+            .flatten()
     }
 
     pub fn children_count(&self) -> usize {
@@ -1512,6 +1532,12 @@ impl Shape {
             .iter()
             .rev()
             .filter(|shadow| shadow.style() == ShadowStyle::Drop && !shadow.hidden())
+    }
+
+    pub fn clears_drop_shadow_underneath(&self) -> bool {
+        !matches!(self.shape_type, Type::Text(_))
+            && self.has_fills()
+            && !self.fills.iter().any(Fill::is_opaque)
     }
 
     #[allow(dead_code)]
@@ -1747,18 +1773,21 @@ impl Shape {
     }
 
     pub fn apply_structure(&mut self, structure: &Vec<StructureEntry>) {
-        let mut result = IndexSet::<Uuid>::from_iter(self.children.iter().copied());
-        let mut to_remove = HashSet::<&Uuid>::new();
+        let mut result = IndexSet::<Uuid, FxBuildHasher>::from_iter(self.children.iter().copied());
+        let mut to_remove = FxHashSet::<&Uuid>::default();
 
         for st in structure {
             match st.entry_type {
                 StructureEntryType::AddChild => {
-                    if result.is_empty() {
-                        result.insert(st.id);
-                    } else {
-                        let index = usize::min(result.len() - 1, st.index as usize);
-                        result.shift_insert(index, st.id);
-                    }
+                    // Same as `d/insert-at-index`: the index counts the child
+                    // at its old position.
+                    let index = st.index as usize;
+                    let index = match result.get_index_of(&st.id) {
+                        Some(current) if current < index => usize::min(index - 1, result.len() - 1),
+                        Some(_) => index,
+                        None => usize::min(index, result.len()),
+                    };
+                    result.shift_insert(index, st.id);
                 }
                 StructureEntryType::RemoveChild => {
                     to_remove.insert(&st.id);
@@ -1883,61 +1912,6 @@ impl Shape {
         Vec::new()
     }
 
-    /// Determines if this frame or group can be flattened (doesn't affect children visually)
-    /// A container can be flattened if it has no visual effects that affect its children
-    /// and doesn't render its own content (no fills/strokes)
-    pub fn can_flatten(&self) -> bool {
-        // Only frames and groups can be flattened
-        if !matches!(self.shape_type, Type::Frame(_) | Type::Group(_)) {
-            return false;
-        }
-
-        // Cannot flatten if it has visual effects that affect children:
-
-        if self.clip_content {
-            return false;
-        }
-
-        if !self.transform.is_identity() {
-            return false;
-        }
-
-        if self.opacity != 1.0 {
-            return false;
-        }
-
-        if self.blend_mode() != BlendMode::default() {
-            return false;
-        }
-
-        if self.blur.is_some() || self.background_blur.is_some() {
-            return false;
-        }
-
-        if !self.shadows.is_empty() {
-            return false;
-        }
-
-        if let Type::Group(group) = &self.shape_type {
-            if group.masked {
-                return false;
-            }
-        }
-
-        if self.hidden {
-            return false;
-        }
-
-        // If the container itself has fills/strokes, it renders something visible
-        // We cannot flatten containers that render their own background/border
-        // because they need to be rendered even if they don't affect children
-        if self.has_fills() || self.has_visible_strokes() {
-            return false;
-        }
-
-        true
-    }
-
     /// Checks if this shape needs a layer for rendering due to visual effects
     /// (opacity < 1.0, non-default blend mode, or frame clip layer blur)
     pub fn needs_layer(&self) -> bool {
@@ -1980,20 +1954,26 @@ impl Shape {
         }
     }
 
-    /// How far the masked-group layer filter reaches past the content, in
-    /// document units: the widest drop shadow plus the layer blur.
-    pub fn masked_group_filter_reach(&self) -> f32 {
+    /// How far this frame or group's effects carry its descendants' pixels
+    /// past their own bounds, in document units: a group's widest drop shadow
+    /// (a masked group's layer filter casts it, other groups' texts repeat
+    /// it) plus the layer blur.
+    pub fn children_reach(&self) -> f32 {
         let reach = |filter: Option<skia::ImageFilter>| {
             filter.map_or(0.0, |f| {
                 let r = f.compute_fast_bounds(math::Rect::default());
                 (-r.left).max(-r.top).max(r.right).max(r.bottom)
             })
         };
-        let shadows = self
-            .drop_shadows_visible()
-            .map(|shadow| reach(shadow.get_drop_shadow_filter()))
-            .fold(0.0, f32::max);
-        let blur = self.masked_group_layer_blur().map_or(0.0, |blur| {
+        let shadows = match self.shape_type {
+            Type::Group(_) => self
+                .drop_shadows_visible()
+                .map(|shadow| reach(shadow.get_drop_shadow_filter()))
+                .fold(0.0, f32::max),
+            Type::Frame(_) => 0.0,
+            _ => return 0.0,
+        };
+        let blur = self.visible_layer_blur().map_or(0.0, |blur| {
             let sigma = radius_to_sigma(blur.value);
             reach(skia::image_filters::blur((sigma, sigma), None, None, None))
         });
@@ -2170,11 +2150,14 @@ impl Shape {
 
     /// When true, the container's own fill shadow mask is enough and descendant
     /// silhouettes can be skipped (same geometry assumption as the direct path).
+    /// A clipping frame covers its content wherever it goes; any other frame
+    /// needs every descendant inside it.
     /// Image-only fills never cover: PNG alpha can leave holes over children.
     pub fn container_fill_covers_shadow_descendants(&self, tree: ShapesPoolRef) -> bool {
         self.is_filled_frame()
             && !self.has_only_image_fills()
-            && self.descendants_contained_for_frame_shadow(tree, self.selrect())
+            && (self.clip_content
+                || self.descendants_contained_for_frame_shadow(tree, self.selrect()))
     }
 
     fn is_filled_frame(&self) -> bool {
@@ -2252,6 +2235,48 @@ mod tests {
 
     fn any_shape() -> Shape {
         Shape::new(Uuid::nil())
+    }
+
+    fn add_child(shape: &mut Shape, id: Uuid, index: u32) {
+        shape.apply_structure(&vec![StructureEntry::new(
+            StructureEntryType::AddChild,
+            index,
+            Uuid::nil(),
+            id,
+            0.0,
+        )]);
+    }
+
+    #[test]
+    fn add_child_index_counts_the_child_at_its_old_position() {
+        let ids: Vec<Uuid> = (1..=4).map(|i| Uuid::from_u64_pair(0, i)).collect();
+        let [a, b, c, d] = [ids[0], ids[1], ids[2], ids[3]];
+
+        let cases = [
+            (b, 4, vec![a, c, d, b]),
+            (b, 3, vec![a, c, b, d]),
+            (b, 2, vec![a, b, c, d]),
+            (b, 1, vec![a, b, c, d]),
+            (d, 0, vec![d, a, b, c]),
+        ];
+
+        for (id, index, expected) in cases {
+            let mut shape = any_shape();
+            shape.children = ids.clone();
+            add_child(&mut shape, id, index);
+            assert_eq!(shape.children, expected, "move {id} to {index}");
+        }
+    }
+
+    #[test]
+    fn add_child_inserts_a_new_child_at_the_end() {
+        let ids: Vec<Uuid> = (1..=3).map(|i| Uuid::from_u64_pair(0, i)).collect();
+        let new_id = Uuid::from_u64_pair(0, 9);
+
+        let mut shape = any_shape();
+        shape.children = ids.clone();
+        add_child(&mut shape, new_id, 3);
+        assert_eq!(shape.children, [ids, vec![new_id]].concat());
     }
 
     #[test]
@@ -2380,6 +2405,50 @@ mod tests {
         } else {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn children_reach_covers_a_visible_layer_blur_or_group_drop_shadow() {
+        let shape_of = |shape_type| {
+            let mut shape = any_shape();
+            shape.set_shape_type(shape_type);
+            shape
+        };
+        let group = |masked| shape_of(Type::Group(Group { masked }));
+        let frame = |clip| {
+            let mut shape = shape_of(Type::Frame(Frame::default()));
+            shape.clip_content = clip;
+            shape
+        };
+        let rect = || shape_of(Type::Rect(Rect::default()));
+        let blur = |hidden| Some(Blur::new(BlurType::LayerBlur, hidden, 10.0));
+        // (shape, layer blur, drop shadow, reaches)
+        let cases = [
+            (group(false), None, false, false),
+            (group(false), blur(false), false, true),
+            (frame(false), blur(false), false, true),
+            (frame(true), blur(false), false, true),
+            (group(false), blur(true), false, false),
+            (group(false), None, true, true),
+            // A board's shadow is cast by the board, not repeated by children.
+            (frame(false), None, true, false),
+            // A masked group applies both through its layer filter.
+            (group(true), blur(false), true, true),
+            // Only containers have descendants to carry.
+            (rect(), blur(false), true, false),
+        ];
+        for (i, (mut shape, blur, has_shadow, reaches)) in cases.into_iter().enumerate() {
+            shape.set_blur(blur);
+            if has_shadow {
+                shape.add_shadow(drop_shadow(4.0, 0.0, (30.0, 0.0)));
+            }
+            assert_eq!(shape.children_reach() > 0.0, reaches, "case {i}");
+        }
+
+        // A shadow reaches past its offset.
+        let mut shadowed = group(false);
+        shadowed.add_shadow(drop_shadow(4.0, 0.0, (30.0, 0.0)));
+        assert!(shadowed.children_reach() > 30.0);
     }
 
     fn masked_group_with(shadows: Vec<Shadow>, blur: Option<Blur>) -> Shape {
@@ -2580,7 +2649,7 @@ mod tests {
         let content_b = Uuid::new_v4();
         group.children = vec![mask_id, content_a, content_b];
 
-        assert_eq!(group.mask_id(), Some(&mask_id));
+        assert_eq!(group.mask_id(), Some(mask_id));
 
         let content: Vec<Uuid> = group.children_ids_iter(false).copied().collect();
         assert_eq!(content.len(), 2);
@@ -2805,6 +2874,7 @@ mod tests {
 
         let frame = pool.get(&frame_id).expect("frame");
         assert!(frame.uses_direct_container_drop_shadow(&pool));
+        assert!(frame.container_fill_covers_shadow_descendants(&pool));
     }
 
     #[test]

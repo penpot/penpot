@@ -8,11 +8,11 @@
   "The admin console transport of the audit log consumer.
 
   It reads the stream from its own cursor and ingests the allowlisted
-  events, enriched with the name of their team and the emails of the
-  profiles they mention (the admin console shows people, not ids). The
-  events outside the allowlist, the rows the browser pushed and the
-  telemetry shadows count as skipped for the cursor: they are passed
-  over and never reach the destination.
+  events, enriched with the name of their team, the emails of the
+  profiles they mention and, for an org role change, the member's name
+  (the admin console shows people, not ids). Rows outside the
+  allowlist or not recorded by the backend count as skipped for the
+  cursor and never reach the destination.
 
   The allowlist lives here: it is this consumer's contract, not the
   producer's (the producer only inserts rows). The component starts the
@@ -48,6 +48,7 @@
     "accept-team-invitation"
     "accept-team-invitation-from"
     "add-member-to-organization"
+    "add-organization-sso-exception"
     "add-team-to-organization"
     "assign-organization-attribute"
     "auditlog-exported"
@@ -79,9 +80,11 @@
     "organization-sso-auth-failed"
     "organization-sso-auth-started"
     "organization-sso-auth-succeeded"
+    "organization-sso-exception-access"
     "organization-sso-token-issued"
     "organization-sso-token-revoked"
     "permanently-delete-team-files"
+    "remove-organization-sso-exception"
     "remove-organization-team"
     "remove-team-from-organization"
     "rename-organization"
@@ -91,9 +94,12 @@
     "sso-config-tested"
     "success-activate-organization-sso"
     "success-apply-organization-sso-changes"
+    "transfer-team-ownership"
     "unassign-organization-attribute"
     "update-organization-attribute"
     "update-organization-invitation"
+    "update-organization-invitation-role"
+    "update-organization-member-role"
     "update-organization-permissions"
     "update-team-invitation"
     "update-team-invitation-role"
@@ -108,6 +114,20 @@
    :user-id                    :user-email
    :member-id                  :member-email
    :user-who-send-invitation   :user-who-send-invitation-email})
+
+;; Events whose :member-id is also named (:member-name from profile.fullname).
+;; Kept to the events that need it: the org role entry names its member.
+(def ^:private member-named-events
+  #{"update-organization-member-role"})
+
+(defn- collect-member-ids-needing-name
+  [events]
+  (into #{}
+        (keep (fn [{:keys [name props]}]
+                (when (and (contains? member-named-events name)
+                           (not (contains? props :member-name)))
+                  (uuid/coerce (:member-id props)))))
+        events))
 
 (defn- collect-team-ids-needing-name
   [events]
@@ -181,6 +201,18 @@
                        props
                        id->email-prop))))
 
+(defn- maybe-assoc-member-name
+  "Fill-only :member-name from the member's fullname, for the events in
+  `member-named-events`. Omitted when the profile is absent or unnamed."
+  [event profiles]
+  (let [props (:props event)]
+    (if-let [fullname (and (contains? member-named-events (:name event))
+                           (not (contains? props :member-name))
+                           (when-let [id (uuid/coerce (:member-id props))]
+                             (not-empty (:fullname (get profiles id)))))]
+      (assoc-in event [:props :member-name] fullname)
+      event)))
+
 (defn- maybe-assoc-actor-profile
   "Fill-only top-level :profile-email / :profile-name from the event
   actor (:profile-id). Omits keys when the id is missing, zero, the
@@ -209,17 +241,20 @@
      :user-who-send-invitation-email.
   3. Fill missing top-level :profile-email / :profile-name from the
      event actor (:profile-id), including soft-deleted profiles; omit
-     when there is no usable actor id or the value is empty."
+     when there is no usable actor id or the value is empty.
+  4. Fill a missing :member-name for the events in `member-named-events`."
   [{:keys [::db/conn]} events]
   (let [team-ids    (collect-team-ids-needing-name events)
-        profile-ids (into (collect-profile-ids-needing-email events)
-                          (collect-actor-ids-needing-profile events))
+        profile-ids (-> (collect-profile-ids-needing-email events)
+                        (into (collect-actor-ids-needing-profile events))
+                        (into (collect-member-ids-needing-name events)))
         team-names  (load-team-names conn team-ids)
         profiles    (load-profiles conn profile-ids)]
     (mapv (fn [event]
             (-> event
                 (maybe-assoc-team-name team-names)
                 (maybe-assoc-emails profiles)
+                (maybe-assoc-member-name profiles)
                 (maybe-assoc-actor-profile profiles)))
           events)))
 
@@ -301,12 +336,13 @@
 
 (def consumer
   "The allowlisted full rows travel to the admin console."
-  {:id      consumers/admin-console
-   :flag    :admin-console
-   :label   "admin-console"
-   :options {:pause-ms 60000}
-   :prepare prepare
-   :process process-chunk})
+  {:id            consumers/admin-console
+   :flag          :admin-console
+   :label         "admin-console"
+   :extra-columns [:id]
+   :options       {:pause "1m"}
+   :prepare       prepare
+   :process       process-chunk})
 
 (defmethod ig/init-key ::consumer
   [_ cfg]

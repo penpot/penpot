@@ -35,6 +35,7 @@
 (s/def ::type ::us/keyword)
 (s/def ::wait ::us/boolean)
 (s/def ::is-wasm ::us/boolean)
+(s/def ::tokenscript ::us/boolean)
 
 (s/def ::export
   (s/keys :req-un [::page-id ::file-id ::object-id ::type ::suffix ::scale ::name]
@@ -45,7 +46,7 @@
 
 (s/def ::params
   (s/keys :req-un [::exports ::profile-id]
-          :opt-un [::wait ::name ::skip-children ::force-multiple ::is-wasm]))
+          :opt-un [::wait ::name ::skip-children ::force-multiple ::is-wasm ::tokenscript]))
 
 (defn count-objects
   [exports]
@@ -66,11 +67,20 @@
            (map (fn [export] (render export on-object)))
            (p/all)))))
 
+(defn- with-tokenscript
+  "`export` with the choice of the workspace to resolve the tokens with
+  tokenscript, when the request carries one."
+  [export tokenscript]
+  (cond-> export
+    (some? tokenscript) (assoc :tokenscript (boolean tokenscript))))
+
 (defn- run-single
-  [job auth-token resource {:keys [export is-wasm skip-children]}]
+  [job auth-token resource {:keys [export is-wasm skip-children tokenscript]}]
   (job.utils/track! (:id job) (:path resource))
   (->> (render! job
-                (assoc export :skip-children skip-children :is-wasm (boolean is-wasm))
+                (-> export
+                    (assoc :skip-children skip-children :is-wasm (boolean is-wasm))
+                    (with-tokenscript tokenscript))
                 (fn [{:keys [path] :as _object}]
                   (job.utils/track! (:id job) path)
                   (sh/move! path (:path resource))))
@@ -79,13 +89,13 @@
        (p/fmap (fn [resource] (dissoc resource :path)))))
 
 (defn- run-multiple
-  [job auth-token resource {:keys [exports is-wasm]}]
+  [job auth-token resource {:keys [exports is-wasm tokenscript]}]
   (let [failure (volatile! nil)
 
-        zip     (rsc/create-zip :resource resource
-                                :on-error (fn [cause] (vreset! failure cause))
-                                :on-progress (fn [{:keys [done]}]
-                                               (jobs/progress! job done)))
+        [zip out] (rsc/create-zip :resource resource
+                                  :on-error (fn [cause] (vreset! failure cause))
+                                  :on-progress (fn [{:keys [done]}]
+                                                 (jobs/progress! job done)))
 
         append  (fn [{:keys [filename path] :as _object}]
                   (job.utils/track! (:id job) path)
@@ -93,12 +103,15 @@
 
     (job.utils/track! (:id job) (:path resource))
     (->> (scoped-renders job
-                         (map #(assoc % :is-wasm (boolean is-wasm) :job-id (:id job)) exports)
+                         (map #(-> %
+                                   (assoc :is-wasm (boolean is-wasm) :job-id (:id job))
+                                   (with-tokenscript tokenscript))
+                              exports)
                          append)
          (p/mcat (fn [_]
                    (if-let [cause @failure]
                      (p/rejected cause)
-                     (rsc/close-zip zip))))
+                     (rsc/close-zip zip out))))
          (p/fmap (constantly resource))
          (p/mcat (partial rsc/upload-resource auth-token))
          (p/fmap (fn [resource] (dissoc resource :path))))))
@@ -110,7 +123,7 @@
   (boolean (some #(rd/headless? {:is-wasm is-wasm :type (:type %)}) exports)))
 
 (defn prepare
-  [auth-token {:keys [exports force-multiple name skip-children is-wasm] :as _params}]
+  [auth-token {:keys [exports force-multiple name skip-children is-wasm tokenscript] :as _params}]
   (let [exports   (prepare-exports exports auth-token is-wasm)
         headless? (headless-exports? exports is-wasm)
         single?   (and (not force-multiple)
@@ -125,6 +138,7 @@
          :run (fn [job] (run-single job auth-token resource
                                     {:export export
                                      :is-wasm is-wasm
+                                     :tokenscript tokenscript
                                      :skip-children skip-children}))})
 
       (let [resource (rsc/create :zip (or name (-> exports first :name)))]
@@ -132,7 +146,9 @@
          :total (count-objects exports)
          :headless headless?
          :run (fn [job] (run-multiple job auth-token resource
-                                      {:exports exports :is-wasm is-wasm}))}))))
+                                      {:exports exports
+                                       :is-wasm is-wasm
+                                       :tokenscript tokenscript}))}))))
 
 (defn- assoc-file-name
   "A transducer that assocs a candidate filename and avoid duplicates"

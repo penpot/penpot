@@ -177,14 +177,14 @@
   "Run a real save request so the test exercises the same write path a client
   takes, not a hand-built row."
   [profile-id file-id revn changes]
-  (th/command! {::th/type :update-file
+  (th/command! {::th/type :update-file-v2
                 ::rpc/profile-id profile-id
                 :id file-id
                 :session-id (uuid/random)
                 :revn revn
                 :vern 0
                 :features (cfeat/get-enabled-features cf/flags)
-                :changes changes}))
+                :commits [(th/editor-commit changes revn)]}))
 
 (t/deftest migrate-on-read-does-not-overwrite-a-concurrent-save
   ;; A save commits after the read that saw the pending migration. The read
@@ -481,43 +481,3 @@
       (t/is (some? (bfc/get-file th/*system* file-id :read-only? true)))
       (t/is (thrown? clojure.lang.ExceptionInfo
                      (bfc/get-file th/*system* file-id))))))
-
-(def ^:private newer-overrides-migration "0045-convert-component-overrides")
-
-(defn- record-migration
-  [file-id name]
-  (th/db-insert! :file-migration {:file-id file-id :name name}))
-
-(defn- migration-names
-  [file-id]
-  (into #{} (map :name) (th/db-query :file-migration {:file-id file-id})))
-
-(t/deftest a-save-makes-a-newer-version-convert-the-component-overrides-again
-  (let [{:keys [file-id]} (create-file!)
-        names             (migration-names file-id)]
-    (record-migration file-id newer-overrides-migration)
-    (record-migration file-id "9999-other-newer-migration")
-    (db/tx-run! th/*system*
-                (fn [cfg]
-                  (bfc/update-file! cfg (bfc/get-file cfg file-id))))
-    (t/is (= (conj names "9999-other-newer-migration")
-             (migration-names file-id)))))
-
-(t/deftest a-read-keeps-the-conversion-of-a-newer-version-recorded
-  (let [{:keys [file-id]} (create-file!)]
-    (record-migration file-id newer-overrides-migration)
-    (bfc/get-file th/*system* file-id)
-    (t/is (contains? (migration-names file-id) newer-overrides-migration))))
-
-(t/deftest a-new-file-does-not-record-the-conversion-of-a-newer-version
-  (let [{:keys [file-id]} (create-file!)
-        new-id            (uuid/next)]
-    (record-migration file-id newer-overrides-migration)
-    (db/tx-run! th/*system*
-                (fn [cfg]
-                  (let [file (bfc/get-file cfg file-id :realize? true)]
-                    (bfc/insert-file! cfg (-> file
-                                              (assoc :id new-id)
-                                              (assoc-in [:data :id] new-id))))))
-    (t/is (seq (migration-names new-id)))
-    (t/is (not (contains? (migration-names new-id) newer-overrides-migration)))))

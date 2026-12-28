@@ -101,7 +101,7 @@
   (t/testing "should count total references to a token"
     (let [file (setup-file-with-tokens)
           file-data (:data file)
-          count (dwtr/count-token-references file-data "color.primary")]
+          count (dwtr/count-token-references file-data ["color.primary"])]
       (t/is (= 2 count)))))
 
 (t/deftest test-validate-token-remapping

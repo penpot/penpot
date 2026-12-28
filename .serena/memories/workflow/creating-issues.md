@@ -25,20 +25,20 @@ Command what should be built. Format: `[Imperative verb] [what] in/on [where]`.
 
 ### Universal rules
 
-- **Include the "where"** — specify the UI location or module (e.g. "in the sidebar", "on the stroke options")
+- **Include the "where"** — name the affected UI or module (e.g. "in the sidebar", "on the stroke options").
 - **No prefixes** — strip `bug:`, `feature:`, `feat:`, `:bug:`, `:sparkles:`, `[PENPOT FEEDBACK]`, etc.
 - **No emoji** — plain text only
 - **Be specific** — prefer concrete detail over generality
-- **Two problems → cover both** — if the description has two distinct but related issues, capture both joined by "and"
+- **Two problems → cover both** — when two related symptoms matter, include both in the title.
 
 ## Metadata
 
 | Field | Rule |
 |-------|------|
 | **Labels** | `community contribution` (PRs from non-core) · `breaking change` when the change breaks compatibility (see below) · skip workflow labels (`backport candidate`, `team-qa`) · do **not** add `bug` or `enhancement` labels (use Issue Type instead) |
-| **Milestone** | Use the current or next planned milestone. Fetch available milestones: `gh api repos/penpot/penpot/milestones --jq '.[].title'`. If unsure, omit. |
+| **Milestone** | Use the current or next planned milestone when clear. Issues created from PRs inherit that PR's milestone, or none. Fetch available milestones: `gh api repos/penpot/penpot/milestones --jq '.[].title'`. If unsure, omit; assign a known milestone later with `gh issue edit --milestone`. The `create-issue` helper has no milestone option. |
 | **Project** | Always `Main` (project number 8). Use `--project "Main"` flag. |
-| **Issue Type** | See Issue Type section below. Cannot be set via `gh issue create` — use GraphQL after creation. |
+| **Issue Type** | `Bug` for broken behavior, `Enhancement` for improvements and ordinary feature requests, `Feature` for feature-level work, and `EPIC` for an umbrella tracking issue. Use `Task` for other work, including docs (add the `docs` label); the org has no `Docs` or `Question` type. Parentage does not decide type: fixing a bug under an epic is still a Bug. See the mapping and IDs below. |
 
 ## Breaking changes
 
@@ -102,6 +102,12 @@ Task issues should explain the context and rationale, the desired semantic outco
 
 Use short, clear sections rather than long lists. Do not soft-wrap paragraphs in the body. Each paragraph is a single line in the source; newlines are reserved for structural breaks (section headers, list items, code-block fences, blank-line separators). GitHub renders single-line paragraphs correctly, and wrapping makes diffs noisy on every small wording change. Same rule applies to PR bodies.
 
+## Create, recover and verify
+
+After authorization, prefer `python3 scripts/gh.py create-issue --type <type> --title "<title>" --body-file <private-file>` with any intended labels. The helper adds the issue to `Main` and assigns its Issue Type; see `mem:scripts/gh` for current options. Keep the body in a private temporary file and remove it after use.
+
+Record the returned issue number and URL. If creation fails or its result is unclear, check whether the issue already exists before retrying. Use the number or URL in the error when present; otherwise search recent issues by the derived title and body. If creation succeeded but Issue Type assignment failed, use `ISSUE_TYPE_IDS`, `GQL_ISSUE_NODE_ID_QUERY` and `GQL_UPDATE_ISSUE_TYPE` in `scripts/gh.py` to repair that existing issue. Never create a duplicate to repair type or linkage. Apply any other authorized edits to the existing issue, then verify the title, labels, milestone and `Main` membership with `gh issue view <NUMBER> --repo penpot/penpot --json title,labels,milestone,projectItems`; verify Issue Type on the issue or through GraphQL `repository.issue.issueType.name`. Return the verified URL and disclose incomplete follow-up.
+
 ## Creating the Issue
 
 ```bash
@@ -133,16 +139,14 @@ Output: `https://github.com/penpot/penpot/issues/<NUMBER>`
 | Enhancement | `IT_kwDOAcyBPM4B_IQN` |
 | Feature | `IT_kwDOAcyBPM4AX5Nf` |
 | Task | `IT_kwDOAcyBPM4AX5NY` |
-| Question | `IT_kwDOAcyBPM4B_IQj` |
-| Docs | `IT_kwDOAcyBPM4B_IQz` |
 | EPIC | `IT_kwDOAcyBPM4CEMzF` |
 
 **Map:**
 - Bug report (steps to reproduce, expected vs. actual) → Bug
 - Enhancement / new feature → Enhancement
-- Feature/epic → Feature
+- Feature-level work → Feature
 - Umbrella/EPIC tracking issue that groups sub-issues → EPIC
-- Docs → Docs
+- Docs → Task, with the `docs` label
 - None of the above → Task
 
 **Set it:**

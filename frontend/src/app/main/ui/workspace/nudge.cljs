@@ -11,8 +11,8 @@
    [app.main.data.workspace :as dw]
    [app.main.refs :as refs]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
@@ -54,14 +54,14 @@
        [:div {:class (stl/css :input-wrapper)}
         [:label {:class (stl/css :modal-msg)
                  :for "nudge-small"} (tr "modals.small-nudge")]
-        [:> deprecated-input/numeric-input* {:min 0.01
-                                             :id "nudge-small"
-                                             :value (:small nudge)
-                                             :on-change update-small}]]
+        [:> numeric-input* {:min 0.01
+                            :id "nudge-small"
+                            :value (:small nudge)
+                            :on-change update-small}]]
        [:div {:class (stl/css :input-wrapper)}
         [:label {:class (stl/css :modal-msg)
                  :for "nudge-big"} (tr "modals.big-nudge")]
-        [:> deprecated-input/numeric-input* {:min 0.01
-                                             :id "nudge-big"
-                                             :value (:big nudge)
-                                             :on-change update-big}]]]]]))
+        [:> numeric-input* {:min 0.01
+                            :id "nudge-big"
+                            :value (:big nudge)
+                            :on-change update-big}]]]]]))

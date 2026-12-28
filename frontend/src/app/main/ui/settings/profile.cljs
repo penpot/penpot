@@ -19,6 +19,7 @@
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.ds.foundations.typography :as t]
    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
+   [app.main.ui.ds.tooltip.tooltip :refer [tooltip*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -132,13 +133,14 @@
       [:img {:class (stl/css :avatar-image)
              :src photo}]
       (when has-photo?
-        [:button {:type "button"
-                  :class (stl/css :delete-overlay)
-                  :title (tr "labels.delete")
-                  :aria-label (tr "labels.delete")
-                  :on-click on-delete-click
-                  :data-testid "profile-image-delete"}
-         [:> icon* {:icon-id i/delete :size "m"}]])
+        [:> tooltip* {:content (tr "labels.delete")
+                      :class (stl/css :delete-overlay-tooltip)}
+         [:button {:type "button"
+                   :class (stl/css :delete-overlay)
+                   :aria-label (tr "labels.delete")
+                   :on-click on-delete-click
+                   :data-testid "profile-image-delete"}
+          [:> icon* {:icon-id i/delete :size "m"}]]])
       [:& file-uploader {:accept "image/jpeg,image/png"
                          :multi false
                          :ref input-ref

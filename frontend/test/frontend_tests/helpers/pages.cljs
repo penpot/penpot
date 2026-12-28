@@ -13,13 +13,14 @@
    [app.common.files.shapes-helpers :as cfsh]
    [app.common.geom.point :as gpt]
    [app.common.geom.shapes :as gsh]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.duplicate :as cld]
+   [app.common.logic.groups :as clg]
+   [app.common.logic.instances :as cli]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
    [app.common.uuid :as uuid]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.clipboard :as dwc]
-   [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.layout :as layout]))
 
 ;; ---- Helpers to manage pages and objects
@@ -36,7 +37,6 @@
    {current-file-id
     {:id current-file-id
      :data {:id current-file-id
-            :options {:components-v2 true}
             :components {}
             :pages []
             :pages-index {}}}}
@@ -102,11 +102,11 @@
   ([state label ids] (group-shapes state label ids "Group"))
   ([state label ids prefix]
    (let [page  (current-page state)
-         shapes (dwg/shapes-for-grouping (:objects page) ids)]
+         shapes (clg/shapes-for-grouping (:objects page) ids)]
      (if (empty? shapes)
        state
        (let [[group changes]
-             (dwg/prepare-create-group (pcb/empty-changes) nil (:objects page) (:id page) shapes prefix true)]
+             (clg/prepare-create-group (pcb/empty-changes) nil (:objects page) (:id page) shapes prefix true)]
 
          (swap! idmap assoc label (:id group))
          (apply-changes state (:redo-changes changes)))))))
@@ -115,7 +115,7 @@
   ([state label ids] (frame-shapes state label ids "Board"))
   ([state label ids frame-name]
    (let [page    (current-page state)
-         shapes  (dwg/shapes-for-grouping (:objects page) ids)
+         shapes  (clg/shapes-for-grouping (:objects page) ids)
          changes (pcb/empty-changes nil (:id page))]
      (if (empty? shapes)
        state
@@ -136,10 +136,10 @@
   [state instance-label component-label shape-ids]
   (let [page    (current-page state)
         objects (dsh/lookup-page-objects state (:id page))
-        shapes  (dwg/shapes-for-grouping objects shape-ids)
+        shapes  (clg/shapes-for-grouping objects shape-ids)
 
         [group component-id changes]
-        (cll/generate-add-component (pcb/empty-changes nil)
+        (cli/generate-add-component (pcb/empty-changes nil)
                                     shapes
                                     (:objects page)
                                     (:id page)
@@ -162,7 +162,7 @@
                        (pcb/with-objects objects))
 
          [new-shape changes]
-         (cll/generate-instantiate-component changes
+         (cli/generate-instantiate-component changes
                                              objects
                                              file-id
                                              component-id

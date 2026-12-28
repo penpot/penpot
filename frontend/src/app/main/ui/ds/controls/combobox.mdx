@@ -27,6 +27,10 @@ If we consider that empty options have a special meaning, we can move them to th
 
 <Canvas of={ComboboxStories.EmptyToEnd} />
 
+When only the listed options are valid but the list is long, use `strict`: typing filters the options, but the typed text is a search, never a value. `on-change` is called only when an option is chosen (click or Enter). Escape, or leaving the field without choosing, drops the search and shows the selected option again.
+
+<Canvas of={ComboboxStories.Strict} />
+
 ## Technical notes
 
 ### Icons
@@ -53,6 +57,36 @@ These are available in the `app.main.ds.foundations.assets.icon` namespace.
                ]}]
 ```
 
+The `combobox*` itself also accepts an optional `icon`. It shows at the start
+of the input when the selected option has no icon of its own, for example when
+the user types a value that matches no option.
+
+```clj
+[:> combobox*
+    {:icon i/expand
+     :default-selected "1"
+     :options [{ :label "1x" :id "1" }
+               { :label "2x" :id "2" }]}]
+```
+
+
+### Disabled options with a reason
+
+A disabled option can explain why it is not available. `hint` shows a short
+label after the option text, and `info` shows an info icon whose tooltip holds
+the full reason.
+
+<Canvas of={ComboboxStories.WithDisabledOptionReason} />
+
+```clj
+[:> combobox*
+    {:options [{ :label "Moringa"
+                 :id "moringa"
+                 :disabled true
+                 :dimmed true
+                 :hint "Viewer"
+                 :info "You are a Viewer in Moringa." }]}]
+```
 
 ### Avatars
 

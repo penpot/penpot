@@ -86,6 +86,29 @@
     ::mdef/buckets mtx/default-request-histogram-buckets
     ::mdef/type :histogram}
 
+   :update-file-refused
+   {::mdef/name "penpot_rpc_update_file_refused_total"
+    ::mdef/help "update-file and update-file-v2 exceptions from the save body and committed rejection results, by stage, code and outcome. Partial means at least one commit was accepted, even if it wrote no revision. A failed auto-repair also appears in the repair counter."
+    ::mdef/labels ["stage" "code" "outcome"]
+    ::mdef/type :counter}
+
+   :update-file-rejected-commits
+   {::mdef/name "penpot_rpc_update_file_rejected_commits_total"
+    ::mdef/help "Rejected commits in committed update-file and update-file-v2 results, all under the code of the first rejected commit."
+    ::mdef/labels ["code"]
+    ::mdef/type :counter}
+
+   :update-file-soft-failure
+   {::mdef/name "penpot_rpc_update_file_soft_failure_total"
+    ::mdef/help "Soft validation failures in update-file and update-file-v2, by check and bounded reason, excluding bisection retries."
+    ::mdef/labels ["check" "reason"]
+    ::mdef/type :counter}
+
+   :update-file-lagged
+   {::mdef/name "penpot_rpc_update_file_lagged_total"
+    ::mdef/help "update-file-v2 requests that pass the revision checks with a revn behind the stored head, regardless of whether the save writes a revision."
+    ::mdef/type :counter}
+
    :update-file-repair
    {::mdef/name "penpot_rpc_update_file_repair_total"
     ::mdef/help "update-file auto-repair attempts by outcome (repaired or unrepaired)."
@@ -378,7 +401,7 @@
 
    :audit-consumer-lag
    {::mdef/name "penpot_audit_consumer_lag_events"
-    ::mdef/help "Audit log events confirmed in the buffer that a consumer has not processed yet (capped at 10000)."
+    ::mdef/help "Approximate audit lag from the nonnegative seq difference to the visible frontier; not an exact event count."
     ::mdef/labels ["destination"]
     ::mdef/type :gauge}
 
@@ -474,6 +497,7 @@
    ::http.awsns/routes
    {::setup/props        (ig/ref ::setup/props)
     ::db/pool            (ig/ref ::db/pool)
+    ::rds/pool           (ig/ref ::rds/pool)
     ::http.client/client (ig/ref ::http.client/client)}
 
    ::http/server
@@ -572,6 +596,11 @@
     ::mbus/msgbus       (ig/ref ::mbus/msgbus)
     ::setup/props       (ig/ref ::setup/props)
     ::session/manager   (ig/ref ::session/manager)
+    :app.nitrate/client (ig/ref :app.nitrate/client)}
+
+   ::http.ws/revocation-watcher
+   {::db/pool           (ig/ref ::db/pool)
+    ::mbus/msgbus       (ig/ref ::mbus/msgbus)
     :app.nitrate/client (ig/ref :app.nitrate/client)}
 
    :app.http.assets/routes
@@ -871,10 +900,6 @@
         [{:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :session-gc}
 
-         (when-not (contains? cf/flags :pause-file-history)
-           {:cron #penpot/cron "0 0 0 * * ?" ;; daily
-            :job :objects-gc})
-
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :storage-gc-deleted}
 
@@ -886,10 +911,6 @@
 
          {:cron #penpot/cron "0 0 0 * * ?" ;; daily
           :job :jobs-gc}
-
-         (when (contains? cf/flags :file-gc-scheduler)
-           {:cron #penpot/cron "0 0 2 * * ?" ;; daily
-            :job :file-gc-scheduler})
 
          {:cron #penpot/cron "0 30 */3,23 * * ?"
           :job :telemetry}

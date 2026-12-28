@@ -5,18 +5,12 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.data.workspace-libraries-load-test
-  "Tests for loading and unpublishing workspace libraries."
+  "Tests for a library of the open file that fails to load."
   (:require
    [app.common.uuid :as uuid]
    [app.main.data.workspace.libraries :as dwl]
-   [app.main.errors :as errors]
-   [app.main.repo :as rp]
-   [app.main.store :as st]
-   [app.util.i18n :as i18n]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.async :as async]
-   [frontend-tests.helpers.mock :as mock]
    [potok.v2.core :as ptk]))
 
 (defn- error-of-type
@@ -64,30 +58,3 @@
     (t/is (= 1 (count events)))
     (t/is (= {other-id {:id other-id}}
              (:files (ptk/update (first events) state))))))
-
-(t/deftest ^:async blocked-unpublish-keeps-the-workspace-library-published
-  (let [file-id (uuid/next)
-        file    {:id file-id :is-shared true}
-        store   (ptk/store {:state {:files {file-id file}}
-                            :on-error errors/on-error})
-        answer  (rx/subject)
-        sent    (atom nil)]
-    (await
-     (mock/with-mocks*
-       {rp/cmd! (mock/stub (fn [command params]
-                             (reset! sent [command params])
-                             (->> answer (rx/take 1) (rx/observe-on :async))))
-        st/emit! (mock/stub #(ptk/emit! store %))
-        i18n/tr (fn ([key] key) ([key & _] key))}
-       (ptk/emit! store (dwl/set-file-shared file-id false))
-       (await (async/wait-for #(some? @sent) "the workspace unpublish request"))
-       (t/is (= [:set-file-shared {:id file-id :is-shared false}] @sent))
-       (t/is (= file (get-in @store [:files file-id])))
-
-       (rx/error! answer (ex-info "Cutover operation is paused"
-                                  {:type :restriction :code :cutover-operation-paused}))
-       (await (async/wait-for #(:notification @store) "the blocked unpublish warning"))
-       (t/is (= file (get-in @store [:files file-id])))
-       (t/is (= :warning (get-in @store [:notification :level])))
-       (t/is (= "errors.cutover-operation-paused" (get-in @store [:notification :content])))
-       (t/is (nil? (:exception @store)))))))

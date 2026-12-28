@@ -18,7 +18,7 @@
   (:import
    java.lang.AutoCloseable))
 
-(t/use-fixtures :once (partial th/init-system))
+(t/use-fixtures :once th/state-init)
 (t/use-fixtures :each (partial th/init-config [:enable-account-lockout]))
 
 (t/deftest lockout-counters-are-isolated-by-tenant

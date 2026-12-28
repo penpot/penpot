@@ -15,11 +15,13 @@
    [app.email :as eml]
    [app.http :as-alias http]
    [app.jobs :as jobs]
+   [app.loggers.audit :as audit]
    [app.media.svg :as svg]
    [app.msgbus :as mbus]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
+   [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
    [app.util.ssrf :as ssrf]
    [backend-tests.helpers :as th]
@@ -34,6 +36,44 @@
                        th/init-system))
 
 (t/use-fixtures :each th/database-reset)
+
+(def ^:private real-audit-submit audit/submit)
+
+(t/deftest bulk-create-profiles-emits-default-teams
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}
+               nitrate-mock {:target 'app.nitrate/call
+                             :return (fn [_cfg method _params]
+                                       (case method
+                                         :get-organization-membership-by-team
+                                         {:is-member false :organization-id nil}
+                                         (throw (ex-info "Unexpected Nitrate call" {:method method}))))}]
+    (th/with-audit-config (conj cf/flags :nexus :admin-console-bulk-create-profiles)
+      (let [email       "bulk-audit@example.com"
+            params      {::th/type :bulk-create-profiles
+                         :password "Test123!"
+                         :emails [email]}
+            out         (th/management-command! params)
+            retry       (th/management-command! params)
+            person      (th/db-get :profile {:email email})
+            events      (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "create-team" (:name %))))
+            event       (first events)
+            memberships (->> (:call-args-list @audit-mock)
+                             (map second)
+                             (filter #(= "add-team-member" (:name %)))
+                             (filter #(= (:default-team-id person) (get-in % [:props :team-id]))))]
+        (t/is (th/success? out))
+        (t/is (th/success? retry))
+        (t/is (= [email] (get-in retry [:result :skipped])))
+        (t/is (= 1 (count events)))
+        (t/is (= uuid/zero (:profile-id event)))
+        (t/is (= (:default-team-id person) (get-in event [:props :id])
+                 (get-in event [:props :team-id])))
+        (t/is (true? (get-in event [:props :is-default])))
+        (t/is (= 1 (count memberships)))
+        (t/is (= uuid/zero (:profile-id (first memberships))))
+        (t/is (= (:id person) (get-in (first memberships) [:props :member-id])))))))
 
 (t/deftest authenticate-success
   (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
@@ -109,6 +149,35 @@
                      (get-in event [:props :member-id]))))
 
           (t/is (not (contains? (:props external-event) :member-id))))))))
+
+(t/deftest invite-to-organization-direct-add-attributes-initialization-to-inviter
+  (let [owner-id-ref   (atom nil)
+        initialization (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method params]
+                                         (when (= method :get-organization-summary)
+                                           {:id (:organization-id params)
+                                            :name "Acme"
+                                            :owner-id @owner-id-ref
+                                            :teams []}))}]
+      (let [owner        (th/create-profile* 101 {:is-active true})
+            invitee      (th/create-profile* 102 {:is-active true})
+            organization {:id (uuid/random)
+                          :name "Acme"
+                          :initials "AC"
+                          :logo nil
+                          :avatar-bg-url nil}
+            _            (reset! owner-id-ref (:id owner))]
+        (with-redefs [cf/flags (-> cf/flags (conj :admin-console) (disj :email-verification))
+                      teams/initialize-user-in-organization (fn [_ & args]
+                                                              (swap! initialization conj (vec args)))]
+          (let [out (th/management-command! {::th/type :invite-to-organization
+                                             ::rpc/profile-id (:id owner)
+                                             :email (:email invitee)
+                                             :organization organization})]
+            (t/is (th/success? out))
+            (t/is (= [[(:id invitee) (:id organization) (:email invitee) :editor (:id owner)]]
+                     @initialization))))))))
 
 (t/deftest invite-to-organization-rejects-non-owner
   (let [organization-summary-ref (atom nil)]
@@ -575,6 +644,58 @@
         (t/is (= (:modified-at file-after-update) (:last-activity-at updated-team)))
         (t/is (not= (:last-activity-at with-file) (:last-activity-at updated-team)))))))
 
+(t/deftest get-owned-teams-detail-returns-owned-teams-with-counts-and-members
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [profile      (th/create-profile* 1 {:is-active true})
+          member       (th/create-profile* 2 {:is-active true})
+          stranger     (th/create-profile* 3 {:is-active true})
+          team         (th/create-team* 1 {:profile-id (:id profile)})
+          _            (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id member)
+                                              :role :editor})
+          project      (th/create-project* 1 {:profile-id (:id profile)
+                                              :team-id (:id team)})
+          _            (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:id project)})
+          empty-team   (th/create-team* 2 {:profile-id (:id profile)})
+          deleted-team (th/create-team* 3 {:profile-id (:id profile)})
+          _            (th/db-update! :team
+                                      {:deleted-at (ct/now)}
+                                      {:id (:id deleted-team)})
+          foreign-team (th/create-team* 4 {:profile-id (:id stranger)})
+          _            (th/create-team-role* {:team-id (:id foreign-team)
+                                              :profile-id (:id profile)
+                                              :role :admin})
+          out          (th/management-command! {::th/type :get-owned-teams-detail
+                                                ::rpc/profile-id (:id profile)})
+          teams        (d/index-by :id (:result out))
+          summarize    (fn [team]
+                         (-> (select-keys team [:name :num-projects :num-files :num-members])
+                             (assoc :member-ids (set (:member-ids team)))))]
+
+      (t/is (th/success? out))
+      (t/is (= #{(:id team) (:id empty-team)} (set (keys teams))))
+      (t/is (= {:name         (:name team)
+                :num-projects 1
+                :num-files    1
+                :num-members  2
+                :member-ids   #{(:id profile) (:id member)}}
+               (summarize (get teams (:id team)))))
+      (t/is (= {:name         (:name empty-team)
+                :num-projects 0
+                :num-files    0
+                :num-members  1
+                :member-ids   #{(:id profile)}}
+               (summarize (get teams (:id empty-team))))))))
+
+(t/deftest get-owned-teams-detail-returns-empty-when-owning-no-teams
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          out     (th/management-command! {::th/type :get-owned-teams-detail
+                                           ::rpc/profile-id (:id profile)})]
+      (t/is (th/success? out))
+      (t/is (= [] (:result out))))))
+
 (t/deftest notify-organization-deletion-prefixes-teams-and-publishes-organization-deleted-event
   ;; --- Deferred organization-summary: nil during setup, filled before RPC ---
   (let [organization-summary-ref (atom nil)]
@@ -656,6 +777,42 @@
           (t/is (= #{(:id empty-team)}
                    (set (:deleted-teams (:message msg))))))))))
 
+(t/deftest notify-organization-deletion-emits-team-update-for-kept-default
+  (let [summary-ref (atom nil)]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg _method _params] @summary-ref)}
+                 wrk-mock     {:target 'app.jobs/submit :return nil}
+                 mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+      (let [profile           (th/create-profile* 1 {:is-active true})
+            team              (th/db-get :team {:id (:default-team-id profile)})
+            project           (th/create-project* 1 {:profile-id (:id profile)
+                                                     :team-id (:id team)})
+            _                 (th/create-file* 1 {:profile-id (:id profile)
+                                                  :project-id (:id project)})
+            organization-id   (uuid/random)
+            _                 (reset! summary-ref
+                                      {:id organization-id
+                                       :name "Acme"
+                                       :teams [{:id (:id team)
+                                                :is-your-penpot true}]})
+            _                 (th/db-exec! ["DELETE FROM audit_log"])]
+        (with-redefs [audit/submit      real-audit-submit
+                      cf/audit-persist? true]
+          (let [out    (th/management-command! {::th/type :notify-organization-deletion
+                                                ::rpc/profile-id (:id profile)
+                                                :organization-id organization-id})
+                events (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'update-team'"])
+                            (mapv #(update % :props db/decode-transit-pgobject)))]
+            (t/is (th/success? out))
+            (t/is (= 1 (count events)))
+            (let [event (first events)]
+              (t/is (= (:id profile) (:profile-id event)))
+              (t/is (= (:id team) (get-in event [:props :id])))
+              (t/is (= (:id team) (get-in event [:props :team-id])))
+              (t/is (= (str "[Acme] " (:name team))
+                       (get-in event [:props :name])))
+              (t/is (false? (get-in event [:props :is-default]))))))))))
+
 (t/deftest notify-organization-change-sso-publishes-event
   (let [organization-id (uuid/random)
         calls           (atom [])
@@ -673,6 +830,26 @@
     (let [msg (-> @calls first :message)]
       (t/is (= :organization-change-sso (:type msg)))
       (t/is (= organization-id (:organization-id msg))))))
+
+(t/deftest notify-organization-member-role-change-publishes-event
+  (let [organization-id (uuid/random)
+        profile-id      (uuid/random)
+        calls           (atom [])
+        out             (with-redefs [mbus/pub! (fn [_cfg & {:keys [topic message]}]
+                                                  (swap! calls conj {:topic topic
+                                                                     :message message}))]
+                          (th/management-command! {::th/type :notify-organization-member-role-change
+                                                   ::rpc/profile-id (uuid/random)
+                                                   :organization-id organization-id
+                                                   :profile-id profile-id
+                                                   :role :editor}))]
+    (t/is (th/success? out))
+    (t/is (= [{:topic organization-id
+               :message {:type :organization-member-role-change
+                         :organization-id organization-id
+                         :profile-id profile-id
+                         :role :editor}}]
+             @calls))))
 
 (t/deftest notify-organization-sso-change-emits-token-revoked-when-updated-props
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
@@ -1229,35 +1406,31 @@
                                          :role "editor"
                                          :valid-until (ct/in-future "24h")})
 
-            params       {::th/type :delete-all-organization-invitations
-                          ::rpc/profile-id (:id profile)
-                          :organization-id organization-id}
+            ;; --- Exercise: delete all invitations in the organization ---
+            out          (th/management-command! {::th/type :delete-all-organization-invitations
+                                                  ::rpc/profile-id (:id profile)
+                                                  :organization-id organization-id})
             present?     (fn [email] (seq (th/db-query :team-invitation {:email-to email})))]
 
-        (t/testing "The cutover pause preserves organization and team invitations"
-          (let [out (binding [cf/flags (conj cf/flags :pause-file-history)]
-                      (th/management-command! params))]
-            (t/is (= {:type :restriction :code :cutover-operation-paused}
-                     (select-keys (ex-data (:error out)) [:type :code])))
-            (t/is (present? "alice@example.com"))
-            (t/is (present? "bob@example.com"))
-            (t/is (present? "carol@example.com"))))
-
-        (let [out                (binding [cf/flags (disj cf/flags :pause-file-history)]
-                                   (th/management-command! params))
-              [_ method params'] (:call-args @nitrate-mock)]
+        ;; --- Verify: the handler's nitrate call was :get-organization-summary with correct params ---
+        ;; (The mock also recorded setup-phase calls from add-profile-to-team!,
+        ;;  so :call-args reflects the LAST call — which is the handler's.)
+        (let [[_ method params'] (:call-args @nitrate-mock)]
           (t/is (= :get-organization-summary method))
-          (t/is (= {:organization-id organization-id} params'))
+          (t/is (= {:organization-id organization-id} params')))
 
-          (t/is (th/success? out))
-          (t/is (nil? (:result out)))
+        ;; --- Verify: RPC returns success with no result payload ---
+        (t/is (th/success? out))
+        (t/is (nil? (:result out)))
 
-          (t/is (not (present? "alice@example.com")))
-          (t/is (not (present? "bob@example.com")))
-          (t/is (not (present? "carol@example.com")))
+        ;; --- Verify: organization-level + team-in-organization invitations are deleted ---
+        (t/is (not (present? "alice@example.com")))
+        (t/is (not (present? "bob@example.com")))
+        (t/is (not (present? "carol@example.com")))
 
-          (t/is (present? "dan@example.com"))
-          (t/is (present? "erin@example.com")))))))
+        ;; --- Verify: invitations outside the organization survive ---
+        (t/is (present? "dan@example.com"))
+        (t/is (present? "erin@example.com"))))))
 
 (t/deftest delete-all-organization-invitations-handles-organization-with-no-teams
   (let [organization-id  (uuid/random)
@@ -1346,6 +1519,88 @@
                       :role "editor"
                       :valid-until (ct/in-future "24h")})
       (t/is (true? (exist!))))))
+
+(t/deftest count-organization-team-invitations-for-non-members-counts-pending-per-team
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [member       (th/create-profile* 1 {:is-active true :email "member1@example.com"})
+          profile      (th/create-profile* 2 {:is-active true})
+          team-1       (th/create-team* 1 {:profile-id (:id profile)})
+          team-2       (th/create-team* 2 {:profile-id (:id profile)})
+          team-3       (th/create-team* 3 {:profile-id (:id profile)})
+          outside-team (th/create-team* 4 {:profile-id (:id profile)})
+          invite       (fn [team email valid-until]
+                         (th/db-insert! :team-invitation
+                                        {:id (uuid/random)
+                                         :team-id (:id team)
+                                         :org-id nil
+                                         :email-to email
+                                         :created-by (:id profile)
+                                         :role "editor"
+                                         :valid-until valid-until}))]
+
+      (invite team-1 "member1@example.com" (ct/in-future "24h"))
+      (invite team-1 "outsider-a@example.com" (ct/in-future "24h"))
+      (invite team-1 "outsider-b@example.com" (ct/in-future "24h"))
+      (invite team-2 "outsider-c@example.com" (ct/in-future "24h"))
+      (invite team-2 "expired@example.com" (ct/in-past "1h"))
+      (invite outside-team "outsider-d@example.com" (ct/in-future "24h"))
+
+      (let [out (th/management-command!
+                 {::th/type :count-organization-team-invitations-for-non-members
+                  ::rpc/profile-id (:id profile)
+                  :team-ids [(:id team-1) (:id team-2) (:id team-3)]
+                  :member-ids [(:id member)]})]
+        (t/is (th/success? out))
+        (t/is (= {(:id team-1) 2
+                  (:id team-2) 1}
+                 (->> (:result out)
+                      (into {} (map (juxt :team-id :count))))))))))
+
+(t/deftest count-organization-team-invitations-for-non-members-handles-empty-lists
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [profile      (th/create-profile* 1 {:is-active true})
+          deleted      (th/create-profile* 2 {:is-active true :email "deleted@example.com"})
+          _            (th/db-update! :profile
+                                      {:deleted-at (ct/now)}
+                                      {:id (:id deleted)})
+          team-1       (th/create-team* 1 {:profile-id (:id profile)})
+          team-2       (th/create-team* 2 {:profile-id (:id profile)})
+          invite       (fn [team email]
+                         (th/db-insert! :team-invitation
+                                        {:id (uuid/random)
+                                         :team-id (:id team)
+                                         :org-id nil
+                                         :email-to email
+                                         :created-by (:id profile)
+                                         :role "editor"
+                                         :valid-until (ct/in-future "24h")}))
+          count!       (fn [team-ids member-ids]
+                         (let [out (th/management-command!
+                                    {::th/type :count-organization-team-invitations-for-non-members
+                                     ::rpc/profile-id (:id profile)
+                                     :team-ids team-ids
+                                     :member-ids member-ids})]
+                           (t/is (th/success? out))
+                           (into {} (map (juxt :team-id :count)) (:result out))))
+          all-pending  {(:id team-1) 2
+                        (:id team-2) 1}]
+
+      (invite team-1 "deleted@example.com")
+      (invite team-1 "outsider-a@example.com")
+      (invite team-2 "outsider-b@example.com")
+
+      (t/testing "no team ids give no counts"
+        (t/is (= {} (count! [] [])))
+        (t/is (= {} (count! [] [(:id profile)]))))
+
+      (t/testing "no member ids count every pending invitation"
+        (t/is (= all-pending
+                 (count! [(:id team-1) (:id team-2)] []))))
+
+      (t/testing "member ids without an email count every pending invitation"
+        (t/is (= all-pending
+                 (count! [(:id team-1) (:id team-2)]
+                         [(:id deleted) (uuid/random)])))))))
 
 (t/deftest delete-organization-team-invitations-for-non-members-removes-non-member-invitations
   (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
@@ -1458,6 +1713,7 @@
                                      :is-member true}
        :remove-profile-from-organization (when remove-profile-params
                                            (reset! remove-profile-params params))
+       :get-team-organization-viewers []
        nil))))
 
 (t/deftest remove-from-organization-happy-path-no-extra-teams
@@ -1662,6 +1918,54 @@
         (let [rel (th/db-get :team-profile-rel {:team-id (:id extra-team) :profile-id (:id candidate)})]
           (t/is (true? (:is-owner rel))))))))
 
+(t/deftest remove-from-organization-never-gives-the-team-to-an-organization-viewer
+  ;; The member who joined first is a Viewer of the organization: the team
+  ;; goes to the editor instead.
+  (let [organization-summary-ref (atom nil)
+        viewer-ids-ref           (atom #{})]
+    (with-mocks
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [cfg method params]
+                               (if (= method :get-team-organization-viewers)
+                                 (vec @viewer-ids-ref)
+                                 ((nitrate-call-mock @organization-summary-ref) cfg method params)))}
+       mbus-mock   {:target 'app.msgbus/pub! :return nil}]
+
+      (let [organization-owner (th/create-profile* 1 {:is-active true})
+            user               (th/create-profile* 2 {:is-active true})
+            viewer             (th/create-profile* 3 {:is-active true})
+            editor             (th/create-profile* 4 {:is-active true})
+            extra-team         (th/create-team* 4 {:profile-id (:id user)})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id viewer)
+                                                      :role       :viewer})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id editor)
+                                                      :role       :editor})
+            organization-team  (th/create-team* 99 {:profile-id (:id user)})
+            organization-id    (uuid/random)
+            _                  (reset! viewer-ids-ref #{(:id viewer)})
+            _                  (reset! organization-summary-ref
+                                       (make-organization-summary
+                                        :organization-id   organization-id
+                                        :organization-name "Acme Org"
+                                        :owner-id          (:id organization-owner)
+                                        :your-penpot-teams [(:id organization-team)]
+                                        :organization-teams [(:id extra-team)]))
+            out                (th/management-command!
+                                {::th/type           :remove-from-organization
+                                 ::rpc/profile-id    (:id organization-owner)
+                                 :profile-id         (:id user)
+                                 :organization-id    organization-id
+                                 :organization-name  "Acme Org"
+                                 :default-team-id    (:id organization-team)})]
+
+        (t/is (th/success? out))
+        (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                              :profile-id (:id editor)}))))
+        (t/is (false? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                               :profile-id (:id viewer)}))))))))
+
 (t/deftest remove-from-organization-exits-non-owned-team
   ;; When the user is a non-owner member of an organization team, they simply leave.
   ;; --- Deferred organization-summary: depends on team IDs from setup ---
@@ -1710,53 +2014,52 @@
         (let [team (th/db-get :team {:id (:id extra-team)})]
           (t/is (some? team)))))))
 
-(t/deftest remove-from-organization-error-nobody-to-reassign
-  ;; When the user owns a multi-member team but every other member is
-  ;; also an owner, the auto-selection query finds nobody and raises.
-  ;; --- Deferred organization-summary: depends on team IDs from setup ---
-  (let [organization-summary-ref (atom nil)]
+(t/deftest remove-from-organization-gives-the-team-to-the-organization-owner
+  ;; Every other member of the team is a Viewer of the organization:
+  ;; nobody of them can own it, so the organization owner takes it over
+  ;; and joins it.
+  (let [organization-summary-ref (atom nil)
+        viewer-ids-ref           (atom #{})]
     (with-mocks
-      [;; --- Nitrate mock: nil during setup, serve organization-summary once available ---
-       nitrate-mock {:target 'app.nitrate/call
-                     :return (fn [& args]
-                               (apply (nitrate-call-mock @organization-summary-ref) args))}
-       ;; --- Message bus mock: swallow notifications ---
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [cfg method params]
+                               (if (= method :get-team-organization-viewers)
+                                 (vec @viewer-ids-ref)
+                                 ((nitrate-call-mock @organization-summary-ref) cfg method params)))}
        mbus-mock   {:target 'app.msgbus/pub! :return nil}]
 
-      ;; --- Setup: create profiles, teams, organization-summary ---
-      (let [other-owner      (th/create-profile* 1 {:is-active true})
-            user             (th/create-profile* 2 {:is-active true})
-            extra-team       (th/create-team* 6 {:profile-id (:id user)})
-            _                (th/create-team-role* {:team-id    (:id extra-team)
-                                                    :profile-id (:id other-owner)
-                                                    :role       :editor})
-            _                (th/db-update! :team-profile-rel
-                                            {:is-owner true :is-admin false}
-                                            {:team-id (:id extra-team) :profile-id (:id other-owner)})
-            organization-team         (th/create-team* 99 {:profile-id (:id user)})
-            organization-id  (uuid/random)
-            organization-summary      (make-organization-summary
-                                       :organization-id   organization-id
-                                       :organization-name "Acme Org"
-                                       :owner-id          (:id other-owner)
-                                       :your-penpot-teams [(:id organization-team)]
-                                       :organization-teams         [(:id extra-team)])
-            ;; --- Publish organization-summary so the mock can serve it ---
-            _                (reset! organization-summary-ref organization-summary)
+      (let [organization-owner (th/create-profile* 1 {:is-active true})
+            user               (th/create-profile* 2 {:is-active true})
+            viewer             (th/create-profile* 3 {:is-active true})
+            extra-team         (th/create-team* 6 {:profile-id (:id user)})
+            _                  (th/create-team-role* {:team-id    (:id extra-team)
+                                                      :profile-id (:id viewer)
+                                                      :role       :viewer})
+            organization-team  (th/create-team* 99 {:profile-id (:id user)})
+            organization-id    (uuid/random)
+            _                  (reset! viewer-ids-ref #{(:id viewer)})
+            _                  (reset! organization-summary-ref
+                                       (make-organization-summary
+                                        :organization-id   organization-id
+                                        :organization-name "Acme Org"
+                                        :owner-id          (:id organization-owner)
+                                        :your-penpot-teams [(:id organization-team)]
+                                        :organization-teams [(:id extra-team)]))
+            out                (th/management-command!
+                                {::th/type           :remove-from-organization
+                                 ::rpc/profile-id    (:id organization-owner)
+                                 :profile-id         (:id user)
+                                 :organization-id    organization-id
+                                 :organization-name  "Acme Org"
+                                 :default-team-id    (:id organization-team)})]
 
-            ;; --- Exercise: remove the user from the organization ---
-            out              (th/management-command!
-                              {::th/type           :remove-from-organization
-                               ::rpc/profile-id    (:id other-owner)
-                               :profile-id         (:id user)
-                               :organization-id    organization-id
-                               :organization-name  "Acme Org"
-                               :default-team-id    (:id organization-team)})]
-
-        ;; --- Verify: RPC returns error ---
-        (t/is (not (th/success? out)))
-        (t/is (= :validation (th/ex-type (:error out))))
-        (t/is (= :nobody-to-reassign-team (th/ex-code (:error out))))))))
+        (t/is (th/success? out))
+        (t/is (true? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                              :profile-id (:id organization-owner)}))))
+        (t/is (false? (:is-owner (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                               :profile-id (:id viewer)}))))
+        (t/is (nil? (th/db-get :team-profile-rel {:team-id (:id extra-team)
+                                                  :profile-id (:id user)})))))))
 
 ;; Tests: get-remove-from-organization-summary
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2075,6 +2378,262 @@
       (th/management-command! params))
     (t/is (empty? @sent))))
 
+(t/deftest send-organization-setup-sso-emails-for-team-emails-people-new-to-the-organization
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner           (th/create-profile* 1 {:is-active true})
+            existing-member (th/create-profile* 2 {:is-active true
+                                                   :email "existing@example.com"})
+            new-member      (th/create-profile* 3 {:is-active true
+                                                   :email "new@example.com"})
+            team            (th/create-team* 1 {:profile-id (:id owner)})
+            _               (th/create-team-role* {:team-id (:id team)
+                                                   :profile-id (:id existing-member)
+                                                   :role :editor})
+            _               (th/create-team-role* {:team-id (:id team)
+                                                   :profile-id (:id new-member)
+                                                   :role :editor})
+            _               (th/db-insert! :team-invitation
+                                           {:id (uuid/random)
+                                            :team-id (:id team)
+                                            :org-id nil
+                                            :email-to "external@example.com"
+                                            :created-by (:id owner)
+                                            :role "editor"
+                                            :valid-until (ct/in-future "24h")})
+            out             (th/management-command!
+                             {::th/type :send-organization-setup-sso-emails-for-team
+                              :organization-id (uuid/random)
+                              :team-id (:id team)
+                              :organization-member-ids [(:id owner) (:id existing-member)]})]
+
+        (t/is (th/success? out))
+        (t/is (= #{"new@example.com" "external@example.com"}
+                 (->> @sent (map :to) set)))
+        (t/is (every? #(= "Acme Inc" (:organization-name %)) @sent))))))
+
+(t/deftest send-organization-setup-sso-emails-for-team-skips-email-when-sso-is-not-active
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso {:active false}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner      (th/create-profile* 1 {:is-active true})
+            new-member (th/create-profile* 2 {:is-active true})
+            team       (th/create-team* 1 {:profile-id (:id owner)})
+            _          (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id new-member)
+                                              :role :editor})
+            out        (th/management-command!
+                        {::th/type :send-organization-setup-sso-emails-for-team
+                         :organization-id (uuid/random)
+                         :team-id (:id team)
+                         :organization-member-ids [(:id owner)]})]
+
+        (t/is (th/success? out))
+        (t/is (empty? @sent))))))
+
+(t/deftest notify-organization-sso-change-leaves-out-sso-exceptions
+  (let [mock-data-ref (atom nil)
+        sent          (atom [])]
+    (with-mocks
+      [nitrate-mock {:target 'app.nitrate/call
+                     :return (fn [_cfg method _params]
+                               (if-let [{:keys [owner-id member-id organization-summary]} @mock-data-ref]
+                                 (case method
+                                   :get-organization-members        [owner-id member-id]
+                                   :get-organization-summary        organization-summary
+                                   ;; The member is listed by profile and the
+                                   ;; invitee by email, in another case.
+                                   :get-organization-sso-exceptions {:profile-ids [member-id]
+                                                                     :emails ["External@Example.com"]}
+                                   nil)
+                                 nil))}
+       email-mock  {:target 'app.email/send-template
+                    :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner           (th/create-profile* 1 {:is-active true})
+            member          (th/create-profile* 2 {:is-active true
+                                                   :email "member@example.com"})
+            team            (th/create-team* 1 {:profile-id (:id owner)})
+            organization-id (uuid/random)]
+        (th/db-insert! :team-invitation
+                       {:id (uuid/random)
+                        :team-id (:id team)
+                        :org-id nil
+                        :email-to "external@example.com"
+                        :created-by (:id owner)
+                        :role "editor"
+                        :valid-until (ct/in-future "24h")})
+        (th/db-insert! :team-invitation
+                       {:id (uuid/random)
+                        :team-id (:id team)
+                        :org-id nil
+                        :email-to "other@example.com"
+                        :created-by (:id owner)
+                        :role "editor"
+                        :valid-until (ct/in-future "24h")})
+        (reset! mock-data-ref {:owner-id (:id owner)
+                               :member-id (:id member)
+                               :organization-summary {:id organization-id
+                                                      :name "Acme Inc"
+                                                      :teams [{:id (:id team)}]}})
+
+        (th/management-command! {::th/type :notify-organization-sso-change
+                                 :organization-id organization-id
+                                 :updated-props false
+                                 :announce-activation true})
+
+        (t/is (= #{(:email owner) "other@example.com"}
+                 (->> @sent (map :to) set)))
+        (t/is (= 2 (count @sent)))))))
+
+(t/deftest send-organization-setup-sso-emails-for-team-leaves-out-sso-exceptions
+  (let [sent       (atom [])
+        listed-ref (atom nil)]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso            {:active true}
+                                           :get-organization-summary        {:name "Acme Inc"}
+                                           :get-organization-sso-exceptions {:profile-ids [@listed-ref]
+                                                                             :emails []}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [owner      (th/create-profile* 1 {:is-active true})
+            listed     (th/create-profile* 2 {:is-active true
+                                              :email "listed@example.com"})
+            new-member (th/create-profile* 3 {:is-active true
+                                              :email "new@example.com"})
+            team       (th/create-team* 1 {:profile-id (:id owner)})
+            _          (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id listed)
+                                              :role :editor})
+            _          (th/create-team-role* {:team-id (:id team)
+                                              :profile-id (:id new-member)
+                                              :role :editor})
+            _          (reset! listed-ref (:id listed))
+            out        (th/management-command!
+                        {::th/type :send-organization-setup-sso-emails-for-team
+                         :organization-id (uuid/random)
+                         :team-id (:id team)
+                         :organization-member-ids [(:id owner)]})]
+
+        (t/is (th/success? out))
+        (t/is (= ["new@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-the-person-while-sso-is-active
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "removed@example.com"})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)
+                      :email "removed@example.com"})]
+        (t/is (th/success? out))
+        (t/is (= [{:to "removed@example.com"
+                   :organization-name "Acme Inc"
+                   ::eml/template "organization-setup-sso"}]
+                 (map #(select-keys % [:to :organization-name ::eml/template]) @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-a-member-sent-without-email
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "member@example.com"})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)})]
+        (t/is (th/success? out))
+        (t/is (= ["member@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-skips-email-for-a-deleted-member
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [profile (th/create-profile* 1 {:is-active true
+                                           :email "deleted@example.com"})
+            _       (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id profile)})
+            out     (th/management-command!
+                     {::th/type :notify-organization-sso-exception-removed
+                      :organization-id (uuid/random)
+                      :profile-id (:id profile)})]
+        (t/is (th/success? out))
+        (t/is (empty? @sent))))))
+
+(t/deftest notify-organization-sso-exception-removed-emails-a-pending-invitee
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso     {:active true}
+                                           :get-organization-summary {:name "Acme Inc"}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [out (th/management-command!
+                 {::th/type :notify-organization-sso-exception-removed
+                  :organization-id (uuid/random)
+                  :email "invitee@example.com"})]
+        (t/is (th/success? out))
+        (t/is (= ["invitee@example.com"] (map :to @sent)))))))
+
+(t/deftest notify-organization-sso-exception-removed-skips-email-when-sso-is-not-active
+  (let [sent (atom [])]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg method _params]
+                                         (case method
+                                           :get-organization-sso {:active false}
+                                           nil))}
+                 email-mock  {:target 'app.email/send-template
+                              :return (fn [_cfg params] (swap! sent conj params) nil)}]
+      (let [out (th/management-command!
+                 {::th/type :notify-organization-sso-exception-removed
+                  :organization-id (uuid/random)
+                  :email "removed@example.com"})]
+        (t/is (th/success? out))
+        (t/is (empty? @sent))))))
+
+(t/deftest notify-organization-sso-exception-removed-requires-the-person
+  (let [out (th/management-command!
+             {::th/type :notify-organization-sso-exception-removed
+              :organization-id (uuid/random)})]
+    (t/is (not (th/success? out)))
+    (t/is (th/ex-of-code? (:error out) :params-validation))))
+
 (t/deftest check-organization-sso-returns-valid-true
   (let [organization-id (uuid/random)
         out             (with-redefs [ssrf/safe-url? (constantly true)
@@ -2252,6 +2811,52 @@
           (t/is (= "admin-console" (get-in event [:context :initiator])))
           (t/is (string? (get-in event [:context :initiator]))))))))
 
+(t/deftest push-audit-events-keeps-file-event-without-team
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config #{:nexus}
+      (let [prof   (th/create-profile* 1 {:is-active true})
+            file   (th/create-file* 1 {:profile-id (:id prof)
+                                       :project-id (:default-project-id prof)})
+            params {::th/type :push-audit-events
+                    :events [{:name "nitrate-action"
+                              :profile-id (:id prof)
+                              :props {:file-id (:id file)}
+                              :type "action"}]}
+            _      (th/reset-mock! audit-mock)
+            out    (th/management-command!
+                    (with-meta params {::http/request http-request}))
+            [_ event] (:call-args @audit-mock)]
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (:call-count @audit-mock)))
+        (t/is (= (:id file) (get-in event [:props :file-id])))
+        (t/is (not (contains? (:props event) :team-id)))))))
+
+(t/deftest push-audit-events-preserves-team-types-in-full-and-shadow-rows
+  (th/with-audit-config #{:nexus :telemetry} [audit/submit real-audit-submit]
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          team-id (:default-team-id prof)
+          params  {::th/type :push-audit-events
+                   :events [{:name "nitrate-uuid-team"
+                             :profile-id (:id prof)
+                             :props {:team-id team-id}}
+                            {:name "nitrate-string-team"
+                             :profile-id (:id prof)
+                             :props {:team-id (str team-id)
+                                     :label "text"}}]}
+          out     (th/management-command! (with-meta params {::http/request http-request}))
+          rows    (->> (th/db-exec! ["select * from audit_log where name in ('nitrate-uuid-team', 'nitrate-string-team')"])
+                       (mapv #(update % :props db/decode-transit-pgobject)))
+          by-key  (into {} (map (juxt (juxt :name :source) identity)) rows)]
+      (t/is (nil? (:error out)))
+      (t/is (= 4 (count rows)))
+      (t/is (every? #(= (:id prof) (:profile-id %)) rows))
+      (t/is (= team-id (get-in by-key [["nitrate-uuid-team" "backend"] :props :team-id])))
+      (t/is (= team-id (get-in by-key [["nitrate-uuid-team" "telemetry:backend"] :props :team-id])))
+      (t/is (= (str team-id) (get-in by-key [["nitrate-string-team" "backend"] :props :team-id])))
+      (t/is (= "text" (get-in by-key [["nitrate-string-team" "backend"] :props :label])))
+      (t/is (not (contains? (:props (get by-key ["nitrate-string-team" "telemetry:backend"])) :team-id)))
+      (t/is (not (contains? (:props (get by-key ["nitrate-string-team" "telemetry:backend"])) :label))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Tests: send-renewal-email
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -2358,3 +2963,463 @@
                 out    (th/multipart-management-command! params)]
             (t/is (th/ex-of-type? (:error out) :restriction))
             (t/is (th/ex-of-code? (:error out) :media-max-file-size-reached))))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Tests: set-organization-member-viewer
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- get-team-role
+  [team-id profile-id]
+  (when-let [rel (th/db-get :team-profile-rel {:team-id team-id :profile-id profile-id})]
+    (cond
+      (:is-owner rel) :owner
+      (:is-admin rel) :admin
+      (:can-edit rel) :editor
+      :else           :viewer)))
+
+(defn- insert-team-invitation
+  [team-id email role created-by]
+  (th/db-insert! :team-invitation
+                 {:id (uuid/random)
+                  :team-id team-id
+                  :email-to email
+                  :created-by created-by
+                  :role role
+                  :valid-until (ct/in-future "24h")}))
+
+(t/deftest set-organization-member-viewer-limits-the-member-in-every-organization-team
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [calls         (atom [])
+          owner         (th/create-profile* 1 {:is-active true :fullname "Org Owner"})
+          member        (th/create-profile* 2 {:is-active true :email "member@example.com"})
+          other         (th/create-profile* 3 {:is-active true})
+          owned-team    (th/create-team* 1 {:profile-id (:id member)})
+          admin-team    (th/create-team* 2 {:profile-id (:id other)})
+          editor-team   (th/create-team* 3 {:profile-id (:id other)})
+          viewer-team   (th/create-team* 4 {:profile-id (:id other)})
+          outside-team  (th/create-team* 5 {:profile-id (:id other)})
+          invited-team  (th/create-team* 6 {:profile-id (:id other)})
+          _             (doseq [[team role] [[admin-team :admin]
+                                             [editor-team :editor]
+                                             [viewer-team :viewer]
+                                             [outside-team :editor]]]
+                          (th/create-team-role* {:team-id (:id team)
+                                                 :profile-id (:id member)
+                                                 :role role}))
+          _             (insert-team-invitation (:id invited-team) "member@example.com" "admin" (:id other))
+          _             (insert-team-invitation (:id outside-team) "member@example.com" "editor" (:id other))
+          team-ids      (mapv :id [owned-team admin-team editor-team viewer-team invited-team
+                                   {:id (:default-team-id member)}])
+          out           (with-redefs [mbus/pub! (fn [_msgbus & {:keys [topic message]}]
+                                                  (swap! calls conj {:topic topic :message message}))]
+                          (th/management-command! {::th/type :set-organization-member-viewer
+                                                   ::rpc/profile-id (:id owner)
+                                                   :profile-id (:id member)
+                                                   :organization-owner-id (:id owner)
+                                                   :team-ids team-ids}))]
+
+      (t/is (th/success? out))
+      (t/is (= [{:id (:id owned-team) :name (:name owned-team)}]
+               (-> out :result :transferred-teams)))
+
+      ;; Every organization team the member could edit in now has them as viewer.
+      (t/is (= :viewer (get-team-role (:id owned-team) (:id member))))
+      (t/is (= :viewer (get-team-role (:id admin-team) (:id member))))
+      (t/is (= :viewer (get-team-role (:id editor-team) (:id member))))
+      (t/is (= :viewer (get-team-role (:id viewer-team) (:id member))))
+
+      ;; The team they owned passes to the organization owner, who joins it.
+      (t/is (= :owner (get-team-role (:id owned-team) (:id owner))))
+
+      ;; Teams outside the organization and the personal team stay as they were.
+      (t/is (= :editor (get-team-role (:id outside-team) (:id member))))
+      (t/is (= :owner (get-team-role (:default-team-id member) (:id member))))
+
+      ;; Pending invitations to organization teams become viewer invitations.
+      (t/is (= "viewer" (:role (th/db-get :team-invitation {:team-id (:id invited-team)
+                                                            :email-to "member@example.com"}))))
+      (t/is (= "editor" (:role (th/db-get :team-invitation {:team-id (:id outside-team)
+                                                            :email-to "member@example.com"}))))
+
+      ;; The member's sessions learn about each change; only the former
+      ;; owner message names the team and its new owner.
+      (let [role-changes (->> @calls
+                              (filter #(= :team-role-change (-> % :message :type)))
+                              (map :message))]
+        (t/is (= #{(:id owned-team) (:id admin-team) (:id editor-team)}
+                 (into #{} (map :team-id) role-changes)))
+        (t/is (every? #(= (:id member) (:topic %)) role-changes))
+        (t/is (every? #(= :viewer (:role %)) role-changes))
+        (t/is (= [{:team-name (:name owned-team) :new-owner-name "Org Owner"}]
+                 (->> role-changes
+                      (filter :new-owner-name)
+                      (map #(select-keys % [:team-name :new-owner-name])))))))))
+
+(def ^:private real-audit-submit audit/submit)
+
+(t/deftest set-organization-member-viewer-records-the-invitations-it-downgrades
+  ;; A pending invitation whose role the organization owner changes by hand
+  ;; leaves an `update-team-invitation-role` event; the ones this command
+  ;; turns into viewer invitations must leave the same event, tagged with
+  ;; the organization so a team moved before archiving cannot misroute it.
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (let [org-id       (uuid/random)
+            owner        (th/create-profile* 1 {:is-active true})
+            member       (th/create-profile* 2 {:is-active true :email "member@example.com"})
+            other        (th/create-profile* 3 {:is-active true})
+            editor-team  (th/create-team* 1 {:profile-id (:id other)})
+            admin-team   (th/create-team* 2 {:profile-id (:id other)})
+            viewer-team  (th/create-team* 3 {:profile-id (:id other)})
+            outside-team (th/create-team* 4 {:profile-id (:id other)})
+            _            (insert-team-invitation (:id editor-team) "member@example.com" "editor" (:id other))
+            _            (insert-team-invitation (:id admin-team) "member@example.com" "admin" (:id other))
+            _            (insert-team-invitation (:id viewer-team) "member@example.com" "viewer" (:id other))
+            _            (insert-team-invitation (:id outside-team) "member@example.com" "editor" (:id other))
+            out          (th/management-command! {::th/type :set-organization-member-viewer
+                                                  ::rpc/profile-id (:id owner)
+                                                  :profile-id (:id member)
+                                                  :organization-owner-id (:id owner)
+                                                  :organization-id org-id
+                                                  :team-ids (mapv :id [editor-team admin-team viewer-team])})
+            events       (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'update-team-invitation-role'"])
+                              (mapv #(update % :props db/decode-transit-pgobject)))]
+
+        (t/is (th/success? out))
+        (t/is (= 2 (count events)))
+        (t/is (every? #(= (:id owner) (:profile-id %)) events))
+        (t/is (= #{{:organization-id org-id :team-id (:id editor-team)
+                    :email "member@example.com" :role :viewer}
+                   {:organization-id org-id :team-id (:id admin-team)
+                    :email "member@example.com" :role :viewer}}
+                 (into #{} (map :props) events)))))))
+
+(t/deftest set-organization-member-viewer-emits-membership-change-events
+  ;; The downgrades themselves (not only the invitation downgrades)
+  ;; record update-team-member-role events with explicit flags, so a
+  ;; projection can follow ownership transfers and viewer limits.
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (let [owner         (th/create-profile* 1 {:is-active true})
+            member        (th/create-profile* 2 {:is-active true})
+            other         (th/create-profile* 3 {:is-active true})
+            owned-team    (th/create-team* 1 {:profile-id (:id member)})
+            editor-team   (th/create-team* 2 {:profile-id (:id other)})
+            personal-team (th/create-team* 3 {:profile-id (:id member)})
+            viewer-team   (th/create-team* 4 {:profile-id (:id other)})
+            _             (th/create-team-role* {:team-id (:id editor-team)
+                                                 :profile-id (:id member)
+                                                 :role :editor})
+            _             (th/create-team-role* {:team-id (:id viewer-team)
+                                                 :profile-id (:id member)
+                                                 :role :viewer})
+            _             (th/db-exec! ["DELETE FROM audit_log"])
+            params        {::th/type :set-organization-member-viewer
+                           ::rpc/profile-id (:id owner)
+                           :profile-id (:id member)
+                           :organization-owner-id (:id owner)
+                           :team-ids [(:id owned-team) (:id editor-team) (:id viewer-team)]
+                           :default-team-id (:id personal-team)}
+            out           (th/management-command! params)
+            events        (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name IN ('update-team-member-role', 'add-team-member') ORDER BY seq"])
+                               (mapv #(update % :props db/decode-transit-pgobject)))
+            updates       (filterv #(= "update-team-member-role" (:name %)) events)
+            find-event    (fn [team-id member-id]
+                            (first (filter #(and (= team-id (get-in % [:props :team-id]))
+                                                 (= member-id (get-in % [:props :member-id])))
+                                           updates)))]
+        (t/is (th/success? out))
+        ;; The organization owner joins the owned team first (an insert).
+        (let [adds (filterv #(= "add-team-member" (:name %)) events)]
+          (t/is (= 1 (count adds)))
+          (t/is (= (:id owner) (get-in (first adds) [:profile-id])))
+          (t/is (= (:id owner) (get-in (first adds) [:props :member-id])))
+          (t/is (= (:id owned-team) (get-in (first adds) [:props :team-id]))))
+        (t/is (= 3 (count updates)))
+        ;; The former owner is downgraded after the takeover, in seq order.
+        (let [owned-updates (filterv #(= (:id owned-team) (get-in % [:props :team-id])) updates)]
+          (t/is (= [(:id member)] (mapv #(get-in % [:props :member-id]) owned-updates)))
+          (t/is (= {:is-owner false :is-admin false :can-edit false}
+                   (select-keys (get-in (first owned-updates) [:props]) [:is-owner :is-admin :can-edit]))))
+        (let [props (:props (find-event (:id editor-team) (:id member)))]
+          (t/is (= :viewer (:role props)))
+          (t/is (= {:is-owner false :is-admin false :can-edit false}
+                   (select-keys props [:is-owner :is-admin :can-edit]))))
+        (let [props (:props (find-event (:id personal-team) (:id member)))]
+          (t/is (= :owner (:role props)))
+          (t/is (= {:is-owner true :is-admin false :can-edit false}
+                   (select-keys props [:is-owner :is-admin :can-edit]))))
+        (t/is (nil? (find-event (:id viewer-team) (:id member))))
+        (t/is (every? #(not (contains? (:props %) :team-is-default)) events))
+        (t/is (= (:id owner) (:profile-id (find-event (:id editor-team) (:id member)))))
+        (t/is (th/success? (th/management-command! params)))
+        (t/is (= 3 (count (th/db-exec! ["SELECT id FROM audit_log WHERE name = 'update-team-member-role'"]))))))))
+
+(t/deftest set-organization-member-viewer-records-invitations-without-an-organization
+  ;; An older Nitrate does not send the organization: the event keeps the
+  ;; props of the change made by hand.
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (with-redefs [audit/submit      real-audit-submit
+                  cf/audit-persist? true]
+      (let [owner  (th/create-profile* 1 {:is-active true})
+            member (th/create-profile* 2 {:is-active true :email "member@example.com"})
+            other  (th/create-profile* 3 {:is-active true})
+            team   (th/create-team* 1 {:profile-id (:id other)})
+            _      (insert-team-invitation (:id team) "member@example.com" "editor" (:id other))
+            out    (th/management-command! {::th/type :set-organization-member-viewer
+                                            ::rpc/profile-id (:id owner)
+                                            :profile-id (:id member)
+                                            :organization-owner-id (:id owner)
+                                            :team-ids [(:id team)]})
+            events (->> (th/db-exec! ["SELECT * FROM audit_log WHERE name = 'update-team-invitation-role'"])
+                        (mapv #(update % :props db/decode-transit-pgobject)))]
+
+        (t/is (th/success? out))
+        (t/is (= [{:team-id (:id team) :email "member@example.com" :role :viewer}]
+                 (mapv :props events)))))))
+
+(t/deftest set-organization-member-viewer-promotes-an-organization-owner-already-in-the-team
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (let [owner      (th/create-profile* 1 {:is-active true})
+          member     (th/create-profile* 2 {:is-active true})
+          owned-team (th/create-team* 1 {:profile-id (:id member)})
+          _          (th/create-team-role* {:team-id (:id owned-team)
+                                            :profile-id (:id owner)
+                                            :role :viewer})
+          out        (th/management-command! {::th/type :set-organization-member-viewer
+                                              ::rpc/profile-id (:id owner)
+                                              :profile-id (:id member)
+                                              :organization-owner-id (:id owner)
+                                              :team-ids [(:id owned-team)]})]
+      (t/is (th/success? out))
+      (t/is (= :owner (get-team-role (:id owned-team) (:id owner))))
+      (t/is (= :viewer (get-team-role (:id owned-team) (:id member))))
+      (t/is (= 2 (count (th/db-query :team-profile-rel {:team-id (:id owned-team)})))))))
+
+(t/deftest set-organization-member-viewer-rejects-the-organization-owner
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [owner      (th/create-profile* 1 {:is-active true})
+          owned-team (th/create-team* 1 {:profile-id (:id owner)})
+          out        (th/management-command! {::th/type :set-organization-member-viewer
+                                              ::rpc/profile-id (:id owner)
+                                              :profile-id (:id owner)
+                                              :organization-owner-id (:id owner)
+                                              :team-ids [(:id owned-team)]})]
+      (t/is (not (th/success? out)))
+      (t/is (th/ex-of-code? (:error out) :cant-change-organization-owner-role))
+      (t/is (= :owner (get-team-role (:id owned-team) (:id owner)))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Tests: Personal Projects of a Viewer (read-only owner)
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- get-membership-flags
+  [team-id profile-id]
+  (-> (th/db-get :team-profile-rel {:team-id team-id :profile-id profile-id})
+      (select-keys [:is-owner :is-admin :can-edit])))
+
+(defn- run-capturing-messages
+  "Runs `f` and answers its result with the messages it publishes."
+  [f]
+  (let [calls (atom [])
+        out   (with-redefs [mbus/pub! (fn [_msgbus & {:keys [topic message]}]
+                                        (swap! calls conj {:topic topic :message message}))]
+                (f))]
+    [out @calls]))
+
+(defn- permission-changes
+  [calls]
+  (->> calls
+       (map :message)
+       (filter #(= :team-permissions-change (:type %)))))
+
+(t/deftest set-organization-member-viewer-makes-the-personal-projects-read-only
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [owner         (th/create-profile* 1 {:is-active true})
+          member        (th/create-profile* 2 {:is-active true})
+          personal-team (th/create-team* 1 {:profile-id (:id member)})
+          params        {::th/type :set-organization-member-viewer
+                         ::rpc/profile-id (:id owner)
+                         :profile-id (:id member)
+                         :organization-owner-id (:id owner)
+                         :organization-id (uuid/random)
+                         ;; The backfill sends no other team.
+                         :team-ids []
+                         :default-team-id (:id personal-team)}
+          [out calls]   (run-capturing-messages #(th/management-command! params))]
+
+      (t/is (th/success? out))
+      (t/is (= [] (-> out :result :transferred-teams)))
+
+      ;; The member keeps the team, as a read-only owner.
+      (t/is (= {:is-owner true :is-admin false :can-edit false}
+               (get-membership-flags (:id personal-team) (:id member))))
+      (t/is (= 1 (count (th/db-query :team-profile-rel {:team-id (:id personal-team)}))))
+
+      (t/is (= [{:type :team-permissions-change
+                 :topic (:id member)
+                 :team-id (:id personal-team)
+                 :permissions {:is-owner true :is-admin false :can-edit false}}]
+               (permission-changes calls)))
+
+      (t/testing "a second call changes and announces nothing"
+        (let [[out calls] (run-capturing-messages #(th/management-command! params))]
+          (t/is (th/success? out))
+          (t/is (= {:is-owner true :is-admin false :can-edit false}
+                   (get-membership-flags (:id personal-team) (:id member))))
+          (t/is (empty? (permission-changes calls))))))))
+
+(t/deftest set-organization-member-viewer-never-hands-over-the-personal-projects
+  ;; Even when Nitrate lists the Personal Projects team with the other
+  ;; teams, the member keeps it.
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}
+               mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+    (let [owner         (th/create-profile* 1 {:is-active true})
+          member        (th/create-profile* 2 {:is-active true})
+          personal-team (th/create-team* 1 {:profile-id (:id member)})
+          owned-team    (th/create-team* 2 {:profile-id (:id member)})
+          out           (th/management-command! {::th/type :set-organization-member-viewer
+                                                 ::rpc/profile-id (:id owner)
+                                                 :profile-id (:id member)
+                                                 :organization-owner-id (:id owner)
+                                                 :team-ids [(:id personal-team) (:id owned-team)]
+                                                 :default-team-id (:id personal-team)})]
+      (t/is (th/success? out))
+      (t/is (= [(:id owned-team)] (mapv :id (-> out :result :transferred-teams))))
+      (t/is (= {:is-owner true :is-admin false :can-edit false}
+               (get-membership-flags (:id personal-team) (:id member))))
+      (t/is (nil? (th/db-get :team-profile-rel {:team-id (:id personal-team) :profile-id (:id owner)})))
+      (t/is (= :viewer (get-team-role (:id owned-team) (:id member)))))))
+
+(t/deftest set-organization-member-viewer-leaves-a-personal-projects-it-does-not-own
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [owner       (th/create-profile* 1 {:is-active true})
+          member      (th/create-profile* 2 {:is-active true})
+          other       (th/create-profile* 3 {:is-active true})
+          team        (th/create-team* 1 {:profile-id (:id other)})
+          _           (th/create-team-role* {:team-id (:id team)
+                                             :profile-id (:id member)
+                                             :role :editor})
+          [out calls] (run-capturing-messages
+                       #(th/management-command! {::th/type :set-organization-member-viewer
+                                                 ::rpc/profile-id (:id owner)
+                                                 :profile-id (:id member)
+                                                 :organization-owner-id (:id owner)
+                                                 :team-ids []
+                                                 :default-team-id (:id team)}))]
+      (t/is (th/success? out))
+      (t/is (= :editor (get-team-role (:id team) (:id member))))
+      (t/is (empty? (permission-changes calls))))))
+
+(t/deftest set-organization-member-editor-gives-the-personal-projects-back
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [owner         (th/create-profile* 1 {:is-active true})
+          member        (th/create-profile* 2 {:is-active true})
+          other         (th/create-profile* 3 {:is-active true})
+          personal-team (th/create-team* 1 {:profile-id (:id member)})
+          other-team    (th/create-team* 2 {:profile-id (:id other)})
+          _             (th/create-team-role* {:team-id (:id other-team)
+                                               :profile-id (:id member)
+                                               :role :editor})
+          _             (with-redefs [mbus/pub! (constantly nil)]
+                          (th/management-command! {::th/type :set-organization-member-viewer
+                                                   ::rpc/profile-id (:id owner)
+                                                   :profile-id (:id member)
+                                                   :organization-owner-id (:id owner)
+                                                   :team-ids [(:id other-team)]
+                                                   :default-team-id (:id personal-team)}))
+          params        {::th/type :set-organization-member-editor
+                         ::rpc/profile-id (:id owner)
+                         :profile-id (:id member)
+                         :organization-id (uuid/random)
+                         :default-team-id (:id personal-team)}
+          [out calls]   (run-capturing-messages #(th/management-command! params))]
+
+      (t/is (th/success? out))
+      (t/is (nil? (:result out)))
+      (t/is (= {:is-owner true :is-admin true :can-edit true}
+               (get-membership-flags (:id personal-team) (:id member))))
+      (t/is (= [{:type :team-permissions-change
+                 :topic (:id member)
+                 :team-id (:id personal-team)
+                 :permissions {:is-owner true :is-admin true :can-edit true}}]
+               (permission-changes calls)))
+
+      ;; The roles in the other teams of the organization stay lowered.
+      (t/is (= :viewer (get-team-role (:id other-team) (:id member))))
+
+      (t/testing "a second call changes and announces nothing"
+        (let [[out calls] (run-capturing-messages #(th/management-command! params))]
+          (t/is (th/success? out))
+          (t/is (= {:is-owner true :is-admin true :can-edit true}
+                   (get-membership-flags (:id personal-team) (:id member))))
+          (t/is (empty? (permission-changes calls))))))))
+
+(t/deftest set-organization-member-editor-leaves-other-memberships-alone
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [owner       (th/create-profile* 1 {:is-active true})
+          member      (th/create-profile* 2 {:is-active true})
+          other       (th/create-profile* 3 {:is-active true})
+          team        (th/create-team* 1 {:profile-id (:id other)})
+          _           (th/create-team-role* {:team-id (:id team)
+                                             :profile-id (:id member)
+                                             :role :viewer})
+          [out calls] (run-capturing-messages
+                       #(th/management-command! {::th/type :set-organization-member-editor
+                                                 ::rpc/profile-id (:id owner)
+                                                 :profile-id (:id member)
+                                                 :organization-id (uuid/random)
+                                                 :default-team-id (:id team)}))]
+      (t/is (th/success? out))
+      (t/is (= :viewer (get-team-role (:id team) (:id member))))
+      (t/is (empty? (permission-changes calls))))))
+
+(t/deftest set-organization-member-editor-rejects-other-shared-keys
+  (with-mocks [nitrate-mock {:target 'app.nitrate/call :return nil}]
+    (let [member (th/create-profile* 1 {:is-active true})
+          team   (th/create-team* 1 {:profile-id (:id member)})
+          _      (th/db-update! :team-profile-rel
+                                {:is-owner true :is-admin false :can-edit false}
+                                {:team-id (:id team) :profile-id (:id member)})
+          out    (th/management-command! {::th/type :set-organization-member-editor
+                                          ::rpc/auth-key-id :exporter
+                                          :profile-id (:id member)
+                                          :organization-id (uuid/random)
+                                          :default-team-id (:id team)})]
+      (t/is (not (th/success? out)))
+      (t/is (= :shared-key-not-allowed (th/ex-code (:error out))))
+      (t/is (= {:is-owner true :is-admin false :can-edit false}
+               (get-membership-flags (:id team) (:id member)))))))
+
+(t/deftest notify-organization-deletion-gives-kept-personal-projects-back
+  (let [summary-ref (atom nil)]
+    (with-mocks [nitrate-mock {:target 'app.nitrate/call
+                               :return (fn [_cfg _method _params] @summary-ref)}
+                 wrk-mock     {:target 'app.jobs/submit :return nil}
+                 mbus-mock    {:target 'app.msgbus/pub! :return nil}]
+      (let [member        (th/create-profile* 1 {:is-active true})
+            personal-team (th/create-team* 1 {:profile-id (:id member)})
+            project       (th/create-project* 1 {:profile-id (:id member)
+                                                 :team-id (:id personal-team)})
+            _             (th/create-file* 1 {:profile-id (:id member)
+                                              :project-id (:id project)})
+            _             (th/db-update! :team-profile-rel
+                                         {:is-owner true :is-admin false :can-edit false}
+                                         {:team-id (:id personal-team) :profile-id (:id member)})
+            organization-id (uuid/random)
+            _             (reset! summary-ref {:id organization-id
+                                               :name "Acme"
+                                               :teams [{:id (:id personal-team)
+                                                        :is-your-penpot true}]})
+            out           (th/management-command! {::th/type :notify-organization-deletion
+                                                   ::rpc/profile-id (:id member)
+                                                   :organization-id organization-id})]
+        (t/is (th/success? out))
+        (t/is (= {:is-owner true :is-admin true :can-edit true}
+                 (get-membership-flags (:id personal-team) (:id member))))))))

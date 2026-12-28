@@ -62,7 +62,6 @@
                    :id shid
                    :parent-id uuid/zero
                    :frame-id uuid/zero
-                   :components-v2 true
                    :obj (cts/setup-shape
                          {:id shid
                           :name "Artboard"
@@ -73,7 +72,7 @@
         data1   {::th/type :create-file-object-thumbnail
                  ::rpc/profile-id (:id profile)
                  :file-id (:id file)
-                 :object-id "test-key-1"
+                 :object-id (thc/fmt-object-id (:id file) page-id (uuid/next) "frame")
                  :media {:filename "sample.jpg"
                          :size 312043
                          :path (th/tempfile "backend_tests/test_files/sample.jpg")
@@ -127,14 +126,21 @@
         (t/is (= "image/jpeg" (:content-type mobject)))
         (t/is (= 7923 (:size sobject))))
 
-      ;; Run the File GC task that should remove unused file object
-      ;; thumbnails
-      (th/run-task! :file-gc {:file-id (:id file)})
+      (t/testing "file GC keeps both thumbnails, including the one without a frame"
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+        (let [rows (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)
+                                                               :deleted-at nil})]
+          (t/is (= #{(:object-id data1) (:object-id data2)}
+                   (into #{} (map :object-id) rows)))))
 
-      ;; Only the unused object-thumbnail row is purged: the replaced
-      ;; page fragment stays pinned by the automatic snapshot that shares
-      ;; it, and reattach means file-gc writes no churn fragments.
-      (let [result (th/run-task! :objects-gc {})]
+      (let [out (th/command! {::th/type :delete-file-object-thumbnail
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :object-id (:object-id data1)})]
+        (t/is (th/success? out)))
+
+      ;; Only the explicitly deleted thumbnail row is purged.
+      (let [result (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed result))))
 
       ;; check if row2 related thumbnail row still exists
@@ -144,7 +150,7 @@
         (t/is (= 1 (count rows)))
         (t/is (= (:file-id data2) (:file-id row)))
         (t/is (= (:object-id data2) (:object-id row)))
-        (t/is (uuid? (:media-id row2))))
+        (t/is (= (:media-id row2) (:media-id row))))
 
       ;; Check if storage objects still exists after file-gc
       (t/is (some? (sto/get-object storage (:media-id row1))))
@@ -234,43 +240,42 @@
         (t/is (= "image/jpeg" (:content-type mobject)))
         (t/is (= 312043 (:size sobject))))
 
-      ;; Run the File GC task that should remove unused file object
-      ;; thumbnails
-      (t/is (true? (th/run-task! :file-gc {:file-id (:id file)})))
+      (t/testing "file GC preserves older thumbnail revisions"
+        (t/is (true? (th/run-legacy-file-gc {:file-id (:id file)})))
+        (let [rows (th/db-query :file-thumbnail {:file-id (:id file) :deleted-at nil})]
+          (t/is (= #{2 3} (into #{} (map :revn) rows)))))
 
-      ;; Only the superseded revn thumbnail row is purged: the file
-      ;; itself is unchanged, so it keeps its fragment ids (no-churn)
-      ;; and no fragment row is marked.
-      (let [result (th/run-task! :objects-gc {})]
-        (t/is (= 1 (:processed result))))
+      (t/testing "trash still makes every file thumbnail eligible for purge"
+        (let [out (th/command! {::th/type :delete-file
+                                ::rpc/profile-id (:id profile)
+                                :id (:id file)})]
+          (t/is (th/success? out)))
+        (th/run-pending-jobs)
 
-      ;; check if row1 related thumbnail row still exists
-      (let [[row :as rows] (th/db-query :file-thumbnail
-                                        {:file-id (:id file)}
-                                        {:order-by [[:created-at :asc]]})]
-        (t/is (= 1 (count rows)))
-        (t/is (= (:file-id data1) (:file-id row)))
-        (t/is (= (:object-id data1) (:object-id row)))
-        (t/is (uuid? (:media-id row1))))
+        (t/is (zero? (:processed (th/run-legacy-objects-gc {}))))
+        (let [rows (th/db-query :file-thumbnail {:file-id (:id file)})]
+          (t/is (= #{2 3} (into #{} (map :revn) rows)))
+          (t/is (every? :deleted-at rows)))
 
-      (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:hours 3}))]
-                     (th/run-task! :storage-gc-touched {}))]
-        (t/is (= 1 (:delete result))))
+        (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
+          (th/delete-initial-file-base (:id file))
+          (th/run-legacy-objects-gc {}))
+        (t/is (empty? (th/db-query :file-thumbnail {:file-id (:id file)})))
+        (t/is (nil? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
 
-      ;; Check if storage objects still exists after file-gc
-      (t/is (nil? (sto/get-object storage (:media-id row1))))
-      (t/is (some? (sto/get-object storage (:media-id row2))))
+        (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 9}))]
+                       (th/run-task! :storage-gc-touched {}))]
+          (t/is (= 2 (:delete result))))
+        (t/is (nil? (sto/get-object storage (:media-id row1))))
+        (t/is (nil? (sto/get-object storage (:media-id row2))))
 
-      (let [row (th/db-get :storage-object {:id (:media-id row1)} {::db/remove-deleted false})]
-        (t/is (some? (:deleted-at row))))
-
-      ;; Run the storage gc deleted task, it should permanently delete
-      ;; all storage objects related to the deleted thumbnails
-      (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 8}))]
-        (let [result (th/run-task! :storage-gc-deleted {})]
-          (t/is (= 1 (:deleted result)))))
-
-      (t/is (some? (sto/get-object storage (:media-id row2)))))))
+        (let [result (binding [ct/*clock* (ct/fixed-clock (ct/in-future {:days 17}))]
+                       (th/run-task! :storage-gc-deleted {}))]
+          (t/is (= 2 (:deleted result))))
+        (t/is (nil? (th/db-get :storage-object {:id (:media-id row1)}
+                               {::db/remove-deleted false})))
+        (t/is (nil? (th/db-get :storage-object {:id (:media-id row2)}
+                               {::db/remove-deleted false})))))))
 
 (t/deftest create-file-object-thumbnail-sanitizes-svg
   (let [storage (::sto/storage th/*system*)
@@ -282,7 +287,7 @@
       (let [data {::th/type :create-file-object-thumbnail
                   ::rpc/profile-id (:id profile)
                   :file-id (:id file)
-                  :object-id "test-key-svg"
+                  :object-id (thc/fmt-object-id (:id file) (uuid/next) (uuid/next) "frame")
                   :media {:filename "evil.svg"
                           :size (fs/size path)
                           :path path
@@ -394,7 +399,7 @@
         data   {::th/type :create-file-object-thumbnail
                 ::rpc/profile-id (:id profile)
                 :file-id (:id file)
-                :object-id "test-key-2"
+                :object-id (thc/fmt-object-id (:id file) (uuid/next) (uuid/next) "frame")
                 :media {:filename "sample.jpg"
                         :size 7923
                         :path (th/tempfile "backend_tests/test_files/sample2.jpg")
@@ -421,7 +426,7 @@
       ;; (th/print-result! out)
 
       (let [result (:result out)]
-        (t/is (contains? result "test-key-2"))))))
+        (t/is (contains? result (:object-id data)))))))
 
 (t/deftest create-file-object-thumbnail
   (th/db-delete! :task {:name "object-update"})
@@ -433,7 +438,7 @@
         data    {::th/type :create-file-object-thumbnail
                  ::rpc/profile-id (:id profile)
                  :file-id (:id file)
-                 :object-id "test-key-2"
+                 :object-id (thc/fmt-object-id (:id file) (uuid/next) (uuid/next) "frame")
                  :media {:filename "sample.jpg"
                          :mtype "image/jpeg"}}]
 
@@ -468,11 +473,12 @@
         oid3    (thc/fmt-object-id (:id file) page-id (uuid/random) "component")]
 
     ;; Create three thumbnails
-    (doseq [oid [oid1 oid2 oid3]]
+    (doseq [[oid tag] [[oid1 "frame"] [oid2 "frame"] [oid3 "component"]]]
       (let [data   {::th/type :create-file-object-thumbnail
                     ::rpc/profile-id (:id profile)
                     :file-id (:id file)
                     :object-id oid
+                    :tag tag
                     :media {:filename "sample.jpg"
                             :size 7923
                             :path (th/tempfile "backend_tests/test_files/sample2.jpg")
@@ -1011,7 +1017,48 @@
     (t/is (th/ex-of-code? error :params-validation))
     (t/is (= 0 (count (th/db-query :file-thumbnail {:file-id (:id file)}))))))
 
+(t/deftest create-file-object-thumbnail-refuses-an-id-the-export-cannot-read
+  ;; The export reads the object id as `file/page/frame/tag` and skips a row it
+  ;; cannot parse, so the row would be a thumbnail the package never carries.
+  ;; The creation is the last place that can refuse it.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        file-id (:id file)
+        base    {::th/type :create-file-object-thumbnail
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id
+                 :media {:filename "sample.jpg"
+                         :size 7923
+                         :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+                         :mtype "image/jpeg"}}]
+
+    (doseq [[label params]
+            [["a short id"
+              {:object-id "test-key"}]
+             ["the id of another file"
+              {:object-id (thc/fmt-object-id (uuid/next) (uuid/next) (uuid/next) "frame")}]
+             ["a segment that is not a uuid"
+              {:object-id (str file-id "/not-a-uuid/" (uuid/next) "/frame")}]
+             ["a blank tag"
+              {:tag " "
+               :object-id (thc/fmt-object-id file-id (uuid/next) (uuid/next) " ")}]
+             ["a trailing separator"
+              {:object-id (str (thc/fmt-object-id file-id (uuid/next) (uuid/next) "frame") "/")}]]]
+      (let [out (th/multipart-command! (merge base params))]
+        (t/is (some? (:error out)) label)
+        (t/is (th/ex-of-code? (:error out) :params-validation) label)))
+
+    (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail
+                                   {:file-id file-id})))
+          "no row is stored for a refused id")))
+
 (t/deftest rejects-forged-path-on-create-file-object-thumbnail
+  ;; The object id passes the schema, so the command reaches the upload-path
+  ;; guard: the test fails if that guard disappears. The code alone would not
+  ;; prove it, because the schema rejects an id with the same code and hint, so
+  ;; the hint is the part that names the guard.
   (let [profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)
@@ -1019,15 +1066,67 @@
         data    {::th/type :create-file-object-thumbnail
                  ::rpc/profile-id (:id profile)
                  :file-id (:id file)
-                 :object-id "test-key-forged"
+                 :object-id (thc/fmt-object-id (:id file) (uuid/next)
+                                               (uuid/next) "frame")
                  :media {:filename "x.png"
                          :size 1
                          :path (fs/path "/etc/passwd")
                          :mtype "image/png"}}
-        out     (th/command! data)
+        out     (th/multipart-command! data)
         error   (:error out)]
     (t/is (nil? (:result out)))
     (t/is (th/ex-info? error))
     (t/is (th/ex-of-type? error :validation))
     (t/is (th/ex-of-code? error :params-validation))
+    (t/is (= "invalid upload path" (:hint (ex-data error)))
+          "the refusal comes from the upload-path guard")
     (t/is (= 0 (count (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))))))
+
+(t/deftest create-file-object-thumbnail-refuses-a-tag-the-key-cannot-carry
+  ;; The tag is one segment of the thumbnail key in an exported package
+  ;; (`tag/page-id/frame-id`), so it cannot carry the separator and must match
+  ;; the last segment of the object id, which is the one the export reads.
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        base    {::th/type :create-file-object-thumbnail
+                 ::rpc/profile-id (:id profile)
+                 :file-id (:id file)
+                 :media {:filename "sample.jpg"
+                         :size 7923
+                         :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+                         :mtype "image/jpeg"}}]
+
+    (t/testing "a tag with the key separator is refused"
+      (let [out (th/multipart-command!
+                 (assoc base
+                        :tag "bad/tag"
+                        :object-id (thc/fmt-object-id (:id file) (uuid/next)
+                                                      (uuid/next) "bad/tag")))]
+        (t/is (some? (:error out)))))
+
+    (t/testing "a tag with a control character is refused"
+      (let [out (th/multipart-command!
+                 (assoc base
+                        :tag (str "bad" (char 9) "tag")
+                        :object-id (thc/fmt-object-id (:id file) (uuid/next)
+                                                      (uuid/next) (str "bad" (char 9) "tag"))))]
+        (t/is (some? (:error out)))))
+
+    (t/testing "an object id whose last segment is not the tag is refused"
+      (let [out (th/multipart-command!
+                 (assoc base
+                        :tag "component"
+                        :object-id (thc/fmt-object-id (:id file) (uuid/next)
+                                                      (uuid/next) "frame")))]
+        (t/is (some? (:error out)))))
+
+    (t/testing "a well formed pair is accepted"
+      (let [out (th/multipart-command!
+                 (assoc base
+                        :tag "frame"
+                        :object-id (thc/fmt-object-id (:id file) (uuid/next)
+                                                      (uuid/next) "frame")))]
+        (t/is (nil? (:error out)))
+        (t/is (map? (:result out)))))))

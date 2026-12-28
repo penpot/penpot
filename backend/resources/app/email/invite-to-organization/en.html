@@ -213,6 +213,18 @@
                     </td>
                   </tr>
 
+                  {% if invited-as-viewer %}
+                  <tr>
+                    <td align="left" style="font-size:0px;padding:10px 25px;word-break:break-word;">
+                      <div
+                        style="font-family:Source Sans Pro, sans-serif;font-size:16px;line-height:150%;text-align:left;color:#000000;">
+                        You're invited to join {{ organization.name|abbreviate:50 }} as a Viewer. As a Viewer, you can view
+                        and comment on files, but not edit them.
+                      </div>
+                    </td>
+                  </tr>
+                  {% endif %}
+
                   {% if organization.sso-active %}
                   <tr>
                     <td align="left" style="font-size:0px;padding:10px 25px;word-break:break-word;">

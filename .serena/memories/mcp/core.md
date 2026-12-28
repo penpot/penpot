@@ -1,16 +1,19 @@
 # Penpot MCP
 
-This subproject provides an MCP server for Penpot integration. The MCP server communicates with a Penpot plugin via WebSockets, allowing the MCP server to send tasks to the plugin and receive results, enabling advanced AI-driven features in Penpot.
+- Start at `mcp/README.md` for setup, server modes and release commands. The public high-level overview lives in `mcp/packages/server/data/initial_instructions.md`; API data generation is documented in `mcp/types-generator/README.md`.
+- Plugin WebSocket, session ownership and reconnect: `mem:mcp/connections`. Save results and rollback delivery: `mem:mcp/save-and-rollback`. Remote client authorization and discovery: `mem:mcp/oauth`.
 
-## Tech Stack
+## Tools and tasks
 
-- Language: TypeScript
-- Runtime: Node.js
-- Framework: MCP SDK (@modelcontextprotocol/sdk)
-- Build Tool: TypeScript Compiler (tsc) + esbuild
-- Package Manager: pnpm
+- Keep each concern in one class or component with a small public surface. Prefer explicitly typed abstractions for non-trivial collaborators and concrete classes over interface-only object literals. Use braces even for single-line blocks. Start doc comments with a precise descriptive phrase; short inline comments start lowercase, longer explanations use sentences.
+- Extend `Tool` and register the tool in `PenpotMcpServer`. Let errors from `executeCore` reach the central handler. For a plugin task, keep input types in `packages/common/src/types.ts`, the server task in `packages/server/src/tasks/`, and the handler in `packages/plugin/src/task-handlers/`. Register the handler in `plugin.ts`; call `task.sendSuccess` on success and let failures propagate.
+- For direct backend tools, start at `PenpotMcpServer` and `PenpotBackendClient`. Keep the tool schema aligned with the authoritative backend schema. For `submit_feedback`, keep the payload out of argument logs and distinguish a queued mail job from delivery.
 
-## Principles & Code Style
+## Local checks
+
+- See `mem:scripts/ci` and `mem:testing`. Server type-checks read the built `mcp-common` package; rebuild it with `pnpm --filter mcp-common run build` from `mcp/` before diagnosing missing exports.
+- Plugin tests use `ts.transpileModule`; do not upgrade past TypeScript 6 without replacing that dependency in the test harness. The Node test runner's `--experimental-strip-types` also rejects parameter properties: declare fields explicitly.
+- Keep Pino transports disabled under `NODE_TEST_CONTEXT`; the transport worker can keep a child test process alive after its tests finish.
 
 IMPORTANT: Use an idiomatic, object-oriented style.
 * You keep each concern in exactly one home. A mechanism whose parts are only correct in combination is implemented as a single component/class, and its parts are private to it; expose a minimal public surface. Java-like encapsulation: If helper functions and constants are only used by one abstraction, make them internal to the respective class.
@@ -21,7 +24,7 @@ Comments:
 * When describing parameters, methods/functions and classes, you use a precise style, where the initial (elliptical) phrase clearly defines *what* it is. Any details then follow in subsequent sentences.
 * When describing what blocks of code do, you also use an elliptical style and start with a lower-case letter unless the comment is a lengthy explanation with at least two sentences (in which case you start with a capital letter, as is required for sentences).
 
-Syntax: 
+Syntax:
 * Never use if blocks (or other blocks) without braces, even for single-line cases.
 
 ## Project Structure (Excerpt)
@@ -42,7 +45,7 @@ mcp/
 │   │   ├── tasks/             # PluginTask implementations
 │   │   └── tools/             # Tool implementations
 |   ├── data/                  # contains resources, such as API info and prompts
-│   └── package.json           
+│   └── package.json
 ├── packages/plugin/           # Penpot plugin subproject
 │   ├── src/
 │   │   ├── main.ts            # handles communication
@@ -103,7 +106,7 @@ From the `mcp/` directory, run
 - `PenpotBackendClient` owns the HTTP call and the status-to-message mapping; it posts to `api/main/methods/send-mcp-feedback` with `Authorization: Token <MCP user token>`. The token comes from the session context (OAuth bearer or `?userToken=`); without one the tool fails before calling the backend.
 - Tool zod schemas mirror the backend malli schema (lengths, blank, control characters); keep both in sync. The backend is the authority.
 - Success means the mail job was queued, not delivered; the tool text says so. `formatArgs` hides the feedback from logs.
-- Backend side: `send-mcp-feedback` in `app.rpc.commands.feedback`, configured by `PENPOT_MCP_FEEDBACK_EMAIL`; MCP-token auth rules in `mem:backend/auth-permissions-product-domains`.
+- Backend side: `send-mcp-feedback` in `app.rpc.commands.feedback`, configured by `PENPOT_MCP_FEEDBACK_EMAIL`; MCP-token auth rules in `mem:backend/auth-tokens`.
 - User docs: `mcp/README.md` (env tables), `docs/mcp/index.md` (tool list), `docs/technical-guide/configuration.md` (MCP feedback section).
 
 ## Devenv plugin/server wiring

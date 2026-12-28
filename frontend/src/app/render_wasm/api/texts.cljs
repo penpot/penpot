@@ -9,10 +9,17 @@
    [app.common.render-wasm.text-content :as tc]
    [app.render-wasm.api.fonts :as f]))
 
+(defn- get-encoding-options
+  []
+  {:normalize-paragraph f/normalize-paragraph-font
+   :normalize-span      f/normalize-span-font})
+
 (defn write-shape-text
-  "Workspace text serialization: the byte writing is shared via
-  `app.common.render-wasm.text-content`; font resolution is the workspace's (fonts DB)."
+  "Appends one paragraph to the current text shape using workspace font variants."
   [spans paragraph text]
-  (tc/write-shape-text! spans paragraph text
-                        {:normalize-paragraph f/normalize-paragraph-font
-                         :normalize-span      f/normalize-span-font}))
+  (tc/write-shape-text! spans paragraph text (get-encoding-options)))
+
+(defn write-content
+  "Appends saved paragraphs to the current text shape using workspace font variants."
+  [content]
+  (tc/write-content content (get-encoding-options)))

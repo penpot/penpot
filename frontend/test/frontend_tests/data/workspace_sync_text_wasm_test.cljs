@@ -198,6 +198,7 @@
                   (conj (dwu/append-undo {:undo-changes undo
                                           :redo-changes redo
                                           :undo-group edit-group
+                                          :translation true
                                           :tags #{}}
                                          false))
 

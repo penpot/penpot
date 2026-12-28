@@ -15,6 +15,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.features.file-snapshots :as fsnap]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -67,6 +68,8 @@
         (db/update! conn :project
                     {:modified-at (ct/now)}
                     {:id project-id})
+
+        (fsnap/record-current-base cfg (:id file) nil)
 
         ;; The storage pointer is internal bookkeeping: it never leaves the
         ;; backend in a response.

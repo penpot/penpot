@@ -11,7 +11,6 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.main.data.auth :as da]
-   [app.main.data.cutover :as cutover]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -67,9 +66,11 @@
 ;; "$cljs$cst$" and "is undefined" or "is null".
 
 (defn stale-asset-error?
-  "Returns true if the error matches the signature of a cross-build
-  module mismatch. Two distinct patterns can appear depending on which
-  cross-module reference is accessed first:
+  "Returns true if the error matches a cross-build module mismatch or
+  a browser failure to load a dynamic import.
+
+  Two mismatch patterns can appear depending on which cross-module
+  reference is accessed first:
 
   1. Keyword constants  – names contain '$cljs$cst$'; these arise when a
      compiled keyword defined in shared.js is absent in the version of
@@ -82,19 +83,22 @@
      instaparse crash: 'Cannot read properties of undefined (reading
      \\'$cljs$core$IFn$_invoke$arity$1$\\')').
 
-  Both patterns are symptoms of the same split-brain deployment
-  scenario (browser has JS chunks from two different builds) and
-  should trigger a hard page reload."
+  Dynamic imports can also fail when a deployment removes the old
+  build's assets. The same browser messages can have other causes;
+  throttled-reload limits repeated reloads."
   [cause]
   (when (some? cause)
     (let [message (ex-message cause)]
       (and (string? message)
-           (or (str/includes? message "$cljs$cst$")
-               (str/includes? message "$cljs$core$I"))
-           (or (str/includes? message "is undefined")
-               (str/includes? message "is null")
-               (str/includes? message "is not a function")
-               (str/includes? message "Cannot read properties of undefined"))))))
+           (or (str/includes? message "Failed to fetch dynamically imported module")
+               (str/includes? message "error loading dynamically imported module")
+               (str/includes? message "Importing a module script failed")
+               (and (or (str/includes? message "$cljs$cst$")
+                        (str/includes? message "$cljs$core$I"))
+                    (or (str/includes? message "is undefined")
+                        (str/includes? message "is null")
+                        (str/includes? message "is not a function")
+                        (str/includes? message "Cannot read properties of undefined"))))))))
 
 (defn exception->error-data
   [cause]
@@ -177,9 +181,10 @@
 (def environment-error-types
   "Error types produced by the environment rather than by an application
   defect: the shared transient transport set (`repo/retryable-types`) plus
-  the nitrate-specific failures."
+  the nitrate-specific failures and the lazy module download failure."
   (into rp/retryable-types #{:nitrate-unavailable
-                             :nitrate-not-configured}))
+                             :nitrate-not-configured
+                             :module-load}))
 
 (defn environment-error?
   [cause]
@@ -736,15 +741,6 @@
   "Tag of the save failure notification, hidden once a save lands."
   :persistence-failed)
 
-(defn reload-required-notification
-  []
-  (ntf/show {:content (tr "errors.save-reload-required")
-             :level :warning
-             :type :toast
-             :position :fixed
-             :tag persistence-failed-tag
-             :links [(reload-page-link)]}))
-
 (defn flash-persistence
   "Notifies a save failure. With `:retrying` the failure is transient and
   the queue keeps trying in the background, so the toast says the changes
@@ -1016,6 +1012,18 @@
       (st/async-emit! (rt/assign-exception (assoc error :type :sso-error)))
       (st/async-emit! (rt/assign-exception error)))
 
+    (= code :referential-integrity)
+    ;; A rejected local change: validating the shapes of the commit found
+    ;; referential integrity errors, so applying it locally aborted. Keep the
+    ;; app running and tell the user; the edit was not applied. Report it as
+    ;; unhandled too, so the validation details reach the internal reports.
+    (let [message (tr "errors.referential-integrity")]
+      (flash :cause (get error ::instance)
+             :type :unhandled
+             :hint message
+             :timeout nil
+             :report-link? true))
+
     :else
     (st/async-emit! (rt/assign-exception error))))
 
@@ -1084,14 +1092,6 @@
 (defmethod ptk/handle-error :restriction
   [{:keys [code] :as error}]
   (cond
-    (cutover/paused-error? error)
-    (ts/schedule #(st/emit! (cutover/paused-notification)))
-
-    (= :migration-in-progress code)
-    (let [message    (tr "errors.migration-in-progress" (:feature error))
-          on-accept  (constantly nil)]
-      (st/emit! (modal/show {:type :alert :message message :on-accept on-accept})))
-
     (= :team-feature-mismatch code)
     (let [message    (tr "errors.team-feature-mismatch" (:feature error))
           on-accept  (constantly nil)]
@@ -1233,7 +1233,8 @@
    should NOT be surfaced to the user."
   [cause]
   (let [message (ex-message cause)]
-    (or (from-extension? cause)
+    (or (ex/handled? cause)
+        (from-extension? cause)
         (from-posthog? cause)
         (from-injected-code? cause)
         (inkeep-readonly-error? cause)
@@ -1295,14 +1296,13 @@
     (catch :default _
       false)))
 
-(defonce uncaught-error-handler
+(defn install-uncaught-error-handler
+  "Install global error listeners and return a function that removes them."
+  []
   (letfn [(on-unhandled-error [event]
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "error")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1310,6 +1310,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1331,9 +1334,6 @@
             (.preventDefault ^js event)
             (when-let [cause (unchecked-get event "reason")]
               (cond
-                (stale-asset-error? cause)
-                (cf/throttled-reload :reason (ex-message cause))
-
                 ;; Plugin errors: log to console and ignore
                 (from-plugin? cause)
                 (ex/print-throwable cause :prefix "Plugin Error")
@@ -1341,6 +1341,9 @@
                 ;; Other ignorable exceptions: ignore silently
                 (is-ignorable-exception? cause)
                 nil
+
+                (stale-asset-error? cause)
+                (cf/throttled-reload :reason (ex-message cause))
 
                 ;; Raw fetch failures: connectivity, not a crash
                 (http/network-failure? cause)
@@ -1362,3 +1365,6 @@
     (fn []
       (.removeEventListener g/window "error" on-unhandled-error)
       (.removeEventListener g/window "unhandledrejection" on-unhandled-rejection))))
+
+(defonce uncaught-error-handler
+  (install-uncaught-error-handler))

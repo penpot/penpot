@@ -7,11 +7,13 @@
 (ns app.rpc.commands.jobs
   "Creation of durable, user-facing jobs.
 
-  One command per job type: the body carries the business params its
-  job-def declares and nothing else, and the job-def schema is the single
-  place that says what those params are. Creating a job never runs it: it
-  freezes what the job will do, and the work belongs to the runner."
+  One command per job type. The creation schema defines what the caller may
+  send; the job-def schema defines the params stored for the runner. A command
+  may add server-owned params after validating the request. Creating a job
+  never runs it: it freezes what the job will do, and the work belongs to the
+  runner."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
@@ -34,10 +36,10 @@
 
 (def ^:private schema:create-export-binfile-job
   "The `.penpot` package of the files frozen in the params, produced by
-  the backend runner; the business params are what the `:export-binfile`
-  job-def declares."
+  the backend runner; the caller's params are the public subset of the
+  `:export-binfile` job-def params."
   [:map {:title "create-export-binfile-job" :closed true}
-   [:params export-binfile/schema:params]])
+   [:params export-binfile/schema:create-params]])
 
 (def ^:private schema:create-import-binfile-job
   "The `.penpot` package the caller uploaded, imported into a project by
@@ -127,25 +129,36 @@
   "Create a durable job that exports a set of files as a `.penpot`
    package.
 
-   Its params are `:file-ids`, the set of files to export, and
-   `:export-type`, how the libraries of those files are handled: what
-   the job-def declares, and nothing more. There is no default for the
-   type, because a caller that does not say it would get a package that
-   is not the one it asked for.
+   Its params are exactly what the job-def declares: `:file-ids`, the
+   set of files to export; `:export-type`, how the libraries of those
+   files are handled; and optionally `:variant`, the layout of the
+   package (`:verbose` by default, `:compact` packs the shapes of each
+   page and the per-object families into chunked json entries,
+   `:compact-zstd` does the same with zstd frames). There is no default
+   for the type, because a caller that does not say it would get a
+   package that is not the one it asked for.
 
    The job is created, not run: the caller follows it by its id. The
    read permission of every file is checked here so a refusal arrives
    synchronously, and the handler checks it again before reading."
   {::doc/added "2.20"
+   ::doc/changes [["2.21" "Add optional `variant` param to choose the layout of the package"]]
    ::webhooks/event? true
    ::sm/params schema:create-export-binfile-job
    ::sm/result schema:job-summary}
   [cfg {:keys [::rpc/profile-id] :as envelope}]
-  (let [job-def  (resolve-job-def cfg :export :export-binfile)
-        ;; the RPC layer decoded the params against the job-def schema
-        ;; before the command ran
-        params   (jobs/validate-params job-def (:params envelope))
-        file-ids (:file-ids params)]
+  (let [job-def   (resolve-job-def cfg :export :export-binfile)
+        ;; The job runs after the request, so the base its download link
+        ;; must use travels in the frozen params instead of a thread binding.
+        base      (when (-> (meta envelope)
+                            (get :app.http/request)
+                            (:app.http/trusted-origin))
+                    (str (cf/get :public-uri)))
+        ;; The RPC decoded the public creation params. Validate them against
+        ;; the stored job schema before adding the backend-owned base URI.
+        params    (cond-> (jobs/validate-params job-def (:params envelope))
+                    (some? base) (assoc :public-uri base))
+        file-ids  (:file-ids params)]
 
     (when (empty? file-ids)
       (ex/raise :type :validation
@@ -194,6 +207,8 @@
     ;; synchronously and before the upload is assembled; the handler
     ;; checks it again before writing
     (projects/check-edition-permissions! cfg profile-id project-id)
+    (when (some? (:version given))
+      (bfc/check-import-version (:version given)))
 
     (quotes/check! cfg {::quotes/id ::quotes/import-jobs-per-profile
                         ::quotes/profile-id profile-id})

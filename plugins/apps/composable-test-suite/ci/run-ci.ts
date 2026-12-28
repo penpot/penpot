@@ -2,6 +2,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright";
+import {
+    createUpdateFileV2Response,
+    UPDATE_FILE_RESPONSE,
+    UPDATE_FILE_ROUTE,
+    UPDATE_FILE_V2_ROUTE,
+} from "../../../ci/update-file-mock.ts";
 import { startStaticServer, type StaticServer } from "./static-server.ts";
 
 // Out-of-sandbox CI driver (Node + Playwright) for the composable test suite,
@@ -19,8 +25,7 @@ import { startStaticServer, type StaticServer } from "./static-server.ts";
 //
 // No backend and no login are needed: everything the suite asserts (component
 // synchronization, overrides, swap slots, variants) is frontend store logic,
-// executed optimistically in memory; the backend's only role is persistence,
-// which the mock answers with a canned 200.
+// executed in memory. The mock acknowledges saves without storing the edits.
 //
 // Optional env:
 // - TEST_FILTER: run only tests whose composite identifier contains the given
@@ -67,11 +72,6 @@ const MOCK_RPCS: Record<string, string> = {
     "get-file-libraries?file-id=*": "workspace/get-file-libraries-empty.json",
     "update-profile-props": "workspace/update-profile-empty.json",
 };
-
-// Persistence (`update-file`) response shape the frontend expects: it reads
-// `revn`/`lagged` (persistence.cljs `update-file-revn`). `revn` is merged with
-// `max`, so a low value is harmless.
-const UPDATE_FILE_RESPONSE = JSON.stringify({ "~:revn": 1, "~:lagged": [] });
 
 interface ReportedResult {
     identifier: string;
@@ -172,13 +172,18 @@ async function setupMockedRoutes(page: Page): Promise<void> {
         })
     );
 
-    // Blanket no-op persistence: the suite mutates the in-memory store
-    // optimistically, so a 200 `update-file` mock is enough.
-    await page.route(/\/api\/main\/methods\/update-file\b/, (route) =>
+    await page.route(UPDATE_FILE_ROUTE, (route) =>
         route.fulfill({
             status: 200,
             contentType: "application/transit+json",
             body: UPDATE_FILE_RESPONSE,
+        })
+    );
+    await page.route(UPDATE_FILE_V2_ROUTE, (route) =>
+        route.fulfill({
+            status: 200,
+            contentType: "application/transit+json",
+            body: createUpdateFileV2Response(route.request().postData() ?? ""),
         })
     );
 }
@@ -216,6 +221,12 @@ async function main() {
 
     const wsCreated = await installWebSocketMock(page);
     await setupMockedRoutes(page);
+    let sawV2Save = false;
+    page.on("response", (response) => {
+        if (UPDATE_FILE_V2_ROUTE.test(response.url()) && response.request().method() === "POST" && response.ok()) {
+            sawV2Save = true;
+        }
+    });
 
     // The bundle runs inside an SES Compartment (its own `globalThis`), so a
     // page `addInitScript` global can't reach it. Prepend the filter straight
@@ -295,6 +306,9 @@ async function main() {
     const failed = results.filter((r) => !r.passed).length;
     const passed = results.filter((r) => r.passed).length;
     console.log(`\n${passed} passed, ${failed} failed.`);
+    if (failed === 0 && !sawV2Save) {
+        throw new Error("The suite did not send a successful update-file-v2 POST");
+    }
     process.exit(failed > 0 ? 1 : 0);
 }
 

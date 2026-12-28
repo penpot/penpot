@@ -423,14 +423,13 @@
   (sm/lazy-validator schema:snapshots-per-file))
 
 (def ^:private sql:get-snapshots-per-file
-  ;; A version is told apart by its label, and the partial index with the same
-  ;; predicate answers the count without touching the table.
+  ;; Keep the kind, creator and deletion predicates aligned with the partial index.
   "SELECT count(*) AS total
      FROM file_change AS fc
     WHERE fc.file_id = ?
       AND fc.created_by = 'user'
       AND fc.deleted_at IS NULL
-      AND fc.label IS NOT NULL")
+      AND fc.kind = 1")
 
 (defmethod check-quote ::snapshots-per-file
   [{:keys [::profile-id ::file-id ::team-id ::project-id ::target] :as cfg}]
@@ -458,8 +457,7 @@
 (def ^:private sql:get-snapshots-per-team
   ;; The files of the team are resolved first, so the count filters by
   ;; `file_id`: the planner can prune the partitions of `file_change` when it
-  ;; chooses an index scan (with a sequential scan it reads all of them). A
-  ;; version is told apart by its label.
+  ;; chooses an index scan (with a sequential scan it reads all of them).
   "SELECT count(*) AS total
      FROM file_change AS fc
     WHERE fc.file_id = ANY (SELECT f.id
@@ -468,7 +466,7 @@
                              WHERE p.team_id = ?)
       AND fc.created_by = 'user'
       AND fc.deleted_at IS NULL
-      AND fc.label IS NOT NULL")
+      AND fc.kind = 1")
 
 (defmethod check-quote ::snapshots-per-team
   [{:keys [::profile-id ::team-id ::target] :as cfg}]

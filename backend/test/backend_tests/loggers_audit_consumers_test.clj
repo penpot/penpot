@@ -77,6 +77,16 @@
                       WHERE consumer = ?::smallint"
                     consumer-id]))
 
+(defn- set-cursor-to-event
+  ([consumer-id event-name]
+   (set-cursor-to-event th/*pool* consumer-id event-name))
+  ([cfg consumer-id event-name]
+   (db/exec! cfg ["UPDATE audit_log_consumer_cursor AS c
+                      SET xid = a.xid, seq = a.seq
+                     FROM audit_log AS a
+                    WHERE c.consumer = ?::smallint AND a.name = ?"
+                  consumer-id event-name])))
+
 (defn- unread-count
   "Rows after the cursor of a consumer, whatever their visibility."
   [consumer-id]
@@ -234,6 +244,149 @@
                            '127.0.0.1', ?, ?, now(), now(), ?::xid8, ?::bigint)"
                   id uuid/zero (db/tjson {}) (db/tjson {}) (str xid) seq])
     id))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; SHARED CHUNK CONTRACT
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defn- recording-consumer
+  [events]
+  {:id      consumer/admin-console
+   :flag    :admin-console
+   :label   "recording"
+   :process (fn [_ rows]
+              (swap! events into rows)
+              {:processed (count rows) :skipped 0})})
+
+(defn- start-test-consumer
+  [definition]
+  (with-redefs [cf/flags #{(:flag definition)}]
+    (consumer/init th/*system* (dissoc definition :prepare))))
+
+(t/deftest consumer-chunk-omits-the-row-id-by-default
+  (let [events (atom [])]
+    (insert-audit-row uuid/zero "without-id")
+    (with-open [conn (db/open th/*system*)]
+      (try
+        (db/exec! conn ["CREATE TEMP TABLE audit_log AS
+                         SELECT name, type, source, created_at, tracked_at, profile_id,
+                                ip_addr, props, context, xid, seq
+                           FROM public.audit_log
+                          WHERE name = 'without-id'"])
+        (db/exec! conn ["CREATE TEMP TABLE audit_log_consumer_cursor
+                         (LIKE public.audit_log_consumer_cursor INCLUDING ALL)"])
+        ;; Use the fixture session for the real pass and chunk queries.
+        (with-redefs-fn {#'cf/flags #{:admin-console}
+                         #'consumer/with-tick-lock (fn [_ _ f] (f conn))}
+          #(consumer/run-pass th/*system* (assoc (recording-consumer events) :depends-on nil)))
+        (t/is (= ["without-id"] (mapv :name @events)))
+        (t/is (not (contains? (first @events) :id)))
+        (t/is (= (select-keys (first @events) [:xid-text :seq])
+                 (db/exec-one! conn ["SELECT xid::text AS xid_text, seq
+                                        FROM pg_temp.audit_log_consumer_cursor
+                                       WHERE consumer = ?::smallint"
+                                     consumer/admin-console])))
+        (finally
+          (db/exec! conn ["DROP TABLE IF EXISTS pg_temp.audit_log_consumer_cursor, pg_temp.audit_log"]))))))
+
+(t/deftest consumer-rejects-unsupported-extra-columns
+  (with-redefs [cf/flags #{}]
+    (t/is (thrown-with-msg? AssertionError #"consumer extra columns must be a vector of supported column keys"
+                            (consumer/run-pass th/*system*
+                                               (assoc (recording-consumer (atom []))
+                                                      :extra-columns [:unknown]))))))
+
+(t/deftest consumer-rejects-a-non-integer-dependency-id
+  (with-redefs [cf/flags #{}]
+    (t/is (thrown-with-msg? AssertionError #"consumer dependency id must be an integer"
+                            (consumer/run-pass th/*system*
+                                               (assoc (recording-consumer (atom []))
+                                                      :depends-on "0"))))))
+
+(t/deftest consumer-dependency-cursor-bounds-the-chunk
+  (let [events     (atom [])
+        definition (assoc (recording-consumer events) :depends-on consumer/telemetry)]
+    ;; Same xid, different seq: the dependency includes only the first row.
+    (with-open [conn (db/open th/*system*)]
+      (insert-rows-in-one-transaction conn "event-" 2)
+      (db/exec! conn ["COMMIT"]))
+    (set-cursor-to-event consumer/telemetry "event-1")
+    (with-redefs [cf/flags #{:admin-console}]
+      (consumer/run-pass th/*system* definition))
+    (t/is (= ["event-1"] (mapv :name @events)))
+    (t/is (= (cursor-of consumer/telemetry) (cursor-of consumer/admin-console)))
+    (t/is (= 1 (unread-count consumer/admin-console)))))
+
+(t/deftest consumer-reads-the-committed-dependency-without-waiting-for-its-lock
+  (let [events     (atom [])
+        definition (assoc (recording-consumer events) :depends-on consumer/nexus)
+        pass       (volatile! nil)]
+    (insert-audit-row uuid/zero "confirmed")
+    (insert-audit-row uuid/zero "in-progress")
+    (set-cursor-to-event consumer/nexus "confirmed")
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-open [writer (db/open th/*system*)]
+        (try
+          (db/tx-run! {::db/conn writer ::db/rollback true}
+                      (fn [cfg]
+                        (set-cursor-to-event cfg consumer/nexus "in-progress")
+                        (let [job (future (consumer/run-pass th/*system* definition))]
+                          (vreset! pass job)
+                          (t/is (nil? (deref job 5000 ::timeout))
+                                "The pass completes before the dependency's transaction ends"))))
+          (finally
+            ;; On timeout, join the pass after rolling back the writer.
+            (when-let [job @pass]
+              @job)))))
+    (t/is (= ["confirmed"] (mapv :name @events)))
+    (t/is (= (cursor-of consumer/nexus) (cursor-of consumer/admin-console)))))
+
+(t/deftest consumer-waits-when-the-dependency-cursor-is-missing
+  (let [events     (atom [])
+        definition (assoc (recording-consumer events) :depends-on consumer/nexus)
+        before     (cursor-of consumer/admin-console)]
+    (insert-audit-row uuid/zero "pending")
+    (th/db-exec! ["DELETE FROM audit_log_consumer_cursor WHERE consumer = ?::smallint"
+                  consumer/nexus])
+    (with-redefs [cf/flags #{:admin-console}]
+      (t/is (nil? (consumer/run-pass th/*system* definition))))
+    (t/is (empty? @events))
+    (t/is (= before (cursor-of consumer/admin-console)))
+    (t/is (nil? (cursor-of consumer/nexus)))))
+
+(t/deftest consumer-rereads-the-dependency-without-extending-the-pass-watermark
+  (let [chunks     (atom [])
+        definition (assoc (recording-consumer (atom []))
+                          :depends-on consumer/nexus
+                          :process (fn [_ rows]
+                                     (swap! chunks conj (mapv :name rows))
+                                     {:processed (count rows) :skipped 0}))]
+    (insert-audit-row uuid/zero "before-1")
+    (insert-audit-row uuid/zero "before-2")
+    (set-cursor-to-event consumer/nexus "before-1")
+    (with-redefs [cf/flags #{:admin-console}
+                  px/sleep (fn [_]
+                             (when (= [["before-1"]] @chunks)
+                               (insert-audit-row uuid/zero "mid-pass")
+                               (set-cursor-to-event consumer/nexus "mid-pass")))]
+      (consumer/run-pass th/*system* definition))
+    (t/is (= [["before-1"] ["before-2"]] @chunks))
+    (t/is (= 1 (unread-count consumer/admin-console)))
+    (t/is (= 0 (unread-count consumer/nexus)))))
+
+(t/deftest consumer-ahead-of-its-dependency-waits-without-rewinding
+  (let [events     (atom [])
+        definition (assoc (recording-consumer events) :depends-on consumer/nexus)]
+    (insert-audit-row uuid/zero "dependency")
+    (insert-audit-row uuid/zero "own-cursor")
+    (insert-audit-row uuid/zero "pending")
+    (set-cursor-to-event consumer/nexus "dependency")
+    (set-cursor-to-event consumer/admin-console "own-cursor")
+    (let [before (cursor-of consumer/admin-console)]
+      (with-redefs [cf/flags #{:admin-console}]
+        (t/is (nil? (consumer/run-pass th/*system* definition))))
+      (t/is (empty? @events))
+      (t/is (= before (cursor-of consumer/admin-console))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; NEXUS: THE WHOLE STREAM FROM ITS CURSOR
@@ -399,6 +552,81 @@
                     "update-organization-attribute"]
                    (mapv :name (:events params)))))
         (t/is (= 0 (unread-count consumer/admin-console)))))))
+
+(t/deftest consumer-admin-console-forwards-organization-role-events
+  ;; The rework of the consumers (#12701) dropped these two names that
+  ;; #13163 had added: the admin console lost every org role change and
+  ;; every team that passed to the organization owner.
+  (let [prof (th/create-profile* 14 {:is-active true})]
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id prof) "update-organization-member-role")
+        (insert-audit-row (:id prof) "transfer-team-ownership")
+        (insert-audit-row (:id prof) "unrelated-event")
+        (run-admin-console)
+        (t/is (:called? @admin-console-mock))
+        (let [[_ _ params] (:call-args @admin-console-mock)]
+          (t/is (= ["update-organization-member-role"
+                    "transfer-team-ownership"]
+                   (mapv :name (:events params)))))
+        (t/is (= 0 (unread-count consumer/admin-console)))))))
+
+(t/deftest consumer-admin-console-names-the-member-of-an-org-role-change
+  ;; The org role entry names its member (#873). Nitrate sends the id; the
+  ;; name is filled here, where the profile is loaded anyway, so the role
+  ;; change never waits on a lookup. Only that event gets the name.
+  (let [actor  (th/create-profile* 15 {:is-active true :fullname "Org Owner"})
+        member (th/create-profile* 16 {:is-active true :fullname "Bea Ortiz"})
+        other  (th/create-profile* 17 {:is-active true :fullname "Ana Ruiz"})]
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id actor) "update-organization-member-role"
+                          {:member-id (str (:id member))
+                           :previous-value "viewer"
+                           :new-value "editor"})
+        (insert-audit-row (:id actor) "update-organization-member-role"
+                          {:member-id (str (:id member))
+                           :member-name "Already named"})
+        ;; Its email already set, this member is loaded for the name alone.
+        (insert-audit-row (:id actor) "update-organization-member-role"
+                          {:member-id (str (:id other))
+                           :member-email "kept@example.com"})
+        (insert-audit-row (:id actor) "create-organization-invitation"
+                          {:member-id (str (:id member))})
+        (run-admin-console)
+        (let [[_ _ params]                     (:call-args @admin-console-mock)
+              [named kept with-email invite] (mapv :props (:events params))]
+          (t/is (= "Bea Ortiz" (:member-name named)))
+          (t/is (= (:email member) (:member-email named)))
+          (t/is (= "Already named" (:member-name kept)))
+          (t/is (= "Ana Ruiz" (:member-name with-email)))
+          (t/is (= "kept@example.com" (:member-email with-email)))
+          (t/is (not (contains? invite :member-name))))))))
+
+(t/deftest consumer-admin-console-forwards-membership-change-props
+  ;; Historical events can carry the team default marker; the archive
+  ;; forwards them with the member email like any other role event.
+  (let [actor  (th/create-profile* 18 {:is-active true})
+        member (th/create-profile* 19 {:is-active true})
+        team   (th/create-team* 18 {:profile-id (:id actor)})]
+    (with-redefs [cf/flags #{:admin-console}]
+      (with-mocks [admin-console-mock {:target 'app.nitrate/call :return nil}]
+        (insert-audit-row (:id actor) "update-team-member-role"
+                          {:team-id (str (:id team))
+                           :member-id (str (:id member))
+                           :role "viewer"
+                           :is-owner false
+                           :is-admin false
+                           :can-edit false
+                           :team-is-default true})
+        (run-admin-console)
+        (t/is (= 1 (:call-count @admin-console-mock)))
+        (let [[_ _ params] (:call-args @admin-console-mock)
+              props        (:props (first (:events params)))]
+          (t/is (= (:email member) (:member-email props)))
+          (t/is (= false (:is-owner props)))
+          (t/is (= false (:can-edit props)))
+          (t/is (= true (:team-is-default props))))))))
 
 (t/deftest consumer-admin-console-advances-over-non-matching-rows
   ;; A selective consumer that finds nothing must still move: otherwise
@@ -835,7 +1063,7 @@
                                  (deliver entered true)
                                  (real-sleep ms))
                       consumer/run-pass (fn [_cfg _consumer] nil)]
-          (let [thread (consumer/start-loop {} definition)]
+          (let [thread (start-test-consumer definition)]
             (t/is (true? (deref entered 5000 false)))
             (consumer/halt thread)
             (t/is (not (.isAlive ^Thread thread)))
@@ -952,6 +1180,103 @@
         (run-nexus {:uri archive-uri})
         (t/is (:called? @http-mock))
         (t/is (= 0 (unread-count consumer/nexus)))))))
+
+(t/deftest consumer-loop-honors-a-retry-pause-after-releasing-the-chunk-and-tick
+  (let [pause      (promise)
+        events     (atom [])
+        definition (recording-consumer events)
+        retrying   (assoc definition
+                          :options {:pause 30000}
+                          :process (fn [_ _]
+                                     (throw (consumer/retry-exception "rate limited" {:pause "60s"}))))
+        real-sleep px/sleep]
+    (insert-audit-row uuid/zero "retry-me")
+    (with-redefs [cf/flags #{:admin-console}
+                  px/sleep (fn [ms]
+                             (deliver pause ms)
+                             (real-sleep ms))]
+      (let [thread (consumer/init th/*system* retrying)]
+        (try
+          (t/is (= 60000 (deref pause 5000 ::timeout)))
+          (t/is (= 1 (unread-count consumer/admin-console)))
+          ;; The paused loop no longer owns either lock. Another pass can
+          ;; read and commit the same chunk before the loop resumes.
+          (t/is (nil? (consumer/run-pass th/*system* definition)))
+          (t/is (= ["retry-me"] (mapv :name @events)))
+          (finally
+            (consumer/halt thread)))))))
+
+(defn- observe-loop-pauses
+  "Script one pass per outcome: nil succeeds, a map supplies retry data."
+  [options outcomes]
+  (let [remaining  (atom (seq outcomes))
+        pauses     (atom [])
+        result     (promise)
+        definition (assoc consumer.nexus/consumer :options options)]
+    (with-redefs [consumer/run-pass (fn [_ _]
+                                      (let [[pending] (swap-vals! remaining next)]
+                                        (when-let [data (first pending)]
+                                          (throw (consumer/retry-exception "try again" data)))))
+                  px/sleep          (fn [ms]
+                                      (let [recorded (swap! pauses conj ms)]
+                                        (when (= (count outcomes) (count recorded))
+                                          (deliver result recorded)
+                                          (throw (InterruptedException.)))))]
+      (let [thread (start-test-consumer definition)]
+        (try
+          (deref result 5000 ::timeout)
+          (finally
+            (consumer/halt thread)))))))
+
+(t/deftest consumer-loop-uses-a-retry-pause-for-one-iteration
+  (t/is (= [60000 30000 30000]
+           (observe-loop-pauses {:pause 30000} [{:pause 60000} nil {}]))))
+
+(t/deftest consumer-loop-accepts-a-duration-and-a-duration-string
+  (t/is (= [60000 10800000]
+           (observe-loop-pauses {:pause "3h"} [{:pause (ct/duration "60s")} nil]))))
+
+(t/deftest consumer-loop-uses-the-framework-pause-when-none-is-specified
+  (t/is (= [5000] (observe-loop-pauses nil [{}]))))
+
+(t/deftest consumer-retry-exception-rejects-a-negative-pause
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause -1}))))
+
+(t/deftest consumer-retry-exception-does-not-round-a-negative-duration-to-zero
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause (ct/duration {:nanos -1})}))))
+
+(t/deftest consumer-invalid-retry-duration-leaves-the-cursor-unchanged
+  (let [definition (assoc (recording-consumer (atom []))
+                          :process (fn [_ _]
+                                     (throw (consumer/retry-exception "try again" {:pause "tomorrow"}))))
+        before     (cursor-of consumer/admin-console)]
+    (insert-audit-row uuid/zero "pending")
+    (with-redefs [cf/flags #{:admin-console}]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/run-pass th/*system* definition))))
+    (t/is (= before (cursor-of consumer/admin-console)))))
+
+(t/deftest consumer-retry-exception-rejects-an-instant
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause (ct/inst 60000)}))))
+
+(t/deftest consumer-retry-exception-rejects-an-out-of-range-pause
+  (t/is (thrown? ArithmeticException
+                 (consumer/retry-exception "try again" {:pause (inc Integer/MAX_VALUE)}))))
+
+(t/deftest consumer-retry-exception-rejects-a-duration-that-overflows-milliseconds
+  (t/is (thrown? ArithmeticException
+                 (consumer/retry-exception "try again" {:pause (ct/duration {:seconds Long/MAX_VALUE})}))))
+
+(t/deftest consumer-retry-exception-rejects-an-explicit-nil-pause
+  (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                          (consumer/retry-exception "try again" {:pause nil}))))
+
+(t/deftest consumer-loop-accepts-retry-pauses-at-the-supported-limits
+  (t/is (= [0 Integer/MAX_VALUE]
+           (observe-loop-pauses nil [{:pause 0} {:pause Integer/MAX_VALUE}]))))
 
 (t/deftest consumer-tick-busy-records-only-the-pass-counter
   (let [prof     (th/create-profile* 34 {:is-active true})
@@ -1117,10 +1442,9 @@
 
 (t/deftest consumer-loop-runs-passes-until-interrupted
   (let [passes (atom 0)]
-    (with-redefs [consumer/sleep-ms 10
-                  consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
+    (with-redefs [consumer/run-pass (fn [_cfg _consumer] (swap! passes inc))]
       (do
-        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
+        (let [thread (start-test-consumer (assoc consumer.nexus/consumer :options {:pause 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1134,12 +1458,11 @@
 
 (t/deftest consumer-loop-survives-a-failing-pass
   (let [passes (atom 0)]
-    (with-redefs [consumer/sleep-ms 10
-                  consumer/run-pass (fn [_cfg _consumer]
+    (with-redefs [consumer/run-pass (fn [_cfg _consumer]
                                       (swap! passes inc)
                                       (throw (ex-info "boom" {})))]
       (do
-        (let [thread (consumer/start-loop {} (assoc consumer.nexus/consumer :options {:pause-ms 10}))]
+        (let [thread (start-test-consumer (assoc consumer.nexus/consumer :options {:pause 10}))]
           (try
             (loop [i 0]
               (when (and (< @passes 3) (< i 300))
@@ -1161,12 +1484,11 @@
   (let [passes (atom 0)
         cfg    {::db/pool (:app.db/pool th/*system*)}]
     (with-redefs [cf/flags            #{:nexus}
-                  consumer/sleep-ms   10
                   consumer/run-pass   (fn [_cfg _consumer] (swap! passes inc))]
       (let [thread (consumer/init cfg
                                   (assoc consumer.nexus/consumer
                                          :prepare identity
-                                         :options {:pause-ms 10}))]
+                                         :options {:pause 10}))]
         (try
           (t/is (th/wait-for #(<= 3 @passes)))
           (finally
@@ -1287,7 +1609,7 @@
           (t/is (= 1 (unread-count consumer/admin-console)))
           (t/is (= 1.0 (counter-value metrics :audit-consumer-passes ["admin-console" "failed"]))))))))
 
-(t/deftest consumer-empty-pass-records-lag-zero
+(t/deftest consumer-empty-pass-records-frontier-metrics-zero
   (let [metrics (make-consumer-metrics)]
     (with-redefs [cf/flags #{:nexus}]
       (with-mocks [http-mock {:target 'app.http.client/req :return {:status 204}}]
@@ -1311,15 +1633,52 @@
         (t/is (= 0 (unread-count consumer/nexus)))
         (t/is (= 0 (unread-count consumer/admin-console)))))))
 
-(t/deftest consumer-records-the-lag-gauge
+(t/deftest consumer-records-estimated-lag
   (let [prof    (th/create-profile* 41 {:is-active true})
         metrics (make-consumer-metrics)]
-    (insert-audit-row (:id prof) "create-project")
-    (insert-audit-row (:id prof) "create-file")
-    ;; The cursor is still at zero: two confirmed events behind.
+    (insert-audit-row (:id prof) "first-event")
+    (set-cursor-to-event consumer/nexus "first-event")
+    (insert-audit-row (:id prof) "second-event")
+    (let [cursor-seq (:seq (cursor-of consumer/nexus))
+          last-seq  (:seq (th/db-exec-one! ["SELECT seq FROM audit_log WHERE name = 'second-event'"]))]
+      (with-open [conn (db/open th/*system*)]
+        (#'consumer/record-lag conn metrics consumer.nexus/consumer))
+      (t/is (= (double (- last-seq cursor-seq))
+               (gauge-value metrics :audit-consumer-lag ["nexus"]))))))
+
+(t/deftest consumer-behind-with-a-lower-frontier-seq
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)]
+    (insert-audit-row (:id prof) "frontier-event")
+    (let [frontier-seq (:seq (th/db-exec-one! ["SELECT seq FROM audit_log WHERE name = 'frontier-event'"]))]
+      (th/db-exec! ["UPDATE audit_log_consumer_cursor SET xid = '0'::xid8, seq = ? WHERE consumer = ?"
+                    (inc frontier-seq) consumer/nexus]))
     (with-open [conn (db/open th/*system*)]
       (#'consumer/record-lag conn metrics consumer.nexus/consumer))
-    (t/is (= 2.0 (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+    (t/is (zero? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+
+(t/deftest consumer-caught-up-with-the-frontier
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)]
+    (insert-audit-row (:id prof) "frontier-event")
+    (set-cursor-to-event consumer/nexus "frontier-event")
+    (with-open [conn (db/open th/*system*)]
+      (#'consumer/record-lag conn metrics consumer.nexus/consumer))
+    (t/is (zero? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
+
+(t/deftest frontier-metrics-do-not-count-the-audit-buffer
+  (let [prof    (th/create-profile* 41 {:is-active true})
+        metrics (make-consumer-metrics)
+        queries (atom [])
+        exec    db/exec-one!]
+    (insert-audit-row (:id prof) "frontier-event")
+    (with-open [conn (db/open th/*system*)]
+      (with-redefs [db/exec-one! (fn [cfg sql & args]
+                                   (swap! queries conj (first sql))
+                                   (apply exec cfg sql args))]
+        (#'consumer/record-lag conn metrics consumer.nexus/consumer)))
+    (t/is (not-any? #(str/includes? % "count(") @queries))
+    (t/is (pos? (gauge-value metrics :audit-consumer-lag ["nexus"])))))
 
 (t/deftest consumer-pass-counter-records-ok-and-busy
   (let [prof    (th/create-profile* 39 {:is-active true})
@@ -1438,6 +1797,7 @@
 
 (t/deftest consumer-pass-sends-full-chunks-under-continuous-traffic
   (let [prof    (th/create-profile* 42 {:is-active true})
+        metrics (make-consumer-metrics)
         arrived (atom 0)]
     (with-redefs [cf/flags #{:nexus}]
       (with-mocks [http-mock {:target 'app.http.client/req
@@ -1448,12 +1808,13 @@
         (with-open [conn (db/open th/*system*)]
           (insert-rows-in-one-transaction conn "lote-" 300)
           (db/exec! conn ["COMMIT"]))
-        (run-nexus {:uri archive-uri})
+        (invoke-nexus metrics {:uri archive-uri})
         (let [bodies (map #(transit/decode (:body (second %)))
                           (:call-args-list @http-mock))]
           (t/is (= [128 128 44] (mapv #(count (:events %)) bodies))))
         ;; The rows that arrived during the pass wait for the next one.
-        (t/is (= 3 (unread-count consumer/nexus)))))))
+        (t/is (= 3 (unread-count consumer/nexus)))
+        (t/is (pos? (gauge-value metrics :audit-consumer-lag ["nexus"])))))))
 
 (t/deftest consumer-component-does-not-start-on-a-read-only-database
   (let [pool (make-pool 1 {::db/read-only true})]
@@ -1463,19 +1824,6 @@
                                  (merge (nexus-cfg archive-uri) {::db/pool pool})))))
       (finally
         (ig/halt-key! :app.db/pool pool)))))
-
-(t/deftest consumer-lag-gauge-is-capped
-  ;; The gauge counts behind the cursor once per pass; past 10000 it
-  ;; saturates, so a long backlog does not turn every pass into an
-  ;; O(backlog) count. Remove the LIMIT and this test fails.
-  (let [prof    (th/create-profile* 44 {:is-active true})
-        metrics (make-consumer-metrics)]
-    (with-open [conn (db/open th/*system*)]
-      (insert-rows-in-one-transaction conn "lote-" 10001)
-      (db/exec! conn ["COMMIT"]))
-    (with-open [conn (db/open th/*system*)]
-      (#'consumer/record-lag conn metrics consumer.nexus/consumer))
-    (t/is (= 10000.0 (gauge-value metrics :audit-consumer-lag ["nexus"])))))
 
 (t/deftest consumer-nexus-transport-failure-records-failed
   (let [prof    (th/create-profile* 42 {:is-active true})
@@ -1829,19 +2177,37 @@
         (t/is (= 0 (count (th/db-exec! ["SELECT * FROM audit_log"]))))))))
 
 (t/deftest init-registers-the-cursor-when-enabled
-  ;; The GC waits for the cursor table, so an enabled consumer must have
-  ;; its (0, 0) row before its first pass. A disabled consumer leaves no
-  ;; row behind. `start-loop` is replaced so the test leaves no live
-  ;; thread behind; the loop itself has its own test.
   (th/db-exec! ["DELETE FROM audit_log_consumer_cursor"])
-  (with-redefs [cf/flags            #{:nexus}
-                consumer/start-loop (fn [_cfg _consumer] nil)]
-    (consumer/init
-     {::db/pool     (:app.db/pool th/*system*)
-      ::mtx/metrics (:app.metrics/metrics th/*system*)}
-     (assoc consumer.nexus/consumer :prepare identity))
-    (t/is (= 0 (:seq (cursor-of consumer/nexus))))
-    (t/is (nil? (cursor-of consumer/admin-console)))))
+  (let [first-cursor (promise)]
+    ;; The fake pass only reads the cursor, so it cannot register itself.
+    (with-redefs [consumer/run-pass (bound-fn [_ _]
+                                      (deliver first-cursor (cursor-of consumer/nexus))
+                                      nil)]
+      (let [thread (start-test-consumer consumer.nexus/consumer)]
+        (try
+          (t/is (= {:xid "0" :seq 0} (deref first-cursor 5000 ::timeout)))
+          (t/is (nil? (cursor-of consumer/admin-console)))
+          (finally
+            (consumer/halt thread)))))))
+
+(t/deftest consumer-init-rejects-invalid-pause-before-registering-cursor
+  (let [definition (assoc consumer.nexus/consumer :options {:pause "tomorrow"})]
+    (th/db-exec! ["DELETE FROM audit_log_consumer_cursor WHERE consumer = ?::smallint"
+                  consumer/nexus])
+    (with-redefs [consumer/run-pass (constantly nil)]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/halt (start-test-consumer definition)))))
+    (t/is (nil? (cursor-of consumer/nexus)))))
+
+(t/deftest consumer-init-rejects-invalid-default-pause-before-registering-cursor
+  (let [definition (dissoc consumer.nexus/consumer :options)]
+    (th/db-exec! ["DELETE FROM audit_log_consumer_cursor WHERE consumer = ?::smallint"
+                  consumer/nexus])
+    (with-redefs [consumer/default-pause-ms "tomorrow"
+                  consumer/run-pass         (constantly nil)]
+      (t/is (thrown-with-msg? clojure.lang.ExceptionInfo #"invalid audit consumer pause"
+                              (consumer/halt (start-test-consumer definition)))))
+    (t/is (nil? (cursor-of consumer/nexus)))))
 
 (t/deftest init-prepares-the-transport-uri
   ;; `prepare` is the single resolution point. The loop and every batch use

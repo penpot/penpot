@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM dhi.io/node:24.22.3-debian13-dev@sha256:d1dc20bbf685bcd5d318043b705d98a89360e576fb46f9e5c14cbf6ed77f3481
+FROM dhi.io/node:24.24.0-debian13-dev@sha256:cf3822110770ad4c3b7b9d1895c95a65b7c00f0c4114159bdc03f4c0b4da937a
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG=en_US.UTF-8 \
@@ -58,7 +58,7 @@ WORKDIR /opt/penpot/media-processor
 # pnpm ships as a system binary (same tarball + SHA pin as
 # docker/devenv/Dockerfile); ./setup expects it on PATH.
 # Corepack is gone from Node 25+, so nothing here may use it.
-ARG PNPM_VERSION=12.21.0
+ARG PNPM_VERSION=12.31.0
 RUN set -eux; \
     apt-get -qq update; \
     apt-get -qqy --no-install-recommends install gzip; \
@@ -67,11 +67,11 @@ RUN set -eux; \
     case "${ARCH}" in \
        aarch64|arm64) \
          PNPM_ARCH='arm64'; \
-         PNPM_SHA256='6c5913a48c93b3a556b71c3bd9bf12c6bf9fbfbbbd2dcbd1d52a85c539751b9e'; \
+         PNPM_SHA256='5bc2b54b4840527a9490445953c73c15613042f90a17a046aa80d01ea7677327'; \
          ;; \
        amd64|x86_64) \
          PNPM_ARCH='x64'; \
-         PNPM_SHA256='84c4773bcf4a217f4083cd7b2a91e4cee6103cf42426c1282ef37d308f55a410'; \
+         PNPM_SHA256='d944b01e5fd762fef32b70e8ffcfbf52ff59d3c4d68f3c0b0122a4d24ca07c6a'; \
          ;; \
        *) \
          echo "Unsupported arch: ${ARCH}"; \

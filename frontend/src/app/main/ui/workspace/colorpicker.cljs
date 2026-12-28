@@ -27,11 +27,11 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.file-uploader :refer [file-uploader]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.checkbox :refer [checkbox*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
    [app.main.ui.hooks :as hooks]
@@ -39,6 +39,7 @@
    [app.main.ui.workspace.colorpicker.color-tokens :refer [token-section*]]
    [app.main.ui.workspace.colorpicker.gradients :refer [gradients*]]
    [app.main.ui.workspace.colorpicker.harmony :refer [harmony-selector*]]
+   [app.main.ui.workspace.colorpicker.hsl :as hsl]
    [app.main.ui.workspace.colorpicker.hsva :refer [hsva-selector*]]
    [app.main.ui.workspace.colorpicker.libraries :refer [libraries*]]
    [app.main.ui.workspace.colorpicker.ramp :refer [ramp-selector*]]
@@ -88,10 +89,10 @@
           ;; saturation 0 → 1. For L: fix current saturation, sweep
           ;; lightness 0 → 0.5 (pure hue) → 1. All computed at the
           ;; current hue.
-          [_ cur-hsl-s cur-hsl-l] (cc/rgb->hsl rgb)
-          hsl-sat-from  [h 0.0 cur-hsl-l]
-          hsl-sat-to    [h 1.0 cur-hsl-l]
-          lightness-mid [h cur-hsl-s 0.5]
+          [hsl-h cur-hsl-s cur-hsl-l] (hsl/components current-color)
+          hsl-sat-from  [hsl-h 0.0 cur-hsl-l]
+          hsl-sat-to    [hsl-h 1.0 cur-hsl-l]
+          lightness-mid [hsl-h cur-hsl-s 0.5]
 
           format-hsl (fn [[h s l]]
                        (str/fmt "hsl(%s, %s, %s)"
@@ -203,8 +204,8 @@
 
         handle-change-mode
         (mf/use-fn
-         (fn [value]
-           (case value
+         (fn [mode-id]
+           (case (keyword mode-id)
              :color (st/emit! (dc/activate-colorpicker-color))
              :gradient (st/emit! (dc/activate-colorpicker-gradient :linear-gradient))
              :image (st/emit! (dc/activate-colorpicker-image))
@@ -214,7 +215,7 @@
         (mf/use-fn
          (mf/deps current-color drag?)
          (fn [color]
-           (let [color (merge current-color color)
+           (let [color (dc/merge-color-components current-color color)
                  color (dc/materialize-color-components color)]
              (st/emit! (dc/update-colorpicker-color color (not drag?))))))
 
@@ -269,13 +270,13 @@
            (modal/hide!)))
 
         options
-        (mf/with-memo [selected-mode disable-gradient disable-image]
+        (mf/with-memo [disable-gradient disable-image]
           (d/concat-vec
-           [{:value :color :label (tr "media.solid")}]
+           [{:id "color" :label (tr "media.solid")}]
            (when (not disable-gradient)
-             [{:value :gradient :label (tr "media.gradient")}])
+             [{:id "gradient" :label (tr "media.gradient")}])
            (when (not disable-image)
-             [{:value :image :label (tr "media.image")}])))
+             [{:id "image" :label (tr "media.image")}])))
 
         handle-change-gradient-selected-stop
         (mf/use-fn
@@ -418,11 +419,10 @@
 
         (when (and (= color-style :direct-color)
                    (or (not disable-gradient) (not disable-image)))
-          [:div {:class (stl/css :select)}
-           [:& select
-            {:default-value selected-mode
-             :options options
-             :on-change handle-change-mode}]])
+          [:> select* {:default-selected (d/name selected-mode)
+                       :options options
+                       :on-change handle-change-mode
+                       :wrapper-class (stl/css :select)}])
 
         (when (and (= origin :sidebar) show-tokens? token-color)
           [:> radio-buttons* {:selected (name color-style)

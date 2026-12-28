@@ -21,7 +21,7 @@
   (delay
     (let [module  (unchecked-get js/globalThis "WasmModule")
           init-fn (unchecked-get module "default")
-          href    (cf/resolve-href "js/render-wasm.wasm")]
+          href    (cf/resolve-asset-href "js/render-wasm.wasm")]
       (->> (init-fn #js {:locateFile (constantly href)})
            (p/fnly (fn [module cause]
                      (if cause
@@ -46,7 +46,9 @@
             (->> work-queue
                  (rx/mapcat
                   (fn [{:keys [bus work]}]
-                    (->> (work)
+                    ;; Deferred so a throw in `work` errors only this job,
+                    ;; not the queue and every later job.
+                    (->> (rx/defer work)
                          (rx/tap (fn [value]
                                    (rx/push! bus value)))
                          (rx/catch (fn [cause]

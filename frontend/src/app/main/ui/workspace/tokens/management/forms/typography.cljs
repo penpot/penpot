@@ -12,8 +12,8 @@
    [app.common.schema :as sm]
    [app.common.types.token :as cto]
    [app.main.data.workspace.tokens.errors :as wte]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.forms :as forms]
    [app.main.ui.workspace.tokens.management.forms.controls :as token.controls]
@@ -252,23 +252,26 @@
                              (update :errors dissoc :value)
                              (update :extra-errors dissoc :value))))
            (reset! detached* value)
-           (handle-toggle "composite")))]
+           (handle-toggle "composite")))
+
+        tab-options
+        (mf/with-memo []
+          [{:id "composite-opt"
+            :icon i/layers
+            :label (tr "workspace.tokens.individual-tokens")
+            :value "composite"}
+           {:id "reference-opt"
+            :icon i/tokens
+            :label (tr "workspace.tokens.use-reference")
+            :value "reference"}])]
 
     [:*
      [:div {:class (stl/css :title-bar)}
       [:div {:class (stl/css :title)} (tr "labels.typography")]
-      [:& radio-buttons {:class (stl/css :listing-options)
-                         :selected (d/name tab)
-                         :on-change handle-toggle
-                         :name "reference-composite-tab"}
-       [:& radio-button {:icon i/layers
-                         :value "composite"
-                         :title (tr "workspace.tokens.individual-tokens")
-                         :id "composite-opt"}]
-       [:& radio-button {:icon i/tokens
-                         :value "reference"
-                         :title (tr "workspace.tokens.use-reference")
-                         :id "reference-opt"}]]]
+      [:> radio-buttons* {:selected (d/name tab)
+                          :on-change handle-toggle
+                          :name "reference-composite-tab"
+                          :options tab-options}]]
      [:div {:class (stl/css :inputs-wrapper)}
       (if (= tab :composite)
         [:> composite-form* {:token composite-token

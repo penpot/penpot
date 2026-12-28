@@ -300,7 +300,7 @@
         wasm.api/export-target (mock/stub (constantly :too-large))
         i18n/tr                (mock/stub #(str "translated:" %))}
        (ptk/emit! store (de/request-simple-export {:export one}))
-       (await (async/wait-for #(some? (:notification @store)) "the toast shows"))
+       (await (async/wait-for-store store #(some? (:notification @store)) "the toast shows"))
        (t/is (empty? @cmd-calls) "no exporter RPC")
        (t/is (= "translated:errors.export-too-large"
                 (get-in @store [:notification :content])))
@@ -418,14 +418,14 @@
                                                (reset! downloaded [filename mtype uri])))
         st/ongoing-tasks          (atom #{})}
        (ptk/emit! store (de/request-multiple-export {:exports exports :name "page"}))
-       (await (async/wait-for #(= "running" (get-in @store [:export :status]))
-                              "export is running"))
+       (await (async/wait-for-store store #(= "running" (get-in @store [:export :status]))
+                                    "export is running"))
        (rx/push! worker-bus {:type :progress :done 1 :total 2})
-       (await (async/wait-for #(= 1 (get-in @store [:export :progress]))
-                              "first progress lands"))
+       (await (async/wait-for-store store #(= 1 (get-in @store [:export :progress]))
+                                    "first progress lands"))
        (ptk/emit! store (de/cancel-export))
-       (await (async/wait-for #(= "cancelled" (get-in @store [:export :status]))
-                              "export is cancelled"))
+       (await (async/wait-for-store store #(= "cancelled" (get-in @store [:export :status]))
+                                    "export is cancelled"))
        (rx/push! worker-bus {:type :progress :done 2 :total 2})
        (rx/push! worker-bus {:type :done
                              :filename "page.zip"
@@ -472,7 +472,12 @@
         de/collect-export-objects        (mock/stub (fn [_ _] {}))
         mw/ask-many!                     (mock/stub (fn [_]
                                                       (swap! calls conj [:export])
-                                                      (rx/empty)))
+                                                      (rx/of {:type :done
+                                                              :filename "export.png"
+                                                              :mtype "image/png"
+                                                              :blob (js/Blob.)})))
+        wapi/create-uri                  (mock/stub (constantly "blob:png"))
+        dom/trigger-download-uri         (mock/stub (fn [& _] nil))
         i18n/tr                          (mock/stub #(str "translated:" %))
         st/ongoing-tasks                 (atom #{})}
        (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id file-id)}))
@@ -494,9 +499,49 @@
         de/collect-export-objects        (mock/stub (fn [_ _] {}))
         mw/ask-many!                     (mock/stub (fn [_]
                                                       (reset! exported true)
-                                                      (rx/empty)))
+                                                      (rx/of {:type :done
+                                                              :filename "export.png"
+                                                              :mtype "image/png"
+                                                              :blob (js/Blob.)})))
+        wapi/create-uri                  (mock/stub (constantly "blob:png"))
+        dom/trigger-download-uri         (mock/stub (fn [& _] nil))
         st/ongoing-tasks                 (atom #{})}
        (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id (uuid/next))}))
        (await (async/wait-for #(true? @exported) "the export runs"))
        (await (async/settle))
        (t/is (nil? (:notification @store)))))))
+
+;; Scenario: the worker replies with an error to a local WASM export, so the
+;; reply stream ends with no message. Proves: the widget shows the failure
+;; and the leave-page warning is released.
+(t/deftest ^:async wasm-export-fails-when-the-worker-ends-without-a-result
+  (let [flashed (atom [])
+        tasks   (atom #{})
+        store   (export-store (wasm-state) (atom []))]
+    (await
+     (mock/with-mocks*
+       {dwp/force-persist-files-and-wait (mock/stub (fn [_ _] (rx/empty)))
+        wasm.api/export-target           (mock/stub (constantly :client))
+        de/collect-export-objects        (mock/stub (fn [_ _] {}))
+        mw/ask-many!                     (mock/stub (fn [_] (rx/empty)))
+        errors/flash                     (fn [& {:keys [hint]}] (swap! flashed conj hint))
+        i18n/tr                          (mock/stub #(str "translated:" %))
+        st/ongoing-tasks                 tasks}
+       (ptk/emit! store (de/request-simple-export {:export (assoc export :file-id (uuid/next))}))
+       (await (async/wait-for #(seq @flashed) "the failure is shown"))
+       (await (async/wait-for #(not (contains? @tasks :export))
+                              "the leave-page warning is released"))
+       (t/is (= ["translated:errors.export-failed"] @flashed))
+       (t/is (= :worker-error (get-in @store [:export :error-code])))))))
+
+(t/deftest scale-options-show-the-scale-of-the-export
+  (t/testing "a preset scale keeps the preset list"
+    (t/is (= ["0.5" "0.75" "1" "1.5" "2" "3" "4" "6"]
+             (mapv :id (de/scale-options 2)))))
+  (t/testing "a scale out of the presets is added in its place"
+    (let [options (de/scale-options 0.25)]
+      (t/is (= ["0.25" "0.5" "0.75" "1" "1.5" "2" "3" "4" "6"]
+               (mapv :id options)))
+      (t/is (= "0.25x" (:label (first options))))))
+  (t/testing "no scale keeps the preset list"
+    (t/is (= 8 (count (de/scale-options nil))))))

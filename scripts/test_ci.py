@@ -327,30 +327,6 @@ class BackendPostgresTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(), "keep")
 
 
-class LibraryFormatTests(unittest.TestCase):
-    def test_library_format_check_uses_existing_script(self):
-        code, out = run_ci("--fmt", "--dry-run", "library")
-
-        self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run check-fmt", out)
-        self.assertNotIn("pnpm run check-fmt:clj", out)
-
-    def test_library_format_fix_uses_existing_script(self):
-        code, out = run_ci("--fmt", "--fix", "--dry-run", "library")
-
-        self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run fmt", out)
-        self.assertNotIn("pnpm run fmt:clj", out)
-
-
-class LibraryTestCommandTests(unittest.TestCase):
-    def test_library_test_builds_public_bundle_before_running_tests(self):
-        code, out = run_ci("--test", "--dry-run", "library")
-
-        self.assertEqual(code, 0, out)
-        self.assertIn("pnpm run build:lib && pnpm run test", out)
-
-
 class MediaProcessorModuleTests(unittest.TestCase):
     def test_module_is_accepted_and_lint_is_skipped(self):
         code, out = run_ci("--dry-run", "media-processor")
@@ -376,6 +352,38 @@ class MediaProcessorModuleTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn(
             "pnpm run types:check && pnpm run build",
+            out,
+        )
+
+
+class ModuleCommandTests(unittest.TestCase):
+    def test_exporter_test_sets_the_default_secret_key(self):
+        code, out = run_ci("--test", "--dry-run", "exporter")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "PENPOT_SECRET_KEY=test-secret-key pnpm run test:quiet",
+            out,
+        )
+
+    def test_library_format_check_uses_its_declared_script(self):
+        code, out = run_ci("--fmt", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("fmt: would run 'pnpm run check-fmt' in library/", out)
+
+    def test_library_format_fix_uses_its_declared_script(self):
+        code, out = run_ci("--fmt", "--fix", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("fmt: would run 'pnpm run fmt' in library/", out)
+
+    def test_library_tests_rebuild_the_bundle_first(self):
+        code, out = run_ci("--test", "--dry-run", "library")
+
+        self.assertEqual(code, 0, out)
+        self.assertIn(
+            "test: would run 'pnpm run build:lib && pnpm run test' in library/",
             out,
         )
 

@@ -151,11 +151,11 @@ test("BUG 10638 - Invalid padding input on multi-selection must not persist stri
     "design/get-file-fragment-10638.json",
   );
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "design/update-file-9543.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
-  // Inspect every persisted change: layout padding and gap values must be
+  // Inspect only redo changes: layout padding and gap values must be
   // numbers (the backend rejects strings with a Malli validation error).
   // In the transit payload, :set operations carry the attr name and its
   // value as siblings: {"~:attr": "~:layout-padding", "~:val": {...}}.
@@ -180,12 +180,17 @@ test("BUG 10638 - Invalid padding input on multi-selection must not persist stri
       collectLayoutValues(value);
     }
   };
+  const isSaveRequest = (request) =>
+    request.method() === "POST" &&
+    new URL(request.url()).pathname === "/api/main/methods/update-file-v2";
+
   page.on("request", (request) => {
-    if (request.url().includes("/api/main/methods/update-file")) {
-      const body = request.postData();
-      if (body) {
-        collectLayoutValues(JSON.parse(body));
-      }
+    if (!isSaveRequest(request)) {
+      return;
+    }
+    const body = JSON.parse(request.postData() ?? "{}");
+    for (const commit of body["~:commits"] ?? []) {
+      collectLayoutValues(commit["~:changes"]);
     }
   });
 
@@ -215,12 +220,7 @@ test("BUG 10638 - Invalid padding input on multi-selection must not persist stri
   const leftPaddingInput = workspacePage.page.getByRole("textbox", {
     name: "Left padding",
   });
-  const updateRequest = page.waitForRequest(
-    "**/api/main/methods/update-file?*",
-    {
-      timeout: 15000,
-    },
-  );
+  const updateRequest = page.waitForRequest(isSaveRequest, { timeout: 15000 });
   await leftPaddingInput.fill("5");
   await leftPaddingInput.press("Enter");
   await updateRequest;
@@ -280,4 +280,37 @@ test("BUG 12227: Numeric inputs only show the scrub cursor when they hold a sing
     .click({ modifiers: ["Shift"] });
   await expect(widthInput).toHaveAttribute("placeholder", "Mixed");
   await expect(widthWrapper).not.toHaveCSS("cursor", "ew-resize");
+});
+
+test("Path node position inputs move the selected node", async ({ page }) => {
+  const workspacePage = new WasmWorkspacePage(page);
+  await workspacePage.setupEmptyFile(page);
+  await workspacePage.mockRPC(
+    "update-file?id=*",
+    "workspace/update-file-empty.json",
+  );
+  await workspacePage.goToWorkspace();
+  await workspacePage.viewport.hover();
+
+  await workspacePage.pathButton.click();
+  await workspacePage.clickAt(300, 200);
+  await workspacePage.clickAt(400, 300);
+  await workspacePage.clickAt(500, 200);
+  await page.keyboard.press("Escape");
+
+  // Path edition: move mode, then select the middle node.
+  await page.getByRole("button", { name: /^Move nodes/ }).click();
+  await workspacePage.clickAt(400, 300);
+
+  const sidebar = workspacePage.rightSidebar;
+  const xInput = sidebar.getByRole("textbox", { name: "X axis" });
+  const yInput = sidebar.getByRole("textbox", { name: "Y axis" });
+  await expect(xInput).toBeVisible();
+  const y = await yInput.inputValue();
+
+  await xInput.fill("90+10");
+  await xInput.press("Enter");
+
+  await expect(xInput).toHaveValue("100");
+  await expect(yInput).toHaveValue(y);
 });

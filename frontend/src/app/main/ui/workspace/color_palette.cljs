@@ -24,7 +24,6 @@
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.keyboard :as kbd]
-   [app.util.object :as obj]
    [app.util.strings :refer [matches-search]]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
@@ -50,7 +49,6 @@
                       :color-cell true
                       :is-not-library-color (nil? (:id color))
                       :no-text (<= size 64))
-              :title title
               :aria-label title
               :type "button"
               :on-click select-color}
@@ -110,7 +108,6 @@
         offset         (:offset @state 0)
         max-offset     (- (count filtered-colors)
                           visible)
-        container      (mf/use-ref nil)
         bullet-size  (cond
                        (<= size 64) "32"
                        (<= size 72) "28"
@@ -151,11 +148,6 @@
                (on-right-arrow-click event)
                (on-left-arrow-click event)))))]
 
-    (mf/with-layout-effect []
-      (let [dom   (mf/ref-val container)
-            width (obj/get dom "clientWidth")]
-        (swap! state assoc :width width)))
-
     (mf/with-effect [width filtered-colors]
       (when (not= 0 (:offset @state))
         (swap! state assoc :offset 0)))
@@ -192,7 +184,6 @@
                  :on-click on-left-arrow-click}
         [:> icon* {:icon-id i/arrow :class (stl/css :arrow-icon)}]])
      [:div {:class (stl/css :color-palette-content)
-            :ref container
             :on-wheel on-scroll}
       (if (empty? filtered-colors)
         [:div {:class  (stl/css :color-palette-empty)

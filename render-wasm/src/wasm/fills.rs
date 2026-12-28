@@ -91,11 +91,7 @@ pub fn read_fills_from_bytes(buffer: &[u8], num_fills: usize) -> Vec<shapes::Fil
         .0
         .iter()
         .take(num_fills)
-        .map(|bytes| {
-            RawFillData::try_from(bytes.as_slice())
-                .expect("Invalid fill data")
-                .into()
-        })
+        .map(|bytes| RawFillData::from(*bytes).into())
         .collect()
 }
 

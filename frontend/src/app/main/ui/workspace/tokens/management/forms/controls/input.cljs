@@ -144,21 +144,11 @@
 
 
 (defn- resolve-value-tokenscript
-  [tokens prev-token token-name value]
-  (let [valid-token-name?
-        (and (string? token-name)
-             (re-matches cto/token-name-validation-regex token-name))
-
-        token
-        (assoc prev-token
-               :value value
-               :name (if (or (not valid-token-name?) (str/blank? token-name))
-                       "__PENPOT__TOKEN__NAME__PLACEHOLDER__"
-                       token-name))
-
-        {:keys [errors resolved-value]}
-        ;; Remove previous token when renaming a token
-        (ts/resolve-token (dissoc tokens (:name prev-token)) token)]
+  "Resolves the draft against `token-sets`, the library's sets without
+  the token being edited (see `csu/use-edit-token-sets`)."
+  [token-sets prev-token token-name value]
+  (let [draft (csu/draft-token prev-token token-name value)
+        {:keys [errors resolved-value]} (ts/resolve-draft token-sets draft)]
     (rx/of
      (if (seq errors)
        {:error (first errors)}
@@ -194,6 +184,14 @@
                                    (first errors)
                                    (wte/error-with-value :error/unknown value))})))))))))
 
+(defn- value-resolver
+  "Resolves what is typed in a field of the token form: with tokenscript
+  against `token-sets`, otherwise with StyleDictionary against `tokens`."
+  [tokens token-sets token token-name]
+  (if (contains? cf/flags :tokenscript)
+    (partial resolve-value-tokenscript token-sets token token-name)
+    (partial resolve-value tokens token token-name)))
+
 (mf/defc input*
   [{:keys [name tokens token] :rest props}]
 
@@ -216,6 +214,9 @@
           (if (contains? token :value)
             (rx/behavior-subject (:value token))
             (rx/subject)))
+
+        token-sets
+        (csu/use-edit-token-sets (:name token))
 
         hint*
         (mf/use-state {})
@@ -243,14 +244,11 @@
                                   :hint-message (:message error)})
           props)]
 
-    (mf/with-effect [resolve-stream tokens token input-name token-name]
+    (mf/with-effect [resolve-stream tokens token-sets token input-name token-name]
 
-      (let [resolve-value (if (contains? cf/flags :tokenscript)
-                            resolve-value-tokenscript
-                            resolve-value)
-            subs (->> resolve-stream
+      (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat (partial resolve-value tokens token token-name))
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-message)))
                       (rx/subs! (fn [{:keys [error value]}]
@@ -326,6 +324,9 @@
             (rx/behavior-subject value)
             (rx/subject)))
 
+        token-sets
+        (csu/use-edit-token-sets (:name token))
+
         hint*
         (mf/use-state {})
 
@@ -360,17 +361,17 @@
                 (mf/spread-props props {:hint-formated true})
                 props)]
 
-    (mf/with-effect [resolve-stream tokens token input-name name token-name]
+    (mf/with-effect [resolve-stream tokens token-sets token input-name name token-name]
       (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat (partial resolve-value tokens token token-name))
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-assoc-message)))
 
                       (rx/subs!
-                       (fn [{:keys [error value]}]
+                       (fn [{:keys [error value] :as result}]
                          (cond
-                           (and error (str/empty? (:error/value error)))
+                           (csu/field-cleared? (get-in @form [:data :value input-name]) result)
                            (do
                              (swap! form update-in [:errors :value] dissoc input-name)
                              (swap! form update-in [:data :value] dissoc input-name)
@@ -463,6 +464,9 @@
             (rx/behavior-subject value)
             (rx/subject)))
 
+        token-sets
+        (csu/use-edit-token-sets (:name token))
+
         hint*
         (mf/use-state {})
 
@@ -495,17 +499,17 @@
           (mf/spread-props props {:hint-formated true})
           props)]
 
-    (mf/with-effect [resolve-stream tokens token input-name index value-subfield token-name]
+    (mf/with-effect [resolve-stream tokens token-sets token input-name index value-subfield token-name]
       (let [subs (->> resolve-stream
                       (rx/debounce 300)
-                      (rx/mapcat (partial resolve-value tokens token token-name))
+                      (rx/mapcat (value-resolver tokens token-sets token token-name))
                       (rx/map (fn [result]
                                 (d/update-when result :error wte/resolve-error-assoc-message)))
 
                       (rx/subs!
-                       (fn [{:keys [error value]}]
+                       (fn [{:keys [error value] :as result}]
                          (cond
-                           (and error (str/empty? (:error/value error)))
+                           (csu/field-cleared? (get-in @form [:data :value value-subfield index input-name]) result)
                            (do
                              (swap! form update-in [:errors :value value-subfield index] dissoc input-name)
                              (swap! form update-in [:data :value value-subfield index] dissoc input-name)

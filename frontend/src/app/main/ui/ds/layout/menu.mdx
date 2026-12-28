@@ -34,6 +34,10 @@ A menu displays a list of actions or options that a user can choose from. It ope
 
 <Canvas of={Menu.WithMaxWidth} />
 
+### With a selection
+
+<Canvas of={Menu.WithSelection} />
+
 ---
 
 # Usage
@@ -113,6 +117,24 @@ Shrinks every item — this menu's own and every nested flyout submenu's — to 
 
 Default: false
 
+## selection-mode
+
+Lets the items show which of them are chosen: a selected item shows the tick at the end of its row. `"single"` closes the menu after a pick, `"multiple"` keeps it open (override it per item with `should-close-on-select`). For a menu that mixes both, put the mode on each `menu-section*` instead.
+
+Options: "single", "multiple"
+
+## selected-keys
+
+The `id`s of the chosen items. Controlled: update it from `on-selection-change` (or `on-action`).
+
+Type: array or set of `id`s
+
+## on-selection-change
+
+Callback invoked with the new set of selected `id`s.
+
+Type: function
+
 ## class
 
 Additional CSS class applied to the menu.
@@ -144,9 +166,53 @@ Plain-text representation of the item, used for typeahead. Required when the ite
 
 Type: string
 
+## should-close-on-select
+
+Whether choosing the item closes the menu. By default a plain or `"single"` menu closes and a `"multiple"` one stays open.
+
+Type: boolean
+
 ## class
 
 Additional CSS class applied to the item.
+
+---
+
+# MenuSection props
+
+A `menu-section*` groups items under an optional heading, with its own selection. Use it when one menu mixes a single choice with on/off items, or to show group headings:
+
+```clojure
+[:> menu* {:is-open open :on-open-change on-open-change :trigger trigger}
+ [:> menu-section* {:title (tr "labels.show")
+                    :selection-mode "single"
+                    :selected-keys #js [mode]
+                    :on-selection-change on-mode-change}
+  [:> menu-item* {:id "all"} (tr "labels.show-all-comments")]
+  [:> menu-item* {:id "mine"} (tr "labels.show-your-comments")]]
+ [:> menu-separator*]
+ [:> menu-section* {:selection-mode "multiple"
+                    :selected-keys (if hide-resolved #js ["hide"] #js [])
+                    :on-selection-change on-hide-change}
+  [:> menu-item* {:id "hide" :should-close-on-select true}
+   (tr "labels.hide-resolved-comments")]]]
+```
+
+Selection and sections apply to the root menu only: a flyout `sub-menu*` has its own menu.
+
+## title
+
+Heading shown above the section's items. It also labels the group for screen readers.
+
+Type: string | React element
+
+## selection-mode, selected-keys, on-selection-change
+
+Same as on the menu, for this section's items only.
+
+## class
+
+Additional CSS class applied to the section.
 
 ---
 
@@ -225,7 +291,7 @@ Additional CSS class applied to the submenu's item list.
 
 The menu automatically provides:
 
-- Accessible `menu`/`menuitem` semantics
+- Accessible `menu`/`menuitem` semantics; selectable items are `menuitemradio` (single) or `menuitemcheckbox` (multiple) with `aria-checked`, and a section heading labels its group
 - Full keyboard navigation (arrow keys, Home/End, typeahead)
 - Focus management and restoration when closed
 - Dismissal with **Escape** and outside click

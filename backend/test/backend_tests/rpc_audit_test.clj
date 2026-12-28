@@ -21,7 +21,7 @@
    [app.main :as main]
    [app.metrics :as mtx]
    [app.metrics.definition :as-alias mdef]
-   [app.rpc :as-alias rpc]
+   [app.rpc :as rpc]
    [app.rpc.climit :as climit]
    [app.rpc.commands.audit :as cmd-audit]
    [app.util.json :as json]
@@ -42,6 +42,8 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(def ^:private real-audit-submit audit/submit)
+
 (defn decode-row
   [{:keys [props context] :as row}]
   (cond-> row
@@ -55,6 +57,273 @@
       (case name
         "x-forwarded-for" "127.0.0.44"
         "x-real-ip" "127.0.0.43"))))
+
+(t/deftest get-team-ids-resolves-mixed-entity-ids
+  (let [project-owner (th/create-profile* 1 {:is-active true})
+        file-owner    (th/create-profile* 2 {:is-active true})
+        direct-owner  (th/create-profile* 3 {:is-active true})
+        project       (th/create-project* 1 {:team-id (:default-team-id project-owner)
+                                             :profile-id (:id project-owner)})
+        file-project  (th/create-project* 2 {:team-id (:default-team-id file-owner)
+                                             :profile-id (:id file-owner)})
+        file          (th/create-file* 1 {:profile-id (:id file-owner)
+                                          :project-id (:id file-project)})]
+    (t/is (= #{(:default-team-id project-owner)
+               (:default-team-id file-owner)
+               (:default-team-id direct-owner)}
+             (audit/get-team-ids th/*system* {:team-ids [(:default-team-id direct-owner)]
+                                              :project-ids [(:id project)]
+                                              :file-ids [(:id file)]})))))
+
+(t/deftest duplicate-file-emits-one-projectable-event
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          project (th/create-project* 1 {:team-id (:default-team-id profile)
+                                         :profile-id (:id profile)})
+          source  (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:id project)})]
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+          (let [out       (th/command! {::th/type :duplicate-file
+                                        ::rpc/profile-id (:id profile)
+                                        :file-id (:id source)
+                                        :name "Copy"})
+                copy      (:result out)
+                rows      (->> (th/db-exec! ["select * from audit_log where name in ('duplicate-file', 'create-file')"])
+                               (mapv decode-row))
+                event     (first rows)
+                task      (-> @submit-mock :call-args-list first second ::jobs/params)
+                webhook   (some-> (:event-blob task) transit/decode-str)]
+            (t/is (nil? (:error out)))
+            (t/is (uuid? (:id copy)))
+            (t/is (not= (:id source) (:id copy)))
+            (t/is (not (contains? copy :data)))
+            (t/is (= 1 (count rows)))
+            (t/is (= "duplicate-file" (:name event)))
+            (t/is (= "command" (:type event)))
+            (t/is (= "backend" (:source event)))
+            (t/is (= (:id profile) (:profile-id event)))
+            (t/is (= {:id (:id copy)
+                      :file-id (:id source)
+                      :project-id (:id project)
+                      :team-id (:default-team-id profile)
+                      :name (:name copy)
+                      :created-at (ct/truncate (:created-at copy) :millisecond)
+                      :modified-at (ct/truncate (:modified-at copy) :millisecond)
+                      :revn (:revn copy)}
+                     (select-keys (:props event) [:id :file-id :project-id :team-id :name
+                                                  :created-at :modified-at :revn])))
+            (t/is (= 1 (:call-count @submit-mock)))
+            (t/is (= (:id event) (:id webhook)))
+            (t/is (= (:props event) (:props webhook)))))))))
+
+(t/deftest duplicate-file-ignores-forged-team-id-for-audit-and-webhooks
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile       (th/create-profile* 1 {:is-active true})
+          other-profile (th/create-profile* 2 {:is-active true})
+          team-id       (:default-team-id profile)
+          forged-id     (:default-team-id other-profile)
+          project       (th/create-project* 1 {:team-id team-id
+                                               :profile-id (:id profile)})
+          source        (th/create-file* 1 {:profile-id (:id profile)
+                                            :project-id (:id project)})
+          webhook       (th/create-webhook* {:team-id team-id})
+          _             (th/create-webhook* {:team-id forged-id})]
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+          (let [out   (th/command! {::th/type :duplicate-file
+                                    ::rpc/profile-id (:id profile)
+                                    :file-id (:id source)
+                                    :team-id forged-id
+                                    :source-team-id forged-id
+                                    :dest-team-id forged-id})
+                rows  (->> (th/db-exec! ["select * from audit_log where name in ('duplicate-file', 'create-file')"])
+                           (mapv decode-row))
+                event (first rows)
+                task  (-> @submit-mock :call-args-list first second ::jobs/params)
+                blob  (:event-blob task)]
+            (t/is (nil? (:error out)))
+            (t/is (not= team-id forged-id))
+            (t/is (= 1 (count rows)))
+            (t/is (= (:id source) (get-in event [:props :file-id])))
+            (t/is (= (get-in out [:result :id]) (get-in event [:props :id])))
+            (t/is (= (:id profile) (:profile-id event)))
+            (t/is (= (:id project) (get-in event [:props :project-id])))
+            (t/is (= team-id (get-in event [:props :team-id])))
+            (t/is (= team-id (get-in event [:props :source-team-id])))
+            (t/is (= team-id (get-in event [:props :dest-team-id])))
+            (t/is (= team-id (get-in (transit/decode-str blob) [:props :team-id])))
+            (t/is (= 1 (:call-count @submit-mock)))
+            (th/run-task! :process-webhook-event {:event-blob blob})
+            (let [calls    (:call-args-list @submit-mock)
+                  delivery (-> calls second second ::jobs/params)]
+              (t/is (= 2 (count calls)))
+              (t/is (= (:id webhook) (get-in delivery [:config :id])))
+              (t/is (= (transit/decode-str blob)
+                       (transit/decode-str (:event delivery)))))))))))
+
+(t/deftest duplicate-file-keeps-loaded-team-after-project-moves
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile       (th/create-profile* 1 {:is-active true})
+          other-profile (th/create-profile* 2 {:is-active true})
+          team-id       (:default-team-id profile)
+          other-team-id (:default-team-id other-profile)
+          project       (th/create-project* 1 {:team-id team-id :profile-id (:id profile)})
+          source        (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+          webhook       (th/create-webhook* {:team-id team-id})
+          _             (th/create-webhook* {:team-id other-team-id})
+          prepare       audit/prepare-rpc-event]
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-redefs [audit/get-team-ids
+                      (fn [& _] (throw (ex-info "unexpected audit lookup" {})))
+                      audit/prepare-rpc-event
+                      (fn [cfg mdata params result]
+                        (th/db-exec! ["update project set team_id = ? where id = ?"
+                                      other-team-id (:id project)])
+                        (prepare cfg mdata params result))]
+          (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+            (let [out   (th/command! {::th/type :duplicate-file
+                                      ::rpc/profile-id (:id profile)
+                                      :file-id (:id source)})
+                  rows  (mapv decode-row (th/db-exec! ["select * from audit_log where name = 'duplicate-file'"]))
+                  event (first rows)
+                  blob  (-> @submit-mock :call-args-list first second ::jobs/params :event-blob)]
+              (t/is (nil? (:error out)))
+              (t/is (= 1 (count rows)))
+              (t/is (= team-id (get-in event [:props :team-id])))
+              (t/is (= team-id (get-in event [:props :source-team-id])))
+              (t/is (= team-id (get-in event [:props :dest-team-id])))
+              (th/run-task! :process-webhook-event {:event-blob blob})
+              (let [delivery (-> @submit-mock :call-args-list second second ::jobs/params)]
+                (t/is (= (:id webhook) (get-in delivery [:config :id])))
+                (t/is (= (:props event) (:props (transit/decode-str (:event delivery)))))))))))))
+
+(defn check-file-producer-webhook
+  [command initial-shared]
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile       (th/create-profile* 1 {:is-active true})
+          other-profile (th/create-profile* 2 {:is-active true})
+          team-id       (:default-team-id profile)
+          other-team-id (:default-team-id other-profile)
+          project       (th/create-project* 1 {:team-id team-id :profile-id (:id profile)})
+          file          (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+          library       (th/create-file* 2 {:profile-id (:id profile) :project-id (:id project)})
+          webhook       (th/create-webhook* {:team-id team-id})
+          _             (th/create-webhook* {:team-id other-team-id})]
+      (when initial-shared
+        (th/db-exec! ["update file set is_shared = true where id = ?" (:id file)]))
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-redefs [audit/get-team-ids (fn [& _] (throw (ex-info "unexpected audit lookup" {})))]
+          (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+            (let [params (merge {::rpc/profile-id (:id profile)
+                                 :id (:id file)
+                                 :file-id (:id file)
+                                 :library-id (:id library)}
+                                command)
+                  out    (th/command! params)
+                  rows   (mapv decode-row (th/db-exec! ["select * from audit_log where name = ?" (name (::th/type command))]))
+                  event  (first rows)
+                  blob   (-> @submit-mock :call-args-list first second ::jobs/params :event-blob)]
+              (t/is (nil? (:error out)))
+              (t/is (= 1 (count rows)))
+              (t/is (= (:id profile) (:profile-id event)))
+              (t/is (= team-id (get-in event [:props :team-id])))
+              (th/db-exec! ["update project set team_id = ? where id = ?" other-team-id (:id project)])
+              (th/run-task! :process-webhook-event {:event-blob blob})
+              (let [calls    (:call-args-list @submit-mock)
+                    delivery (-> calls second second ::jobs/params)]
+                (t/is (= 2 (count calls)))
+                (t/is (= (:id webhook) (get-in delivery [:config :id])))
+                (t/is (= (:props event) (:props (transit/decode-str (:event delivery)))))))))))))
+
+(t/deftest rename-file-webhook-keeps-operation-team
+  (check-file-producer-webhook {::th/type :rename-file :name "Renamed"} false))
+
+(t/deftest rename-file-webhook-survives-hard-delete-with-json-payload
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          other   (th/create-profile* 2 {:is-active true})
+          team-id (:default-team-id profile)
+          project (th/create-project* 1 {:team-id team-id :profile-id (:id profile)})
+          file    (th/create-file* 1 {:project-id (:id project) :profile-id (:id profile)})
+          webhook (th/create-webhook* {:team-id team-id})
+          _       (th/create-webhook* {:team-id (:default-team-id other)})]
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}
+                     http-mock   {:target 'app.http.client/req :return {:status 200}}]
+          (let [out   (th/command! {::th/type :rename-file
+                                    ::rpc/profile-id (:id profile)
+                                    :id (:id file)
+                                    :name "Renamed"})
+                row   (-> (th/db-exec! ["select * from audit_log where name = 'rename-file'"]) first decode-row)
+                blob  (-> @submit-mock :call-args-list first second ::jobs/params :event-blob)]
+            (t/is (nil? (:error out)))
+            (t/is (= team-id (get-in row [:props :team-id])))
+            (th/delete-initial-file-base (:id file))
+            (th/db-force-delete :file-data {:file-id (:id file)})
+            (th/db-force-delete :file {:id (:id file)})
+            (th/run-task! :process-webhook-event {:event-blob blob})
+            (let [calls    (:call-args-list @submit-mock)
+                  delivery (-> calls second second ::jobs/params)]
+              (t/is (= 2 (count calls)))
+              (t/is (= (:id webhook) (get-in delivery [:config :id])))
+              (t/is (= (:props row) (:props (transit/decode-str (:event delivery)))))
+              (th/run-task! :run-webhook delivery)
+              (let [request (second (:call-args @http-mock))
+                    payload (json/decode (:body request))]
+                (t/is (= 1 (:call-count @http-mock)))
+                (t/is (= "application/json" (get-in request [:headers "content-type"])))
+                (t/is (= (str (:id row)) (:id payload)))
+                (t/is (= (str (:id profile)) (:profileId payload)))
+                (t/is (= (str team-id) (get-in payload [:props :teamId])))
+                (t/is (= (str (:id project)) (get-in payload [:props :projectId])))
+                (t/is (= (str (:id file)) (get-in payload [:props :id])))))))))))
+
+(t/deftest unshare-file-webhook-keeps-operation-team
+  (check-file-producer-webhook {::th/type :set-file-shared :is-shared false} true))
+
+(t/deftest link-library-webhook-keeps-operation-team
+  (check-file-producer-webhook {::th/type :link-file-to-library} false))
+
+(t/deftest unlink-library-webhook-keeps-operation-team
+  (check-file-producer-webhook {::th/type :unlink-file-from-library} false))
+
+(t/deftest legacy-export-webhook-keeps-operation-team
+  (check-file-producer-webhook {::th/type :export-binfile} false))
+
+(defn check-lightweight-shared-webhook
+  [initial-shared desired-shared]
+  (th/with-audit-config #{:nexus :webhooks} [audit/submit real-audit-submit]
+    (let [profile (th/create-profile* 1 {:is-active true})
+          team-id (:default-team-id profile)
+          project (th/create-project* 1 {:team-id team-id :profile-id (:id profile)})
+          file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+          webhook (th/create-webhook* {:team-id team-id})]
+      (when initial-shared
+        (th/db-exec! ["update file set is_shared = true where id = ?" (:id file)]))
+      (binding [th/*system* (assoc th/*system* :app.rpc/methods (#'rpc/resolve-methods th/*system*))]
+        (with-mocks [submit-mock {:target 'app.jobs/submit :return nil}]
+          (let [out   (th/command! {::th/type :set-file-shared ::rpc/profile-id (:id profile)
+                                    :id (:id file) :is-shared desired-shared})
+                blob  (-> @submit-mock :call-args-list first second ::jobs/params :event-blob)
+                event (transit/decode-str blob)]
+            (t/is (nil? (:error out)))
+            (t/is (= team-id (get-in event [:props :team-id])))
+            (th/run-task! :process-webhook-event {:event-blob blob})
+            (let [calls    (:call-args-list @submit-mock)
+                  delivery (-> calls second second ::jobs/params)]
+              (t/is (= 2 (count calls)))
+              (t/is (= (:id webhook) (get-in delivery [:config :id])))
+              (t/is (= (:props event) (:props (transit/decode-str (:event delivery))))))))))))
+
+(t/deftest share-file-webhook-has-operation-team
+  (check-lightweight-shared-webhook false true))
+
+(t/deftest already-shared-file-webhook-has-operation-team
+  (check-lightweight-shared-webhook true true))
+
+(t/deftest already-unshared-file-webhook-has-operation-team
+  (check-lightweight-shared-webhook false false))
 
 (t/deftest push-audit-events-limit-is-keyed-by-profile
   ;; Regression guard. This command asks for a per-profile limit, but it used
@@ -177,14 +446,114 @@
         (t/is (= "navigate" (:name row)))
         (t/is (= "frontend" (:source row)))))))
 
+(t/deftest push-events-preserves-missing-team-in-full-and-shadow
+  (th/with-audit-config #{:nexus :telemetry}
+    (let [profile (th/create-profile* 1 {:is-active true})
+          project-id (:default-project-id profile)
+          params {::th/type :push-audit-events
+                  ::rpc/profile-id (:id profile)
+                  :events [{:name "use-library-color"
+                            :props {:project-id project-id}
+                            :timestamp (ct/now)
+                            :type "action"}]}
+          out (th/command! (with-meta params {:app.http/request http-request}))
+          rows (mapv decode-row (th/db-exec! ["select * from audit_log"]))]
+      (t/is (nil? (:error out)))
+      (t/is (= #{"frontend" "telemetry:frontend"} (set (map :source rows))))
+      (t/is (every? #(not (contains? (:props %) :team-id)) rows))
+      (t/is (every? #(= project-id (get-in % [:props :project-id])) rows)))))
+
+(t/deftest push-events-preserves-foreign-and-malformed-entity-props
+  (th/with-audit-config #{:nexus}
+    (let [prof       (th/create-profile* 1 {:is-active true})
+          other      (th/create-profile* 2 {:is-active true})
+          file       (th/create-file* 1 {:profile-id (:id prof)
+                                         :project-id (:default-project-id prof)})
+          params     {::th/type :push-audit-events
+                      ::rpc/profile-id (:id prof)
+                      :events [{:name "foreign-project"
+                                :props {:project-id (str (:default-project-id other))}
+                                :timestamp (ct/now)
+                                :type "action"}
+                               {:name "foreign-project-own-file"
+                                :props {:project-id (str (:default-project-id other))
+                                        :file-id (str (:id file))}
+                                :timestamp (ct/now)
+                                :type "action"}
+                               {:name "malformed-project"
+                                :props {:project-id "garbage"}
+                                :timestamp (ct/now)
+                                :type "action"}]}
+          params     (with-meta params {:app.http/request http-request})
+          out        (th/command! params)]
+      (t/is (nil? (:error out)))
+      (let [rows   (mapv decode-row (th/db-exec! ["select * from audit_log"]))
+            by-name (into {} (map (juxt :name :props)) rows)]
+        (t/is (= 3 (count rows)))
+        (t/is (not (contains? (get by-name "foreign-project") :team-id)))
+        (t/is (not (contains? (get by-name "foreign-project-own-file") :team-id)))
+        (t/is (= (str (:id file)) (get-in by-name ["foreign-project-own-file" :file-id])))
+        (t/is (= "garbage" (get-in by-name ["malformed-project" :project-id])))
+        (t/is (not (contains? (get by-name "malformed-project") :team-id)))))))
+
+(t/deftest push-events-enrichment-preserves-explicit-team-id
+  (th/with-audit-config #{:nexus}
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          other   (th/create-profile* 2 {:is-active true})
+          params  {::th/type :push-audit-events
+                   ::rpc/profile-id (:id prof)
+                   :events [{:name "navigate"
+                             :props {:team-id (str (:default-team-id other))
+                                     :project-id (str (:default-project-id prof))
+                                     :route "workspace"}
+                             :timestamp (ct/now)
+                             :type "action"}]}
+          params  (with-meta params {:app.http/request http-request})
+          out     (th/command! params)]
+      (t/is (nil? (:error out)))
+      (let [[row] (mapv decode-row (th/db-exec! ["select * from audit_log"]))]
+        (t/is (= (str (:default-team-id other)) (get-in row [:props :team-id])))))))
+
+(t/deftest public-ingest-preserves-repeated-team-route-params
+  (th/with-audit-config #{:nexus}
+    (let [profile  (th/create-profile* 1 {:is-active true})
+          teams    [(str (uuid/next)) (str (:default-team-id profile))]
+          params   {::th/type :push-audit-events
+                    ::rpc/profile-id (:id profile)
+                    :events [{:name "navigate"
+                              :type "action"
+                              :timestamp (ct/now)
+                              :props {:team-id teams
+                                      :project-id (:default-project-id profile)}}]}
+          out      (th/command! (with-meta params {:app.http/request http-request}))
+          rows     (mapv decode-row (th/db-exec! ["select * from audit_log"]))]
+      (t/is (nil? (:error out)))
+      (t/is (= 1 (count rows)))
+      (t/is (= teams (get-in (first rows) [:props :team-id]))))))
+
+(t/deftest push-events-preserves-client-team-in-telemetry
+  (th/with-audit-config #{:nexus :telemetry}
+    (let [profile (th/create-profile* 1 {:is-active true})
+          team-id (:default-team-id profile)
+          params  {::th/type :push-audit-events
+                   ::rpc/profile-id (:id profile)
+                   :events [{:name "use-library-color"
+                             :props {:team-id team-id}
+                             :timestamp (ct/now)
+                             :type "action"}]}
+          out     (th/command! (with-meta params {:app.http/request http-request}))
+          rows    (->> (th/db-exec! ["select * from audit_log"])
+                       (mapv decode-row))]
+      (t/is (nil? (:error out)))
+      (t/is (= #{"frontend" "telemetry:frontend"} (set (map :source rows))))
+      (t/is (every? #(= team-id (get-in % [:props :team-id])) rows)))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; TELEMETRY MODE (frontend ingest)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest push-events-telemetry-mode-stores-anonymized-row
-  ;; When telemetry is enabled and no consumer persists rows, frontend events
-  ;; must be stored with source="telemetry", empty props, zeroed ip,
-  ;; and context filtered to safe keys only.
+  ;; Without an audit consumer, telemetry stores only a reduced shadow row.
   (th/with-audit-config #{:telemetry}
     (let [prof    (th/create-profile* 1 {:is-active true})
           team-id (:default-team-id prof)
@@ -243,8 +612,7 @@
           (t/is (not (contains? ctx :external-session-id))))))))
 
 (t/deftest push-events-both-flags-creates-two-rows
-  ;; When a consumer persists rows and :telemetry is active, two rows
-  ;; should be stored: one full audit entry and one telemetry entry.
+  ;; A consumer and telemetry together produce full and reduced rows.
   ;; The profile is created before enabling :admin-console: team
   ;; bootstrap calls the real nitrate client, which is unconfigured
   ;; in tests.
@@ -484,7 +852,7 @@
         (t/is (= 0 (count (th/db-exec! ["select * from audit_log"]))))))))
 
 (defn- check-frontend-error-reports
-  [flags]
+  [flags persist?]
   (let [profile  (th/create-profile* 1 {:is-active true})
         requests (atom [])
         real-get @#'cf/get]
@@ -537,12 +905,14 @@
             (t/is (true? (sp/put! db-input sentinel 5000 ::timeout)))
             (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
             (t/is (true? (sp/put! mm-input sentinel 5000 ::timeout)))
-            (let [stored  (->> (th/db-exec! ["select * from server_error_report"])
-                               (map #(update % :content db/decode-transit-pgobject))
-                               (remove #(= "sentinel" (get-in % [:content :hint]))))
-                  reports (into {} (map (juxt #(get-in % [:content :hint]) identity)) stored)
-                  bodies  (map :text @requests)
-                  rows    (mapv decode-row (th/db-exec! ["select * from audit_log"]))]
+            (let [stored     (->> (th/db-exec! ["select * from server_error_report"])
+                                  (map #(update % :content db/decode-transit-pgobject))
+                                  (remove #(= "sentinel" (get-in % [:content :hint]))))
+                  reports    (into {} (map (juxt #(get-in % [:content :hint]) identity)) stored)
+                  bodies     (map :text @requests)
+                  rows       (mapv decode-row (th/db-exec! ["select * from audit_log"]))
+                  sources    (group-by :source rows)
+                  telemetry? (contains? flags :telemetry)]
               (t/is (= 2 (count stored)))
               (t/is (= #{"first crash" "second crash"} (set (keys reports))))
               (t/is (every? uuid? (map :id (vals reports))))
@@ -556,21 +926,27 @@
                   (t/is (and body (:id report)
                              (str/includes? body (str "dbg/error/" (:id report)))))))
               (t/is (= 2 (count (remove #(str/includes? % "sentinel") bodies))))
-              (if (contains? flags :nexus)
-                (do
-                  (t/is (= 8 (count rows)))
-                  (doseq [[hint kind] [["first crash" "unhandled-exception"]
-                                       ["second crash" "exception-page"]]]
-                    (let [report (get reports hint)
-                          matching (filter #(and (= kind (:name %)) (= "action" (:type %))) rows)
-                          full     (first (filter #(= "frontend" (:source %)) matching))
-                          shadow   (first (filter #(= "telemetry:frontend" (:source %)) matching))]
-                      (t/is (some? full))
-                      (t/is (= hint (get-in full [:props :hint])))
-                      (t/is (uuid? (:id full)))
-                      (t/is (uuid? (:id shadow)))
-                      (t/is (= 3 (count (set [(:id report) (:id full) (:id shadow)])))))))
-                (t/is (empty? rows)))))
+              (t/is (= (cond-> {}
+                         persist? (assoc "frontend" 4)
+                         telemetry? (assoc "telemetry:frontend" 4))
+                       (frequencies (map :source rows))))
+              (doseq [[hint kind] [["first crash" "unhandled-exception"]
+                                   ["second crash" "exception-page"]]]
+                (let [report              (get reports hint)
+                      matches?            #(and (= kind (:name %)) (= "action" (:type %)))
+                      [full :as full-rows] (filter matches? (get sources "frontend"))
+                      [shadow :as shadows] (filter matches? (get sources "telemetry:frontend"))]
+                  (t/is (= (if persist? 1 0) (count full-rows)))
+                  (when persist?
+                    (t/is (= hint (get-in full [:props :hint])))
+                    (t/is (uuid? (:id full)))
+                    (t/is (not= (:id report) (:id full))))
+                  (when telemetry?
+                    (t/is (= 1 (count shadows)))
+                    (t/is (uuid? (:id shadow)))
+                    (t/is (not= (:id report) (:id shadow)))
+                    (when persist?
+                      (t/is (not= (:id full) (:id shadow)))))))))
           (finally
             (sp/close db-input)
             (sp/close mm-input)
@@ -582,10 +958,16 @@
             (t/is (not (.isAlive mm-thread)))))))))
 
 (t/deftest frontend-error-reports-without-audit-rows
-  (check-frontend-error-reports #{:error-reporting}))
+  (check-frontend-error-reports #{:error-reporting} false))
+
+(t/deftest frontend-error-reports-with-telemetry-only
+  (check-frontend-error-reports #{:error-reporting :telemetry} false))
+
+(t/deftest frontend-error-reports-with-audit-only
+  (check-frontend-error-reports #{:error-reporting :nexus} true))
 
 (t/deftest frontend-error-reports-with-audit-and-telemetry
-  (check-frontend-error-reports #{:error-reporting :nexus :telemetry}))
+  (check-frontend-error-reports #{:error-reporting :nexus :telemetry} true))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; GET-ENVIRONMENT-DATA
@@ -942,33 +1324,35 @@
            (:profile-id (prepare-event nil {:some-data "value"})))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; PREPARE-RPC-EVENT TEAM-ID ENRICHMENT
+;; PREPARE-RPC-EVENT TEAM CONTEXT
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(t/deftest prepare-rpc-event-enriches-team-id-from-project-id
-  ;; An event that carries a project id resolves its team locally, so the
-  ;; downstream consumers do not need to join production tables.
+(t/deftest prepare-rpc-event-keeps-project-without-team-or-lookup
   (let [profile (th/create-profile* 1 {:is-active true})
         team    (th/create-team* 10 {:profile-id (:id profile)})
         project (th/create-project* 10 {:profile-id (:id profile)
                                         :team-id (:id team)})
-        result  (with-meta {} {::audit/props {:project-id (:id project)}})
-        event   (prepare-event (:id profile) result)]
-    (t/is (= (:id team) (get-in event [:props :team-id])))))
+        result  (with-meta {} {::audit/props {:project-id (:id project)}})]
+    (with-redefs [audit/get-team-ids (fn [& _] (throw (ex-info "unexpected audit lookup" {})))]
+      (let [event (prepare-event (:id profile) result)]
+        (t/is (= (:id project) (get-in event [:props :project-id])))
+        (t/is (not (contains? (:props event) :team-id)))))))
 
-(t/deftest prepare-rpc-event-enriches-team-id-from-file-id
+(t/deftest prepare-rpc-event-keeps-file-without-team-or-lookup
   (let [profile (th/create-profile* 1 {:is-active true})
         team    (th/create-team* 11 {:profile-id (:id profile)})
         project (th/create-project* 11 {:profile-id (:id profile)
                                         :team-id (:id team)})
         file    (th/create-file* 11 {:profile-id (:id profile)
                                      :project-id (:id project)})
-        result  (with-meta {} {::audit/props {:file-id (:id file)}})
-        event   (prepare-event (:id profile) result)]
-    (t/is (= (:id team) (get-in event [:props :team-id])))))
+        result  (with-meta {} {::audit/props {:file-id (:id file)}})]
+    (with-redefs [audit/get-team-ids (fn [& _] (throw (ex-info "unexpected audit lookup" {})))]
+      (let [event (prepare-event (:id profile) result)]
+        (t/is (= (:id file) (get-in event [:props :file-id])))
+        (t/is (not (contains? (:props event) :team-id)))))))
 
 (t/deftest prepare-rpc-event-keeps-existing-team-id
-  ;; The resolver never overwrites a team id the command already set.
+  ;; The producer's team remains part of the event.
   (let [profile (th/create-profile* 1 {:is-active true})
         team    (th/create-team* 12 {:profile-id (:id profile)})
         project (th/create-project* 12 {:profile-id (:id profile)
@@ -978,26 +1362,25 @@
         event   (prepare-event (:id profile) result)]
     (t/is (= (:id team) (get-in event [:props :team-id])))))
 
-(t/deftest prepare-rpc-event-does-not-resolve-without-project-or-file
-  ;; Read commands put the entity id under `:id`; enriching those would add a
-  ;; query to every read event, so the resolver must leave them untouched.
+(t/deftest prepare-rpc-event-keeps-malformed-team-without-lookup
+  (let [profile (th/create-profile* 1 {:is-active true})
+        file-id (uuid/next)
+        result  (with-meta {} {::audit/props {:team-id "invalid-team"
+                                              :file-id file-id}})
+        calls   (atom 0)]
+    (with-redefs [audit/get-team-ids (fn [& _] (swap! calls inc) #{})]
+      (let [event (prepare-event (:id profile) result)]
+        (t/is (= "invalid-team" (get-in event [:props :team-id])))
+        (t/is (= file-id (get-in event [:props :file-id])))
+        (t/is (zero? @calls))))))
+
+(t/deftest prepare-rpc-event-keeps-id-without-team
   (let [profile (th/create-profile* 1 {:is-active true})
         result  (with-meta {} {::audit/props {:id (uuid/next)}})
         event   (prepare-event (:id profile) result)]
     (t/is (not (contains? (:props event) :team-id)))))
 
-(t/deftest prepare-rpc-event-resolves-default-team-id
-  ;; The resolver adds the team id whenever it can resolve it, including the
-  ;; personal (default) team.
-  (let [profile (th/create-profile* 1 {:is-active true})
-        result  (with-meta {} {::audit/props {:project-id (:default-project-id profile)}})
-        event   (prepare-event (:id profile) result)]
-    (t/is (= (:default-team-id profile) (get-in event [:props :team-id])))))
-
-(t/deftest prepare-rpc-event-skips-team-id-resolution-for-reads
-  ;; Read events carry no consumer state: resolving their team would add a
-  ;; query to every read, so `get-*` names (plus the known non-get reads)
-  ;; are left untouched even when they carry a project or file id.
+(t/deftest prepare-rpc-event-keeps-read-events-unscoped
   (let [profile (th/create-profile* 1 {:is-active true})
         team    (th/create-team* 13 {:profile-id (:id profile)})
         project (th/create-project* 13 {:profile-id (:id profile)
@@ -1009,7 +1392,7 @@
       (let [result (with-meta {} {::audit/props props})
             event  (prepare-event (:id profile) cmd-name result)]
         (t/is (not (contains? (:props event) :team-id))
-              (str cmd-name " with " (keys props) " must not resolve team-id"))))))
+              (str cmd-name " with " (keys props) " must remain unscoped"))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; PREPARE-RPC-EVENT PROFILE-ID COERCION

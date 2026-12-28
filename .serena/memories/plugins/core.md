@@ -1,4 +1,4 @@
-# Plugins Architecture and Workflow
+# Plugins
 
 `plugins/`: standalone TypeScript/pnpm workspace for Plugin API packages and sample plugins. Related to, distinct from, frontend CLJS Plugin API runtime.
 
@@ -22,6 +22,7 @@
 - Publishing the libs to npm (release script flags, exact pins in `apps/composable-test-suite`, changelog header, then the MCP follow-up): `mem:workflow/releasing-plugins-and-mcp`.
 - Cross-cutting testing principles and anti-patterns: `mem:testing`.
 - JS Plugin API behavior inside Penpot app: `mem:frontend/plugin-api-to-cljs-binding`; TS declarations are not runtime code; many API objects are CLJS proxies in `frontend/src/app/plugins/*.cljs`.
+- For sandbox startup and plugin lifetime in `libs/plugins-runtime`, see `mem:plugins/runtime`.
 
 ## Sandbox and global cleanup
 

@@ -228,9 +228,13 @@
 
 (defn- build-email-template
   [id context]
-  (let [subj (render-email-template-part :subj id context)
-        text (render-email-template-part :txt id context)
-        html (render-email-template-part :html id context)]
+  ;; Templates supply the slash before both links and assets.
+  (let [context (cond-> context
+                  (some? (:public-uri context))
+                  (update :public-uri #(str/rtrim (str %) "/")))
+        subj    (render-email-template-part :subj id context)
+        text    (render-email-template-part :txt id context)
+        html    (render-email-template-part :html id context)]
     (when (or (not subj)
               (and (not text)
                    (not html)))
@@ -376,6 +380,12 @@
    ::jobs/decoder   (sm/decoder schema:params sm/json-transformer)
    ::jobs/validator (sm/validator schema:params)})
 
+(defn- select-log-body
+  [body]
+  (if (string? body)
+    body
+    (get body "text/plain")))
+
 (defn- send-to-logger!
   [_ email]
   (let [body (:body email)
@@ -383,12 +393,7 @@
                (println "email console dump:")
                (println "******** start email" (:id email) "**********")
                (pp/pprint (dissoc email :body))
-               (if (string? body)
-                 (println body)
-                 (println (->> body
-                               (filter #(= "text/plain" (:type %)))
-                               (map :content)
-                               first)))
+               (println (select-log-body body))
                (println "******** end email" (:id email) "**********"))]
     (l/raw! :info out)))
 
@@ -477,7 +482,8 @@
    [:invited-by ::sm/text]
    [:user-name {:optional true} [:maybe ::sm/text]]
    [:token ::sm/text]
-   [:organization schema:organization-data]])
+   [:organization schema:organization-data]
+   [:invited-as-viewer {:optional true} :boolean]])
 
 (def invite-to-organization
   "Organization member invitation email."

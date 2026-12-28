@@ -43,6 +43,15 @@
   gap: var(--sp-s);
 }
 
+.option-with-aside {
+  grid-template-columns: 1fr auto auto;
+
+  &.option-with-icon,
+  &.option-with-avatar {
+    grid-template-columns: auto 1fr auto auto;
+  }
+}
+
 .option-text {
   @include use-typography("body-small");
 
@@ -80,4 +89,53 @@
 .option-check {
   color: var(--token-options-icon-fg-color);
   min-width: var(--sp-l);
+}
+
+.option-aside {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+
+.option-hint {
+  @include use-typography("body-small");
+
+  font-style: italic;
+  color: var(--color-foreground-secondary);
+}
+
+.option-info {
+  display: flex;
+  color: var(--color-foreground-secondary);
+}
+
+.option-with-info {
+  position: relative;
+}
+
+.option-with-info.option-current {
+  height: auto;
+  min-height: $sz-32;
+}
+
+.option-info-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.option-info-text-visible {
+  @include use-typography("body-small");
+
+  position: static;
+  grid-column: 1 / -1;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  color: var(--color-foreground-secondary);
 }

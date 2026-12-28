@@ -321,6 +321,14 @@ jobs:
           MOCK_BACKEND: "1"
         run: pnpm --filter plugin-api-test-suite run test:ci
 
+      - name: Run shape export readiness tests (mocked, WebGL)
+        working-directory: ./plugins
+        env:
+          MOCK_BACKEND: "1"
+          RENDER_WASM: "true"
+          TEST_FILTER: "Shape export readiness"
+        run: pnpm --filter plugin-api-test-suite run test:ci
+
   # ── 3. Merge the per-shard integration reports ─────────────────────────
   merge-reports:
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.test-integration.result != 'skipped' }}

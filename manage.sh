@@ -83,9 +83,18 @@ export CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD);
 
 export IMAGEMAGICK_VERSION=7.1.2-32
 
-# Safe directory to avoid ownership errors with Git
+# Safe directory to avoid ownership errors with Git. --add appends on every
+# run, so only add it when missing, or ~/.config/git/config grows a duplicate
+# line per invocation.
+function ensure-git-safe-directory {
+    git config --global --get-all safe.directory | grep -qxF '/home/penpot/penpot' \
+        || git config --global --add safe.directory /home/penpot/penpot || true
+}
+
+# run-devenv adds it during its own setup, after parsing options; every other
+# command adds it here.
 if [[ "${1:-}" != "run-devenv" && "${1:-}" != "run-devenv-agentic" ]]; then
-    git config --global --add safe.directory /home/penpot/penpot || true
+    ensure-git-safe-directory
 fi
 
 # Set default java options
@@ -1056,7 +1065,7 @@ function run-devenv {
         return 1
     fi
 
-    git config --global --add safe.directory /home/penpot/penpot || true
+    ensure-git-safe-directory
 
     # Pre-flight: config.js must exist for agentic mode. The file is gitignored;
     # without it the frontend never sets 'enable-mcp', so the agent can't drive

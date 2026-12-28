@@ -1,5 +1,12 @@
 # Frontend Testing and Live Verification
 
+Choose guidance by task:
+- Test design and output discipline: `mem:testing`.
+- CLJS events, helpers or UI logic against mocks: `mem:frontend/testing-unit`; composable component behavior: `mem:frontend/composable-component-tests`.
+- Playwright integration specs with a release bundle: `mem:frontend/testing-playwright` (only on explicit request); CI jobs consuming that bundle: `mem:frontend/e2e-ci-workflow`.
+- For lint, unit tests and format together, run `./scripts/ci frontend` from the repo root; see `mem:scripts/ci`.
+- For live inspection use `mem:frontend/cljs-repl`; for real input use `mem:frontend/playwright-gestures`. For failed compile or hot reload use `mem:frontend/compile-diagnostics`; for a runtime crash use `mem:frontend/handling-crashes`.
+
 Frontend validation: CLJS + React/Rumext + RxJS/Potok; SCSS modules; shared CLJC from `common/`.
 
 ## Unit tests
@@ -7,6 +14,7 @@ Frontend validation: CLJS + React/Rumext + RxJS/Potok; SCSS modules; shared CLJC
 READ `mem:testing` FIRST — it defines the execution discipline (no piping, tee to file, preferred commands) that applies to all CLJS/JS test runs.
 
 Frontend unit tests live under `frontend/test/frontend_tests/` and use `cljs.test`. They should be deterministic, avoid DOM/UI integration where possible, and mock side effects such as RPC, storage, timers, or network access.
+- The test runner installs a process-wide no-op for `dwth/update-thumbnail` before any test: the thumbnail queue is global and deferred, so a render enqueued by one test can fire in another and reach `window.getComputedStyle`, which the headless runner lacks. Per-namespace `ths/stub-thumbnails` fixtures capture and restore this stub; `clear-thumbnail` stays real because `workspace-thumbnails-test` calls it directly. To test a thumbnail update, restore the constructor with `ths/get-original-update-thumbnail` inside `mock/with-mocks*`, stub `q/enqueue-unique` in that same scope, and wait for the request before delivering the mocked render result.
 
 ### Async-first stance
 
@@ -44,7 +52,7 @@ To assert over emitted event sequences, observe termination: subscribe through `
 - Teardown belongs to the terminal continuation, never to `finally`-around-triggers (it would dispose in-flight flows).
 - A body that awaits must be `(^:async fn …)` even if the rest is sync; sync sequences are atomic vs the event loop.
 - The `:esm` test build cannot load the CommonJS `sax` module behind `tubax`, so SVG parsing fails in tests (`dwm/valid-svg-string?` answers false, `dwm/svg->clj` errors): mock both with the parsed data.
-- `set!` mocks are global and outlive the fixture, so a flow another module left running (a store's pending timer) can still reach the mocked transport mid-test; `with-persistence` records every command for that reason. Filter to the commands your layer issues — persistence only sends `update-file` — before counting or asserting emptiness, and never let a stray call release a `wait-for` on one.
+- A flow left running by another test can reach a global `set!` mock. `with-persistence` admits `update-file-v2` only if the file and ordered commit IDs match a batch in the test store's persistence index, even for files not loaded in the store. Other commands must target a file or comment thread in the store. Foreign calls log a warning and return an empty stream; only admitted calls enter `:requests`, signal `:requests$`, or use the response mock. When asserting on saves, filter admitted calls to `:update-file-v2` if the scenario also sends other RPCs.
 
 From `frontend/`:
 - Full unit test run (always builds, suppressed output): `pnpm run test:quiet`.
@@ -52,6 +60,7 @@ From `frontend/`:
 - Focus a frontend CLJS test namespace: `pnpm run test:quiet -- --focus frontend-tests.logic.components-and-tokens`.
 - Focus one frontend CLJS test var: `pnpm run test:quiet -- --focus frontend-tests.logic.components-and-tokens/change-spacing-token-in-main-updates-copy-layout`.
 - Quiet `app.*` logging during a run: append `--log-level warn` (or `trace|debug|info|warn|error`).
+- Generative component tests, which the default run and CI skip: `pnpm run test:generative`. Required before creating a PR that touches component behavior; see `mem:common/testing`.
 - Build test target only (no run): `pnpm run build:test`.
 - After `build:test` has been run, run the compiled runner directly: `node target/tests/test.js [--focus ...] [--log-level ...]`.
 - Watch tests: `pnpm run watch:test`.

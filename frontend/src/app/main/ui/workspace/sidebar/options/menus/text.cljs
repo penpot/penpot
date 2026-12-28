@@ -21,7 +21,6 @@
    [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
-   [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.title-bar :refer [title-bar*]]
    [app.main.ui.context :as ctx]
@@ -36,7 +35,6 @@
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.object :as obj]
-   [app.util.text.content :as content]
    [app.util.text.ui :as txu]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
@@ -51,6 +49,9 @@
   "True when the token-typography-row feature flag is enabled.
   Evaluated once at module load time; cf/flags is immutable after startup."
   (contains? cf/flags :token-typography-row))
+
+(def ^:private text-lists-flag-enabled?
+  (contains? cf/flags :text-editor-wasm-v1-lists))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Sub-components
@@ -150,8 +151,7 @@
 
 (mf/defc grow-options*
   [{:keys [ids values on-blur]}]
-  (let [grow-type       (:grow-type values)
-        editor-instance (mf/deref refs/workspace-editor)
+  (let [grow-type (:grow-type values)
         options
         (mf/with-memo []
           [{:value "fixed"
@@ -169,18 +169,12 @@
 
         handle-change
         (mf/use-fn
-         (mf/deps ids on-blur editor-instance)
+         (mf/deps ids on-blur)
          (fn [value]
            (on-blur)
            (let [uid (js/Symbol)
                  grow-type (keyword value)]
              (st/emit! (dwu/start-undo-transaction uid))
-             (when (features/active-feature? @st/state "text-editor/v2")
-               (let [content (when editor-instance
-                               (content/dom->cljs (dwt/get-editor-root editor-instance)))]
-                 (when (some? content)
-                   (st/emit! (dwt/v2-update-text-shape-content (first ids) content :finalize? true)))))
-
              (st/emit! (dwsh/update-shapes ids #(assoc % :grow-type grow-type)))
 
              (when (features/active-feature? @st/state "render-wasm/v1")
@@ -230,6 +224,37 @@
                          :allow-empty  true
                          :options      options}]]))
 
+(mf/defc list-options*
+  [{:keys [values on-change on-blur]}]
+  (let [list-style-type (:list-style-type values)
+        ;; Mixed selections leave no option selected
+        selected        (if (= list-style-type :multiple)
+                          nil
+                          (d/nilv list-style-type "none"))
+        options
+        (mf/with-memo []
+          [{:value "none"
+            :id    "list-style-none"
+            :label (tr "workspace.options.text-options.list-none")
+            :icon  i/remove}
+           {:value "disc"
+            :id    "list-style-disc"
+            :label (tr "workspace.options.text-options.list-bullets")
+            :icon  i/view-as-list}])
+
+        handle-change
+        (mf/use-fn
+         (mf/deps on-change on-blur)
+         (fn [value]
+           (on-change {:list-style-type value})
+           (when (some? on-blur) (on-blur))))]
+
+    [:div {:class (stl/css :list-options)}
+     [:> radio-buttons* {:selected  selected
+                         :on-change handle-change
+                         :name      "list-options"
+                         :options   options}]]))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Helpers
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -276,6 +301,8 @@
                      (get n-values :grow-type))
          (identical? (get o-values :letter-spacing)
                      (get n-values :letter-spacing))
+         (identical? (get o-values :list-style-type)
+                     (get n-values :list-style-type))
          (identical? (get o-values :line-height)
                      (get n-values :line-height))
          (identical? (get o-values :text-align)
@@ -360,6 +387,10 @@
         ;; --- Helpers
         multiple?       (->> values vals (d/seek #(= % :multiple)))
 
+        ;; v3 can be toggled at runtime, so it is read on render
+        text-editor-v3?      (features/use-feature "text-editor-wasm/v1")
+        text-lists-enabled?  (and text-lists-flag-enabled? text-editor-v3?)
+
         apply-token!
         (mf/use-fn
          (mf/deps ids typography-tokens)
@@ -370,8 +401,7 @@
              (st/emit!
               (dwta/apply-token {:shape-ids         ids
                                  :attributes        #{:typography}
-                                 :token             token
-                                 :on-update-shape   dwta/update-typography})))))
+                                 :token             token})))))
         label
         (mf/with-memo [type]
           (case type
@@ -596,4 +626,7 @@
           [:div {:class (stl/css :text-decoration-options)}
            [:> vertical-align* common-props]
            [:> text-decoration-options* (mf/spread-props common-props {:token-applied current-token-name})]
-           [:> text-direction-options* common-props]])])]))
+           [:> text-direction-options* common-props]])
+
+        (when (and more-options-open? text-lists-enabled?)
+          [:> list-options* common-props])])]))

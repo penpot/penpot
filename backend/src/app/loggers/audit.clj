@@ -504,9 +504,7 @@
     WHERE f.id = ANY(?::uuid[])")
 
 (def ^:private xf:team-ids
-  "Transducer: pull the team id out of a team/project/file resolution
-  row. Allocated once so hot paths (every audited RPC) do not rebuild
-  it per call."
+  "Transducer: pull the team id out of a team/project/file resolution row."
   (map :team-id))
 
 (defn- resolve-team-ids
@@ -531,8 +529,7 @@
   consumers never join production tables. The pure part runs without
   touching the database; each lookup resolves its connection lazily,
   only when it has ids (reusing the caller transaction). Every id
-  reaching this function is a UUID already (RPC params and frontend
-  ingest travel as transit, jobs read DB rows): anything else is a
+  reaching this function must already be a UUID; anything else is a
   bug at the source, never coerced here."
   [cfg {:keys [team-ids project-ids file-ids]}]
   (let [direct (into #{} team-ids)]
@@ -543,37 +540,6 @@
         (into (if (seq file-ids)
                 (resolve-team-ids cfg :file file-ids)
                 #{})))))
-
-(def ^:private read-event-names
-  "Read commands excluded from team-id resolution on top of the `get-*`
-  prefix: their events carry no consumer state, so the lookup would only
-  tax the read path."
-  #{"has-file-libraries"})
-
-(defn- read-event?
-  [event-name]
-  (or (str/starts-with? event-name "get-")
-      (contains? read-event-names event-name)))
-
-(defn- enrich-team-id
-  "Adds the team id to the event props when it is missing and can be resolved
-  locally, so consumers do not have to join production tables. Only events that
-  already carry a project or file id are considered: read commands put the
-  entity id under `:id`, and resolving those would add a query to every read."
-  [cfg event-name props]
-  (if (or (:team-id props)
-          (read-event? event-name)
-          (and (nil? (:project-id props))
-               (nil? (:file-id props))))
-    props
-    (let [project-id (:project-id props)
-          file-id    (:file-id props)
-          team-id    (or (when (some? project-id)
-                           (first (get-team-ids cfg {:project-ids [project-id]})))
-                         (when (some? file-id)
-                           (first (get-team-ids cfg {:file-ids [file-id]}))))]
-      (cond-> props
-        (some? team-id) (assoc :team-id team-id)))))
 
 (defn prepare-rpc-event
   [cfg mdata params result]
@@ -599,11 +565,6 @@
         props        (-> (or (::replace-props resultm)
                              (merge params (::props resultm)))
                          (clean-props))
-
-        ;; Resolve the team locally when the event carries a project or file
-        ;; id, so the consumers do not need to join production tables.
-        ;; Reads are excluded: their events carry no consumer state.
-        props        (enrich-team-id cfg event-name props)
 
         context      (-> (::context resultm)
                          (merge (prepare-context-from-request request))

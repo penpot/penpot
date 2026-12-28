@@ -8,16 +8,22 @@
   (:require
    [app.common.data :as d]
    [app.common.data.macros :as dm]
+   [app.common.files.changes :as cfc]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.shapes-helpers :as cfsh]
+   [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
+   [app.common.geom.shapes.flex-layout :as flex]
+   [app.common.geom.shapes.grid-layout :as grid]
    [app.common.logic.variant-properties :as clvp]
+   [app.common.math :as mth]
    [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape.interactions :as ctsi]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.shape.radius :as ctsr]
    [app.common.types.shape.token :as ctst]
    [app.common.types.text :as ctt]
    [app.common.types.token :as cto]
@@ -25,6 +31,18 @@
    [clojure.set :as set]))
 
 (def text-typography-style-attrs (set ctt/text-typography-attrs))
+
+(defn- relative-position
+  "Position of `shape` on `axis` (`:x` or `:y`) relative to its parent board,
+  the one the position tokens give. `points` gives the points of a shape
+  (by default its own)."
+  ([objects shape axis]
+   (relative-position objects shape axis :points))
+  ([objects shape axis points]
+   (let [bbox  (-> (points shape) grc/points->rect)
+         frame (cfh/get-parent-frame objects shape)
+         fbox  (some-> (points frame) grc/points->rect)]
+     (- (get bbox axis) (get (or fbox frame) axis 0)))))
 
 (defn- generate-unapply-tokens
   "When updating attributes that have a token applied, we must unapply it, because the value
@@ -34,6 +52,19 @@
   (let [new-objects     (pcb/get-objects changes)
         mod-obj-changes (->> (:redo-changes changes)
                              (filter #(= (:type %) :mod-obj)))
+
+        ;; The points the changes set, which the objects of the builder lack
+        ;; when it skips applying them locally
+        new-points
+        (into {}
+              (for [change mod-obj-changes
+                    op     (:operations change)
+                    :when  (and (= :set (:type op)) (= :points (:attr op)))]
+                [(:id change) (:val op)]))
+
+        points-after
+        (fn [shape]
+          (get new-points (:id shape) (:points shape)))
 
         text-changed-attrs
         (fn [shape]
@@ -62,7 +93,18 @@
                                    (not (zero? changed-item-index))
                                    (= (first (get shape attr))
                                       (first (get (get new-objects shape-id) attr)))))
-                token-attrs (when-not later-item?
+                ;; Position tokens are relative to the parent board
+                same-place? (and (contains? #{:x :y} attr)
+                                 (if (contains? new-points shape-id)
+                                   (mth/close? (relative-position objects shape attr)
+                                               (relative-position objects shape attr points-after))
+                                   (when-let [new-shape (get new-objects shape-id)]
+                                     (mth/close? (relative-position objects shape attr)
+                                                 (relative-position new-objects new-shape attr)))))
+                ;; a radius token names a corner as the shape shows it
+                attr        (cond->> attr
+                              (contains? #{:r1 :r2 :r3 :r4} attr) (ctsr/shown-corner shape))
+                token-attrs (when-not (or later-item? same-place?)
                               (if (and (cfh/text-shape? shape) (= attr :content))
                                 (text-changed-attrs shape)
                                 (cto/shape-attr->token-attrs attr changed-sub-attr)))]
@@ -84,14 +126,37 @@
 
     (reduce check-shape changes mod-obj-changes)))
 
+(defn touch-text-typography
+  "Applying a typography authors every unit it sets, even equal values.
+   Merely editing text content keeps the ordinary changed-unit rule."
+  [shape]
+  (if (and (= :text (:type shape)) (ctk/in-component-copy? shape))
+    (-> shape
+        (update :touched (fnil into #{})
+                #{:content-group :text-content-typography :text-content-family
+                  :text-content-weight :text-content-size :text-content-line-height
+                  :text-content-spacing :text-content-case})
+        (dissoc :remote-synced))
+    shape))
+
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment?]}]
-  (let [changes   (reduce
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context derived?]}]
+  (let [redo-count (count (:redo-changes changes))
+        before    (or objects (pcb/lookup-objects changes))
+        changes   (reduce
                    (fn [changes id]
-                     (let [opts {:attrs attrs
+                     ;; a shape the transform leaves untouched changes only
+                     ;; as a consequence of it: no attribute touches
+                     (let [ignore (or (true? (get ignore-tree id)) ignore-touched)
+                           opts {:attrs attrs
                                  :ignore-geometry? (get ignore-tree id)
-                                 :ignore-touched ignore-touched
-                                 :with-objects? with-objects?}]
+                                 ;; the radius tokens a flip moves with their
+                                 ;; corners are no override
+                                 :ignore-touched (if (and (not ignore) (contains? attrs :applied-tokens))
+                                                   #{:applied-tokens}
+                                                   ignore)
+                                 :with-objects? with-objects?
+                                 :derived? derived?}]
                        (pcb/update-shapes changes [id] update-fn (d/without-nils opts))))
                    (cond-> changes
                      (some? objects) (pcb/with-objects objects))
@@ -100,13 +165,61 @@
         ;; explicitly.
         grid-ids (when-not (or translation? skip-grid-reassignment?)
                    (->> ids (filter (partial ctl/grid-layout? objects))))
+        hidden-grid-ids
+        (when-not (or translation? skip-grid-reassignment?)
+          (let [after (pcb/lookup-objects changes)]
+            (into (d/ordered-set)
+                  (keep (fn [id]
+                          (let [old (get before id)
+                                new (get after id)
+                                parent-id (:parent-id new)]
+                            (when (and (not= (boolean (:hidden old)) (boolean (:hidden new)))
+                                       (ctl/grid-layout? after parent-id))
+                              parent-id))))
+                  ids)))
         changes (cond-> changes
                   (seq grid-ids)
-                  (-> (pcb/update-shapes grid-ids ctl/assign-cell-positions {:with-objects? true})
-                      (pcb/reorder-grid-children ids))
+                  (as-> changes
+                        ;; a grid the update does not touch reassigns its cells as a consequence
+                        (reduce (fn [changes id]
+                                  (pcb/update-shapes changes [id] ctl/assign-cell-positions
+                                                     {:with-objects? true
+                                                      :ignore-touched (boolean (or (true? (get ignore-tree id)) ignore-touched))}))
+                                changes grid-ids)
+                    (pcb/reorder-grid-children changes ids))
 
-                  (not ignore-touched)
-                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))]
+                  (seq hidden-grid-ids)
+                  (-> (pcb/update-shapes hidden-grid-ids ctl/assign-cells
+                                         {:with-objects? true :ignore-touched true})
+                      (pcb/reorder-grid-children hidden-grid-ids))
+
+                  (not (true? ignore-touched))
+                  (generate-unapply-tokens objects changed-sub-attr changed-item-index))
+
+        ;; Only validate changes on a page (not on a component container)
+        page-id (when (pcb/has-page-id? changes)
+                  (pcb/get-page-id changes))
+
+        ;; Only validate when the update actually produced changes: an
+        ;; otherwise no-op update would add a commit of its own.
+        changed? (> (count (:redo-changes changes)) redo-count)
+
+        ;; skip-validation? is for updates that can't break the references
+        ;; between components (e.g. geometry only). The validation covers
+        ;; the whole instance, so it could stop on copies that other
+        ;; changes have not synced yet. Computing the instance roots is only
+        ;; worth it when the validation is going to run.
+        modified-components (when (and changed? page-id (not skip-validation?))
+                              (ctn/get-all-instance-roots objects ids))
+
+        changes (if (seq modified-components)
+                  (pcb/validate-shapes changes
+                                       page-id
+                                       modified-components
+                                       (cond-> (str "generate-update-shapes: " ids " " attrs)
+                                         (some? extra-context)
+                                         (str " \n  -> from " extra-context)))
+                  changes)]
     changes))
 
 (defn- generate-update-shape-flags
@@ -233,6 +346,17 @@
              changes
              copy-deletions))
 
+(defn- groups-losing-mask
+  "The masked groups whose mask, their first child, is among `ids`."
+  [objects ids]
+  (into #{}
+        (keep (fn [id]
+                (let [parent (get objects (:parent-id (get objects id)))]
+                  (when (and (:masked-group parent)
+                             (= id (first (:shapes parent))))
+                    (:id parent)))))
+        ids))
+
 (defn generate-delete-shapes
   ([changes file page objects ids options]
    (generate-delete-shapes (-> changes
@@ -256,10 +380,11 @@
    (let [objects (pcb/get-objects changes)
          data    (pcb/get-library-data changes)
          page-id (pcb/get-page-id changes)
-         page    (or (pcb/get-page changes)
-                     (ctpl/get-page data page-id))
-
+         page    (if (pcb/has-page? changes)
+                   (pcb/get-page changes)
+                   (ctpl/get-page data page-id))
          ids     (cfh/clean-loops objects ids)
+
          in-component-copy?
          (fn [shape-id]
            ;; Look for shapes that are inside a component copy, but are
@@ -268,7 +393,7 @@
            ;; If we want to specifically allow altering the copies, this is
            ;; a special case, like a component swap, in which case we want
            ;; to delete the old shape
-           (let [shape           (get objects shape-id)]
+           (let [shape (get objects shape-id)]
              (and (ctn/has-any-copy-parent? objects shape)
                   (not allow-altering-copies))))
 
@@ -289,21 +414,10 @@
 
          lookup  (d/getf objects)
 
+         ;; a group whose mask is deleted becomes a plain group
          groups-to-unmask
          (when-not ignore-mask
-           (reduce (fn [group-ids id]
-                     ;; When the shape to delete is the mask of a masked group,
-                     ;; the mask condition must be removed, and it must be
-                     ;; converted to a normal group.
-                     (let [obj    (lookup id)
-                           parent (lookup (:parent-id obj))]
-                       (if (and (:masked-group parent)
-                                (= id (first (:shapes parent))))
-                         (conj group-ids (:id parent))
-                         group-ids)))
-                   #{}
-                   ids-to-delete)
-           [])
+           (groups-losing-mask objects ids-to-delete))
 
          id-to-delete? (set ids-to-delete)
 
@@ -434,10 +548,18 @@
                      (pcb/remove-objects ids-to-delete {:ignore-touched ignore-touched})
                      (pcb/remove-objects empty-parents)
                      (generate-copy-deletions data page pages-index copy-deletions)
+                     (pcb/update-shapes all-parents
+                                        (fn [shape objects]
+                                          (if (ctl/grid-layout? shape)
+                                            (ctl/assign-cell-positions shape objects)
+                                            shape))
+                                        {:ignore-touched true :with-objects? true})
                      (pcb/resize-parents all-parents)
+                     ;; a copy's group unmasked as its main's is no override
                      (pcb/update-shapes groups-to-unmask
                                         (fn [shape]
-                                          (assoc shape :masked-group false)))
+                                          (assoc shape :masked-group false))
+                                        {:ignore-touched (boolean ignore-touched)})
                      (pcb/update-shapes (map :id interacting-shapes)
                                         (fn [shape]
                                           (d/update-when shape :interactions
@@ -445,7 +567,20 @@
                                                            (into []
                                                                  (remove #(and (ctsi/has-destination %)
                                                                                (id-to-delete? (:destination %))))
-                                                                 interactions))))))]
+                                                                 interactions))))))
+
+         modified-components (ctn/get-all-instance-roots objects all-deleted-ids)
+
+         ;; There is no need to validate deleted objects. Probably also no need to validate hidden or unmasked objects,
+         ;; but we may think of it
+
+         changes (if (seq modified-components)
+                   (pcb/validate-shapes changes
+                                        page-id
+                                        modified-components
+                                        (str "generate-delete-shapes: " ids))
+                   changes)]
+
      [all-parents changes])))
 
 
@@ -461,8 +596,8 @@
             #{}
             (remove #(= % excluded-parent-id) parent-ids))))
 
-(defn generate-relocate
-  [changes parent-id to-index ids & {:keys [cell ignore-parents?]}]
+(defn- generate-relocate-valid
+  [changes parent-id to-index ids {:keys [cell ignore-parents?]}]
   (let [objects     (pcb/get-objects changes)
         ids         (cfh/order-by-indexed-shapes objects ids)
         shapes      (map (d/getf objects) ids)
@@ -480,9 +615,6 @@
         child-heads-ids (map :id child-heads)
 
         variant-shapes (filter ctk/is-variant? shapes)
-
-        component-main-parent
-        (ctn/find-component-main objects parent false)
 
         groups-to-delete
         (loop [current-id  (first parents)
@@ -512,62 +644,28 @@
                        removed-id?
                        result)))))
 
+        ;; a group whose mask moves out of it becomes a plain group
         groups-to-unmask
-        (reduce (fn [group-ids id]
-                  ;; When a masked group loses its mask shape, because it's
-                  ;; moved outside the group, the mask condition must be
-                  ;; removed, and it must be converted to a normal group.
-                  (let [obj (get objects id)
-                        parent (get objects (:parent-id obj))]
-                    (if (and (:masked-group parent)
-                             (= id (first (:shapes parent)))
-                             (not= (:id parent) parent-id))
-                      (conj group-ids (:id parent))
-                      group-ids)))
-                #{}
-                ids)
-
-        ;; TODO: Probably implementing this using loop/recur will
-        ;; be more efficient than using reduce and continuous data
-        ;; desturcturing.
-
-        ;; Sets the correct components metadata for the moved shapes
-        ;; `shapes-to-detach` Detach from a component instance a shape that was inside a component and is moved outside
-        ;; `shapes-to-deroot` Removes the root flag from a component instance moved inside another component
-        ;; `shapes-to-reroot` Adds a root flag when a nested component instance is moved outside
-        [shapes-to-detach shapes-to-deroot shapes-to-reroot]
-        (reduce (fn [[shapes-to-detach shapes-to-deroot shapes-to-reroot] id]
-                  (let [shape                  (get objects id)
-                        parent                 (get objects parent-id)
-                        component-shape        (ctn/get-component-shape objects shape)
-                        component-shape-parent (ctn/get-component-shape objects parent {:allow-main? true})
-                        root-parent            (ctn/get-instance-root objects parent)
-
-                        detach? (and (ctk/in-component-copy-not-head? shape)
-                                     (not= (:id component-shape)
-                                           (:id component-shape-parent)))
-                        deroot? (and (ctk/instance-root? shape)
-                                     root-parent)
-                        reroot? (and (ctk/subinstance-head? shape)
-                                     (not component-shape-parent))
-
-                        ids-to-detach (when detach?
-                                        (cons id (cfh/get-children-ids objects id)))]
-
-                    [(cond-> shapes-to-detach detach? (into ids-to-detach))
-                     (cond-> shapes-to-deroot deroot? (conj id))
-                     (cond-> shapes-to-reroot reroot? (conj id))]))
-                [[] [] []]
-                (->> ids
-                     (mapcat #(ctn/get-child-heads objects %))
-                     (map :id)))
+        (disj (groups-losing-mask objects ids) parent-id)
 
         index-cell-data  (when to-index (ctl/get-cell-by-index parent to-index))
         cell (or cell (and index-cell-data [(:row index-cell-data) (:column index-cell-data)]))
 
 
         ;; Parents that are a variant-container that becomes empty
-        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)]
+        empty-variant-cont (find-empty-variant-containers objects parent-id ids all-parents)
+
+        ;; Variant containers changed by the move: the ones the variants come
+        ;; from (unless they are deleted for being empty) and the one they go
+        ;; into. The shapes taken out of a variant are validated by
+        ;; generate-make-shapes-no-variant
+        variant-cont-to-validate
+        (cond-> (into #{}
+                      (comp (keep :variant-id)
+                            (remove empty-variant-cont))
+                      variant-shapes)
+          (ctk/is-variant-container? parent)
+          (conj parent-id))]
 
     (if (and (ctk/is-variant-container? parent)
              (not (every? ctk/main-instance? shapes)))
@@ -575,20 +673,12 @@
       (-> changes
           ;; Remove layout-item properties and tokens when moving a shape outside a layout
           (cond-> (not (ctl/any-layout? parent))
-            (-> (pcb/update-shapes ids ctl/remove-layout-item-data)
+            (-> (pcb/update-shapes ids ctl/remove-layout-item-data {:ignore-touched true})
                 (pcb/update-shapes ids cto/unapply-layout-item-tokens)))
 
-          ;; Remove the hide in viewer flag
+          ;; Hide in the viewer the boards moved into a board
           (cond-> (and (not= uuid/zero parent-id) (cfh/frame-shape? parent))
             (pcb/update-shapes ids #(cond-> % (cfh/frame-shape? %) (assoc :hide-in-viewer true))))
-
-          ;; Remove the swap slots if it is moving to a different component
-          (pcb/update-shapes
-           child-heads-ids
-           (fn [shape]
-             (cond-> shape
-               (not= component-main-parent (ctn/find-component-main objects shape false))
-               (ctk/remove-swap-slot))))
 
           ;; Remove component-root property when moving a shape inside a component
           (cond-> (ctn/get-instance-root objects parent)
@@ -611,6 +701,14 @@
                              shapes
                              to-index)
 
+          ;; A move also removes children from their previous layout.
+          (pcb/update-shapes (disj all-parents parent-id)
+                             (fn [shape objects]
+                               (if (ctl/grid-layout? shape)
+                                 (ctl/assign-cell-positions shape objects)
+                                 shape))
+                             {:ignore-touched true :with-objects? true})
+
           ;; Remove empty groups
           (pcb/remove-objects groups-to-delete)
 
@@ -618,19 +716,6 @@
           (pcb/update-shapes groups-to-unmask
                              (fn [shape]
                                (assoc shape :masked-group false)))
-
-          ;; Detach shapes moved out of their component
-          (pcb/update-shapes shapes-to-detach ctk/detach-shape)
-
-          ;; Make non root a component moved inside another one
-          (pcb/update-shapes shapes-to-deroot
-                             (fn [shape]
-                               (assoc shape :component-root nil)))
-
-          ;; Make root a subcomponent moved outside its parent component
-          (pcb/update-shapes shapes-to-reroot
-                             (fn [shape]
-                               (assoc shape :component-root true)))
 
           ;; Reset constraints depending on the new parent
           (pcb/update-shapes ids
@@ -673,8 +758,8 @@
                          ;; Assign the cell when pushing into a specific grid cell
                          (cond-> (some? cell)
                            (-> (ctl/free-cell-shapes ids)
-                               (ctl/push-into-cell ids row column)
-                               (ctl/assign-cells objects)))
+                               (ctl/push-into-cell ids row column)))
+                         (ctl/assign-cells objects)
                          (ctl/assign-cell-positions objects))))
                  {:with-objects? true})
                 (pcb/reorder-grid-children [parent-id])))
@@ -688,12 +773,26 @@
 
           ;; Remove parents when are a variant-container that becomes empty
           (cond-> (seq empty-variant-cont)
-            (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+            (#(second (generate-delete-shapes % empty-variant-cont {}))))
 
-(defn generate-move-shapes-into-frame
-  "Reparent `shapes` into `frame-id`, stripping variant records when a
-   variant main leaves its container. The builder must already have
-   objects and library data."
+          (cond-> (seq variant-cont-to-validate)
+            (pcb/validate-shapes (pcb/get-page-id changes)
+                                 variant-cont-to-validate
+                                 (str "generate-relocate: " (vec ids) " to parent " parent-id)))))))
+
+(defn generate-relocate
+  "Move `ids` into `parent-id`, with the changes that keep components,
+   variants, layouts and constraints coherent. Shapes whose move
+   `cfc/valid-move?` refuses are left out; with none left, `changes` is
+   returned as is."
+  [changes parent-id to-index ids & {:as options}]
+  (let [objects (pcb/get-objects changes)
+        ids     (filterv #(cfc/valid-move? objects parent-id %) ids)]
+    (if (empty? ids)
+      changes
+      (generate-relocate-valid changes parent-id to-index ids options))))
+
+(defn- generate-move-shapes-into-frame-valid
   [changes frame-id shapes objects remove-layout-data?]
   (let [parent-id          (dm/get-in objects [frame-id :parent-id])
         ids                (remove #(= % parent-id) shapes)
@@ -712,6 +811,70 @@
           (cfsh/prepare-move-shapes-into-frame frame-id shapes objects remove-layout-data?)
           (cond-> (seq empty-variant-cont)
             (#(second (generate-delete-shapes % empty-variant-cont {}))))))))
+
+(defn generate-move-shapes-into-frame
+  "Reparent `shapes` into `frame-id`, stripping variant records when a
+   variant main leaves its container. Shapes whose move `cfc/valid-move?`
+   refuses are left out; with none left, `changes` is returned as is. The
+   builder must already have objects and library data."
+  [changes frame-id shapes objects remove-layout-data?]
+  (let [shapes (filterv #(cfc/valid-move? objects frame-id %) shapes)]
+    (if (empty? shapes)
+      changes
+      (generate-move-shapes-into-frame-valid changes frame-id shapes objects remove-layout-data?))))
+
+(def initial-flex-layout
+  {:layout                 :flex
+   :layout-flex-dir        :row
+   :layout-gap-type        :multiple
+   :layout-gap             {:row-gap 0 :column-gap 0}
+   :layout-align-items     :start
+   :layout-justify-content :start
+   :layout-align-content   :stretch
+   :layout-wrap-type       :nowrap
+   :layout-padding-type    :simple
+   :layout-padding         {:p1 0 :p2 0 :p3 0 :p4 0}})
+
+(def initial-grid-layout
+  {:layout :grid
+   :layout-grid-dir        :row
+   :layout-gap-type        :multiple
+   :layout-gap             {:row-gap 0 :column-gap 0}
+   :layout-align-items     :start
+   :layout-justify-items   :start
+   :layout-align-content   :stretch
+   :layout-justify-content :stretch
+   :layout-padding-type    :simple
+   :layout-padding         {:p1 0 :p2 0 :p3 0 :p4 0}
+   :layout-grid-cells      {}
+   :layout-grid-rows       []
+   :layout-grid-columns    []})
+
+(defn layout-initializer
+  "A function of a shape and the objects that gives the shape a layout of
+  `type` (`:flex` or `:grid`), with its parameters calculated from its
+  children when `calculate-params?`. A shape that was not a board
+  (`from-frame?` false) also shows its content and hides in the viewer."
+  [type from-frame? calculate-params?]
+  (let [[initial-layout-data calculate-params]
+        (case type
+          :flex [initial-flex-layout flex/calculate-params]
+          :grid [initial-grid-layout grid/calculate-params])]
+
+    (fn [shape objects]
+      (let [shape
+            (-> shape
+                (merge initial-layout-data)
+
+                ;; If the original shape is not a frame we set clip content and show-viewer to false
+                (cond-> (not from-frame?)
+                  (assoc :show-content true :hide-in-viewer true)))
+
+            params (when calculate-params?
+                     (calculate-params objects (cfh/get-immediate-children objects (:id shape)) shape))]
+        (cond-> (merge shape params)
+          (= type :grid)
+          (-> (ctl/assign-cells objects) ctl/reorder-grid-children))))))
 
 (defn change-show-in-viewer
   [shape hide?]

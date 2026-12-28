@@ -113,6 +113,36 @@
         ;; artifact produced is what proves the call does not wait
         (t/is (= before (count-storage-objects)))))))
 
+(t/deftest create-export-binfile-job-freezes-the-effective-public-uri
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        data    {::th/type       :create-export-binfile-job
+                 ::rpc/profile-id (:id profile)
+                 :params         {:file-ids    #{file-id}
+                                  :export-type :detach-libraries}}
+        out     (binding [cf/config (assoc cf/config
+                                           :public-uri "https://canonical.example.com/penpot"
+                                           :trusted-origins #{"https://alt.example.com"})]
+                  (th/command-through-middleware
+                   data {:headers {"x-penpot-origin" "https://alt.example.com"}}))]
+    (t/is (th/success? out))
+    (let [job      (jobs/get-job th/*system* (:id (:result out)))
+          job-def  (jobs/get-job-def (::jobs/defs th/*system*) :export-binfile)
+          params   (jobs/decode-params job-def (:params job))]
+      (t/is (= "https://alt.example.com/penpot" (:public-uri params))))))
+
+(t/deftest create-export-binfile-job-rejects-client-public-uri
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (th/command! {::th/type       :create-export-binfile-job
+                              ::rpc/profile-id (:id profile)
+                              :params         {:file-ids    #{file-id}
+                                               :export-type :detach-libraries
+                                               :public-uri  "https://client.example.com"}})]
+    (t/is (not (th/success? out)))
+    (t/is (= :params-validation (th/ex-code (:error out))))
+    (t/is (zero? (count-jobs)))))
+
 (t/deftest create-export-binfile-job-requires-the-export-type
   ;; the type is part of the contract of the job: a caller that does not
   ;; say how to handle the libraries gets an error, not a package it did
@@ -127,6 +157,31 @@
     (t/is (= :params-validation (th/ex-code (:error out))))
     (t/testing "and nothing was created"
       (t/is (zero? (count-jobs))))))
+
+(t/deftest create-export-binfile-job-takes-an-optional-variant
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))]
+
+    (t/testing "a known variant is frozen in the params of the job"
+      (let [out (create-export-binfile-job (:id profile) #{file-id}
+                                           :params {:file-ids    #{file-id}
+                                                    :export-type :detach-libraries
+                                                    :variant     :compact})
+            job (jobs/get-job th/*system* (:id (:result out)))
+            def (jobs/get-job-def (::jobs/defs th/*system*) :export-binfile)]
+        (t/is (th/success? out))
+        (t/is (= :compact (:variant (jobs/decode-params def (:params job)))))))
+
+    (t/testing "an unknown variant is refused before any job exists"
+      (let [before (count-jobs)
+            out    (th/command! {::th/type        :create-export-binfile-job
+                                 ::rpc/profile-id (:id profile)
+                                 :params          {:file-ids    #{file-id}
+                                                   :export-type :detach-libraries
+                                                   :variant     :other}})]
+        (t/is (not (th/success? out)))
+        (t/is (= :params-validation (th/ex-code (:error out))))
+        (t/is (= before (count-jobs)))))))
 
 (t/deftest create-export-binfile-job-requires-at-least-one-file
   (let [profile (th/create-profile* 1)
@@ -802,7 +857,7 @@
                                   :total-chunks 1})]
         (t/is (= :max-quote-reached (th/ex-code (:error blocked)))))
       (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-      (th/run-task! :objects-gc {})
+      (th/run-legacy-objects-gc {})
       (let [out (th/command! {::th/type :create-upload-session
                               ::rpc/profile-id (:id profile)
                               :total-chunks 1})]

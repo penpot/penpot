@@ -1,58 +1,18 @@
-# Common Testing and Verification
+# Common testing
 
-`common/` is CLJC shared code. Tests should cover the relevant runtime(s): JVM for backend/common logic and JS for frontend/exporter behavior. For geometry, component, and file-model changes, JVM tests are common and fast, but JS/browser behavior can differ when WASM modifier math or CLJS-specific state is involved.
-
-## Unit tests
-
-READ `mem:testing` FIRST — it defines the execution discipline (no piping, tee to file, preferred commands) that applies to all CLJS/JS and JVM test runs.
-
-Common tests live under `common/test/common_tests/` and use `clojure.test`.
-They are CLJC and run on both JVM and JS.
-
-From `common/`:
-- Full JVM test run: `clojure -M:dev:test`
-- Full JS test run (always builds, suppressed output): `pnpm run test:quiet`
-- Full JS test run (always builds, build output visible): `pnpm run test`
-- Focus a JVM test namespace: `clojure -M:dev:test --focus common-tests.logic.variants-switch-test`
-- Focus a JVM test var: `clojure -M:dev:test --focus common-tests.logic.variants-switch-test/test-basic-switch`
-- JVM line coverage: `clojure -M:dev:test:coverage` (kaocha-cloverage, about 2x slower; `:cloverage/opts` in `tests.edn`, which excludes `app.common.test-helpers.*`; output in `target/coverage/` (lcov, HTML, and EMMA `coverage.xml` whose form counts the PR report shows as statements; cloverage measures no functions or branches)). `scripts/test` (CI) uses it; the JS side has no coverage.
-- Focus a JS test namespace: `pnpm run test:quiet -- --focus common-tests.logic.comp-sync-test`
-- Focus a JS test var: `pnpm run test:quiet -- --focus common-tests.logic.comp-sync-test/test-sync-when-changing-attribute`
-- Quiet logging during a JS run: append `--log-level warn` (or `trace|debug|info|warn|error`)
-- Build JS test target only (no run): `pnpm run build:test`
-- After `build:test` has been run, run the compiled runner directly: `node target/tests/test.js [--focus ...] [--log-level ...]`.
-
-New common JS test namespaces must be required/listed in `common_tests/runner.cljc`;
-new vars in existing namespaces need no runner change. Multiple JVM `--focus` flags
-compose as a union.
-
-## Test helpers
-
-Helpers live under `common/src/app/common/test_helpers/` and are usually aliased with short `th*` prefixes. Test namespaces using label->uuid helpers should start with `(t/use-fixtures :each thi/test-fixture)` so labels reset between tests.
-
-Useful builders:
-- `thf/sample-file` creates a base file.
-- `tho/add-simple-component` creates a simple component.
-- `thc/instantiate-component` instantiates a component copy.
-- `thv/add-variant-with-child` creates a variant container with two child variants.
-- `thv/add-variant-with-copy` creates variants whose children are component instances.
-
-`add-variant-with-copy` does not accept position params for children; use `gsh/absolute-move` after creation if positions matter.
-
-## Generative sampling caution
-
-- `sg/sample` is unseeded per run. If a test filters samples by type (e.g. keep only `:svg-raw`) then `first` can yield nil on unlucky seeds; `assoc` onto nil builds a typeless map that fails `:multi` dispatch on `:type`. Pin `:seed` in `sg/sample` opts whenever a test depends on a filtered subtype being present (verified seed 42 deals svg-raw shapes on JVM and JS).
-
-## Driving production paths
-
-For shape mutations, prefer production-path helpers such as `cls/generate-update-shapes` plus `thf/apply-changes`. For component swaps with keep-touched behavior, use `tho/swap-component-in-shape` with `{:keep-touched? true}`.
-
-`thf/apply-changes` validates by default and usually gives the most useful invariant failure. Pass `:validate? false` only for intentionally malformed intermediate state.
-
-## Geometry setup caution
-
-For geometry-sensitive tests, read `mem:common/geometry-invariants` before positioning shapes. Use geometry-preserving helpers or production change helpers rather than direct single-field edits.
-
-## Debugging
-
-Use `mem:common/component-debugging-recipes` for shape-tree dumps, undo/change inspection, and temporary live instrumentation recipes.
+- **Read `mem:testing` first** for test design and output discipline. Common tests are CLJC under `common/test/common_tests/`; cover the relevant JVM and JS runtimes. JVM tests alone cannot prove CLJS-specific state or WASM behavior.
+- From the repo root, `./scripts/ci common` runs lint, tests and format. From `common/`, use `clojure -M:dev:test` for JVM tests and `pnpm run test:quiet` for JS tests. Both support focused runs, e.g. `--focus common-tests.logic.comp-sync-test`; repeat `--focus` for multiple JVM selections.
+- The warm backend test JVM's default selector covers backend tests, not common tests; use the common commands for its full suite. See `mem:backend/testing`.
+- The default runs and CI skip the `^:generative` tests, in common and in the frontend: the random component programs, and the recorded programs that replay a failure they once found (`composable-gen-test`, `source-gen-test`, the frontend `generated-test` and the slow tests of `completion-contract-test`). They multiplied the CI time of both modules by about nine. **Before creating a PR that touches component behavior, run them all**: `pnpm run test:generative` (JVM) and `pnpm run test:generative:js` from `common/`, and `pnpm run test:generative` from `frontend/`, about half an hour each. Component behavior means sync, reset, update main, detach, swaps, variants, touched groups and text overrides, and what they build on: file changes, layout and placement of copies, library updates, undo. Say in the PR that they passed, or that they did not run. The `CI: Generative` workflow runs the three on a branch by hand (`gh workflow run tests-generative.yml --ref <branch>`); no other CI job runs them.
+- Tag a new recorded program `^:generative`. Leave untagged only what checks the generator, oracle or shadow model itself, and the few quick programs kept as a smoke check of each area. A bug a program finds also deserves a small hand-written test, which does run in CI.
+- A JVM `--focus` on a `^:generative` test needs `--config-file tests-generative.edn`, or Kaocha skips it; the JS runners focus it without more. `PENPOT_GEN_NUM` and `PENPOT_GEN_SEED` replay a count and seed; too few programs fail the coverage checks. The test label map is global, so concurrent checks in one JVM corrupt each other's fixtures: use separate JVMs, capped with `-J-Xmx1536m` and few at a time, or they fill host RAM.
+- JS tests compile before running. Register new namespaces in `common_tests/runner.cljc`; new vars in registered namespaces need no runner change. Direct `node target/tests/test.js` runs the existing build and does not rebuild after edits.
+- JVM coverage uses `clojure -M:dev:test:coverage`; it instruments all configured namespaces, even for a focused run, and is slower. Its lcov, HTML and EMMA form counts go under `target/coverage/`; see `tests.edn` for exclusions.
+- Helpers live under `common/src/app/common/test_helpers/`. Tests using label-to-UUID helpers need `(t/use-fixtures :each thi/test-fixture)` to reset labels between tests. Inspect the builders there rather than recreating common file, component or variant setup.
+- Prefer production-path mutations such as `cls/generate-update-shapes` with `thf/apply-changes`; the latter validates the resulting file by default. Use `:validate? false` only for intentionally malformed intermediate state: it skips file validation, not change-vector validation. For swaps that keep touched state use `tho/swap-component-in-shape` with `{:keep-touched? true}`. `add-variant-with-copy` does not take child position params; move them after creation. For geometry-sensitive setup see `mem:common/geometry`.
+- `sg/sample` is unseeded by default. If a test filters for a subtype, fix the seed and verify the subtype exists; otherwise `first` can yield nil and later produce a typeless shape.
+- `common-tests.files.repair-components-test` has one test per component validation code: break a file with the helpers, assert the exact set of codes, then repair as the backend does (validate and `cfr/repair-file` until valid, at most 10 passes) and assert the result. Validation often reports a second code on the same shapes whose repair runs in the same pass: run the code's own repair alone so another cannot do its work, and check what the copies' links keep. Pin non-converging repairs with `tm/known-failure`. `thc/get-component` skips deleted components; use `ctkl/get-component data id true`.
+- `scripts/bench-components` (from `common/`, about 4 minutes) times component sync on fixed worlds and exits 1 when a world's lower quantile is over 10% slower than `dev/bench/component_sync_baseline.edn`; `record` rewrites the baseline, only on purpose. Commits touching sync, swap or change application run it and quote its table. The lower quantile is compared because the mean moves with background load and GC.
+- `common-tests.logic.golden-master-test` (JVM) and the frontend composable interpreter record the exact files each composable case step and benchmark world produce (`app.common.test-helpers.golden-master`, alias `thgm`). Only digests are committed (`golden_master.edn` next to each test); full lines go to `tmp/golden-master/` or `tmp/golden-master-frontend/`, and `diff -r <dir>/recorded <dir>/actual` shows a change. `recorded/` exists only where it was recorded; re-record at the parent commit elsewhere. A refactor must keep the golden master; a behavior change re-records it with `PENPOT_GOLDEN_MASTER=record` (from `common/` for the JVM test, from `frontend/` for the focused node run) and says why in the commit. New shared cases go into the test's `case-fns`.
+- For composable component tests (shared cases, pure runner, undo round trip, generated programs) see `mem:frontend/composable-component-tests/cljs`.
+- For component and referential-integrity debugging see `mem:common/components`.

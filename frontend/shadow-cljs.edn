@@ -2,7 +2,7 @@
  :http {:port #shadow/env ["HTTP_PORT" :as :int :default 3448]}
  :nrepl {:port #shadow/env ["NREPL_PORT" :as :int :default 3447] :host "0.0.0.0"}
  :dev-http {#shadow/env ["DEV_PORT" :as :int :default 8888] "classpath:public"}
- :cache-dir #shadow/env ["CACHE" :default ".shadow-cljs"]
+ :cache-root #shadow/env ["CACHE" :default ".shadow-cljs"]
 
  :builds
  {:main
@@ -74,9 +74,13 @@
     :closure-defines {app.config/devenv-mode #shadow/env ["PENPOT_DEVENV" :as :bool :default false]}}
 
    :release
-   {:closure-defines {goog.DEBUG false
+   {:build-hooks [(asset-release/validate-release)]
+    :output-dir #shadow/env ["PENPOT_MAIN_OUTPUT_DIR" :default "resources/public/js/"]
+    :closure-defines {goog.DEBUG false
                       goog.debug.LOGGING_ENABLED true
-                      app.config/compiled-version-tag #shadow/env ["VERSION_TAG" :default "develop"]}
+                      app.common.data.macros/lazy-delay? true
+                      app.config/compiled-version-tag #shadow/env ["VERSION_TAG" :default "develop"]
+                      app.config/versioned-assets #shadow/env ["PENPOT_VERSIONED_ASSETS" :as :bool :default false]}
     :compiler-options
     {:fn-invoke-direct true
      :optimizations #shadow/env ["PENPOT_BUILD_OPTIMIZATIONS" :as :keyword :default :advanced]
@@ -102,12 +106,17 @@
    {:main
     {:entries [app.worker]
      :web-worker true
-     :prepend-js "importScripts('./render.js');"
+     :prepend-js "importScripts('./render.js'); importScripts('./token-libs.js');"
      :depends-on #{}}}
 
    :js-options
    {:entry-keys ["module" "browser" "main"]
-    :export-conditions ["module" "import", "browser" "require" "default"]}
+    :export-conditions ["module" "import", "browser" "require" "default"]
+    ;; Bundled apart by esbuild (`scripts/build-libs.js`): Closure can't
+    ;; compile them
+    :resolve {"style-dictionary" {:target :global :global "penpotStyleDictionary"}
+              "@tokens-studio/sd-transforms" {:target :global :global "penpotSdTransforms"}
+              "tinycolor2" {:target :global :global "penpotTinycolor"}}}
 
    :compiler-options
    {:output-feature-set :es2020
@@ -115,7 +124,12 @@
     :warnings {:fn-deprecated false}}
 
    :release
-   {:compiler-options
+   {:build-hooks [(asset-release/validate-release)]
+    :output-dir #shadow/env ["PENPOT_WORKER_OUTPUT_DIR" :default "resources/public/js/worker/"]
+    :asset-path #shadow/env ["PENPOT_WORKER_ASSET_PATH" :default "/js/worker"]
+    :closure-defines {app.common.data.macros/lazy-delay? true
+                      app.config/versioned-assets #shadow/env ["PENPOT_VERSIONED_ASSETS" :as :bool :default false]}
+    :compiler-options
     {:fn-invoke-direct true
      :optimizations #shadow/env ["PENPOT_BUILD_OPTIMIZATIONS" :as :keyword :default :advanced]
      :output-wrapper true
@@ -164,6 +178,20 @@
    {:test {:init-fn frontend-tests.runner/init
            :prepend-js ";if (typeof globalThis.navigator?.userAgent === 'undefined') { globalThis.navigator = {userAgent: ''}; };"}}}
 
+  :test-wasm
+  {:target :esm
+   :output-dir "resources/public/js/test-wasm/"
+   :asset-path "/js/test-wasm"
+   :runtime :browser
+   :js-options {:entry-keys ["module" "browser" "main"]
+                :export-conditions ["module" "import", "browser" "require" "default"]
+                :js-provider :external
+                :external-index "target/test-wasm-index.js"
+                :external-index-format :esm}
+   :modules {:test-wasm {:init-fn frontend-tests.wasm-replay/init}}
+   :compiler-options {:output-feature-set :es2020
+                      :warnings {:fn-deprecated false}}}
+
   :bench
   {:target :node-script
    :output-to "target/bench.js"
@@ -179,4 +207,116 @@
    {:compiler-options
     {:fn-invoke-direct true
      :elide-asserts true
-     :anon-fn-naming-policy :off}}}}}
+     :anon-fn-naming-policy :off}}}
+
+  :performance-tests
+  {:target :esm
+   :output-dir "target/performance-tests"
+   :runtime :custom
+   :js-options {:js-provider :import}
+
+
+   :modules
+   {:uuid {:exports {:next app.common.uuid/next}}
+    :test {:depends-on #{:uuid}
+           :init-fn performance-tests.render-wasm.runner/init
+           :prepend-js ";if (typeof globalThis.navigator?.userAgent === 'undefined') { globalThis.navigator = {userAgent: ''}; };"}}
+
+   :release
+   {:compiler-options
+    {:fn-invoke-direct true
+     :elide-asserts true
+     :anon-fn-naming-policy :off}}}
+
+  ;; Release-only Node artifacts. They share target/performance/render-wasm
+  ;; so runner.js can dynamically import the sibling commands.js. The catalog
+  ;; is compiled into the per-build RENDER_BENCH_CASES_DIR directory.
+  :bench-render-wasm-runner
+  {:target :esm
+   :output-dir "target/performance/render-wasm"
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:runner
+    {:init-fn benches.render-wasm.node.cli.main/init}}
+   :devtools {:autoload false}
+
+   :compiler-options
+   {:output-feature-set :es2020
+    :output-wrapper false
+    :warnings {:fn-deprecated false}}
+
+   :release
+   {:compiler-options
+    {:fn-invoke-direct true
+     :elide-asserts true
+     :anon-fn-naming-policy :off}}}
+
+  :bench-render-wasm-commands
+  {:target :esm
+   :output-dir "target/performance/render-wasm"
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:commands
+    {:exports {:execute benches.render-wasm.node.cli.deferred/execute}}}
+   :devtools {:autoload false}
+
+   :compiler-options
+   {:output-feature-set :es2020
+    :output-wrapper false
+    :warnings {:fn-deprecated false}}
+
+   :release
+   {:compiler-options
+    {:fn-invoke-direct true
+     :elide-asserts true
+     :anon-fn-naming-policy :off}}}
+
+  :bench-render-wasm-browser
+  {:target :esm
+   :output-dir #shadow/env ["RENDER_BENCH_BROWSER_DIR" :default "target/performance/render-wasm/browser/"]
+   :closure-defines {benches.render-wasm.identity/build-id #shadow/env ["RENDER_BENCH_BUILD_ID" :default "unprepared"]}
+   ;; Bundle npm dependencies for the dedicated static host.
+   :js-options {:js-provider :shadow}
+
+   :modules
+   {:browser
+    {:exports {default benches.render-wasm.browser.bridge/bridge}}}
+
+   :compiler-options
+   {:output-feature-set :es2020
+    :output-wrapper false
+    :warnings {:fn-deprecated false}}
+
+   :release
+   {:compiler-options
+    {:fn-invoke-direct true
+     :elide-asserts true
+     :anon-fn-naming-policy :off}}}
+
+  :bench-render-wasm-dashboard
+  {:target :esm
+   :output-dir "target/performance/render-wasm/dashboard"
+   :js-options {:js-provider :shadow}
+   :modules
+   {:dashboard {:init-fn benches.render-wasm.dashboard.main/init}}
+   :compiler-options
+   {:output-feature-set :es2020}}
+
+  :bench-render-wasm-catalog
+  {:target :esm
+   :output-dir #shadow/env ["RENDER_BENCH_CASES_DIR" :default "target/performance/render-wasm"]
+   :runtime :custom
+   :js-options {:js-provider :import}
+   :modules
+   {:cases
+    {:exports {:collectCases benches.render-wasm.node.catalog.entry/collect-cases
+               :buildIdentity benches.render-wasm.node.catalog.entry/build-identity
+               :listScenes benches.render-wasm.node.catalog.entry/list-scenes}}}
+   :closure-defines {benches.render-wasm.identity/build-id #shadow/env ["RENDER_BENCH_BUILD_ID" :default "unprepared"]}
+   :compiler-options {:output-feature-set :es2020
+                      :warnings {:fn-deprecated false}}
+   :release {:compiler-options {:fn-invoke-direct true
+                                :elide-asserts true
+                                :anon-fn-naming-policy :off}}}}}

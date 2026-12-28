@@ -1,6 +1,6 @@
 ---
 name: migrate-ds-area
-description: Migrate one Penpot UI area to the Design System components for one group of the DS migration epic (#12375): buttons and icons (icon-button*, button*, icon*), selects (select*) and later groups. Moves the area's SCSS off the deprecated styles, proves every change with a zero-tolerance visual test, then opens the draft PR and updates the group issue (PRs table row, QA comment). Use when the user asks to migrate an area or module to the DS, continue a DS migration group, or names an area of a group issue.
+description: Migrate one Penpot UI area to the Design System components for one group of the DS migration epic (#12375): buttons and icons (icon-button*, button*, icon*), selects (select*) and later groups. Moves the area's SCSS off the deprecated styles, proves every change with a temporary zero-tolerance visual test (never committed), then opens the draft PR and updates the group issue (PRs table row, QA comment). Use when the user asks to migrate an area or module to the DS, continue a DS migration group, or names an area of a group issue.
 ---
 
 # Skill: migrate-ds-area
@@ -54,10 +54,13 @@ When the app does not behave as the code says, check the build first:
 
 Add a `test.describe("<Area> controls", …)` block to the matching spec in `frontend/playwright/ui/visual-specs/` (project `ds`, dark theme). Put it next to the blocks of the same screen, not always at the end of the file: two PRs that both append at the end conflict.
 
+**The block is temporary.** It only makes the before/after image for the PR: never commit it, nor a fixture only it uses. Keep a copy in `<scratch>/diffs/<area>/visual.spec.js` for review fixes, and delete it from the spec once the SCSS commit is compared (step 4).
+
 - Every shot: `toHaveScreenshot({ maxDiffPixelRatio: 0, threshold: 0 })`.
 - Show every changed control at rest, on hover and open or pressed. Capture the element or the smallest stable container.
 - Locators must work before and after the change: text, role, testid, `[class*='…']`, or `a.or(b)` when the element type changes (raw `[class*='menu-btn']` before, `getByRole("button", { name: "Options" })` after). Scope `.or()` to the area so it cannot match elsewhere.
-- Missing data? Add a fixture under `frontend/playwright/data/` and mock it (`dashboardPage.mockRPC(...)`, `DashboardPage.mockConfigFlags` for flags). Watch for expired or inconsistent fixtures (dates in the past, wrong file for a mock).
+- Press the primary modifier as `ControlOrMeta`, never a literal `Control` (`keyboard.press("ControlOrMeta+d")`, `click({ modifiers: ["ControlOrMeta"] })`): on macOS Penpot binds its shortcuts to Command, so `Control` fails there.
+- Missing data? Add a fixture under `frontend/playwright/data/` (not committed either) and mock it (`dashboardPage.mockRPC(...)`, `DashboardPage.mockConfigFlags` for flags). Watch for expired or inconsistent fixtures (dates in the past, wrong file for a mock).
 - Capture with `--update-snapshots=all`:
   ```bash
   npx playwright test --project=ds <spec> -g "<describe>" --update-snapshots=all
@@ -126,16 +129,16 @@ python3 -I $SK/trip.py <b> <a> <out.png> <scale>     # before | after | red diff
 Lint, then commit (read `mem:workflow/creating-commits` first):
 
 ```bash
-npx prettier --check <spec> <fixtures>; npx stylelint <scss>; clj-kondo --lint <cljs>; cljfmt check <cljs>
-git add -f <cljs> <scss> <po> <spec> <fixtures>   # -f: visual-specs/ is gitignored
+npx stylelint <scss>; clj-kondo --lint <cljs>; cljfmt check <cljs>
+git add <cljs> <scss> <po>
 ./scripts/check-commit
 ```
 
-A plain `git add` with an ignored path in the list adds nothing; always `-f`, and check `git show --stat`. Never commit the screenshots. Subject: `:recycle: Use DS <controls> in <area>`. A pre-existing bug found and fixed on the way goes in its own `:bug:` commit.
+Check `git show --stat`: no spec, fixture or screenshot. Subject: `:recycle: Use DS <controls> in <area>`. A pre-existing bug found and fixed on the way goes in its own `:bug:` commit.
 
 ### 4. SCSS commit
 
-Run the `refactor-scss` skill on every `.scss` the PR touched (only those), in its own commit. Keep `refactor/` only for component-family placeholders (`%modal-*`, `%menu-*`, `%input-*`, `%checkbox-*`) and say why in a comment above the `@use`. Unused selectors are deleted, not commented out (list them in the commit body). Typography without an exact match uses the closest DS typography. Run the skill's **Self-review** before committing: no bare element selectors (add classes in the `.cljs`), no copied properties that do nothing, z-index tokens by purpose. Compare against the controls commit: it should be 0 px; explain anything else (typically a typography or border change). For files that several modules share or that are huge, stop and propose a separate PR instead.
+Run the `refactor-scss` skill on every `.scss` the PR touched (only those), in its own commit. Keep `refactor/` only for component-family placeholders (`%modal-*`, `%menu-*`, `%input-*`, `%checkbox-*`) and say why in a comment above the `@use`. Unused selectors are deleted, not commented out (list them in the commit body). Typography without an exact match uses the closest DS typography. Run the skill's **Self-review** before committing: no bare element selectors (add classes in the `.cljs`), no copied properties that do nothing, z-index tokens by purpose. Compare against the controls commit: it should be 0 px; explain anything else (typically a typography or border change). Then delete the visual block (and its fixtures) from the working tree. For files that several modules share or that are huge, stop and propose a separate PR instead.
 
 ### 5. Hand off, PR and tracking
 
@@ -144,7 +147,7 @@ Run the `refactor-scss` skill on every `.scss` the PR touched (only those), in i
    ```bash
    gh pr create --repo penpot/penpot --draft --base develop --head <branch> \
      --title "<commit subject>" --body-file <body> \
-     --label "WG adoption" --label "no issue required" \
+     --label "DS" --label "no issue required" \
      --milestone <group issue milestone> --project Main
    gh pr edit <n> --repo penpot/penpot --remove-label "needs triage"
    ```
@@ -152,14 +155,14 @@ Run the `refactor-scss` skill on every `.scss` the PR touched (only those), in i
 3. In the group issue's PRs table, fill your row: `| #<n> | <area>: <controls> (<visible changes>) | @<owner> | Draft |`.
 4. Post a QA comment on the group issue: `**#<n>: <area>**`, *Where* (how to reach it), *Expected changes* (every visible change; QA treats anything not listed as a bug), *No other change* (what still works the same).
 
-Do not mark the draft ready or ask for review: the user decides when.
+Do not mark the draft ready: the user decides when. When it goes ready (`gh pr ready <n>`), leave the assignee empty: the review assignment script assigns one DS reviewer from the `DS` label.
 
 ### 6. Review fixes
 
 When the reviewer comments on a PR:
 
 1. Fix each comment in a new commit on the branch (never amend pushed commits). A comment you do not apply gets a short reason the user can post, with an image when it is visual.
-2. Rerun the area's visual spec before and after the fix with `=all`. Build a compare image for every visible change and give the user its full path, saying which PR it goes to.
+2. Put the area's visual block back from `<scratch>/diffs/<area>/visual.spec.js` (do not commit it), run it before and after the fix with `=all`, then delete it again. Build a compare image for every visible change and give the user its full path, saying which PR it goes to.
 3. Update everything the fix makes stale, in the same turn: the QA comment (*Expected changes* must list the new visible changes), the PRs table row, and the PR body.
 4. When working on several PRs in one go, report per PR: branch, new commit, what changed, image path. Never mix two branches in one list.
 5. Give the push command per branch. If a rebase is coming soon, say that pushing now costs one extra CI run; the user decides.
@@ -172,6 +175,6 @@ Whenever PRs merge (or go from draft to ready), sync the state column of the gro
 ## Output
 
 - Branch with 2 commits (controls, SCSS) plus any `:bug:` commit.
-- Visual spec block with zero-tolerance shots.
+- Visual block with zero-tolerance shots, run locally and deleted (a copy stays in the scratch folder).
 - Compare image in the scratch folder.
 - After the push: draft PR, row and QA comment in the group issue.

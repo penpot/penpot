@@ -18,21 +18,10 @@
     (.-parentElement target)
     target))
 
-(defn v1-closest-text-editor-content
+(defn closest-text-editor-content
   [target]
   (when-let [el (get-element target)]
     (.closest ^js el ".public-DraftEditor-content")))
-
-(defn v2-closest-text-editor-content
-  [target]
-  (when-let [el (get-element target)]
-    (.closest ^js el "[data-itype=\"editor\"]")))
-
-(defn closest-text-editor-content
-  [target]
-  (if (features/active-feature? @st/state "text-editor/v2")
-    (v2-closest-text-editor-content target)
-    (v1-closest-text-editor-content target)))
 
 (defn some-text-editor-content?
   [target]
@@ -41,10 +30,6 @@
 (defn v1-get-text-editor-content
   []
   (dom/get-element-by-class "public-DraftEditor-content"))
-
-(defn v2-get-text-editor-content
-  []
-  (dom/query "[data-itype=\"editor\"]"))
 
 (defn v3-get-text-editor-content
   []
@@ -55,9 +40,6 @@
   (cond
     (features/active-feature? @st/state "text-editor-wasm/v1")
     (v3-get-text-editor-content)
-
-    (features/active-feature? @st/state "text-editor/v2")
-    (v2-get-text-editor-content)
 
     :else
     (v1-get-text-editor-content)))

@@ -60,7 +60,7 @@ declare -A TEST_CMD=(
   [backend]="clojure -M:dev:test"
   [common]="clojure -M:dev:test && pnpm run test:quiet"
   [render-wasm]="./test"
-  [exporter]="pnpm run test:quiet"
+  [exporter]="PENPOT_SECRET_KEY=${PENPOT_SECRET_KEY:-test-secret-key} pnpm run test:quiet"
   [mcp]="pnpm run test"
   [plugins]="pnpm run test"
   [library]="pnpm run build:lib && pnpm run test"
@@ -71,7 +71,7 @@ declare -A FMT_CHECK_CMD=(
   [frontend]="pnpm run check-fmt:clj && pnpm run check-fmt:js && pnpm run check-fmt:scss"
   [backend]="pnpm run check-fmt:clj"
   [common]="pnpm run check-fmt:clj && pnpm run check-fmt:js"
-  [render-wasm]="cargo fmt --check"
+  [render-wasm]="./fmt --check"
   [exporter]="pnpm run check-fmt:clj"
   [mcp]="pnpm run fmt:check"
   [plugins]="pnpm run format:check"
@@ -83,7 +83,7 @@ declare -A FMT_FIX_CMD=(
   [frontend]="pnpm run fmt:clj && pnpm run fmt:js && pnpm run fmt:scss"
   [backend]="pnpm run fmt:clj"
   [common]="pnpm run fmt:clj && pnpm run fmt:js"
-  [render-wasm]="cargo fmt"
+  [render-wasm]="./fmt"
   [exporter]="pnpm run fmt:clj"
   [mcp]="pnpm run fmt"
   [plugins]="pnpm run format"
@@ -92,7 +92,7 @@ declare -A FMT_FIX_CMD=(
 )
 
 declare -A BUILD_CMD=(
-  [frontend]="NODE_ENV=production pnpm run build:wasm && NODE_ENV=production pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets"
+  [frontend]='export NODE_ENV=production PENPOT_VERSIONED_ASSETS=true VERSION_TAG="ci-$(date +%s)"; pnpm run build:wasm && pnpm run build:app:main && pnpm run build:app:libs && pnpm run build:app:assets'
   [backend]="clojure -T:build jar"
   [common]=""
   [render-wasm]="./build"

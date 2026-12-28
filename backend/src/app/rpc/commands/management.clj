@@ -17,6 +17,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.http.sse :as sse]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
@@ -26,6 +27,8 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.notifications :as ntf]
+   [app.rpc.permissions :as perms]
    [app.setup :as-alias setup]
    [app.setup.templates :as tmpl]
    [app.storage.tmp :as tmp]
@@ -41,6 +44,7 @@
         file       (-> file
                        (update :id bfc/lookup-index)
                        (update :project-id bfc/lookup-index)
+                       (assoc :revn 0 :vern 0)
                        (cond-> (string? name)
                          (assoc :name name))
                        (cond-> (true? reset-shared-flag)
@@ -89,6 +93,8 @@
                                fmeds)]
         (db/insert! conn :file-media-object params ::db/return-keys false))
 
+      (fsnap/record-current-base cfg (:id file) nil)
+
       ;; The storage pointer of the source file is internal bookkeeping: the
       ;; new file does not inherit it, and it never leaves the backend.
       (bfc/file->response file))))
@@ -109,10 +115,19 @@
                     (db/exec-one! conn ["SET CONSTRAINTS ALL DEFERRED"])
 
                     (binding [bfc/*state* (volatile! {:index {file-id (uuid/next)}})]
-                      (duplicate-file (assoc cfg ::bfc/timestamp (ct/now))
-                                      (-> params
-                                          (assoc :profile-id profile-id)
-                                          (assoc :reset-shared-flag true)))))))
+                      (let [file (duplicate-file (assoc cfg ::bfc/timestamp (ct/now))
+                                                 (-> params
+                                                     (assoc :profile-id profile-id)
+                                                     (assoc :reset-shared-flag true)))]
+                        (-> file
+                            ;; Clients only need the metadata, don't send the full file contents.
+                            (dissoc :data)
+                            (vary-meta assoc ::audit/props
+                                       (assoc (select-keys file [:id :project-id :name :created-at
+                                                                 :modified-at :revn])
+                                              :team-id (:team-id file)
+                                              :source-team-id (:team-id file)
+                                              :dest-team-id (:team-id file)))))))))
 
 ;; --- COMMAND: Duplicate Project
 
@@ -186,8 +201,10 @@
   (db/tx-run! cfg (fn [cfg]
                     ;; Defer all constraints
                     (db/exec-one! cfg ["SET CONSTRAINTS ALL DEFERRED"])
-                    (-> (assoc cfg ::bfc/timestamp (ct/now))
-                        (duplicate-project (assoc params :profile-id profile-id))))))
+                    (let [project (-> (assoc cfg ::bfc/timestamp (ct/now))
+                                      (duplicate-project (assoc params :profile-id profile-id)))]
+                      (rph/with-meta project
+                        {::audit/props {:team-id (:team-id project)}})))))
 
 (defn duplicate-team
   [{:keys [::db/conn ::bfc/timestamp] :as cfg} & {:keys [profile-id team-id name] :as params}]
@@ -223,6 +240,10 @@
       ;; FIXME: disallow clone default team
       ;; Create the new team in the database
       (db/insert! conn :team team)
+      (audit/submit-create-event cfg {::rpc/profile-id (or profile-id uuid/zero)}
+                                 "create-team"
+                                 (assoc (select-keys team [:id :name :is-default :created-at :modified-at])
+                                        :team-id (:id team)))
 
       ;; Duplicate team <-> profile relations
       (doseq [params frels]
@@ -231,7 +252,7 @@
                          (update :team-id bfc/lookup-index)
                          (assoc :created-at timestamp)
                          (assoc :modified-at timestamp))]
-          (teams/add-profile-to-team! cfg params)))
+          (teams/add-profile-to-team! cfg params nil {:actor-id profile-id})))
 
       ;; Duplicate team fonts
       (doseq [font fonts]
@@ -254,7 +275,10 @@
                           (assoc :modified-at timestamp)
                           (update :id bfc/lookup-index)
                           (update :team-id bfc/lookup-index))]
-          (teams/create-project conn project)
+          (let [project (teams/create-project conn project)]
+            (audit/submit-create-event cfg {::rpc/profile-id (or profile-id uuid/zero)}
+                                       "create-project"
+                                       (select-keys project [:id :team-id :name :is-default :created-at :modified-at])))
 
           ;; The project profile creation is optional, so when no profile is
           ;; present (when this function is called from profile less
@@ -272,6 +296,17 @@
       team)))
 
 ;; --- COMMAND: Move file
+
+(defn- notify-team-access-changed
+  "Announces a possible read-access change for `team-ids`.
+
+  Moving content can take it out of the reach of a whole team, and the
+  only place that knows who was relying on it is the set of open
+  connections. One event per team: the watcher resolves the members
+  itself, so a large team cannot overflow the bounded publish buffers."
+  [cfg team-ids]
+  (doseq [team-id (into #{} (remove nil?) team-ids)]
+    (ntf/notify-team-permissions-changed cfg team-id)))
 
 (def sql:get-files
   "select f.id, f.features, f.project_id, p.team_id
@@ -356,11 +391,20 @@
           (recur (rest project-ids)
                  (ct/plus modified-at 10))))
 
+      ;; Moving files can take them out of the reach of the team they came
+      ;; from. Only the open connections know who was relying on them, so
+      ;; the source teams are announced wholesale and the watcher re-checks
+      ;; each member against the subscriptions they actually hold.
+      (notify-team-access-changed
+       cfg
+       (keep (partial perms/get-team-id-for-project conn) source))
+
       ;; Both teams travel explicitly in the event props so a consumer
       ;; never joins production tables.
       (rph/with-meta (rph/wrap)
         {::audit/props {:source-team-id (first source-teams)
-                        :dest-team-id (:id dest-team)}}))))
+                        :dest-team-id (:id dest-team)
+                        :team-id (:id dest-team)}}))))
 
 (def ^:private
   schema:move-files
@@ -432,6 +476,10 @@
     ;; delete possible broken relations on moved files
     (db/exec-one! conn [sql:delete-broken-relations pids])
 
+    ;; The project, and everything under it, leaves the source team. The
+    ;; destination team only gains access, so it is not announced.
+    (notify-team-access-changed cfg [(:team-id project)])
+
     ;; Both teams travel explicitly in the event props so a consumer
     ;; never joins production tables.
     (rph/with-meta (rph/wrap)
@@ -462,6 +510,7 @@
                                     :min-age "30m")
 
         format   (bfc/parse-file-format template)
+        _        (bfc/check-import-version (if (= format :binfile-v3) 3 1))
         team     (teams/get-team pool
                                  :profile-id profile-id
                                  :project-id project-id)
@@ -520,7 +569,8 @@
                 :code :template-not-found
                 :hint "template not found"))
 
-    (sse/response #(clone-template cfg params template))))
+    (vary-meta (sse/response #(clone-template cfg params template))
+               assoc ::audit/props {:team-id (:team-id project)})))
 
 ;; --- COMMAND: Get list of builtin templates
 

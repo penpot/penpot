@@ -30,9 +30,33 @@
           (nth options 0)))))
 
 (defn- get-selected-option-id
-  [options default]
-  (let [option (get-option options default)]
+  "With a placeholder, a default that matches no option selects nothing
+  instead of the first option."
+  [options default placeholder]
+  (let [option (if (some? placeholder)
+                 (d/seek #(= default (get % :id)) options)
+                 (get-option options default))]
     (get option :id)))
+
+(defn- focusable-option?
+  [option]
+  (and (not (true? (get option :disabled)))
+       (not (contains? #{:separator :group :empty} (get option :type)))))
+
+(defn- get-focusable-index
+  "Index of the first focusable option found walking from `index` by
+  `step` (1 or -1), wrapping around; nil when no option is focusable.
+  A nil `index` starts before the first option, or after the last one
+  when walking backwards."
+  [options index step]
+  (let [len   (count options)
+        start (or index (if (pos? step) -1 len))]
+    (loop [n 1]
+      (when (<= n len)
+        (let [candidate (mod (+ start (* n step)) len)]
+          (if (focusable-option? (get options candidate))
+            candidate
+            (recur (inc n))))))))
 
 ;; Also used in combobox
 (defn handle-focus-change
@@ -57,15 +81,18 @@
    [:wrapper-class {:optional true} :string]
    [:disabled {:optional true} :boolean]
    [:default-selected {:optional true} :string]
+   [:placeholder {:optional true} [:maybe :string]]
    [:empty-to-end {:optional true} [:maybe :boolean]]
    [:on-change {:optional true} fn?]
+   [:on-open-change {:optional true} fn?]
    [:dropdown-alignment {:optional true} [:maybe [:enum :left :right]]]
    [:variant {:optional true} [:maybe [:enum "default" "ghost" "icon-only"]]]
-   [:has-portal {:optional true} :boolean]])
+   [:has-portal {:optional true} :boolean]
+   [:on-option-hover {:optional true} fn?]])
 
 (mf/defc select*
   {::mf/schema schema:select}
-  [{:keys [options class disabled default-selected empty-to-end on-change variant wrapper-class dropdown-alignment has-portal] :rest props}]
+  [{:keys [options class disabled default-selected placeholder empty-to-end on-change on-open-change on-option-hover variant wrapper-class dropdown-alignment has-portal] :rest props}]
   (let [;; NOTE: we use mfu/bean here for transparently handle
         ;; options provide as clojure data structures or javascript
         ;; plain objects and lists.
@@ -79,7 +106,7 @@
         is-open*     (mf/use-state false)
         is-open      (deref is-open*)
 
-        selected-id* (mf/use-state  #(get-selected-option-id options default-selected))
+        selected-id* (mf/use-state  #(get-selected-option-id options default-selected placeholder))
         selected-id  (deref selected-id*)
 
         focused-id*  (mf/use-state nil)
@@ -91,8 +118,14 @@
         options-ref  (mf/use-ref nil)
         select-ref   (mf/use-ref nil)
 
+        ;; The latest `on-open-change`, read when the list opens or closes
+        on-open-change-ref (mf/use-ref nil)
+
         container    (hooks/use-portal-container :popup)
         dropdown-wrapper-ref (mf/use-ref nil)
+
+        ;; Id of the option under the pointer, for `on-option-hover`
+        hovered-id-ref (mf/use-ref nil)
 
         empty-selected-id?
         (str/blank? selected-id)
@@ -119,11 +152,36 @@
            (dom/stop-propagation event)
            (let [node  (dom/get-current-target event)
                  id    (dom/get-data node "id")]
+             ;; The new value replaces the preview: closing the list
+             ;; must not report the end of the hover.
+             (mf/set-ref-val! hovered-id-ref nil)
              (reset! selected-id* id)
              (reset! focused-id* nil)
              (reset! is-open* false)
              (when (fn? on-change)
                (on-change id)))))
+
+        on-list-pointer-over
+        (mf/use-fn
+         (mf/deps on-option-hover)
+         (fn [event]
+           ;; Outside an enabled option (a disabled one, a separator, the
+           ;; list padding) there is no option under the pointer: `nil`.
+           (let [node (dom/get-parent-with-data (dom/get-target event) "id")
+                 id   (when (and (some? node)
+                                 (not= "true" (dom/get-attribute node "aria-disabled")))
+                        (dom/get-data node "id"))]
+             (when (not= id (mf/ref-val hovered-id-ref))
+               (mf/set-ref-val! hovered-id-ref id)
+               (on-option-hover id)))))
+
+        on-list-pointer-leave
+        (mf/use-fn
+         (mf/deps on-option-hover)
+         (fn [_]
+           (when (some? (mf/ref-val hovered-id-ref))
+             (mf/set-ref-val! hovered-id-ref nil)
+             (on-option-hover nil))))
 
         on-click
         (mf/use-fn
@@ -145,36 +203,67 @@
 
         on-button-key-down
         (mf/use-fn
-         (mf/deps focused-id disabled)
+         (mf/deps is-open focused-id selected-id disabled on-change)
          (fn [event]
            (dom/stop-propagation event)
            (when-not disabled
-             (let [options (mf/ref-val options-ref)
-                   len     (count options)
-                   index   (d/index-of-pred options #(= focused-id (get % :id)))
-                   nodes   (mf/ref-val nodes-ref)]
-               (cond
-                 (kbd/home? event)
-                 (handle-focus-change options focused-id* 0 nodes)
+             (let [options  (mf/ref-val options-ref)
+                   nodes    (mf/ref-val nodes-ref)
+                   focused  (d/index-of-pred options #(= focused-id (get % :id)))
+                   selected (d/index-of-pred options #(= selected-id (get % :id)))
 
-                 (kbd/up-arrow? event)
-                 (handle-focus-change options focused-id* (mod (- index 1) len) nodes)
+                   focus-index
+                   (fn [index]
+                     (when (some? index)
+                       (handle-focus-change options focused-id* index nodes)))]
 
-                 (kbd/down-arrow? event)
-                 (handle-focus-change options focused-id* (mod (+ index 1) len) nodes)
-
-                 (or (kbd/space? event)
-                     (kbd/enter? event))
-                 (when (deref is-open*)
+               (if-not is-open
+                 ;; A closed select opens on the arrows, Enter and Space,
+                 ;; with the focus on the selected option, or on the
+                 ;; next focusable one.
+                 (when (or (kbd/down-arrow? event)
+                           (kbd/up-arrow? event)
+                           (kbd/enter? event)
+                           (kbd/space? event))
                    (dom/prevent-default event)
-                   (handle-selection focused-id* selected-id* is-open*)
-                   (when (and (fn? on-change)
-                              (some? focused-id))
-                     (on-change focused-id)))
+                   (reset! is-open* true)
+                   (reset! focused-id*
+                           (some->> (get-focusable-index options (some-> selected dec) 1)
+                                    (get options)
+                                    :id)))
 
-                 (kbd/esc? event)
-                 (do (reset! is-open* false)
-                     (reset! focused-id* nil)))))))
+                 (cond
+                   (kbd/home? event)
+                   (do (dom/prevent-default event)
+                       (focus-index (get-focusable-index options nil 1)))
+
+                   (kbd/end? event)
+                   (do (dom/prevent-default event)
+                       (focus-index (get-focusable-index options nil -1)))
+
+                   (kbd/up-arrow? event)
+                   (do (dom/prevent-default event)
+                       (focus-index (get-focusable-index options (or focused selected) -1)))
+
+                   (kbd/down-arrow? event)
+                   (do (dom/prevent-default event)
+                       (focus-index (get-focusable-index options (or focused selected) 1)))
+
+                   (or (kbd/space? event)
+                       (kbd/enter? event))
+                   (do (dom/prevent-default event)
+                       ;; As on a click, the new value replaces the preview
+                       (when (some? focused-id)
+                         (mf/set-ref-val! hovered-id-ref nil))
+                       (handle-selection focused-id* selected-id* is-open*)
+                       (when (and (fn? on-change)
+                                  (some? focused-id))
+                         (on-change focused-id)))
+
+                   (or (kbd/esc? event)
+                       (kbd/tab? event))
+                   (do (reset! is-open* false)
+                       (reset! focused-id* nil))))))))
 
         props
         (mf/spread-props props {:class [class (stl/css :select) (stl/css-case :variant-ghost (= variant "ghost"))]
@@ -188,9 +277,13 @@
                                 :on-click on-click})
 
         selected-option
-        (mf/with-memo [options selected-id]
-          (when (d/not-empty? options)
+        (mf/with-memo [options selected-id placeholder]
+          (when (and (d/not-empty? options)
+                     (or (nil? placeholder) (some? selected-id)))
             (get-option options selected-id)))
+
+        show-placeholder?
+        (and (some? placeholder) (nil? selected-option))
 
         label
         (get selected-option :label)
@@ -205,14 +298,43 @@
         (:dimmed selected-option)
 
         icon-ref (mf/use-ref nil)
-        icon-id (mf/use-id)]
+        icon-id (mf/use-id)
+
+        ;; Listen to the pointer on the list only when someone wants
+        ;; the hovered option
+        hover-props
+        (if (fn? on-option-hover)
+          #js {:onPointerOver on-list-pointer-over
+               :onPointerLeave on-list-pointer-leave}
+          #js {})]
 
     (mf/with-effect [options]
       (mf/set-ref-val! options-ref options))
 
-    (mf/with-effect [default-selected options]
+    (mf/with-effect [default-selected options placeholder]
       (reset! selected-id*
-              (get-selected-option-id options default-selected)))
+              (get-selected-option-id options default-selected placeholder)))
+
+    ;; Closing the list without choosing (Escape, click outside or on
+    ;; the select) ends the hover the pointer left unfinished.
+    (mf/with-effect [is-open on-option-hover]
+      (when (and (not is-open)
+                 (some? (mf/ref-val hovered-id-ref)))
+        (mf/set-ref-val! hovered-id-ref nil)
+        (on-option-hover nil)))
+
+    ;; Set while rendering, not in an effect: an effect that returns the
+    ;; callback would make React call it as the effect cleanup.
+    (mf/set-ref-val! on-open-change-ref on-open-change)
+
+    ;; Keyed on `is-open` only: a new `on-open-change` on each render
+    ;; must not close and open the list again for the caller.
+    (mf/with-effect [is-open]
+      (when ^boolean is-open
+        (when-let [callback (mf/ref-val on-open-change-ref)]
+          (callback true))
+        #(when-let [callback (mf/ref-val on-open-change-ref)]
+           (callback false))))
 
     ;; Portal mode: click-outside + floating positioning
     (mf/with-effect [is-open has-portal]
@@ -247,7 +369,15 @@
                              (dom/set-css-property! dropdown-node "bottom" "unset")
                              (dom/set-css-property! dropdown-node "top" (str top "px"))))
                          (dom/set-css-property! dropdown-node "left" (str (:left select-rect) "px"))
-                         (dom/set-css-property! dropdown-node "width" (str (:width select-rect) "px"))
+                         ;; The list leaves the select, so it cannot inherit
+                         ;; --dropdown-width: read it from the select.
+                         (let [width (-> (js/getComputedStyle select-node)
+                                         (.getPropertyValue "--dropdown-width")
+                                         (str/trim))]
+                           (dom/set-css-property! dropdown-node "width"
+                                                  (if (str/blank? width)
+                                                    (str (:width select-rect) "px")
+                                                    width)))
                          (dom/set-css-property! dropdown-node "position" "fixed")))))))]
 
           (.addEventListener js/document "mousedown" handler)
@@ -292,7 +422,10 @@
        (when-not ^boolean (= variant "icon-only")
          [:span {:class (stl/css-case :header-label true
                                       :header-label-dimmed (or empty-selected-id? dimmed?))}
-          (if ^boolean empty-selected-id? "--" label)])]
+          (cond
+            ^boolean show-placeholder? placeholder
+            ^boolean empty-selected-id? "--"
+            :else label)])]
 
       [:> icon* {:icon-id i/arrow-down
                  :class (stl/css :arrow)
@@ -303,21 +436,23 @@
        (if has-portal
          (mf/portal
           (mf/html
-           [:> options-dropdown* {:on-click on-option-click
-                                  :id listbox-id
-                                  :options options
-                                  :selected selected-id
-                                  :focused focused-id
-                                  :align dropdown-alignment
-                                  :empty-to-end empty-to-end
-                                  :ref set-option-ref
-                                  :wrapper-ref dropdown-wrapper-ref}])
+           [:> options-dropdown* (mf/spread-props hover-props
+                                                  {:on-click on-option-click
+                                                   :id listbox-id
+                                                   :options options
+                                                   :selected selected-id
+                                                   :focused focused-id
+                                                   :align dropdown-alignment
+                                                   :empty-to-end empty-to-end
+                                                   :ref set-option-ref
+                                                   :wrapper-ref dropdown-wrapper-ref})])
           container)
-         [:> options-dropdown* {:on-click on-option-click
-                                :id listbox-id
-                                :options options
-                                :selected selected-id
-                                :focused focused-id
-                                :align dropdown-alignment
-                                :empty-to-end empty-to-end
-                                :ref set-option-ref}]))]))
+         [:> options-dropdown* (mf/spread-props hover-props
+                                                {:on-click on-option-click
+                                                 :id listbox-id
+                                                 :options options
+                                                 :selected selected-id
+                                                 :focused focused-id
+                                                 :align dropdown-alignment
+                                                 :empty-to-end empty-to-end
+                                                 :ref set-option-ref})]))]))

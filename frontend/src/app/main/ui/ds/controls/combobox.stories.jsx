@@ -33,6 +33,19 @@ const optionsWithIcons = [
   { id: "Sunday", label: "Sunday" },
 ];
 
+const optionsWithDisabledReason = [
+  { id: "Monday", label: "Monday" },
+  {
+    id: "Tuesday",
+    label: "Tuesday",
+    disabled: true,
+    dimmed: true,
+    hint: "Closed",
+    info: "The office is closed on Tuesdays.",
+  },
+  { id: "Wednesday", label: "Wednesday" },
+];
+
 export default {
   title: "Controls/Combobox",
   component: Combobox,
@@ -72,9 +85,96 @@ export const WithIcons = {
   },
 };
 
+export const WithDisabledOptionReason = {
+  args: {
+    options: optionsWithDisabledReason,
+    defaultSelected: "Monday",
+  },
+};
+
+export const WithIcon = {
+  args: {
+    icon: "expand",
+  },
+};
+
 export const EmptyToEnd = {
   args: {
     emptyToEnd: true,
+  },
+};
+
+let strictChanges = [];
+
+export const Strict = {
+  args: {
+    strict: true,
+    defaultSelected: "Monday",
+    onChange: (value) => strictChanges.push(value),
+  },
+  play: async ({ canvasElement, step }) => {
+    const canvas = within(canvasElement);
+    const input = await canvas.getByTestId("combobox-input");
+    strictChanges = [];
+
+    await step("Typing filters and Enter chooses an option", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "es");
+
+      const options = await canvas.findAllByTestId("dropdown-option");
+      expect(options).toHaveLength(2);
+
+      await userEvent.keyboard("[ArrowDown]");
+      await userEvent.keyboard("[ArrowDown]");
+      await userEvent.keyboard("{Enter}");
+
+      expect(input).toHaveValue("Wednesday");
+      expect(strictChanges).toEqual(["Wednesday"]);
+    });
+
+    await step("Text that matches no option is not a value", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "xyz");
+      await userEvent.tab();
+
+      expect(input).toHaveValue("Wednesday");
+      expect(strictChanges).toEqual(["Wednesday"]);
+    });
+
+    await step("Escape drops the search", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "Fri");
+      await userEvent.keyboard("{Escape}");
+
+      expect(input).toHaveValue("Wednesday");
+      expect(strictChanges).toEqual(["Wednesday"]);
+    });
+
+    await step("Enter with no focused option keeps the value", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "Fri");
+      await userEvent.keyboard("{Enter}");
+
+      expect(input).toHaveValue("Wednesday");
+      expect(strictChanges).toEqual(["Wednesday"]);
+    });
+
+    await step("Closing with the toggle drops the search", async () => {
+      await userEvent.click(input);
+      await userEvent.clear(input);
+      await userEvent.type(input, "Fri");
+      await userEvent.click(canvas.getByTestId("combobox-open-button"));
+
+      expect(input).toHaveValue("Wednesday");
+
+      await userEvent.click(input);
+      const options = await canvas.findAllByTestId("dropdown-option");
+      expect(options).toHaveLength(8);
+    });
   },
 };
 

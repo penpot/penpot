@@ -8,10 +8,10 @@
   "Internal implementation of file builder. Mainly used as base impl
   for penpot library"
   (:require
-   ;; [app.common.features :as cfeat]
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
+   [app.common.features :as cfeat]
    [app.common.files.changes :as ch]
    [app.common.files.helpers :as cph]
    [app.common.files.migrations :as fmig]
@@ -193,32 +193,11 @@
   (-> (get-current-objects state)
       (get shape-id)))
 
-;; WORKAROUND: A copy of features from staging for make the library
-;; generate files compatible with version released right now. This
-;; should be removed and replaced with cfeat/default-features when 2.8
-;; version is released
-
-(def default-features
-  #{"fdata/shape-data-type"
-    "styles/v2"
-    "layout/grid"
-    "components/v2"
-    "plugins/runtime"
-    "design-tokens/v1"
-    "variants/v1"})
-
-;; WORKAROUND: the same as features
-(def available-migrations
-  (-> fmig/available-migrations
-      (disj "003-convert-path-content")
-      (disj "0002-clean-shape-interactions")
-      (disj "0003-fix-root-shape")))
-
 (defn add-file
   [state params]
   (let [params (-> params
-                   (assoc :features default-features)
-                   (assoc :migrations available-migrations)
+                   (assoc :features cfeat/default-features)
+                   (assoc :migrations fmig/available-migrations)
                    (update :id default-uuid))
         file   (types.file/make-file params :create-page false)]
     (-> state
@@ -605,7 +584,37 @@
         {:keys [id width height name]}
         (-> params
             (update :id default-uuid)
-            (check-add-file-media))]
+            (check-add-file-media))
+
+        previous
+        (get-in state [::file-media id])
+
+        descriptor
+        {:id id
+         :created-at (dt/now)
+         :name name
+         :width width
+         :height height
+         :file-id file-id
+         :media-id media-id
+         :is-local true
+         :mtype (get blob :mtype)}]
+
+    ;; The model is one storage object shared by many file_media_object rows,
+    ;; each with its own id and its own file. A link with no file is never
+    ;; exported, and a repeated id would leave two files owning the same link:
+    ;; in version 1 the descriptor of the old file would point at a storage
+    ;; object the package does not carry.
+    (when-not (uuid? file-id)
+      (ex/raise :type :validation
+                :code :media-without-file
+                :hint "expected a current file before adding media"))
+
+    (when (some? previous)
+      (ex/raise :type :validation
+                :code :media-id-in-use
+                :hint "the media id already exists"
+                :file-id (:file-id previous)))
 
     (-> state
         (update ::blobs assoc media-id blob)
@@ -614,15 +623,11 @@
                  :bucket "file-media-object"
                  :content-type (get blob :mtype)
                  :size (get blob :size)})
-        (update ::file-media assoc id
-                {:id id
-                 :created-at (dt/now)
-                 :name name
-                 :width width
-                 :height height
-                 :file-id file-id
-                 :media-id media-id
-                 :is-local true
-                 :mtype (get blob :mtype)})
+        (update ::file-media assoc id descriptor)
+        ;; A media descriptor has one canonical file, so the exporters can ask
+        ;; for the descriptors of a file instead of filtering the flat map once
+        ;; per file. The index is maintained here, where the file is already
+        ;; known, and nobody rebuilds it.
+        (assoc-in [::file-media-by-file file-id id] descriptor)
 
         (assoc ::last-id id))))

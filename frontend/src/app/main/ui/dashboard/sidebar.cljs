@@ -25,6 +25,7 @@
    [app.main.ui.components.link :refer [link*]]
    [app.main.ui.dashboard.check-updates :as dcu]
    [app.main.ui.dashboard.comments :refer [comments-icon* comments-section]]
+   [app.main.ui.dashboard.drag :as drag]
    [app.main.ui.dashboard.inline-edition :refer [inline-edition]]
    [app.main.ui.dashboard.organization-team-switch :refer [organization-team-switch*]]
    [app.main.ui.dashboard.project-menu :refer [project-menu-items*]]
@@ -57,10 +58,8 @@
 
 (mf/defc sidebar-project*
   {::mf/private true}
-  [{:keys [item is-selected]}]
+  [{:keys [item is-selected can-edit can-delete]}]
   (let [dstate           (mf/deref refs/dashboard-local)
-        selected-files   (mf/deref refs/selected-files)
-        selected-project (mf/deref refs/selected-project)
         edit-id          (:project-for-edit dstate)
 
         local*           (mf/use-state
@@ -102,12 +101,12 @@
 
         on-drag-enter
         (mf/use-fn
-         (mf/deps selected-project)
+         (mf/deps project-id)
          (fn [e]
            (when (dnd/has-type? e "penpot/files")
              (dom/prevent-default e)
              (when-not (dnd/from-child? e)
-               (when (not= selected-project (:id item))
+               (when (not= (get @st/state :selected-project) project-id)
                  (swap! local* assoc :dragging? true))))))
 
         on-drag-over
@@ -131,19 +130,18 @@
 
         on-drop
         (mf/use-fn
-         (mf/deps item selected-files selected-project)
-         (fn [_]
+         (mf/deps project-id can-edit on-drop-success)
+         (fn [e]
            (swap! local* assoc :dragging? false)
-           ;; A drop can arrive with nothing selected (e.g. a drag
-           ;; started in another tab); there is nothing to move then.
-           (when (and (seq selected-files)
-                      (not= selected-project (:id item)))
-             (let [data  {:ids (into #{} (keys selected-files))
-                          :project-id (:id item)}
-                   mdata {:on-success on-drop-success}]
-               (st/emit! (dd/move-files (with-meta data mdata)))))))]
+           (when (and can-edit (dnd/has-type? e "penpot/files"))
+             (when (drag/active-drag? (drag/read-token e))
+               (drag/end-drag)
+               (st/emit! (dd/move-selected-files
+                          (with-meta {:project-id project-id}
+                            {:on-success on-drop-success})))))))]
 
     [:> context-menu* {:aria-label (tr "dashboard.options")
+                       :is-disabled (not (or can-edit can-delete))
                        :trigger
                        (mf/html
                         [:li {:tab-index "0"
@@ -153,7 +151,7 @@
                                                    :dragging (:dragging? local))
                               :on-click on-click
                               :on-key-down on-key-down
-                              :on-double-click on-edit-open
+                              :on-double-click (when can-edit on-edit-open)
                               :on-drag-enter on-drag-enter
                               :on-drag-over on-drag-over
                               :on-drag-leave on-drag-leave
@@ -162,7 +160,10 @@
                            [:& inline-edition {:content (:name item)
                                                :on-end on-edit}]
                            [:span {:class (stl/css :element-title)} (:name item)])])}
-     [:> project-menu-items* {:project item :on-edit on-edit-open}]]))
+     [:> project-menu-items* {:project item
+                              :can-edit can-edit
+                              :can-delete can-delete
+                              :on-edit on-edit-open}]]))
 
 (mf/defc sidebar-search*
   {::mf/private true}
@@ -388,7 +389,9 @@
                :key (dm/str (:id item))
                :id (:id item)
                :team-id (:id team)
-               :is-selected (= (:id item) (:id project))}])]
+               :is-selected (= (:id item) (:id project))
+               :can-edit (-> team :permissions :can-edit)
+               :can-delete (dtm/can-delete-content? (:permissions team))}])]
           [:div {:class (stl/css :sidebar-empty-placeholder)}
            [:> icon* {:icon-id i/pin
                       :size "s"

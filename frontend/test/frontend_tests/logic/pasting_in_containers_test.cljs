@@ -6,8 +6,11 @@
 (ns frontend-tests.logic.pasting-in-containers-test
   (:require
    [app.common.data :as d]
+   [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
+   [app.common.logic.instances :as cli]
    [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
@@ -20,22 +23,33 @@
    [app.common.types.pages-list :as ctpl]
    [app.common.types.shape :as cts]
    [app.common.types.shape-tree :as ctst]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.notifications :as ntf]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.clipboard :as dwcp]
    [app.main.data.workspace.groups :as dwgr]
+   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.svg-upload :as dwsvg]
+   [app.main.data.workspace.undo :as dwu]
+   [app.main.data.workspace.wasm-text :as dwwt]
    [app.main.streams :as ms]
+   [app.main.worker :as mw]
+   [app.render-wasm.api.fonts :as wasm.fonts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [cognitect.transit :as tjson]
    [cuerdas.core :as str]
    [frontend-tests.helpers.async :as tha]
+   [frontend-tests.helpers.mock :as mock]
    [frontend-tests.helpers.pages :as thp]
    [frontend-tests.helpers.state :as ths]
+   [frontend-tests.helpers.wasm :as thw]
+   [frontend-tests.tokens.helpers.state :as tohs]
    [potok.v2.core :as ptk]))
 
 (defonce ^:private original-navigator-clipboard
@@ -142,6 +156,32 @@
 
            ;; ==== Check
            (t/is (= (:parent-id copied-blue1') (:id frame-red')))))))))
+
+(t/deftest paste-before-the-pointer-reaches-the-viewport-uses-its-center
+  "With no mouse position yet, a paste with nothing selected lands at the
+  center of the viewport."
+  (t/async
+    done
+    (let [file     (-> (cthf/sample-file :file1)
+                       (ctho/add-frame :frame-red {:name "frame-red"}))
+          store    (ths/setup-store file)
+          page     (cthf/current-page file)
+          frame    (cths/get-shape file :frame-red)
+          pdata    (thp/simulate-copy-shape #{(:id frame)} (:objects page) {(:id file) file} page file #{} 67)
+          _        (rx/push! ms/mouse-position nil)
+          events   [#(assoc-in % [:workspace-local :vbox] {:x 0 :y 0 :width 1000 :height 800})
+                    (dws/deselect-all)
+                    (dw/paste-shapes pdata)]]
+      (ths/run-store
+       store done events
+       (fn [new-state]
+         (let [page'  (cthf/current-page (ths/get-file-from-state new-state))
+               copied (->> (vals (:objects page'))
+                           (filter #(and (= "frame-red" (:name %)) (not= (:id frame) (:id %))))
+                           first)]
+           (t/is (some? copied))
+           (t/is (= 500 (:x copied)))
+           (t/is (= 400 (:y copied)))))))))
 
 (t/deftest copy-shape-to-component
   "Coping a rect into a component results in a copy of the rect inside the component"
@@ -1495,6 +1535,138 @@
            ;; ==== Check
            (t/is (= "#ff0000" (-> rect1' :fills first :fill-color)))))
        stopper))))
+
+(defn- ^:async check-props-paste-resize
+  [phase]
+  (let [shared?  (= phase :shared)
+        file     (cond-> (-> (cthf/sample-file :file :page-label :p1)
+                             (cths/add-sample-shape :text :type :text :grow-type :auto-width
+                                                    :width 50 :height 20 :content (txt/change-text nil "First")))
+                   shared? (cths/add-sample-shape :other-text :type :text :grow-type :auto-width
+                                                  :width 60 :height 20 :content (txt/change-text nil "Second"))
+                   true (-> (cthf/add-sample-page :p2)
+                            (ctho/add-rect :rect :name "Before")
+                            (cthf/switch-to-page :p1)))
+        store    (ths/setup-store file)
+        file-id  (:id file)
+        p1       (cthi/id :p1)
+        p2       (cthi/id :p2)
+        text-id  (cthi/id :text)
+        rect-id  (cthi/id :rect)
+        ids      (cond-> [text-id] shared? (conj (cthi/id :other-text)))
+        fills    (cths/sample-fills-color :fill-color "#ff0000")
+        shape    (fn [page id] (get-in @store [:files file-id :data :pages-index page :objects id]))
+        color    (fn [] (-> (shape p1 text-id) :fills first :fill-color))
+        width    (fn [] (-> (shape p1 text-id) :selrect :width))
+        rect-name (fn [] (:name (shape p2 rect-id)))
+        history  #(get-in @store [:workspace-undo :items])
+        pending  #(get-in @store [:workspace-undo :transactions-pending])
+        before   (color)
+        retries  (atom [])
+        ready    (atom false)
+        commits  (atom [])
+        measure$ (rx/subject)
+        debounce rx/debounce
+        delay    rx/delay
+        undo-sub (rx/subs! #(ptk/emit! store %) (dwu/watch-commits (ptk/input-stream store)))
+        sub      (->> (ptk/input-stream store)
+                      (rx/filter dch/commit?)
+                      (rx/map deref)
+                      (rx/subs! #(swap! commits conj %)))]
+    (install-read-clipboard!
+     (transit/encode-str {:type :copied-props :features #{"components/v2"} :version 67
+                          :props {:fills fills} :images []}))
+    (thw/setup-wasm-mocks!)
+    (try
+      (await
+       (mock/with-mocks*
+         {rx/debounce (mock/stub (fn [ms events]
+                                   (if (= ms dwwt/debounce-resize-text-time)
+                                     (rx/buffer-until measure$ events)
+                                     (debounce ms events))))
+          rx/delay (mock/stub (fn [ms events]
+                                (if (= ms 20)
+                                  (rx/defer
+                                   #(let [retry$ (rx/subject)]
+                                      (swap! retries conj retry$)
+                                      (rx/concat (rx/ignore (rx/take 1 retry$)) events)))
+                                  (delay ms events))))
+          wasm.fonts/get-content-fonts (mock/stub (constantly [{:font-id "sourcesanspro"}]))
+          wasm.fonts/font-ready? (mock/stub (fn [_] @ready))
+          mw/ask! (mock/stub (constantly (rx/empty)))
+          mw/emit! (mock/stub (constantly nil))}
+         (ptk/emit! store #(assoc-in % [:workspace-local :selected] (into (d/ordered-set) ids))
+                    (dw/paste-selected-props))
+         (await (tha/wait-for #(= (count ids) (count @retries))
+                              "the paste delegated its resize and it is waiting for fonts"))
+         (let [undo-id (first (keys (pending)))
+               paste-group (:undo-group (first @commits))]
+           (t/is (some? undo-id))
+           (t/is (some? paste-group))
+           (t/is (= "#ff0000" (color)))
+           (t/is (= 50 (width)))
+           (when (#{:batch :shared} phase)
+             (reset! ready true)
+             (rx/push! (first @retries) :ready))
+           (if shared?
+             (do
+               (rx/push! measure$ :first)
+               (t/is (= 100 (width)) "the first text has already been measured")
+               (t/is (= #{undo-id} (set (keys (pending)))) "the other text still owns the transaction")
+               (t/is (empty? (history)))
+               (rx/push! (second @retries) :ready)
+               (rx/push! measure$ :second)
+               (t/is (= 100 (-> (shape p1 (second ids)) :selrect :width)))
+               (t/is (empty? (pending)))
+               (t/is (= [paste-group paste-group paste-group] (mapv :undo-group @commits)))
+               (t/is (= 1 (count (history))) "the paste and both resizes have one history row"))
+             (do
+               (ptk/emit! store (dwpg/finalize-page file-id p1)
+                          (dwpg/initialize-page file-id p2))
+               (t/is (= p2 (:current-page-id @store)))
+               (t/is (empty? (pending)) "the canceled resize no longer owns the transaction")
+               (let [settled (atom false)]
+                 (rx/dispose! (rx/subs! (fn [_] (reset! settled true)) (wrf/settled ids)))
+                 (t/is (true? @settled) "reflow ends without measuring the old page"))
+               (reset! ready true)
+               (rx/push! (first @retries) :stale)
+               (rx/push! measure$ :stale)
+               (t/is (= 1 (count @commits)) "no stale geometry commit")
+               (t/is (= 50 (width)))
+               (ptk/emit! store (dwsh/update-shapes [rect-id] #(assoc % :name "After")))
+               (t/is (= "After" (rect-name)))
+               (t/is (not= paste-group (:undo-group (peek @commits))))
+               (t/is (= 2 (count (history))))
+               (when (= 2 (count (history)))
+                 (let [[paste-row edit-row] (mapv :history-id (history))]
+                   (ptk/emit! store dwu/undo)
+                   (t/is (= ["Before" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store dwu/redo)
+                   (t/is (= ["After" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index -1))
+                   (t/is (= ["Before" before] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index 0 paste-row))
+                   (t/is (= ["Before" "#ff0000"] [(rect-name) (color)]))
+                   (ptk/emit! store (dwu/undo-to-index 1 edit-row))
+                   (t/is (= ["After" "#ff0000"] [(rect-name) (color)]))))))
+           (await (tha/->promise (wrf/settled ids))))))
+      (finally
+        (rx/dispose! undo-sub)
+        (rx/dispose! sub)
+        (rx/dispose! store)
+        (rx/end! measure$)
+        (run! rx/end! @retries)
+        (thw/teardown-wasm-mocks!)))))
+
+(t/deftest ^:async changing-pages-closes-the-paste-undo-while-a-font-is-pending
+  (await (check-props-paste-resize :font)))
+
+(t/deftest ^:async changing-pages-closes-the-paste-undo-after-the-resize-enters-the-batch
+  (await (check-props-paste-resize :batch)))
+
+(t/deftest ^:async a-paste-undo-stays-open-until-both-text-resizes-finish
+  (await (check-props-paste-resize :shared)))
+
 (defn- paste-fill-rect
   "Pastes a fill-width rect into a board built with `board-attrs` and
   calls `check` with the pasted rect and the board read back from the file."
@@ -1547,3 +1719,109 @@
   (paste-fill-rect {}
                    (fn [pasted _board]
                      (t/is (= :fill (:layout-item-h-sizing pasted))))))
+
+(defn- outer-copy-file
+  "A file with a board `:dest` and a copy of Outer, which holds a nested
+  copy of Inner. When `stale?`, the Inner head of the Outer main is
+  detached without syncing the Outer copy."
+  [stale?]
+  (let [file (-> (cthf/sample-file :file1)
+                 (ctho/add-frame :dest {:name "dest"})
+                 (ctho/add-nested-component-with-copy :inner :inner-root :inner-child
+                                                      :outer :outer-root :inner-head
+                                                      :outer-copy))
+        page (cthf/current-page file)]
+    (if stale?
+      (cthf/apply-changes
+       file
+       (cli/generate-detach-instance
+        (-> (pcb/empty-changes nil)
+            (pcb/with-page page)
+            (pcb/with-objects (:objects page)))
+        page
+        {(:id file) file}
+        (cthi/id :inner-head))
+       :validate? false)
+      file)))
+
+(defn- paste-outer-copy
+  "Copies the Outer copy of `file`, pastes it into `:dest` and calls `check`
+  with the file after the paste. `extra-events` run after the paste."
+  [file extra-events check]
+  (t/async
+    done
+    (let [store (ths/setup-store file)
+          page  (cthf/current-page file)
+          pdata (thp/simulate-copy-shape #{(cthi/id :outer-copy)} (:objects page)
+                                         {(:id file) file} page file #{} 67)]
+      (ths/run-store
+       store done
+       (into [(tohs/watch-undo-stack)
+              (dws/select-shape (cthi/id :dest))
+              (dw/paste-shapes pdata)]
+             extra-events)
+       (fn [new-state]
+         (check (ths/get-file-from-state new-state)))))))
+
+(defn- pasted-outer-copy
+  [file]
+  (let [page  (cthf/current-page file)
+        dest  (cths/get-shape file :dest)]
+    (get-in page [:objects (first (:shapes dest))])))
+
+(t/deftest paste-stale-copy-repairs-pasted-shapes
+  (let [file (outer-copy-file true)]
+    (t/is (seq (cfv/validate-shape (cthi/id :outer-copy) file (cthf/current-page file) {})))
+    (paste-outer-copy
+     file []
+     (fn [file']
+       (let [page'   (cthf/current-page file')
+             pasted' (pasted-outer-copy file')]
+         (t/is (some? pasted'))
+         (t/is (empty? (cfv/validate-shape (:id pasted') file' page' {})))
+         (t/is (= (cths/get-shape file :outer-copy) (cths/get-shape file' :outer-copy)))
+         (t/is (= (cths/get-shape file :outer-root) (cths/get-shape file' :outer-root))))))))
+
+(t/deftest paste-valid-copy-keeps-refs
+  (let [file (outer-copy-file false)]
+    (paste-outer-copy
+     file []
+     (fn [file']
+       (let [page'     (cthf/current-page file')
+             pasted'   (pasted-outer-copy file')
+             original  (cths/get-shape file :outer-copy)
+             ref-keys  (fn [shape] (select-keys shape [:shape-ref :component-id :component-file]))
+             child-of  (fn [objects shape] (get objects (first (:shapes shape))))]
+         (t/is (empty? (cfv/validate-shape (:id pasted') file' page' {})))
+         (t/is (= (ref-keys original) (ref-keys pasted')))
+         (t/is (= (ref-keys (child-of (:objects (cthf/current-page file)) original))
+                  (ref-keys (child-of (:objects page') pasted')))))))))
+
+(t/deftest paste-stale-copy-undo-removes-pasted-shapes
+  (t/async
+    done
+    (let [file  (outer-copy-file true)
+          store (ths/setup-store file)
+          page  (cthf/current-page file)
+          pdata (thp/simulate-copy-shape #{(cthi/id :outer-copy)} (:objects page)
+                                         {(:id file) file} page file #{} 67)]
+      (ths/run-store
+       store identity
+       [(tohs/watch-undo-stack)
+        (dws/select-shape (cthi/id :dest))
+        (dw/paste-shapes pdata)]
+       (fn [new-state]
+         (let [file'   (ths/get-file-from-state new-state)
+               pasted' (pasted-outer-copy file')]
+           (t/is (some? pasted'))
+           (t/is (empty? (cfv/validate-shape (:id pasted') file' (cthf/current-page file') {}))))))
+
+      (ths/run-store
+       store done
+       [dwu/undo]
+       (fn [undone-state]
+         (let [file' (ths/get-file-from-state undone-state)]
+           (t/is (empty? (:shapes (cths/get-shape file' :dest))))
+           (t/is (= (set (keys (:objects (cthf/current-page file))))
+                    (set (keys (:objects (cthf/current-page file'))))))))
+       (tohs/stop-on ::dwu/undo)))))

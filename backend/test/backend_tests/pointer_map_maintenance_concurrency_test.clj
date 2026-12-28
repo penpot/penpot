@@ -58,14 +58,14 @@
                                            :frame-id uuid/zero
                                            :parent-id uuid/zero
                                            :type :rect})}]
-          params  {::th/type :update-file
+          params  {::th/type :update-file-v2
                    ::rpc/profile-id (:id profile)
                    :id file-id
                    :session-id (uuid/random)
                    :revn (:revn before)
                    :vern (:vern before)
                    :features cfeat/supported-features
-                   :changes changes}]
+                   :commits [(th/editor-commit changes (:revn before))]}]
       (with-redefs [db/xact-lock!
                     (fn [conn id]
                       (let [pause (and (= id file-id)

@@ -17,8 +17,10 @@
    [app.common.geom.shapes.text :as gsht]
    [app.common.logging :as log]
    [app.common.math :as mth]
+   [app.common.render-wasm.api.modifiers :as modifiers]
    [app.common.render-wasm.api.props :as props]
    [app.common.render-wasm.api.select :as wselect]
+   [app.common.render-wasm.api.text :as text-api]
    [app.common.render-wasm.helpers :as h]
    [app.common.render-wasm.mem :as mem]
    [app.common.render-wasm.mem.heap32 :as mem.h32]
@@ -28,6 +30,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as clr]
    [app.common.types.fills :as types.fills]
+   [app.common.types.page :as ctp]
    [app.common.types.path :as path]
    [app.common.types.path.impl :as path.impl]
    [app.common.types.shape.layout :as ctl]
@@ -39,7 +42,6 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.render-wasm :as drw]
    [app.main.data.workspace.texts-v3 :as texts]
-   [app.main.refs :as refs]
    [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.shapes.text]
@@ -142,6 +144,16 @@
   (reset! viewport-dirty-during-transition? false)
   (swap! transition-epoch* inc))
 
+(defn emit-page-painted
+  "Signal that the current page's shapes are in WASM and safe for
+  post-load work (e.g. deleted-font scan). Used after page transitions
+  and after vern-driven viewport reloads that skip the transition."
+  ([]
+   (when-let [page-id (:current-page-id @st/state)]
+     (emit-page-painted page-id)))
+  ([page-id]
+   (st/emit! (ptk/data-event ::page-painted page-id))))
+
 (defn end-page-transition!
   []
   (reset! page-transition? false)
@@ -152,7 +164,10 @@
   ;; Keyboard/wheel may have moved workspace-local while WASM was frozen.
   (when (and (initialized?) @viewport-dirty-during-transition?)
     (reset! viewport-dirty-during-transition? false)
-    (sync-workspace-local-viewport! @st/state)))
+    (sync-workspace-local-viewport! @st/state))
+  ;; First full tile pass for this page is on screen; page-open work that
+  ;; must not race upload (deleted-font scan) can start now.
+  (emit-page-painted))
 
 (defn- set-transition-tiles-complete-handler!
   "Installs a tiles-complete handler bound to the current transition epoch.
@@ -221,13 +236,6 @@
 
 (def ^:const UUID-U8-SIZE 16)
 (def ^:const UUID-U32-SIZE (/ UUID-U8-SIZE 4))
-
-;; FIXME: Migrate this as we adjust the DTO structure in wasm
-(def ^:const MODIFIER-U8-SIZE 40)
-(def ^:const MODIFIER-U32-SIZE (/ MODIFIER-U8-SIZE 4))
-(def ^:const MODIFIER-TRANSFORM-U8-OFFSET-SIZE 16)
-(def ^:const INPUT-MODIFIER-U8-SIZE 44)
-(def ^:const INPUT-MODIFIER-U32-SIZE (/ INPUT-MODIFIER-U8-SIZE 4))
 
 (def ^:const GRID-LAYOUT-ROW-U8-SIZE 8)
 (def ^:const GRID-LAYOUT-COLUMN-U8-SIZE 8)
@@ -306,12 +314,8 @@
 
 ;; Based on app.main.render/object-svg
 (mf/defc object-svg*
-  [{:keys [shape]}]
-  (let [objects (mf/deref refs/workspace-page-objects)
-        shape-wrapper
-        (mf/with-memo [shape]
-          (shape-wrapper-factory objects))]
-
+  [{:keys [shape objects]}]
+  (let [shape-wrapper (shape-wrapper-factory objects)]
     [:svg {:version "1.1"
            :xmlns "http://www.w3.org/2000/svg"
            :xmlnsXlink "http://www.w3.org/1999/xlink"
@@ -326,14 +330,14 @@
         (contains? enabled-features "text-editor-wasm/v1"))))
 
 (defn get-static-markup
-  [shape]
+  [shape objects]
   (->
-   (mf/element object-svg* #js {:shape shape})
+   (mf/element object-svg* #js {:shape shape :objects objects})
    (rds/renderToStaticMarkup)))
 
 ;; forward declare helpers so render can call them
 (declare request-render)
-(declare set-shape-vertical-align fonts-from-text-content)
+(declare fonts-from-text-content)
 (declare reload-renderer!)
 (declare request-render-preserving-target)
 (declare render-pending?)
@@ -373,7 +377,8 @@
      :base-objects (cpf/focus-objects objects focus)
      :zoom zoom
      :vbox vbox
-     :background background}))
+     :background background
+     :page-id page-id}))
 
 (declare set-rulers-colors!
          set-rulers-visible!
@@ -396,6 +401,10 @@
   (when show-rulers?
     (set-rulers-offsets! offset-x offset-y)
     (set-rulers-selection! ruler-selection)))
+
+(defn- sync-frame-grids-to-wasm
+  [visible?]
+  (h/call wasm/internal-module "_set_frame_grids_visible" (if visible? 1 0)))
 
 (defn free-gpu-resources
   []
@@ -551,7 +560,44 @@
 
 (defonce pending-render (atom false))
 (defonce shapes-loading? (atom false))
+
+;; Bumped by `clear-canvas`. An async load started under an older value
+;; belongs to a torn-down renderer and stops at its next chunk.
+(defonce ^:private load-generation (atom 0))
+
 (defonce deferred-render? (atom false))
+
+;; Page whose shapes and pending images/fonts are in the WASM pool and can
+;; be exported. Cleared when the renderer tears down or a new page load starts.
+(defonce ^:private export-ready-page* (atom nil))
+
+(defn page-export-ready?
+  "True when `page-id` is loaded in WASM and its pending resources have
+  finished, so a shape export can return the page image."
+  [page-id]
+  (and (initialized?)
+       (some? page-id)
+       (= page-id @export-ready-page*)))
+
+(defn reset-page-export-ready
+  []
+  (reset! export-ready-page* nil))
+
+(defn mark-page-export-ready
+  [page-id]
+  (when (uuid? page-id)
+    (reset! export-ready-page* page-id)
+    (st/emit! (ptk/data-event ::page-export-ready page-id))))
+
+(defn announce-page-export-ready
+  "Emit export readiness again when a page is already marked ready.
+
+  A reload can mark the page ready while `initialized?` is still false.
+  Waiters drop that event, so the ready signal is sent again once reload
+  has finished and the renderer is usable."
+  []
+  (when-let [page-id @export-ready-page*]
+    (mark-page-export-ready page-id)))
 
 ;; Each `request-render` captures this number. `stop-progressive-render!`
 ;; increments it so already-scheduled rAFs become no-ops.
@@ -638,14 +684,15 @@
     (cancel)))
 
 (defn- stop-progressive-render!
-  "Cancel the pending tile-pass rAF and invalidate any follow-ups it may schedule."
+  "Cancels the pending tile pass and invalidates its follow-up work."
   []
   (swap! render-seq* inc)
-  (when-let [frame-id wasm/internal-frame-id]
-    (timers/cancel-af! frame-id)
-    (set! wasm/internal-frame-id nil))
-  (reset! pending-render false)
-  (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE))
+  (let [frame-id wasm/internal-frame-id]
+    (set! wasm/internal-frame-id nil)
+    (reset! pending-render false)
+    (set! wasm/internal-frame-type wasm/FRAME_TYPE_NONE)
+    (when frame-id
+      (timers/cancel-af! frame-id))))
 
 (defn- register-deferred-render!
   []
@@ -725,17 +772,6 @@
                   (aget buffer 3))]
       (= result 1))))
 
-(defn- write-text-content!
-  "Push every paragraph of `content` to the current WASM text shape."
-  [content]
-  (let [paragraph-set (first (get content :children))
-        paragraphs    (get paragraph-set :children)]
-    (doseq [paragraph paragraphs
-            :let [spans (get paragraph :children)]
-            :when (seq spans)]
-      (let [text (apply str (map :text spans))]
-        (t/write-shape-text spans paragraph text)))))
-
 (defn- text-content-fonts
   "Content fonts and fallback faces (emoji, Noto, ...) of a text content."
   [content]
@@ -753,12 +789,12 @@
   ;; `reloading?` still blocks external app callers. Geometry shapes already
   ;; use `live?` via `set-shape-base-props`; text must match that path.
   (when (wasm/live?)
-    (h/call wasm/internal-module "_clear_shape_text")
+    (text-api/clear)
 
-    (set-shape-vertical-align (get content :vertical-align))
+    (text-api/set-vertical-align (get content :vertical-align))
 
     (let [result (f/store-fonts (concat fonts fallback-fonts))]
-      (write-text-content! content)
+      (t/write-content content)
       (f/load-fallback-fonts-for-editor! fallback-fonts)
       (h/call wasm/internal-module "_update_shape_text_layout")
       result)))
@@ -833,25 +869,15 @@
 
 (defn set-shape-selrect
   [selrect]
-  (h/call wasm/internal-module "_set_shape_selrect"
-          (dm/get-prop selrect :x1)
-          (dm/get-prop selrect :y1)
-          (dm/get-prop selrect :x2)
-          (dm/get-prop selrect :y2)))
+  (props/set-shape-selrect selrect))
 
 (defn set-shape-transform
   [transform]
-  (h/call wasm/internal-module "_set_shape_transform"
-          (dm/get-prop transform :a)
-          (dm/get-prop transform :b)
-          (dm/get-prop transform :c)
-          (dm/get-prop transform :d)
-          (dm/get-prop transform :e)
-          (dm/get-prop transform :f)))
+  (props/set-shape-transform transform))
 
 (defn set-shape-rotation
   [rotation]
-  (h/call wasm/internal-module "_set_shape_rotation" rotation))
+  (props/set-shape-rotation rotation))
 
 (defn set-shape-children
   [children]
@@ -886,26 +912,26 @@
   (str/starts-with? (.-type blob) "image/svg"))
 
 (defn- store-svg-image
-  "Sends raw SVG bytes to WASM so Skia parses and rasterizes them there.
-   Browsers reject SVG blobs in `createImageBitmap`, so SVGs skip the
-   shared-texture path."
+  "Sends raw SVG bytes to the renderer that owns the request."
   [shape-id image-id thumbnail? ^js blob]
-  (-> (.arrayBuffer blob)
-      (p/then
-       (fn [buffer]
-         (let [image-bytes (js/Uint8Array. buffer)
-               ;; Header: 16 bytes shape uuid + 16 bytes image uuid
-               ;; + 4 bytes thumbnail flag, then the raw SVG payload.
-               offset (mem/alloc (+ 36 (.-byteLength image-bytes)))
-               heap   (mem/get-heap-u8)
-               dview  (mem/get-data-view)]
-           (-> offset
-               (mem/write-uuid dview shape-id)
-               (mem/write-uuid dview image-id)
-               (mem/write-u32 dview (if thumbnail? 1 0))
-               (mem/write-buffer heap image-bytes))
-           (h/call wasm/internal-module "_store_image")
-           true)))))
+  (let [generation @load-generation]
+    (-> (.arrayBuffer blob)
+        (p/then
+         (fn [buffer]
+           (when (and (= generation @load-generation) (wasm/live?))
+             (let [image-bytes (js/Uint8Array. buffer)
+                   ;; Header: 16 bytes shape uuid + 16 bytes image uuid
+                   ;; + 4 bytes thumbnail flag, then the raw SVG payload.
+                   offset      (mem/alloc (+ 36 (.-byteLength image-bytes)))
+                   heap        (mem/get-heap-u8)
+                   dview       (mem/get-data-view)]
+               (-> offset
+                   (mem/write-uuid dview shape-id)
+                   (mem/write-uuid dview image-id)
+                   (mem/write-u32 dview (if thumbnail? 1 0))
+                   (mem/write-buffer heap image-bytes))
+               (h/call wasm/internal-module "_store_image")
+               true)))))))
 
 (defn- store-image-url!
   "Registers the public URL an image was loaded from so SVG export can emit a
@@ -926,70 +952,131 @@
               (aget buffer 3))
       true)))
 
+;; Header of `_store_image_from_texture`: 32 bytes (2 UUIDs) + 4 bytes
+;; (thumbnail) + 4 bytes (texture ID) + 8 bytes (dimensions).
+(def ^:private texture-header-size 48)
+
+(defn- get-max-texture-size
+  [^js gl]
+  (.getParameter gl (.-MAX_TEXTURE_SIZE gl)))
+
+(defn- fits-texture?
+  [^js gl ^js img]
+  (let [max-size (get-max-texture-size gl)]
+    (and (<= (.-width img) max-size)
+         (<= (.-height img) max-size))))
+
+(defn- fit-to-max-side
+  "Returns `[width height]` scaled so the longest side is `max-side`."
+  [width height max-side]
+  (let [scale (/ max-side (max width height))
+        fit   (fn [side] (mth/clamp (mth/round (* side scale)) 1 max-side))]
+    [(fit width) (fit height)]))
+
 (defn- store-image-texture
   "Creates a WebGL texture from a decoded image and passes the texture ID to
-   WASM. This avoids decoding the image twice (once in browser, once in WASM)."
-  [shape-id image-id thumbnail? img]
-  (when-let [gl (webgl/get-webgl-context)]
-    (let [texture (webgl/create-webgl-texture-from-image gl img)
-          texture-id (get-texture-id-for-gl-object texture)
-          width  (.-width ^js img)
-          height (.-height ^js img)
-          ;; Header: 32 bytes (2 UUIDs) + 4 bytes (thumbnail)
-          ;;     + 4 bytes (texture ID) + 8 bytes (dimensions)
-          total-bytes 48
-          offset (mem/alloc->offset-32 total-bytes)
-          heap32 (mem/get-heap-u32)]
+   WASM. This avoids decoding the image twice (once in browser, once in WASM).
+   `original` holds the encoded bytes of an image scaled down to fit the GPU
+   texture limit, so exports keep the original resolution."
+  [^js gl shape-id image-id thumbnail? ^js img original]
+  (let [texture     (webgl/create-webgl-texture-from-image gl img)
+        texture-id  (get-texture-id-for-gl-object texture)
+        width       (.-width img)
+        height      (.-height img)
+        total-bytes (+ texture-header-size (if original (.-byteLength ^js original) 0))
+        offset      (mem/alloc->offset-32 total-bytes)
+        heap32      (mem/get-heap-u32)]
 
-      ;; 1. Set shape id (offset + 0 to offset + 3)
-      (mem.h32/write-uuid offset heap32 shape-id)
+    ;; 1. Set shape id (offset + 0 to offset + 3)
+    (mem.h32/write-uuid offset heap32 shape-id)
 
-      ;; 2. Set image id (offset + 4 to offset + 7)
-      (mem.h32/write-uuid (+ offset 4) heap32 image-id)
+    ;; 2. Set image id (offset + 4 to offset + 7)
+    (mem.h32/write-uuid (+ offset 4) heap32 image-id)
 
-      ;; 3. Set thumbnail flag as u32 (offset + 8)
-      (aset heap32 (+ offset 8) (if thumbnail? 1 0))
+    ;; 3. Set thumbnail flag as u32 (offset + 8)
+    (aset heap32 (+ offset 8) (if thumbnail? 1 0))
 
-      ;; 4. Set texture ID (offset + 9)
-      (aset heap32 (+ offset 9) texture-id)
+    ;; 4. Set texture ID (offset + 9)
+    (aset heap32 (+ offset 9) texture-id)
 
-      ;; 5. Set width (offset + 10)
-      (aset heap32 (+ offset 10) width)
+    ;; 5. Set width (offset + 10)
+    (aset heap32 (+ offset 10) width)
 
-      ;; 6. Set height (offset + 11)
-      (aset heap32 (+ offset 11) height)
+    ;; 6. Set height (offset + 11)
+    (aset heap32 (+ offset 11) height)
 
-      (h/call wasm/internal-module "_store_image_from_texture")
-      true)))
+    ;; 7. Append the encoded original, if any
+    (when original
+      (.set ^js (mem/get-heap-u8) original (+ (* offset 4) texture-header-size)))
+
+    (h/call wasm/internal-module "_store_image_from_texture")
+    true))
+
+(defn- store-downscaled-image
+  "Shares a scaled texture and the original image bytes with the renderer."
+  [^js gl shape-id image-id thumbnail? ^js blob ^js img]
+  (let [generation     @load-generation
+        current?       #(and (= generation @load-generation) (wasm/live?))
+        [width height] (fit-to-max-side (.-width img) (.-height img) (get-max-texture-size gl))]
+    (-> (js/createImageBitmap blob #js {:resizeWidth   width
+                                        :resizeHeight  height
+                                        :resizeQuality "high"})
+        (p/then
+         (^:async fn [^js scaled]
+           (try
+             (when (and (current?) (fits-texture? gl scaled))
+               (let [buffer (await (.arrayBuffer blob))]
+                 (when (current?)
+                   (store-image-texture gl shape-id image-id thumbnail? scaled (js/Uint8Array. buffer)))))
+             (finally
+               (.close scaled))))))))
+
+(defn- store-raster-image
+  "Shares a decoded image as a WebGL texture within the GPU texture limit."
+  [shape-id image-id thumbnail? ^js blob ^js img]
+  (try
+    (when-let [gl (webgl/get-webgl-context)]
+      (if (fits-texture? gl img)
+        (store-image-texture gl shape-id image-id thumbnail? img nil)
+        (store-downscaled-image gl shape-id image-id thumbnail? blob img)))
+    (finally
+      (.close img))))
 
 (defn- fetch-image
-  "Loads an image and hands it to WASM. Raster images are decoded by the
-   browser and shared as a WebGL texture; SVG images are sent as raw bytes
-   so Skia rasterizes them."
+  "Loads an image into the renderer that owns the request."
   [shape-id image-id thumbnail?]
-  (let [url (cf/resolve-file-media {:id image-id} thumbnail?)]
+  (let [url        (cf/resolve-file-media {:id image-id} thumbnail?)
+        generation @load-generation
+        current?   #(= generation @load-generation)]
     (store-image-url! image-id url)
     {:key url
      :thumbnail? thumbnail?
      :callback
      (fn []
-       (->> (rx/from (-> (js/fetch url)
-                         (p/then (fn [^js response] (.blob response)))))
-            (rx/mapcat
-             (fn [^js blob]
-               (rx/from
-                (if (svg-blob? blob)
-                  (store-svg-image shape-id image-id thumbnail? blob)
-                  (p/then (js/createImageBitmap blob)
-                          (partial store-image-texture shape-id image-id thumbnail?))))))
-            (rx/catch
-             (fn [cause]
-               (log/error :hint "Could not fetch image"
-                          :image-id image-id
-                          :thumbnail? thumbnail?
-                          :url url
-                          :cause cause)
-               (rx/empty)))))}))
+       (if (current?)
+         (->> (rx/from (-> (js/fetch url)
+                           (p/then (fn [^js response] (.blob response)))))
+              (rx/mapcat
+               (fn [^js blob]
+                 (if (current?)
+                   (rx/from
+                    (if (svg-blob? blob)
+                      (store-svg-image shape-id image-id thumbnail? blob)
+                      (p/then (js/createImageBitmap blob)
+                              (fn [^js bitmap]
+                                (if (current?)
+                                  (store-raster-image shape-id image-id thumbnail? blob bitmap)
+                                  (.close bitmap))))))
+                   (rx/empty))))
+              (rx/catch
+               (fn [cause]
+                 (log/error :hint "Could not fetch image"
+                            :image-id image-id
+                            :thumbnail? thumbnail?
+                            :url url
+                            :cause cause)
+                 (rx/empty))))
+         (rx/empty)))}))
 
 (defn- get-fill-images
   [leaf]
@@ -1080,6 +1167,10 @@
   [attrs]
   (props/set-shape-svg-attrs attrs))
 
+(defn set-shape-grids
+  [grids]
+  (props/set-shape-grids grids))
+
 (defn set-shape-path-content
   "Upload path content in chunks to WASM."
   [content]
@@ -1093,11 +1184,8 @@
   [blend-mode]
   ;; These values correspond to skia::BlendMode representation
   ;; https://rust-skia.github.io/doc/skia_safe/enum.BlendMode.html
-  (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode)))
-
-(defn set-shape-vertical-align
-  [vertical-align]
-  (h/call wasm/internal-module "_set_shape_vertical_align" (sr/translate-vertical-align vertical-align)))
+  (when (initialized?)
+    (h/call wasm/internal-module "_set_shape_blend_mode" (sr/translate-blend-mode blend-mode))))
 
 (defn set-shape-opacity
   [opacity]
@@ -1165,11 +1253,7 @@
         justify-content (-> (get shape :layout-justify-content) sr/translate-layout-justify-content)
         wrap-type       (-> (get shape :layout-wrap-type) sr/translate-layout-wrap-type)
 
-        padding         (get shape :layout-padding)
-        padding-top     (get padding :p1 0)
-        padding-right   (get padding :p2 0)
-        padding-bottom  (get padding :p3 0)
-        padding-left    (get padding :p4 0)]
+        [padding-top padding-right padding-bottom padding-left] (ctl/paddings shape)]
 
     (h/call wasm/internal-module
             "_set_flex_layout_data"
@@ -1199,11 +1283,7 @@
         justify-items   (-> (get shape :layout-justify-items) sr/translate-layout-justify-items)
         justify-content (-> (get shape :layout-justify-content) sr/translate-layout-justify-content)
 
-        padding         (get shape :layout-padding)
-        padding-top     (get padding :p1 0)
-        padding-right   (get padding :p2 0)
-        padding-bottom  (get padding :p3 0)
-        padding-left    (get padding :p4 0)]
+        [padding-top padding-right padding-bottom padding-left] (ctl/paddings shape)]
 
     (h/call wasm/internal-module
             "_set_grid_layout_data"
@@ -1300,11 +1380,7 @@
 
 (defn set-layout-data
   [shape]
-  (let [margins       (get shape :layout-item-margin)
-        margin-top    (get margins :m1 0)
-        margin-right  (get margins :m2 0)
-        margin-bottom (get margins :m3 0)
-        margin-left   (get margins :m4 0)
+  (let [[margin-top margin-right margin-bottom margin-left] (ctl/child-margins shape)
 
         h-sizing      (-> (get shape :layout-item-h-sizing) sr/translate-layout-sizing)
         v-sizing      (-> (get shape :layout-item-v-sizing) sr/translate-layout-sizing)
@@ -1523,7 +1599,7 @@
   content is nil (freshly created text) we fall back to
   tc/default-text-content so the renderer receives typography information."
   [content]
-  (or content (tc/v2-default-text-content)))
+  (or content (tc/default-text-content)))
 
 (def ^:private empty-text-font-state
   {:font-index {} :pending-faces #{}})
@@ -1582,7 +1658,7 @@
 
    Always `use-shape` first: after a multi-shape batch the WASM current shape is
    the last record in the chunk, not this shape."
-  [shape skip-layout? & {:keys [skip-fills-strokes?] :or {skip-fills-strokes? false}}]
+  [shape objects skip-layout? & {:keys [skip-fills-strokes?] :or {skip-fills-strokes? false}}]
   (let [id      (dm/get-prop shape :id)
         type    (dm/get-prop shape :type)
         fills   (get shape :fills)
@@ -1603,7 +1679,7 @@
       (wselect/use-shape id))
 
     (when (and (some? content) (= type :svg-raw))
-      (set-shape-svg-raw-content (get-static-markup shape)))
+      (set-shape-svg-raw-content (get-static-markup shape objects)))
 
     (if skip-layout?
       (when (ctl/grid-layout? shape)
@@ -1631,13 +1707,13 @@
        :pending-font-face-keys (or pending-font-face-keys #{})})))
 
 (defn set-object
-  [shape]
+  [shape objects]
   (if-not (and shape (wasm/live?))
     {:thumbnails [] :full [] :font-face-keys #{} :pending-font-face-keys #{}}
     (do
       (perf/begin-measure "set-object")
       (let [prepared (serialize-shape/serialize-shape shape)
-            result (set-object-host-attrs prepared false)]
+            result (set-object-host-attrs prepared objects false)]
         (perf/end-measure "set-object")
         result))))
 
@@ -1645,7 +1721,7 @@
   "Synchronously update text layouts for all shapes and send rect updates
    to the worker index."
   [text-ids]
-  (run! f/update-text-layout text-ids))
+  (run! text-api/update-layout-for text-ids))
 
 (defn- force-update-text-layouts
   "Like update-text-layouts but forces a relayout. Use after pending fonts
@@ -1750,7 +1826,8 @@
 
 (defn process-pending
   [shapes thumbnails full text-font-state on-complete]
-  (let [pending-thumbnails
+  (let [generation @load-generation
+        pending-thumbnails
         (d/index-by :key :callback thumbnails)
 
         pending-full
@@ -1775,9 +1852,14 @@
             noop-fn
             noop-fn
             (fn []
-              (relayout-after-fonts! shapes text-font-state)
-              (request-render "images-loaded")
-              (when (fn? on-complete) (on-complete)))))
+              ;; Callers wait on `on-complete` (worker jobs hold the serial
+              ;; queue), so it must run even when the relayout throws.
+              (try
+                (when (= generation @load-generation)
+                  (relayout-after-fonts! shapes text-font-state)
+                  (request-render "images-loaded"))
+                (finally
+                  (when (fn? on-complete) (on-complete)))))))
       ;; No pending images — complete immediately.
       (when on-complete (on-complete)))))
 
@@ -1786,7 +1868,7 @@
   their thumbnails, full-image callbacks, and text font state. Then calls
   `process-pending` once for the whole batch, so text layouts are updated for
   all shapes after pending fonts and images are processed."
-  [shapes]
+  [shapes objects]
   (let [total-shapes (count shapes)
         {:keys [thumbnails full text-font-state]}
         (loop [index 0
@@ -1796,7 +1878,7 @@
           (if (< index total-shapes)
             (let [shape (nth shapes index)
                   {:keys [thumbnails full font-face-keys pending-font-face-keys]}
-                  (set-object shape)]
+                  (set-object shape objects)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)
@@ -1818,7 +1900,7 @@
    host-specific attrs (fills/strokes/text/grid/path) stay per-shape.
 
    Returns {:thumbnails [...] :full [...] :text-font-state {...} :next-index n}"
-  [shapes start-index thumbnails-acc full-acc text-font-state-acc]
+  [shapes objects start-index thumbnails-acc full-acc text-font-state-acc]
   (let [total     (count shapes)
         end-index (min total (+ start-index BATCH_MAX_SHAPES))
         chunk     (into [] (subvec (if (vector? shapes) shapes (vec shapes))
@@ -1834,7 +1916,7 @@
            font-state-acc text-font-state-acc]
       (if-let [shape (first xs)]
         (let [{:keys [thumbnails full font-face-keys pending-font-face-keys]}
-              (set-object-host-attrs shape true :skip-fills-strokes? true)]
+              (set-object-host-attrs shape objects true :skip-fills-strokes? true)]
           (recur (next xs)
                  (reduce conj! t-acc thumbnails)
                  (reduce conj! f-acc full)
@@ -1851,21 +1933,29 @@
   "Asynchronously process shapes in time-budgeted chunks, yielding to the
    browser between chunks so the UI stays responsive.
    Returns a promise that resolves when all shapes are processed."
-  [shapes render-callback on-shapes-ready]
-  (let [total-shapes (count shapes)]
+  [shapes objects render-callback on-shapes-ready on-resources-ready]
+  (let [total-shapes (count shapes)
+        generation   @load-generation
+        stale?       #(not= generation @load-generation)]
     (p/create
      (fn [resolve _reject]
        (letfn [(process-next-chunk [index thumbnails-acc full-acc text-font-state-acc]
-                 (if (< index total-shapes)
+                 (cond
+                   ;; The renderer was torn down; the next one has its own load.
+                   (stale?)
+                   (resolve nil)
+
+                   (< index total-shapes)
                    ;; Process one time-budgeted chunk
                    (let [{:keys [thumbnails full text-font-state next-index]}
-                         (process-shapes-chunk shapes index
+                         (process-shapes-chunk shapes objects index
                                                thumbnails-acc full-acc text-font-state-acc)]
                      ;; Yield to browser, then continue with next chunk
                      (-> (yield-to-browser)
                          (p/then (fn [_]
                                    (process-next-chunk next-index thumbnails full text-font-state)))))
                    ;; All chunks done - finalize
+                   :else
                    (do
                      (perf/end-measure "set-objects")
 
@@ -1900,10 +1990,17 @@
 
                          ;; Kick off image fetches in the background.
                          ;; The promise is already resolved so these don't
-                         ;; block the caller.
+                         ;; block the caller. Export waits for this work:
+                         ;; `on-resources-ready` runs only after the images
+                         ;; and fonts queued with the shapes have settled.
                          (let [pending-thumbnails (d/index-by :key :callback thumbnails-acc)
-                               pending-full       (d/index-by :key :callback full-acc)]
-                           (when (or (seq pending-thumbnails) (seq pending-full))
+                               pending-full       (d/index-by :key :callback full-acc)
+                               finish-resources
+                               (fn []
+                                 (when-not (stale?)
+                                   (when (fn? on-resources-ready)
+                                     (on-resources-ready))))]
+                           (if (or (seq pending-thumbnails) (seq pending-full))
                              (->> (rx/concat
                                    (->> (rx/from (vals pending-thumbnails))
                                         (rx/merge-map
@@ -1917,10 +2014,13 @@
                                         (rx/reduce conj [])))
                                   (rx/subs!
                                    noop-fn
-                                   noop-fn
+                                   (fn [_] (finish-resources))
                                    (fn []
-                                     (relayout-after-fonts! shapes text-font-state-acc)
-                                     (request-render "images-loaded")))))))))))]
+                                     (when-not (stale?)
+                                       (relayout-after-fonts! shapes text-font-state-acc)
+                                       (request-render "images-loaded"))
+                                     (finish-resources))))
+                             (finish-resources))))))))]
          (process-next-chunk 0 [] [] empty-text-font-state))))))
 
 
@@ -1956,13 +2056,13 @@
   "Sets the shapes and when the async operations are done calls the callback. Won't
   interact with the rendering pipeline, this call is only to set the model (used currently
   in the viewer)."
-  [shapes set-objects-cb]
+  [shapes objects set-objects-cb]
   (let [total-shapes (count shapes)
         {:keys [thumbnails full]}
         (loop [index 0 thumbnails-acc (transient []) full-acc (transient [])]
           (if (< index total-shapes)
             (let [shape (nth shapes index)
-                  {:keys [thumbnails full]} (set-object shape)]
+                  {:keys [thumbnails full]} (set-object shape objects)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)))
@@ -1972,8 +2072,9 @@
 
 (defn- set-objects-sync
   "Synchronously process all shapes (for small shape counts)."
-  [shapes render-callback on-shapes-ready]
-  (let [prepared     (serialize-shape/serialize-shapes-batch
+  [shapes objects render-callback on-shapes-ready on-resources-ready]
+  (let [generation   @load-generation
+        prepared     (serialize-shape/serialize-shapes-batch
                       shapes
                       {:include-layout? true
                        :include-fills-strokes? true})
@@ -1986,7 +2087,7 @@
           (if (< index total-shapes)
             (let [shape (nth prepared index)
                   {:keys [thumbnails full font-face-keys pending-font-face-keys]}
-                  (set-object-host-attrs shape true :skip-fills-strokes? true)]
+                  (set-object-host-attrs shape objects true :skip-fills-strokes? true)]
               (recur (inc index)
                      (reduce conj! thumbnails-acc thumbnails)
                      (reduce conj! full-acc full)
@@ -2006,11 +2107,24 @@
       (reset! view-interaction-active? false)
       (process-pending shapes thumbnails full text-font-state
                        (fn []
-                         (if render-callback
-                           (render-callback)
-                           (request-render "set-objects-sync-complete"))
-                         (ug/dispatch! (ug/event "penpot:wasm:set-objects"))))
+                         (when render-callback (render-callback))
+                         (when (= generation @load-generation)
+                           (when-not render-callback
+                             (request-render "set-objects-sync-complete"))
+                           (ug/dispatch! (ug/event "penpot:wasm:set-objects"))
+                           (when (fn? on-resources-ready)
+                             (on-resources-ready)))))
       (sync-loaded-text-selrects shapes text-font-state))))
+
+(defn get-render-shape
+  "Return the shape `id` of `objects` to send to the renderer, or nil
+  when it has no id. A page that lost its root keeps an id-less stub
+  `{:shapes [...]}` under `uuid/zero` (#13243): rebuild the root for it."
+  [objects id]
+  (let [shape (get objects id)]
+    (cond
+      (some? (:id shape))                  shape
+      (and (some? shape) (= uuid/zero id)) (ctp/make-root-shape objects))))
 
 (defn- shapes-in-tree-order
   "Returns shapes sorted in tree order (parents before children).
@@ -2021,25 +2135,18 @@
   ;; If root doesn't exist (e.g., filtered thumbnail data), fall back to
   ;; finding top-level shapes (those without a parent in objects) and
   ;; traversing from there.
-  (if (contains? objects uuid/zero)
-    ;; Normal case: traverse from root
-    (let [ordered-ids (cfh/get-children-ids-with-self objects uuid/zero)]
-      (into []
-            (keep #(get objects %))
-            ordered-ids))
-    ;; Fallback for filtered data (thumbnails): find top-level shapes and traverse
-    (let [;; Find shapes whose parent is not in the objects map (top-level in this subset)
-          top-level-ids (->> (vals objects)
-                             (filter (fn [shape]
-                                       (not (contains? objects (:parent-id shape)))))
-                             (map :id))
-          ;; Get all children in order for each top-level shape
-          all-ordered-ids (into []
-                                (mapcat #(cfh/get-children-ids-with-self objects %))
-                                top-level-ids)]
-      (into []
-            (keep #(get objects %))
-            all-ordered-ids))))
+  (let [root    (get-render-shape objects uuid/zero)
+        objects (cond-> objects (some? root) (assoc uuid/zero root))
+
+        ordered-ids
+        (if (contains? objects uuid/zero)
+          (cfh/get-children-ids-with-self objects uuid/zero)
+          (->> objects
+               (remove (fn [[_ shape]] (contains? objects (:parent-id shape))))
+               (mapcat (fn [[id _]] (cfh/get-children-ids-with-self objects id)))))]
+    (into []
+          (keep #(get-render-shape objects %))
+          ordered-ids)))
 
 (defn set-objects
   "Set all shape objects for rendering.
@@ -2056,12 +2163,17 @@
   ([objects render-callback]
    (set-objects objects render-callback nil false))
   ([objects render-callback on-shapes-ready force-sync]
+   (set-objects objects render-callback on-shapes-ready force-sync nil))
+  ([objects render-callback on-shapes-ready force-sync on-resources-ready]
    (when (wasm/live?)
      (perf/begin-measure "set-objects")
+     ;; Pruned, not emptied: the texts kept on the page stay editable with
+     ;; their styles while a large page loads.
+     (text-editor/retain-cached-contents objects)
      (let [shapes (shapes-in-tree-order objects)
            total-shapes (count shapes)]
        (if (or force-sync (< total-shapes ASYNC_THRESHOLD))
-         (set-objects-sync shapes render-callback on-shapes-ready)
+         (set-objects-sync shapes objects render-callback on-shapes-ready on-resources-ready)
          (do
            (begin-shapes-loading!)
            (h/call wasm/internal-module "_begin_loading")
@@ -2069,7 +2181,7 @@
            ;;  (when-not on-shapes-ready
            ;;    (h/call wasm/internal-module "_render_loading_overlay"))
            (try
-             (-> (set-objects-async shapes render-callback on-shapes-ready)
+             (-> (set-objects-async shapes objects render-callback on-shapes-ready on-resources-ready)
                  (p/catch (fn [error]
                             (h/call wasm/internal-module "_end_loading")
                             (end-shapes-loading!)
@@ -2125,87 +2237,25 @@
 
 (defn set-structure-modifiers
   [entries]
-  (when (and (initialized?) (not ^boolean (empty? entries)))
-    (let [size    (mem/get-alloc-size entries 44)
-          offset  (mem/alloc->offset-32 size)
-          heapu32 (mem/get-heap-u32)
-          heapf32 (mem/get-heap-f32)]
-
-
-      (reduce (fn [offset {:keys [type parent id index value]}]
-                (-> offset
-                    (mem.h32/write-u32 heapu32 (sr/translate-structure-modifier-type type))
-                    (mem.h32/write-u32 heapu32 (d/nilv index 0))
-                    (mem.h32/write-uuid heapu32 parent)
-                    (mem.h32/write-uuid heapu32 id)
-                    (mem.h32/write-f32 heapf32 value)))
-              offset
-              entries)
-
-      (h/call wasm/internal-module "_set_structure_modifiers"))))
+  (when (initialized?)
+    (modifiers/set-structure-modifiers entries)))
 
 ;; Axes the pixel grid rounds, as `propagate_modifiers` expects them.
-(def ^:private pixel-precision
-  {:disabled 0
-   :both     1
-   :only-x   2
-   :only-y   3})
-
-(defn- pixel-precision-mode
-  "Encodes the pixel grid snapping for the renderer. `snap-ignore-axis`
-  names the axis to leave alone (`:x`, `:y` or nil)."
-  [snap-pixel? snap-ignore-axis]
-  (pixel-precision
-   (cond
-     (not snap-pixel?)       :disabled
-     (= :x snap-ignore-axis) :only-y
-     (= :y snap-ignore-axis) :only-x
-     :else                   :both)))
-
 (defn propagate-modifiers
-  "Propagates geometry modifiers through the WASM shape tree.
+  "Propagates geometry transforms when the renderer is ready.
 
-  Rounds the resulting geometry to the pixel grid when `snap-pixel?` is set,
-  skipping the axis named by `snap-ignore-axis` (`:x`, `:y` or nil).
+  Args:
+    entries: Collection of [uuid {:transform matrix :kind kind}].
+    snap-pixel?: Whether to round geometry to the pixel grid.
+    snap-ignore-axis: Axis to leave unsnapped, :x, :y or nil.
 
-  Always returns a vector. When the context is not ready (lost / mid-reload)
-  or `entries` is empty, returns `[]` so callers never receive `nil` (which
-  would trip `set-modifiers`' vector assert)."
+  Returns:
+    A vector of [uuid matrix], or [] for an unavailable renderer or empty
+    entries."
   [entries snap-pixel? snap-ignore-axis]
-  (if-not (and (initialized?) (not ^boolean (empty? entries)))
-    []
-    (let [size    (mem/get-alloc-size entries INPUT-MODIFIER-U8-SIZE)
-          offset  (mem/alloc->offset-32 size)
-          heapf32 (mem/get-heap-f32)
-          heapu32 (mem/get-heap-u32)]
-
-      (reduce (fn [offset [id data]]
-                (let [transform (:transform data)
-                      kind (:kind data)]
-                  (-> offset
-                      (mem.h32/write-uuid heapu32 id)
-                      (mem.h32/write-matrix heapf32 transform)
-                      (mem.h32/write-u32 heapu32 (sr/translate-transform-entry-kind kind)))))
-              offset
-              entries)
-
-      (let [precision  (pixel-precision-mode snap-pixel? snap-ignore-axis)
-            offset     (-> (h/call wasm/internal-module "_propagate_modifiers" precision)
-                           (mem/->offset-32))
-            heapf32    (mem/get-heap-f32)
-            heapu32    (mem/get-heap-u32)
-            length     (aget heapu32 offset)
-            max-offset (+ offset 1 (* length MODIFIER-U32-SIZE))
-            result     (loop [result (transient [])
-                              offset (inc offset)]
-                         (if (< offset max-offset)
-                           (let [entry (dr/read-modifier-entry heapu32 heapf32 offset)]
-                             (recur (conj! result entry)
-                                    (+ offset MODIFIER-U32-SIZE)))
-                           (persistent! result)))]
-
-        (mem/free)
-        result))))
+  (if (initialized?)
+    (modifiers/propagate-modifiers entries snap-pixel? snap-ignore-axis)
+    []))
 
 (defn get-selection-rect
   [entries]
@@ -2240,63 +2290,50 @@
 (defn clean-modifiers
   []
   (when (initialized?)
-    (h/call wasm/internal-module "_clean_modifiers")))
+    (modifiers/clean-modifiers)))
 
 (defn set-modifiers-start
-  "Enter interactive transform mode (drag / resize / rotate). Enables
-   fast-mode effect skipping in the renderer and activates an atlas
-   backdrop so tiles do not appear sequentially or flicker while the
-   gesture is in progress."
+  "Enables interactive rendering for shape transforms when the renderer is ready."
   []
   (when (initialized?)
-    (h/call wasm/internal-module "_set_modifiers_start")))
+    (modifiers/set-modifiers-start)))
 
 (defn set-modifiers-end
-  "Leave interactive transform mode. Cancels any pending async render
-   scheduled under it; the caller is expected to trigger a full-quality
-   render (via `request-render`) once the gesture is committed."
+  "Ends interactive rendering for shape transforms when the renderer is ready.
+
+  A subsequent render produces the final full-quality image."
   []
   (when (initialized?)
-    (h/call wasm/internal-module "_set_modifiers_end")))
+    (modifiers/set-modifiers-end)))
 
 (defn set-modifiers
-  [modifiers]
+  [entries]
   (when (initialized?)
-    ;; Assert only when we would touch WASM; callers may still build
-    ;; modifiers while the context is unavailable.
-    (assert (vector? modifiers) "expected a vector for `set-modifiers`")
-
-    (let [length (count modifiers)]
-      (when (pos? length)
-        (let [offset  (mem/alloc->offset-32 (* MODIFIER-U8-SIZE length))
-              heapu32 (mem/get-heap-u32)
-              heapf32 (mem/get-heap-f32)]
-
-          (reduce (fn [offset [id transform]]
-                    (-> offset
-                        (mem.h32/write-uuid heapu32 id)
-                        (mem.h32/write-matrix heapf32 transform)))
-                  offset
-                  modifiers)
-
-          (h/call wasm/internal-module "_set_modifiers")
-
-          (request-render "set-modifiers"))))))
+    (assert (vector? entries) "expected a vector for `set-modifiers`")
+    (when (seq entries)
+      (modifiers/set-modifiers entries)
+      (request-render "set-modifiers"))))
 
 (defn initialize-viewport
   [base-objects zoom vbox &
-   {:keys [background background-opacity on-render on-shapes-ready force-sync]
+   {:keys [background background-opacity on-render on-shapes-ready force-sync page-id]
     :or {background-opacity 1}}]
   (when (wasm/live?)
     (let [rgba (when background (sr-clr/hex->u32argb background background-opacity))
-          total-shapes (count (vals base-objects))]
+          total-shapes (count (vals base-objects))
+          generation @load-generation]
 
       ;; Stop Partial/ViewportReady follow-ups before we clear the shapes pool.
       (stop-progressive-render!)
+      (when page-id (reset-page-export-ready))
       (when rgba (h/call wasm/internal-module "_set_canvas_background" rgba))
       (h/call wasm/internal-module "_set_view" zoom (- (:x vbox)) (- (:y vbox)))
       (h/call wasm/internal-module "_init_shapes_pool" total-shapes)
-      (set-objects base-objects on-render on-shapes-ready force-sync))))
+      (set-objects base-objects on-render on-shapes-ready force-sync
+                   (when page-id
+                     (fn []
+                       (when (= generation @load-generation)
+                         (mark-page-export-ready page-id))))))))
 
 (defn- run-resource-callbacks!
   [entries]
@@ -2423,9 +2460,9 @@
   [event-name props]
   (st/emit! (ptk/data-event ::ev/event
                             (merge (webgl/get-environment)
+                                   {::ev/origin "workspace"}
                                    props
-                                   {::ev/name event-name
-                                    ::ev/origin "workspace"}))))
+                                   {::ev/name event-name}))))
 
 (defn- on-webgl-context-lost
   [event]
@@ -2537,34 +2574,45 @@
       context-init?)))
 
 (defn clear-canvas
+  "Releases the renderer and attempts to dispose of its browser context.
+  Returns false when renderer cleanup fails."
   ([]
    (clear-canvas {}))
   ([{:keys [lose-browser-context?]
      :or {lose-browser-context? true}}]
-   (try
+   (let [cleared? (volatile! true)
+         attempt  #(try
+                     (%)
+                     (catch :default cause
+                       (vreset! cleared? false)
+                       (log/error :hint "could not tear down the WASM renderer"
+                                  :cause cause)))]
+     ;; Invalidate pending uploads that check the renderer generation.
+     (swap! load-generation inc)
+     (reset-page-export-ready)
      ;; Release GPU objects while the context is still current.
-     (free-gpu-resources)
-
+     (attempt free-gpu-resources)
      (set! wasm/context-initialized? false)
+     (attempt stop-progressive-render!)
 
-     (stop-progressive-render!)
+     (attempt
+      (fn []
+        (reset! shapes-loading? false)
+        (reset! deferred-render? false)
+        (reset! view-interaction-active? false)
+        (when wasm/canvas
+          (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
+          (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
+        (stop-canvas-snapshot-listener!)))
 
-     ;; Reset remaining render flags so teardown cannot schedule work.
-     (reset! shapes-loading? false)
-     (reset! deferred-render? false)
-     (reset! view-interaction-active? false)
+     (attempt text-editor/clear-cached-contents)
 
-     ;; Remove listener before losing/deleting context.
-     (when wasm/canvas
-       (.removeEventListener wasm/canvas "webglcontextlost" webgl-context-lost-listener)
-       (.removeEventListener wasm/canvas "webglcontextrestored" webgl-context-restored-listener))
-     (stop-canvas-snapshot-listener!)
+     (attempt
+      (fn []
+        (when (wasm/module-ready?)
+          (h/call wasm/internal-module "_clean_up"))))
 
-     (when (wasm/module-ready?)
-       (h/call wasm/internal-module "_clean_up"))
-
-     ;; Ensure the WebGL context is properly disposed so browsers do not keep
-     ;; accumulating active contexts between page switches.
+     ;; Browsers limit the number of active WebGL contexts.
      (when-let [handle wasm/gl-context-handle]
        (try
          ;; For hard teardown we can explicitly lose browser context.
@@ -2574,21 +2622,15 @@
            (when-let [ctx wasm/gl-context]
              (when-let [lose-ext (.getExtension ^js ctx "WEBGL_lose_context")]
                (.loseContext ^js lose-ext))))
-         (webgl/delete-context! wasm/internal-module handle)
-         (catch :default dispose-error
-           (.error js/console dispose-error))))
+         (catch :default cause
+           (log/error :hint "could not release the WebGL context"
+                      :cause cause))
+         (finally
+           (webgl/delete-context! wasm/internal-module handle))))
 
-     (wasm-gesture/reset-after-wasm-reload!)
+     (attempt wasm-gesture/reset-after-wasm-reload!)
      (wasm/reset-context-state!)
-     true
-
-     ;; If this panics we don't want to crash. This happens sometimes with
-     ;; hot-reload in development.
-     (catch :default error
-       (.error js/console error)
-       (wasm-gesture/reset-after-wasm-reload!)
-       (wasm/reset-context-state!)
-       false))))
+     @cleared?)))
 
 (defn reload-renderer!
   [{:keys [canvas
@@ -2601,7 +2643,8 @@
            background-opacity
            on-render
            on-shapes-ready
-           force-sync]
+           force-sync
+           page-id]
     :or {fonts []
          image-resources []
          background-opacity 1
@@ -2641,11 +2684,14 @@
                                 :background-opacity background-opacity
                                 :on-render on-render
                                 :on-shapes-ready on-shapes-ready
-                                :force-sync force-sync)
+                                :force-sync force-sync
+                                :page-id page-id)
            (sync-rulers-to-wasm! (rulers-state/from-store @st/state))
+           (sync-frame-grids-to-wasm (contains? (:workspace-layout @st/state) :display-guides))
            (request-render "reload-renderer")
            (ug/dispatch! (ug/event "penpot:wasm:reload-complete"))
            (reset! wasm/reloading? false)
+           (announce-page-export-ready)
            payload))
         (p/catch
          (fn [cause]
@@ -2710,6 +2756,16 @@
   []
   (when (initialized?)
     (h/call wasm/internal-module "_hide_grid")))
+
+;; Board grids ---------------------------------------------------------------
+
+(defn set-frame-grids-visible
+  "Shows or hides the board grids in the render engine (the \"display
+  guides\" setting)."
+  [visible?]
+  (when (initialized?)
+    (sync-frame-grids-to-wasm visible?)
+    (request-render-preserving-target "set-frame-grids-visible")))
 
 ;; Ruler guides ----------------------------------------------------------------
 
@@ -2859,7 +2915,7 @@
                    (mapcat #(cfh/get-children-with-self objects %)))]
 
           (h/call wasm/internal-module "_init_shapes_pool" (count all-children))
-          (run! set-object all-children)
+          (run! #(set-object % objects) all-children)
 
           (-> (calculate-bool* bool-type ids)
               (path.impl/path-data)))
@@ -3151,13 +3207,68 @@
 (defn init-wasm-module
   [module]
   (let [default-fn (unchecked-get module "default")
-        href       (cf/resolve-href "js/render-wasm.wasm")]
+        href       (cf/resolve-asset-href "js/render-wasm.wasm")]
     (default-fn #js {:locateFile (constantly href)})))
+
+(defn classify-load-failure
+  "Classifies a renderer module load error by its message. The messages
+  come from Emscripten's abort (`Aborted(...)`) and from the browsers:
+  Chrome, Firefox and Safari word the missing WebAssembly SIMD error
+  differently. V8 reports a failed memory reservation either as `Out of
+  memory` or as `Failed to allocate memory`, depending on how much
+  address space is left."
+  [message]
+  (cond
+    (re-find #"SIMD unsupported|unrecognized opcode: fd|wasm-simd is not enabled" message)
+    :simd-unsupported
+
+    (re-find #"(?i)out of memory|failed to allocate memory" message)
+    :out-of-memory
+
+    (re-find #"fetching of the wasm failed|Failed to fetch|Importing a module script failed|error loading dynamically imported module" message)
+    :download-failed
+
+    :else
+    :unknown))
+
+(defonce ^:private load-failure (volatile! nil))
+
+(defn get-route-origin
+  "Names the part of the app a route belongs to, for the event origin:
+  dashboard, workspace, viewer, or the route name itself."
+  [route]
+  (cond
+    (nil? route)
+    "app"
+
+    (str/starts-with? (name route) "dashboard")
+    "dashboard"
+
+    :else
+    (name route)))
+
+(defn record-load-failure
+  "Keeps why the renderer module failed to load and sends a
+  render-wasm-load-failed event with the reason. The module loads once per
+  page, so this runs at most once, from the dashboard, the workspace or the
+  viewer."
+  [reason hint]
+  (vreset! load-failure {:reason reason :hint hint})
+  (emit-webgl-event "render-wasm-load-failed"
+                    {::ev/origin (get-route-origin (rt/lookup-name @st/state))
+                     :reason     (name reason)
+                     :hint       hint}))
+
+(defn get-module-load-failure
+  "Returns `{:reason <keyword> :hint <message>}` when the renderer module
+  failed to load, or nil."
+  []
+  @load-failure)
 
 (defonce module
   (delay
     (if (exists? js/dynamicImport)
-      (let [uri (cf/resolve-href "js/render-wasm.js")]
+      (let [uri (cf/resolve-asset-href "js/render-wasm.js")]
         (->> (mod/import uri)
              (p/mcat init-wasm-module)
              (p/fmap
@@ -3167,13 +3278,20 @@
              (p/merr
               (fn [cause]
                 (js/console.error cause)
+                ;; Emscripten also rejects its internal ready promise with
+                ;; this same error, and nothing awaits that one: without
+                ;; the mark, the global handler shows a generic error toast.
+                (ex/mark-handled! cause)
+                (let [message (or (ex-message cause) (str cause))]
+                  (record-load-failure (classify-load-failure message) message))
                 (p/resolved false)))))
-      (p/resolved false))))
+      (do
+        (record-load-failure :unknown "dynamic import not available")
+        (p/resolved false)))))
 
 (defn preload-module!
   "Starts downloading + compiling the WASM engine now instead of on first
    viewport mount. Idempotent: the `delay` caches its in-flight promise."
   []
   @module)
-
 

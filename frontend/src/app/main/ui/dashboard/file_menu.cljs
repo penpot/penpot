@@ -13,6 +13,8 @@
    [app.main.data.exports.files :as fexp]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
+   [app.main.data.team :as dtm]
+   [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.main.store :as st]
@@ -103,6 +105,15 @@
         multi?           (> file-count 1)
 
         current-team-id  (mf/use-ctx ctx/current-team-id)
+
+        ;; The menu only lists files of the current team. A Viewer in an
+        ;; organization owns their Personal Projects but can't edit
+        ;; them: they can still delete files, also from the trash, but
+        ;; can't restore them.
+        permissions      (mf/deref refs/permissions)
+        can-delete       (dtm/can-delete-content? permissions)
+        can-recover      (true? (:can-edit permissions))
+
         teams*           (mf/use-state nil)
         teams            (deref teams*)
 
@@ -118,13 +129,20 @@
                      {:file-id (:id file)
                       ::rt/new-window true})))
 
+        on-copy-link
+        (fn []
+          (st/emit! (dd/copy-link :workspace {:team-id current-team-id
+                                              :file-id (:id file)})))
+
         on-duplicate
         (fn []
           (st/emit! (dd/duplicate-files files)))
 
         on-delete-accept
         (fn [_]
-          (st/emit! (dd/delete-dashboard-files files)))
+          (apply st/emit! (map dd/delete-file files))
+          (st/emit! (ntf/success (tr "dashboard.success-delete-file" (i18n/c file-count)))
+                    (dd/clear-selected-files)))
 
         on-delete
         (fn []
@@ -167,7 +185,9 @@
         on-move-accept
         (fn [params team-id project-id]
           (st/emit! (dd/move-files
-                     (with-meta params
+                     (with-meta (assoc params
+                                       :team-id team-id
+                                       :source-team-id current-team-id)
                        {:on-success #(on-move-success team-id project-id)}))))
 
         on-move
@@ -254,10 +274,12 @@
     (cond
       can-restore
       [:*
-       [:> menu-item* {:id "restore-file" :on-action on-restore-immediately}
-        (tr "dashboard.file-menu.restore-files-option" (i18n/c file-count))]
-       [:> menu-item* {:id "delete-file" :on-action on-delete-immediately}
-        (tr "dashboard.file-menu.delete-files-permanently-option" (i18n/c file-count))]]
+       (when can-recover
+         [:> menu-item* {:id "restore-file" :on-action on-restore-immediately}
+          (tr "dashboard.file-menu.restore-files-option" (i18n/c file-count))])
+       (when can-delete
+         [:> menu-item* {:id "delete-file" :on-action on-delete-immediately}
+          (tr "dashboard.file-menu.delete-files-permanently-option" (i18n/c file-count))])]
 
       multi?
       [:*
@@ -272,6 +294,10 @@
                               :current-team-id current-team-id
                               :on-move on-move}]])
 
+       ;; Without edit rights nothing comes above it.
+       (when can-edit
+         [:> menu-separator*])
+
        [:> menu-item* {:id "file-binary-export-multi" :on-action on-export-binary-files}
         (tr "dashboard.export-binary-multi" file-count)]
 
@@ -279,7 +305,7 @@
          [:> menu-item* {:id "file-unpublish-multi" :on-action on-del-shared}
           (tr "labels.unpublish-multi-files" file-count)])
 
-       (when (and (not is-lib-page?) can-edit)
+       (when (and (not is-lib-page?) can-delete)
          [:*
           [:> menu-separator*]
           [:> menu-item* {:id "file-delete-multi" :on-action on-delete}
@@ -308,6 +334,9 @@
                               :current-team-id current-team-id
                               :on-move on-move}]])
 
+       [:> menu-item* {:id "file-copy-link" :on-action on-copy-link}
+        (tr "dashboard.copy-link")]
+
        (when (and (not is-search-page?) can-edit)
          ;; Same id in both branches: :is-shared can flip while this menu
          ;; instance stays mounted (the on-add-shared/on-del-shared action
@@ -325,7 +354,7 @@
        [:> menu-item* {:id "download-binary-file" :on-action on-export-binary-files}
         (tr "dashboard.download-binary-file")]
 
-       (when (and (not is-lib-page?) (not is-search-page?) can-edit)
+       (when (and (not is-lib-page?) (not is-search-page?) can-delete)
          [:*
           [:> menu-separator*]
           [:> menu-item* {:id "file-delete" :on-action on-delete}

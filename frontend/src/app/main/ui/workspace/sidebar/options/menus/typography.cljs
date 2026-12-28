@@ -24,12 +24,12 @@
    [app.main.store :as st]
    [app.main.ui.components.editable-select :refer [editable-select]]
    [app.main.ui.components.numeric-input :as deprecated-input]
-   [app.main.ui.components.radio-buttons :refer [radio-button radio-buttons]]
    [app.main.ui.components.search-bar :refer [search-bar*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
+   [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
    [app.main.ui.icons :as deprecated-icon]
    [app.util.dom :as dom]
@@ -583,6 +583,20 @@
            (when-not (str/empty? new-font-size)
              (on-change {:font-size (str new-font-size)}))))
 
+        mixed-variant?
+        (or (= font-variant-id :multiple) (= font-variant-id "mixed"))
+
+        ;; When the selection mixes variants, a blank option shows "--" as
+        ;; the collapsed value while the variants of the resolved font are
+        ;; still listed below it.
+        variant-options
+        (mf/with-memo [font mixed-variant?]
+          (cond->> (mapv (fn [variant]
+                           {:id (:id variant) :label (:name variant)})
+                         (:variants font))
+            mixed-variant?
+            (into [{:id "" :label "--"}])))
+
         on-font-variant-change
         (mf/use-fn
          (mf/deps font on-change)
@@ -671,30 +685,11 @@
 
       [:div {:class (stl/css :font-variant-options)
              :title (tr "inspect.attributes.typography.font-style")}
-       (let [basic-variant-options (->> (:variants font)
-                                        (map (fn [variant]
-                                               {:value (:id variant)
-                                                :key (pr-str variant)
-                                                :label (:name variant)})))
-             ;; When the selection mixes variants we prepend a "--" entry: it is
-             ;; shown as the collapsed value (nothing single is selected) while
-             ;; the real variants of the resolved font are still listed below it.
-             variant-options (if (or (= font-variant-id :multiple) (= font-variant-id "mixed"))
-                               (conj basic-variant-options
-                                     {:value ""
-                                      :key :multiple-variants
-                                      :label "--"})
-                               basic-variant-options)
-             font-variant-value (attr->string font-variant-id)
-             font-variant-value (if (= font-variant-value "mixed") "" font-variant-value)]
-
-         ;;  TODO Add disabled mode
-         [:& select
-          {:class (stl/css :font-variant-select)
-           :default-value font-variant-value
-           :options variant-options
-           :on-change on-font-variant-change
-           :on-blur on-blur}])]]]))
+       ;;  TODO Add disabled mode
+       (when (seq variant-options)
+         [:> select* {:default-selected (if mixed-variant? "" (attr->string font-variant-id))
+                      :options variant-options
+                      :on-change on-font-variant-change}])]]]))
 
 (mf/defc spacing-options*
   [{:keys [values on-change on-blur]}]
@@ -747,33 +742,37 @@
 (mf/defc text-transform-options*
   [{:keys [values on-change on-blur]}]
   (let [text-transform (or (:text-transform values) "none")
-        unset-value    (if (features/active-feature? @st/state "text-editor/v2") "none" "unset")
-        handle-change
-        (fn [type]
-          (if (= text-transform type)
-            (on-change {:text-transform unset-value})
-            (on-change {:text-transform type}))
-          (when (some? on-blur) (on-blur)))]
+        unset-value    (if (features/active-feature? @st/state "text-editor-wasm/v1") "none" "unset")
 
-    [:div {:class (stl/css :text-transform)}
-     [:& radio-buttons {:selected text-transform
-                        :on-change handle-change
-                        :name "text-transform"}
-      [:& radio-button {:icon i/text-uppercase
-                        :type "checkbox"
-                        :title (tr "inspect.attributes.typography.text-transform.uppercase")
-                        :value "uppercase"
-                        :id "text-transform-uppercase"}]
-      [:& radio-button {:icon i/text-mixed
-                        :type "checkbox"
-                        :value "capitalize"
-                        :title (tr "inspect.attributes.typography.text-transform.capitalize")
-                        :id "text-transform-capitalize"}]
-      [:& radio-button {:icon i/text-lowercase
-                        :type "checkbox"
-                        :title (tr "inspect.attributes.typography.text-transform.lowercase")
-                        :value "lowercase"
-                        :id "text-transform-lowercase"}]]]))
+        options
+        (mf/with-memo []
+          [{:value "uppercase"
+            :id    "text-transform-uppercase"
+            :label (tr "inspect.attributes.typography.text-transform.uppercase")
+            :icon  i/text-uppercase}
+           {:value "capitalize"
+            :id    "text-transform-capitalize"
+            :label (tr "inspect.attributes.typography.text-transform.capitalize")
+            :icon  i/text-mixed}
+           {:value "lowercase"
+            :id    "text-transform-lowercase"
+            :label (tr "inspect.attributes.typography.text-transform.lowercase")
+            :icon  i/text-lowercase}])
+
+        ;; Pressing the selected option again gives nil: the transform
+        ;; goes back to its unset value.
+        handle-change
+        (mf/use-fn
+         (mf/deps on-change on-blur unset-value)
+         (fn [value]
+           (on-change {:text-transform (d/nilv value unset-value)})
+           (when (some? on-blur) (on-blur))))]
+
+    [:> radio-buttons* {:selected    text-transform
+                        :on-change   handle-change
+                        :name        "text-transform"
+                        :allow-empty true
+                        :options     options}]))
 
 (mf/defc text-options*
   [{:keys [ids editor values on-change on-blur show-recent]}]

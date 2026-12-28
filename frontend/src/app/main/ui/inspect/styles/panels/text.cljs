@@ -10,13 +10,14 @@
    [app.common.data.macros :as dm]
    [app.common.types.fills :as types.fills]
    [app.common.types.text :as txt]
+   [app.main.data.clipboard :as dclp]
    [app.main.fonts :as fonts]
    [app.main.ui.formats :as fmt]
    [app.main.ui.inspect.common.typography :as ict]
    [app.main.ui.inspect.styles.property-detail-copiable :refer [property-detail-copiable*]]
    [app.main.ui.inspect.styles.rows.color-properties-row :refer [color-properties-row*]]
    [app.main.ui.inspect.styles.rows.properties-row :refer [properties-row*]]
-   [app.util.clipboard :as clipboard]
+   [app.util.color :as uc]
    [app.util.timers :as tm]
    [cuerdas.core :as str]
    [rumext.v2 :as mf]))
@@ -71,6 +72,7 @@
         resolved-token (get-resolved-token :fill shape resolved-tokens)]
     [:> color-properties-row* {:term "Font Color"
                                :color color
+                               :gradient-size (uc/get-gradient-size shape)
                                :token resolved-token
                                :format color-space
                                :copiable true}]))
@@ -82,14 +84,15 @@
         text (str/trim text)
         copy-text
         (mf/use-fn
-         (mf/deps copied)
+         (mf/deps text style)
          (fn []
            (let [formatted-text (if (= (:text-transform style) "uppercase")
                                   (.toUpperCase text)
                                   text)]
-             (reset! copied* true)
-             (clipboard/to-clipboard formatted-text)
-             (tm/schedule 1000 #(reset! copied* false)))))
+             (dclp/copy-text formatted-text
+                             (fn []
+                               (reset! copied* true)
+                               (tm/schedule 1000 #(reset! copied* false)))))))
         composite-typography-token (get-resolved-token :typography shape resolved-tokens)]
     [:div {:class (stl/css :text-properties)}
 
@@ -179,6 +182,12 @@
                               :token resolved-token
                               :property (str "text-transform: " (:text-transform style) ";")
                               :copiable true}]))
+
+     (when (txt/list-paragraph? style)
+       [:> properties-row* {:term "List Style"
+                            :detail (:list-style-type style)
+                            :property (str "list-style-type: " (:list-style-type style) ";")
+                            :copiable true}])
 
      [:pre {:class (stl/css :text-content-wrapper)
             :role "presentation"}

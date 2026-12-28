@@ -59,6 +59,13 @@
                   (some? metadata)   (cf/resolve-file-media metadata)
                   (some? fill-image) (cf/resolve-file-media fill-image))))))
 
+(defn prefetch-page-file-media?
+  "True when page open should warm file-media as data-URIs. WASM loads
+  fills and images through its own path, so the SVG-era prefetch is
+  skipped there."
+  [state]
+  (not (features/active-feature? state "render-wasm/v1")))
+
 (defn- get-page-cache
   [state file-id page-id]
   (dm/get-in state [:workspace-cache [file-id page-id]]))
@@ -70,7 +77,9 @@
   (ptk/reify ::initialize-page*
     ptk/UpdateEvent
     (update [_ state]
-      (let [state (dsh/update-page state file-id page-id #(update % :objects ctst/start-page-index))
+      ;; Lazy: the first `get-frames` builds the index.
+      (let [state (dsh/update-page state file-id page-id
+                                   #(update % :objects ctst/update-page-index))
             page  (dsh/lookup-page state file-id page-id)
             local (or (get-page-cache state file-id page-id) default-workspace-local)]
 
@@ -85,18 +94,20 @@
 
     ptk/WatchEvent
     (watch [_ state _]
-      (let [page (dsh/lookup-page state file-id page-id)
-            uris (into #{} xf:collect-file-media (:objects page))]
+      (let [page (dsh/lookup-page state file-id page-id)]
         (rx/merge
          (rx/of (ptk/data-event ::initialized page-id))
-         (->> (rx/from uris)
-              (rx/map #(http/fetch-data-uri % false))
-              (rx/ignore))
+         (if (prefetch-page-file-media? state)
+           (let [uris (into #{} xf:collect-file-media (:objects page))]
+             (->> (rx/from uris)
+                  (rx/map #(http/fetch-data-uri % false))
+                  (rx/ignore)))
+           (rx/empty))
          (->> (mw/ask! {:cmd :index/initialize :page page})
               (rx/ignore)))))))
 
 (defn initialize-page
-  [file-id page-id]
+  [file-id page-id & {:keys [wait-paint?] :or {wait-paint? true}}]
   (assert (uuid? file-id) "expected valid uuid for `file-id`")
   (assert (uuid? page-id) "expected valid uuid for `page-id`")
 
@@ -106,15 +117,15 @@
       (if (dsh/lookup-page state file-id page-id)
         (rx/concat
          (rx/of (initialize-page* file-id page-id)
-                (fdf/fix-deleted-fonts-for-page file-id page-id))
+                (fdf/fix-deleted-fonts-for-page file-id page-id
+                                                :wait-paint? wait-paint?))
 
          ;; Disable thumbnail generation in wasm renderer
          (if (features/active-feature? state "render-wasm/v1")
            (rx/empty)
            (rx/of (dwth/watch-state-changes file-id page-id)))
 
-         (rx/of (dwl/watch-component-changes))
-         (rx/of (dwl/watch-token-changes))
+         (rx/of (dwl/watch-library-changes))
 
          (let [profile (:profile state)
                props   (get profile :props)]
@@ -189,6 +200,44 @@
            (if (features/active-feature? state "render-wasm/v1")
              (rx/of (update-page-root file-id id))
              (rx/empty))))))))
+
+(defn start-rename-page-item
+  [id]
+  (ptk/reify ::start-rename-page-item
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc-in state [:workspace-local :page-item] id))))
+
+(defn stop-rename-page-item
+  []
+  (ptk/reify ::stop-rename-page-item
+    ptk/UpdateEvent
+    (update [_ state]
+      (let [local (-> (:workspace-local state)
+                      (dissoc :page-item))]
+        (assoc state :workspace-local local)))))
+
+(defn create-page-and-focus
+  "Create a page from the sitemap and move the focus to it: open the new
+  page and start renaming it. Only the user who adds the page gets the
+  focus; a page added by someone else arrives as a change and leaves
+  their sitemap alone."
+  [{:keys [file-id]}]
+  (let [id (uuid/next)]
+    (ptk/reify ::create-page-and-focus
+      ptk/WatchEvent
+      (watch [_ _ stream]
+        ;; The rename waits for the new page to initialize, because
+        ;; initializing a page replaces `:workspace-local`.
+        (rx/merge
+         (->> stream
+              (rx/filter (ptk/type? ::initialized))
+              (rx/filter #(= id (deref %)))
+              (rx/take 1)
+              (rx/map #(start-rename-page-item id)))
+         (rx/of (create-page {:page-id id :file-id file-id})
+                :interrupt
+                (dcm/go-to-workspace :file-id file-id :page-id id)))))))
 
 (defn duplicate-page
   [page-id]
@@ -318,7 +367,7 @@
                                objects))
 
             changes (-> (pcb/empty-changes it)
-                        (pcb/add-page new-page-id page)
+                        (pcb/add-page page)
                         (pcb/with-page page)
                         (pcb/with-objects objects)
                         ;; Create new components for each duplicated variant main
@@ -336,31 +385,35 @@
   (ptk/reify ::rename-page
     ptk/WatchEvent
     (watch [it state _]
-      (let [page             (dsh/lookup-page state id)
-            objects          (:objects page)
-            empty-page?       (and (= 1 (count objects))
-                                   (= uuid/zero (first (keys objects))))
-            changes          (-> (pcb/empty-changes it)
-                                 (pcb/with-page page)
-                                 (pcb/mod-page page {:name name}))
-            pages            (-> (dsh/lookup-file-data state) :pages)
-            index            (d/index-of pages id)
-            prev-id          (when (and (some? index) (pos? index))
-                               (nth pages (dec index) nil))
-            next-id          (when (some? index)
-                               (nth pages (inc index) nil))
-            fallback-page-id (or prev-id next-id)
-            separator?       (= "---" (str/trim name))]
-        (rx/concat
-         (rx/of (dch/commit-changes changes))
-         ;; Go to other page only if page is empty (only has the root shape)
-         ;; and the separator page is being renamed, otherwise user can rename
-         ;; any page to separator and be forced to go to another page
-         (when (and separator?
-                    empty-page?
-                    (= id (:current-page-id state))
-                    (some? fallback-page-id))
-           (rx/of (dcm/go-to-workspace :page-id fallback-page-id))))))))
+      (let [page (dsh/lookup-page state id)]
+        ;; Keeping the same name commits nothing, so the next undo still
+        ;; reverts the last visible change (for example, the page creation).
+        (if (= name (:name page))
+          (rx/empty)
+          (let [objects          (:objects page)
+                empty-page?      (and (= 1 (count objects))
+                                      (= uuid/zero (first (keys objects))))
+                changes          (-> (pcb/empty-changes it)
+                                     (pcb/with-page page)
+                                     (pcb/mod-page page {:name name}))
+                pages            (-> (dsh/lookup-file-data state) :pages)
+                index            (d/index-of pages id)
+                prev-id          (when (and (some? index) (pos? index))
+                                   (nth pages (dec index) nil))
+                next-id          (when (some? index)
+                                   (nth pages (inc index) nil))
+                fallback-page-id (or prev-id next-id)
+                separator?       (= "---" (str/trim name))]
+            (rx/concat
+             (rx/of (dch/commit-changes changes))
+             ;; Go to other page only if page is empty (only has the root shape)
+             ;; and the separator page is being renamed, otherwise user can rename
+             ;; any page to separator and be forced to go to another page
+             (when (and separator?
+                        empty-page?
+                        (= id (:current-page-id state))
+                        (some? fallback-page-id))
+               (rx/of (dcm/go-to-workspace :page-id fallback-page-id))))))))))
 
 (defn- delete-page-components
   [changes page]

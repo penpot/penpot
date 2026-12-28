@@ -10,13 +10,16 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.team :as dtm]
+   [app.main.errors :as errors]
    [app.main.repo :as rp]
+   [app.main.router :as rt]
    [app.main.store :as st]
    [app.main.ui.routes :as routes]
    [app.util.storage :as storage]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.helpers.mock :as mock]))
+   [frontend-tests.helpers.mock :as mock]
+   [potok.v2.core :as ptk]))
 
 (defn- workspace-match
   [team-id]
@@ -100,6 +103,69 @@
           (done'))
         done))))
 
+(defn- check-sso-with-error
+  "Navigate to the workspace of a team when the SSO check fails with an error
+  of `error-type`, six minutes after a successful check when `authorized?`.
+  Calls `on-result` with the navigations and the errors reported since the
+  failure, and the number of checks made."
+  [{:keys [error-type authorized?]} on-result done]
+  (let [match     (workspace-match (uuid/next))
+        cause     (ex-info "sso check failed" {:type error-type})
+        now       (atom (ct/inst "2026-08-11T10:00:00Z"))
+        response  (atom (rx/of {:authorized true}))
+        rpc-calls (atom 0)
+        events    (atom [])
+        errors    (atom [])]
+    (mock/with-mocks
+      {cf/flags        (conj cf/flags :admin-console)
+       ct/now          (mock/stub (fn [] @now))
+       rp/cmd!         (mock/stub (fn [_ _]
+                                    (swap! rpc-calls inc)
+                                    @response))
+       errors/on-error (mock/stub (fn [error] (swap! errors conj error)))
+       st/emit!        (mock/stub (fn [& emitted] (swap! events into emitted)))}
+      (fn [done']
+        (when authorized?
+          (#'routes/check-sso-and-navigate match true "screen=workspace")
+          (reset! now (ct/plus @now #js {:minutes 6}))
+          (reset! events []))
+        (reset! response (rx/throw cause))
+        (#'routes/check-sso-and-navigate match true "screen=workspace")
+        (on-result {:navigations (filterv (ptk/type? ::rt/navigated) @events)
+                    :errors @errors
+                    :cause cause
+                    :rpc-calls @rpc-calls})
+        (done'))
+      done)))
+
+(t/deftest sso-retryable-error-navigates-to-a-team-authorized-before
+  (t/async done
+    (check-sso-with-error
+     {:error-type :network :authorized? true}
+     (fn [{:keys [navigations errors rpc-calls]}]
+       (t/is (= 2 rpc-calls) "the cached check expired")
+       (t/is (= 1 (count navigations)))
+       (t/is (empty? errors)))
+     done)))
+
+(t/deftest sso-retryable-error-is-reported-for-a-team-not-authorized-before
+  (t/async done
+    (check-sso-with-error
+     {:error-type :network :authorized? false}
+     (fn [{:keys [navigations errors cause]}]
+       (t/is (empty? navigations))
+       (t/is (= [cause] errors)))
+     done)))
+
+(t/deftest sso-non-retryable-error-is-reported-for-a-team-authorized-before
+  (t/async done
+    (check-sso-with-error
+     {:error-type :authorization :authorized? true}
+     (fn [{:keys [navigations errors cause]}]
+       (t/is (empty? navigations))
+       (t/is (= [cause] errors)))
+     done)))
+
 ;; Template links (`#?template=<url>`) predate query-string routing: the
 ;; params live in a bare `#?…` fragment and there is no `screen` (#12127).
 
@@ -157,3 +223,34 @@
             (swap! storage/session dissoc :template))
           (done'))
         done))))
+
+;; --- Legacy hash table -----------------------------------------------------
+;; The router built from `legacy-routes` is a `defonce`, so its entries are
+;; fixed when the namespace loads. These tests only reach the unconditional
+;; ones; a flag cannot add or remove routes here.
+
+(t/deftest legacy-match-resolves-a-top-level-path
+  (let [match (#'routes/legacy-match "/auth/login")]
+    (t/is (= :auth-login (:name match)))
+    (t/is (= {} (:params match)))))
+
+(t/deftest legacy-match-resolves-a-nested-path
+  (let [match (#'routes/legacy-match "/dashboard/files")]
+    (t/is (= :dashboard-files (:name match)))
+    (t/is (= {} (:params match)))))
+
+(t/deftest legacy-match-keeps-the-query-string-params
+  (let [team-id (str (uuid/next))
+        match   (#'routes/legacy-match (str "/workspace?team-id=" team-id))]
+    (t/is (= :workspace (:name match)))
+    (t/is (= team-id (:team-id (:params match))))))
+
+(t/deftest legacy-match-returns-nil-for-an-unknown-path
+  (t/is (nil? (#'routes/legacy-match "/nope"))))
+
+(t/deftest legacy-match-keeps-the-path-params
+  ;; /render-sprite is the only legacy route with a path param.
+  (let [file-id (str (uuid/next))
+        match   (#'routes/legacy-match (str "/render-sprite/" file-id))]
+    (t/is (= :render-sprite (:name match)))
+    (t/is (= file-id (:file-id (:params match))))))

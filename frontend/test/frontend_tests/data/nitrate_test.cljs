@@ -419,3 +419,82 @@
     (let [target (await (observe-retry-organization-sso {:authorized false
                                                          :redirect-uri "https://idp.example.com/authorize"}))]
       (t/is (= "https://idp.example.com/authorize" target)))))
+
+;; --- Viewers in the team-move modals
+
+(def ^:private viewer-profile-id "00000000-0000-4000-8000-0000000000aa")
+
+(defn- organization-team
+  "The default team that carries `organization` in the teams list."
+  [team-id organization]
+  {:id team-id
+   :is-default true
+   :organization (merge {:owner-id "00000000-0000-4000-8000-0000000000bb"}
+                        organization)})
+
+(def ^:private viewer-organization
+  {:id "org-viewer" :name "Moringa Spain" :org-role "viewer"
+   :restrictions-met {:create-teams false}})
+
+(def ^:private editor-organization
+  {:id "org-editor" :name "Moringa Kenya" :org-role "editor"})
+
+(defn- ^:async observe-team-move-modal
+  "Runs `event` with `teams` as the backend teams and resolves to the
+  props of the modal it shows."
+  [event teams]
+  (let [emitted (atom [])]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [cmd _params]
+                   (case cmd
+                     :get-teams (rx/of teams))))
+        modal/show (mock/stub (fn [& args] {:modal-show args}))}
+       (await (async/observe (ptk/watch event {:profile {:id viewer-profile-id}} nil)
+                             :on-next #(swap! emitted conj %)))))
+    (-> (filter :modal-show @emitted) last :modal-show)))
+
+(t/deftest listed-organizations-keeps-the-order-of-all-organizations
+  (let [a {:id "a"} b {:id "b"} c {:id "c"} d {:id "d"}]
+    (t/is (= [a c d] (dnt/listed-organizations [a b c d] [d a] [c])))
+    (t/is (= [] (dnt/listed-organizations [a b] [] [])))))
+
+(t/deftest ^:async add-to-organization-lists-viewer-organizations
+  (let [team  {:id "team-1"}
+        teams [team
+               (organization-team "default-1" viewer-organization)
+               (organization-team "default-2" editor-organization)]
+        [modal-type props]
+        (await (observe-team-move-modal
+                (dnt/show-add-team-to-organization-modal {:team-id "team-1"})
+                teams))]
+    (t/is (= :select-organization-modal modal-type))
+    (t/is (= ["org-viewer" "org-editor"] (mapv :id (:organizations props))))
+    (t/is (= {"org-editor" true} (:organizations-allowed props)))
+    (t/is (nil? (:info-message props)))))
+
+(t/deftest ^:async add-to-organization-lists-viewer-organizations-alone
+  (let [team  {:id "team-1"}
+        teams [team (organization-team "default-1" viewer-organization)]
+        [modal-type props]
+        (await (observe-team-move-modal
+                (dnt/show-add-team-to-organization-modal {:team-id "team-1"})
+                teams))]
+    (t/is (= :select-organization-modal modal-type))
+    (t/is (= ["org-viewer"] (mapv :id (:organizations props))))))
+
+(t/deftest ^:async change-organization-lists-viewer-organizations
+  (let [source {:id "org-source" :name "Moringa School" :org-role "editor"}
+        team   {:id "team-1" :organization (merge {:owner-id "00000000-0000-4000-8000-0000000000bb"}
+                                                  source)}
+        teams  [team
+                (organization-team "default-0" source)
+                (organization-team "default-1" viewer-organization)
+                (organization-team "default-2" editor-organization)]
+        [modal-type props]
+        (await (observe-team-move-modal
+                (dnt/show-change-team-organization-modal {:team-id "team-1"})
+                teams))]
+    (t/is (= :select-organization-modal modal-type))
+    (t/is (= ["org-viewer" "org-editor"] (mapv :id (:organizations props))))))

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Remove the shadow-cljs cache. Fail loudly when a file cannot be deleted
+# (common under rootless Docker when build output is root-owned).
+set -euo pipefail
+
+ROOT=".shadow-cljs"
+
+if [[ ! -e "$ROOT" ]]; then
+  exit 0
+fi
+
+failed=""
+while IFS= read -r -d '' path; do
+  if ! rm -rf "$path" 2>/dev/null; then
+    failed="$path"
+    break
+  fi
+done < <(find "$ROOT" -depth -print0 2>/dev/null || true)
+
+if [[ -n "$failed" ]] || [[ -e "$ROOT" ]]; then
+  if [[ -z "$failed" ]]; then
+    failed="$ROOT"
+  fi
+  echo "clear:shadow-cache: cannot delete '$failed' (permission denied?)." >&2
+  echo "The cache was left half-cleared; fix write access and try again." >&2
+  echo "Until pdv svc exists, grant the container user write access to the" >&2
+  echo "checkout (e.g. setfacl / pdv acl), then re-run the watch." >&2
+  echo "Later: pdv svc fix-permissions" >&2
+  exit 1
+fi

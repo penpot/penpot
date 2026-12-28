@@ -49,19 +49,11 @@ async function setupWorkspace(workspacePage) {
     "workspace/get-file-rename-page.json",
   );
 
-  // Mock update-file so rename commits don't fail.
+  // Mock the save so rename commits don't fail.
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
-
-  // The base WorkspacePage uses `this.pageName` (getByTestId("page-name")) as a
-  // readiness signal inside goToWorkspace. With 3 pages in the sidebar there are
-  // 3 matching elements, which violates Playwright's strict mode. Narrow the
-  // locator to the first occurrence so the internal readiness check can pass.
-  workspacePage.pageName = workspacePage.page
-    .getByTestId("page-name")
-    .first();
 
   await workspacePage.goToWorkspace({
     fileId: FILE_ID,

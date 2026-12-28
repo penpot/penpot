@@ -8,7 +8,9 @@
    "Token remapping confirmation modal"
    (:require-macros [app.main.style :as stl])
    (:require
+    [app.common.files.tokens :as cfo]
     [app.main.data.modal :as modal]
+    [app.main.refs :as refs]
     [app.main.store :as st]
     [app.main.ui.ds.buttons.button :refer [button*]]
     [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
@@ -16,6 +18,7 @@
     [app.main.ui.ds.foundations.typography :as t]
     [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
     [app.main.ui.ds.foundations.typography.text :refer [text*]]
+    [app.main.ui.workspace.tokens.rename-scope :refer [rename-scope*]]
     [app.util.i18n :refer [tr]]
     [app.util.keyboard :as kbd]
     [rumext.v2 :as mf]))
@@ -50,13 +53,33 @@
   (let [old-name (:old-name remap-data)
         new-name (:new-name remap-data)
 
+        ;; With tokenscript the remap data names the renamed tokens and
+        ;; their set, and the remap is told the sets it reaches: the ones
+        ;; the user picks when a token of another set refers to the
+        ;; renamed tokens, otherwise only their own set.
+        set-id     (:set-id remap-data)
+        renames    (:renames remap-data)
+        tokens-lib (mf/deref refs/tokens-lib)
+        scope*     (mf/use-state :all)
+        picked     (deref scope*)
+
+        has-scope-choice
+        (mf/with-memo [tokens-lib set-id renames]
+          (cfo/rename-scope-choice? tokens-lib set-id (keys renames)))
+
+        scope
+        (if has-scope-choice picked :set)
+
+        on-scope-change
+        (mf/use-fn #(reset! scope* %))
+
         ;; Remap logic on confirm
         confirm-remap
         (mf/use-fn
-         (mf/deps on-remap old-name new-name)
+         (mf/deps on-remap old-name new-name scope)
          (fn []
            (when (fn? on-remap)
-             (on-remap))))
+             (on-remap scope))))
 
         rename-token
         (mf/use-fn
@@ -104,7 +127,11 @@
        (if (= (:type remap-data) "token")
          [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-token-warning-effects")]
          [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-node-warning-effects")])
-       [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-warning-time")]]
+       [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-warning-time")]
+       (when has-scope-choice
+         [:div {:class (stl/css :modal-scope)}
+          [:> rename-scope* {:scope scope
+                             :on-change on-scope-change}]])]
       [:div {:class (stl/css :modal-footer)}
        [:div {:class (stl/css :action-buttons)}
         [:> button* {:on-click rename-token

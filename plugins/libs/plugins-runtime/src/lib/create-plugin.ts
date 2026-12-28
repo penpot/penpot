@@ -28,8 +28,11 @@ export async function createPlugin(
     context,
     manifest,
     function onClose() {
-      sandbox?.cleanGlobalThis();
-      onCloseCallback();
+      try {
+        sandbox?.cleanGlobalThis();
+      } finally {
+        onCloseCallback();
+      }
     },
     function onReloadModal() {
       evaluateSandbox();

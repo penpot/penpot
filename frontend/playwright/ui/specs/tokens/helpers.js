@@ -41,8 +41,8 @@ const setupEmptyTokensFile = async (page, options = {}) => {
   );
 
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -80,8 +80,8 @@ const setupEmptyTokensFileRender = async (page, options = {}) => {
   );
 
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -125,8 +125,8 @@ const setupTokensFile = async (page, options = {}) => {
   await workspacePage.mockRPC(/get\-file\?/, file);
   await workspacePage.mockRPC(/get\-file\-fragment\?/, fileFragment);
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -170,8 +170,8 @@ const setupTokensFileRender = async (page, options = {}) => {
   await workspacePage.mockRPC(/get\-file\?/, file);
   await workspacePage.mockRPC(/get\-file\-fragment\?/, fileFragment);
   await workspacePage.mockRPC(
-    "update-file?id=*",
-    "workspace/update-file-create-rect.json",
+    "update-file-v2?id=*",
+    "workspace/update-file-empty.json",
   );
 
   await workspacePage.goToWorkspace({
@@ -212,137 +212,135 @@ const setupTypographyTokensFileRender = async (page, options = {}) => {
   });
 };
 
-const testTokenCreationFlow = async (
+const tokenValuePlaceholder = "Enter a value or alias with {alias}";
+
+const openTokenCreationForm = async (
   page,
-  {
-    tokenLabel,
-    namePlaceholder,
-    valuePlaceholder,
-    validValue,
-    invalidValue,
-    selfReferenceValue,
-    missingReferenceValue,
-    secondValidValue,
-    resolvedValueText,
-    secondResolvedValueText,
-  },
+  tokensUpdateCreateModal,
+  { tokenLabel, namePlaceholder, title },
 ) => {
-  const invalidValueError = "Invalid token value";
-  const emptyNameError = "Name should be at least 1 character";
-  const selfReferenceError = "Token has self reference";
-  const missingReferenceError = "Missing token references";
-
-  const { tokensUpdateCreateModal, tokensSidebar } =
-    await setupEmptyTokensFileRender(page);
-
-  // Open modal
   const tokensTabPanel = page.getByRole("tabpanel", { name: "tokens" });
 
-  const addTokenButton = tokensTabPanel.getByRole("button", {
-    name: `Add Token: ${tokenLabel}`,
-  });
+  await tokensTabPanel
+    .getByRole("button", { name: `Add Token: ${tokenLabel}` })
+    .click();
 
-  await addTokenButton.click();
   await expect(tokensUpdateCreateModal).toBeVisible();
 
-  // Placeholder checks
+  if (title) {
+    await expect(
+      tokensUpdateCreateModal.getByRole("heading", { level: 2 }),
+    ).toHaveText(title);
+  }
+
   await expect(
     tokensUpdateCreateModal.getByPlaceholder(namePlaceholder),
   ).toBeVisible();
   await expect(
-    tokensUpdateCreateModal.getByPlaceholder(valuePlaceholder),
+    tokensUpdateCreateModal.getByPlaceholder(tokenValuePlaceholder),
   ).toBeVisible();
+};
 
+const assertTokenCreationLadder = async (
+  tokensUpdateCreateModal,
+  { name, invalidValue = "red" },
+) => {
   const nameField = tokensUpdateCreateModal.getByLabel("Name");
   const valueField = tokensUpdateCreateModal.getByLabel("Value");
   const submitButton = tokensUpdateCreateModal.getByRole("button", {
     name: "Save",
   });
 
-  // 1. Name filled + empty value → disabled
-  await nameField.fill("my-token");
+  // 1. Name filled + empty value -> disabled
+  await nameField.fill(name);
   await expect(submitButton).toBeDisabled();
 
-  // 2. Invalid value → disabled + error message
+  // 2. Invalid value -> disabled + error message
   await valueField.fill(invalidValue);
-
-  const invalidValueErrorNode =
-    tokensUpdateCreateModal.getByText(invalidValueError);
-
-  await expect(invalidValueErrorNode).toBeVisible();
+  await expect(
+    tokensUpdateCreateModal.getByText("Invalid token value"),
+  ).toBeVisible();
   await expect(submitButton).toBeDisabled();
 
-  // 3. Empty name → disabled + error message
+  // 3. Empty name -> disabled + error message
   await nameField.fill("");
-
-  const emptyNameErrorNode = tokensUpdateCreateModal.getByText(emptyNameError);
-
-  await expect(emptyNameErrorNode).toBeVisible();
-  await expect(submitButton).toBeDisabled();
-
-  // 4. Self reference → disabled + error message
-  await nameField.fill("my-token");
-  await valueField.fill(selfReferenceValue);
-
-  const selfRefErrorNode =
-    tokensUpdateCreateModal.getByText(selfReferenceError);
-
-  await expect(selfRefErrorNode).toBeVisible();
-  await expect(submitButton).toBeDisabled();
-
-  // 5. Missing reference → disabled + error message
-  await valueField.fill(missingReferenceValue);
-
-  const missingRefErrorNode = tokensUpdateCreateModal.getByText(
-    missingReferenceError,
-  );
-
-  await expect(missingRefErrorNode).toBeVisible();
-  await expect(submitButton).toBeDisabled();
-
-  //
-  // ------- SUCCESSFUL CREATION -------
-  //
-
-  // 6. Basic valid value → enabled
-  await valueField.fill(validValue);
   await expect(
-    tokensUpdateCreateModal.getByText(resolvedValueText),
+    tokensUpdateCreateModal.getByText("Name should be at least 1 character"),
   ).toBeVisible();
-  await expect(submitButton).toBeEnabled();
+  await expect(submitButton).toBeDisabled();
 
-  await submitButton.click();
-
+  // 4. Self reference -> disabled + error message
+  await nameField.fill(name);
+  await valueField.fill(`{${name}}`);
   await expect(
-    tokensTabPanel.getByRole("button", { name: "my-token" }),
-  ).toBeEnabled();
-
-  //
-  // ------- SECOND TOKEN WITH VALID REFERENCE -------
-  //
-
-  await addTokenButton.click();
-
-  await nameField.fill("my-token-2");
-  await valueField.fill(secondValidValue);
-
-  await expect(
-    tokensUpdateCreateModal.getByText(secondResolvedValueText),
+    tokensUpdateCreateModal.getByText("Token has self reference"),
   ).toBeVisible();
-  await expect(submitButton).toBeEnabled();
+  await expect(submitButton).toBeDisabled();
 
-  await submitButton.click();
-
+  // 5. Missing reference -> disabled + error message
+  await valueField.fill("{missing-token}");
   await expect(
-    tokensTabPanel.getByRole("button", { name: "my-token-2" }),
-  ).toBeEnabled();
+    tokensUpdateCreateModal.getByText("Missing token references"),
+  ).toBeVisible();
+  await expect(submitButton).toBeDisabled();
 };
+
+const saveToken = async (
+  page,
+  tokensUpdateCreateModal,
+  { tokenLabel, name, value, resolvedText },
+) => {
+  const tokensTabPanel = page.getByRole("tabpanel", { name: "tokens" });
+
+  await tokensUpdateCreateModal.getByLabel("Name").fill(name);
+  await tokensUpdateCreateModal.getByLabel("Value").fill(value);
+
+  await expect(tokensUpdateCreateModal.getByText(resolvedText)).toBeVisible();
+
+  const submitButton = tokensUpdateCreateModal.getByRole("button", {
+    name: "Save",
+  });
+  await expect(submitButton).toBeEnabled();
+  await submitButton.click();
+
+  await unfoldTokenType(tokensTabPanel, tokenLabel.toLocaleLowerCase());
+
+  await expect(tokensTabPanel.getByRole("button", { name })).toBeEnabled();
+};
+
+const createTokenWithValue = async (
+  page,
+  tokensUpdateCreateModal,
+  {
+    tokenLabel,
+    namePlaceholder,
+    title,
+    name,
+    value = "2 + 3",
+    resolvedText = "Resolved value: 5",
+  },
+) => {
+  await openTokenCreationForm(page, tokensUpdateCreateModal, {
+    tokenLabel,
+    namePlaceholder,
+    title,
+  });
+
+  await saveToken(page, tokensUpdateCreateModal, {
+    tokenLabel,
+    name,
+    value,
+    resolvedText,
+  });
+};
+
+// Section test ids use the token type key, which can differ from the label
+const SECTION_IDS = { dimension: "dimensions" };
 
 const unfoldTokenType = async (tokensTabPanel, type) => {
   const kebabClaseType = type.toLocaleLowerCase().replace(/\s/g, "-");
-  const typeParentWrapper = tokensTabPanel.getByTestId(
-    `section-${kebabClaseType}`,
-  );
+  const sectionId = SECTION_IDS[kebabClaseType] ?? kebabClaseType;
+  const typeParentWrapper = tokensTabPanel.getByTestId(`section-${sectionId}`);
   const typeSectionButton = typeParentWrapper
     .getByRole("button", {
       name: type,
@@ -427,7 +425,10 @@ export {
   setupTokensFileRender,
   setupTypographyTokensFile,
   setupTypographyTokensFileRender,
-  testTokenCreationFlow,
+  openTokenCreationForm,
+  assertTokenCreationLadder,
+  saveToken,
+  createTokenWithValue,
   unfoldTokenType,
   createToken,
   createSet,

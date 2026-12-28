@@ -10,25 +10,33 @@
    [cljs.test :as t]
    [clojure.string :as str]
    [clojure.tools.cli :refer [parse-opts]]
+   [exporter-tests.browser-test]
    [exporter-tests.config-test]
    [exporter-tests.export-shapes-test]
    [exporter-tests.jobs-test]
    [exporter-tests.renderer-svg-test]
+   [exporter-tests.resources-test]
    [exporter-tests.scheduler-test]
    [exporter-tests.shell-test]
    [exporter-tests.wasm-pool-test]
+   [exporter-tests.wasm-render-test]
+   [exporter-tests.wasm-test]
    [goog.object :as gobj]))
 
 (enable-console-print!)
 
 (def test-namespaces
-  ['exporter-tests.config-test
+  ['exporter-tests.browser-test
+   'exporter-tests.config-test
    'exporter-tests.export-shapes-test
    'exporter-tests.jobs-test
    'exporter-tests.renderer-svg-test
+   'exporter-tests.resources-test
    'exporter-tests.scheduler-test
    'exporter-tests.shell-test
-   'exporter-tests.wasm-pool-test])
+   'exporter-tests.wasm-pool-test
+   'exporter-tests.wasm-render-test
+   'exporter-tests.wasm-test])
 
 (assert (every? find-ns-obj test-namespaces)
         "test-namespaces contains a namespace that isn't required in runner.cljs")

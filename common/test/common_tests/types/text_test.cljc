@@ -368,3 +368,54 @@
 
     (t/is (every? #(= % "14") original-font-sizes))
     (t/is (every? #(= % "32") updated-font-sizes))))
+
+(t/deftest test-transform-nodes
+  (let [content  (update-in content-base [:children 0 :children 0 :children]
+                            #(conj % (assoc line :text " again")))
+        visited  (atom [])
+        result   (cttx/transform-nodes
+                  (fn [node]
+                    (swap! visited conj (or (:type node) (:text node)))
+                    (cond-> node
+                      (cttx/is-text-node? node) (assoc :font-size "20")))
+                  content)
+        texts    (cttx/node-seq cttx/is-text-node? result)]
+
+    (t/testing "transforms every text node"
+      (t/is (= ["20" "20"] (map :font-size texts)))
+      (t/is (= ["hello world" " again"] (map :text texts))))
+
+    (t/testing "visits children before their parent"
+      (t/is (= ["hello world" " again" "paragraph" "paragraph-set" "root"] @visited)))
+
+    (t/testing "keeps the nodes that do not match"
+      (let [untouched (cttx/transform-nodes cttx/is-paragraph-node? identity content)]
+        (t/is (identical? (get-in content [:children 0 :children 0 :children 0])
+                          (get-in untouched [:children 0 :children 0 :children 0])))))
+
+    (t/testing "accepts a vector of nodes"
+      (t/is (= ["20"]
+               (->> (cttx/transform-nodes #(assoc % :font-size "20") [line])
+                    (map :font-size)))))))
+(t/deftest test-list-paragraph
+  (t/is (true? (cttx/list-paragraph? {:type "paragraph" :list-style-type "disc"})))
+  (t/is (false? (cttx/list-paragraph? {:type "paragraph" :list-style-type "none"})))
+  (t/is (false? (cttx/list-paragraph? {:type "paragraph"}))))
+
+(t/deftest the-name-of-a-text-with-several-paragraphs
+  (t/is (= "Hello world Ends Sunday" (cttx/generate-shape-name "Hello world\nEnds Sunday")))
+  (t/is (= "One Two" (cttx/generate-shape-name "One \n\n Two")))
+  (t/is (= 280 (count (cttx/generate-shape-name (apply str (repeat 300 "a")))))))
+
+(t/deftest the-name-that-follows-a-text
+  (let [long-text (str "One\n\nTwo " (apply str (repeat 300 "a")))]
+    (t/testing "the name it gets"
+      (t/is (cttx/named-after? "Hello world" "Hello\nworld"))
+      (t/is (cttx/named-after? (cttx/generate-shape-name long-text) long-text)))
+    (t/testing "a name with the line breaks of the text"
+      (t/is (cttx/named-after? "Hello\nworld" "Hello\nworld"))
+      (t/is (cttx/named-after? (subs long-text 0 280) long-text)))
+    (t/testing "any other name, or a text with no letters"
+      (t/is (not (cttx/named-after? "Title" "Hello\nworld")))
+      (t/is (not (cttx/named-after? "" "")))
+      (t/is (not (cttx/named-after? nil "Hello"))))))

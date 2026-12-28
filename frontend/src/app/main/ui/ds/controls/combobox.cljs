@@ -12,7 +12,7 @@
    [app.main.constants :refer [max-input-length]]
    [app.main.ui.ds.controls.select :refer [handle-focus-change]]
    [app.main.ui.ds.controls.shared.options-dropdown :refer [options-dropdown* schema:option]]
-   [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.foundations.assets.icon :refer [icon* icon-list] :as i]
    [app.util.dom :as dom]
    [app.util.globals :as globals]
    [app.util.keyboard :as kbd]
@@ -23,6 +23,9 @@
    [rumext.v2.util :as mfu])
   (:import goog.events.EventType))
 
+(def ^:private schema:icon
+  [:and :string [:fn #(contains? icon-list %)]])
+
 (def ^:private schema:combobox
   [:map
    [:id {:optional true} :string]
@@ -30,16 +33,18 @@
    [:class {:optional true} :string]
    [:max-length {:optional true} :int]
    [:placeholder {:optional true} :string]
+   [:icon {:optional true} [:maybe schema:icon]]
    [:disabled {:optional true} :boolean]
    [:default-selected {:optional true} :string]
    [:select-only {:optional true} :boolean]
+   [:strict {:optional true} :boolean]
    [:on-change {:optional true} fn?]
    [:empty-to-end {:optional true} [:maybe :boolean]]
    [:has-error {:optional true} :boolean]])
 
 (mf/defc combobox*
   {::mf/schema schema:combobox}
-  [{:keys [id options class placeholder disabled has-error default-selected select-only max-length empty-to-end on-change] :rest props}]
+  [{:keys [id options class placeholder icon disabled has-error default-selected select-only strict max-length empty-to-end on-change] :rest props}]
   (let [;; NOTE: we use mfu/bean here for transparently handle
         ;; options provide as clojure data structures or javascript
         ;; plain objects and lists.
@@ -47,6 +52,9 @@
                        (mfu/bean options)
                        options)
         select-only  (d/nilv select-only false)
+        ;; Strict: typing filters the options, but only a listed option
+        ;; can be chosen. The typed text is a search, never a value.
+        strict       (and (not select-only) (d/nilv strict false))
         empty-to-end (d/nilv empty-to-end false)
 
         is-open*     (mf/use-state false)
@@ -57,6 +65,11 @@
 
         filter-id*   (mf/use-state "")
         filter-id    (deref filter-id*)
+
+        ;; Text typed in strict mode, shown instead of the selected
+        ;; option until an option is chosen or the search is dropped
+        query*       (mf/use-state nil)
+        query        (deref query*)
 
         focused-id*  (mf/use-state nil)
         focused-id   (deref focused-id*)
@@ -104,8 +117,10 @@
                  option (d/seek #(= id (get % :id)) options)]
              (when-not (true? (:disabled option))
                (reset! selected-id* id)
+               (reset! query* nil)
                (reset! is-open* false)
                (reset! focused-id* nil)
+               (mf/set-ref-val! value-ref nil)
                (when (fn? on-change)
                  (on-change id))))))
 
@@ -116,13 +131,14 @@
            (dom/stop-propagation event)
            (when-not disabled
              (when-not (deref is-open*)
-               (reset! filter-id* ""))
+               (reset! filter-id* "")
+               (reset! query* nil))
              (swap! is-open* not))))
 
 
         on-blur
         (mf/use-fn
-         (mf/deps on-change options selected-id select-only)
+         (mf/deps on-change options selected-id select-only strict)
          (fn [event]
            (dom/stop-propagation event)
            (let [target   (dom/get-related-target event)
@@ -130,7 +146,9 @@
              (when-not (dom/is-child? self-node target)
                (reset! is-open* false)
                (reset! focused-id* nil)
-               (when (fn? on-change)
+               ;; Leaving without choosing drops the search
+               (reset! query* nil)
+               (when (and (fn? on-change) (not strict))
                  (when-let [input-node (mf/ref-val input-ref)]
                    (let [input-value (dom/get-input-value input-node)
                          selected-option (d/seek #(= selected-id (get % :id)) options)
@@ -139,6 +157,9 @@
                                  (if (some? selected-option)
                                    selected-id
                                    input-value))]
+                     ;; The value was delivered, so an unmount must not
+                     ;; report it again.
+                     (mf/set-ref-val! value-ref nil)
                      (on-change value))))))))
 
         on-input-click
@@ -160,7 +181,7 @@
 
         on-input-key-down
         (mf/use-fn
-         (mf/deps is-open focused-id disabled select-only)
+         (mf/deps is-open focused-id disabled select-only strict)
          (fn [event]
            (dom/stop-propagation event)
            (when-not disabled
@@ -196,12 +217,20 @@
                                      (mod (+ index 1) len))]
                      (handle-focus-change options focused-id* new-index nodes))
 
+                   ;; In strict mode, Enter with no focused option only
+                   ;; drops the search: the text is not a value.
+                   (and strict (kbd/enter? event) (nil? focused-id))
+                   (do (reset! is-open* false)
+                       (dom/blur! (mf/ref-val input-ref)))
+
                    (kbd/enter? event)
                    (let [focused-option (d/seek #(= focused-id (get % :id)) options)]
                      (when-not (true? (:disabled focused-option))
                        (reset! selected-id* focused-id)
+                       (reset! query* nil)
                        (reset! is-open* false)
                        (reset! focused-id* nil)
+                       (mf/set-ref-val! value-ref nil)
                        (dom/blur! (mf/ref-val input-ref))
                        (when (and (fn? on-change)
                                   (some? focused-id))
@@ -210,6 +239,7 @@
                    (kbd/esc? event)
                    (do (reset! is-open* false)
                        (reset! focused-id* nil)
+                       (reset! query* nil)
                        (dom/blur! (mf/ref-val input-ref))))
 
                  (cond
@@ -221,17 +251,24 @@
 
         on-input-change
         (mf/use-fn
-         (mf/deps select-only)
+         (mf/deps select-only strict)
          (fn [event]
            (dom/stop-propagation event)
-           (when-not select-only
-             (let [value (-> event
-                             dom/get-target
-                             dom/get-value)]
-               (mf/set-ref-val! value-ref value)
-               (reset! selected-id* value)
-               (reset! filter-id* value)
-               (reset! focused-id* nil)))))
+           (let [value (-> event
+                           dom/get-target
+                           dom/get-value)]
+             (cond
+               strict
+               (do (reset! query* value)
+                   (reset! filter-id* value)
+                   (reset! focused-id* nil)
+                   (reset! is-open* true))
+
+               (not select-only)
+               (do (mf/set-ref-val! value-ref value)
+                   (reset! selected-id* value)
+                   (reset! filter-id* value)
+                   (reset! focused-id* nil))))))
 
         selected-option
         (mf/with-memo [options selected-id]
@@ -239,8 +276,9 @@
             (d/seek #(= selected-id (get % :id)) options)))
 
         icon
-        (when selected-option
-          (get selected-option :icon))
+        (or (when selected-option
+              (get selected-option :icon))
+            icon)
 
         avatar
         (when selected-option
@@ -264,6 +302,15 @@
         (when-let [value (mf/ref-val value-ref)]
           (mf/set-ref-val! value-ref nil)
           (on-change value))))
+
+    ;; Every way of closing the list in strict mode (option, toggle,
+    ;; Escape, outside click) drops the search, so the list opens again
+    ;; unfiltered with the selected option in the input.
+    (mf/with-effect [is-open strict]
+      (when (and strict (not is-open))
+        (reset! query* nil)
+        (reset! filter-id* "")
+        (reset! focused-id* nil)))
 
     (mf/with-effect [is-open]
       (when is-open
@@ -302,7 +349,7 @@
                 :role "combobox"
                 :class (stl/css :input)
                 :auto-complete "off"
-                :aria-autocomplete (if select-only "none" "both")
+                :aria-autocomplete (cond select-only "none" strict "list" :else "both")
                 :aria-expanded is-open
                 :aria-controls listbox-id
                 :aria-activedescendant focused-id
@@ -310,8 +357,14 @@
                 :max-length (d/nilv max-length max-input-length)
                 :disabled disabled
                 :read-only select-only
-                :value (if select-only
+                :value (cond
+                         (some? query)
+                         query
+
+                         select-only
                          (d/nilv (:label selected-option) "")
+
+                         :else
                          (if (str/empty? (:id selected-option))
                            (d/nilv selected-id "")
                            (d/nilv (:label selected-option) "")))

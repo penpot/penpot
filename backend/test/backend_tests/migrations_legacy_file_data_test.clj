@@ -21,7 +21,7 @@
    [next.jdbc :as jdbc]))
 
 (t/use-fixtures :once th/state-init)
-(t/use-fixtures :each th/database-reset)
+(t/use-fixtures :each th/database-reset th/history-before-payload-fk)
 
 (defn- run-migration
   []

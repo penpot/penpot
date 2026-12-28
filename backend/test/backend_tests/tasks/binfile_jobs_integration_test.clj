@@ -146,6 +146,29 @@
                                  :name       "imported"}
                 :upload-id      (upload-chunked! profile)}))
 
+(t/deftest export-job-keeps-the-request-public-uri-in-the-runner
+  (let [profile (th/create-profile* 1)
+        file-id (first (:file-ids (import-fixture! profile)))
+        out     (binding [cf/config (assoc cf/config
+                                           :public-uri "https://canonical.example.com/penpot"
+                                           :trusted-origins #{"https://alt.example.com"})]
+                  (th/command-through-middleware
+                   {::th/type       :create-export-binfile-job
+                    ::rpc/profile-id (:id profile)
+                    :params         {:file-ids #{file-id}
+                                     :export-type :detach-libraries}}
+                   {:headers {"x-penpot-origin" "https://alt.example.com"}}))
+        job-id  (get-in out [:result :id])]
+    (t/is (th/success? out))
+    (wdisp/run-batch (dispatcher-cfg))
+    (binding [cf/config (assoc cf/config :public-uri "https://worker.example.com/another-path")]
+      (run-one (runner-cfg "binfile")))
+    (let [row (job-row job-id)]
+      (t/is (= "completed" (:status row)))
+      (t/is (some? (:resource-id row)))
+      (t/is (= (str "https://alt.example.com/penpot/assets/by-id/" (:resource-id row))
+               (get-in row [:result :resource-uri]))))))
+
 (defn- submit-upload-import
   [profile upload-id]
   (jobs/submit th/*system*
@@ -403,7 +426,7 @@
         upload  (upload-chunked! profile)
         job-id  (submit-upload-import profile upload)]
     (th/db-exec! ["UPDATE upload_session SET created_at = now() - interval '2 hours' WHERE id = ?" upload])
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
     (wdisp/run-batch (dispatcher-cfg))
     (run-one (runner-cfg "binfile"))
     (t/is (= "failed" (:status (job-row job-id))))
@@ -423,7 +446,7 @@
       (let [assembly (future (db/tx-run! th/*system* media/assemble-chunks (:id profile) upload))]
         (try
           (await-value entered)
-          (th/run-task! :objects-gc {})
+          (th/run-legacy-objects-gc {})
           (t/is (some? (th/db-get :upload-session {:id upload})))
           (t/is (= 1 (:count (th/db-exec-one! ["SELECT count(*) AS count FROM upload_session_chunk WHERE session_id = ?" upload]))))
           (finally
@@ -449,7 +472,7 @@
                   media/validate-upload-session (fn [cfg & args]
                                                   (deliver pid (:pid (db/exec-one! cfg ["SELECT pg_backend_pid() AS pid"])))
                                                   (apply validate cfg args))]
-      (let [gc (future (th/run-task! :objects-gc {}))]
+      (let [gc (future (th/run-legacy-objects-gc {}))]
         (try
           (await-value entered)
           (let [assembly (future (try

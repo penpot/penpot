@@ -26,7 +26,6 @@
    [app.main.data.workspace.colors :as dwc]
    [app.main.data.workspace.groups :as dwg]
    [app.main.data.workspace.media :as dwm]
-   [app.main.data.workspace.pages :as dwpg]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.variants :as dwv]
    [app.main.data.workspace.wasm-text :as dwwt]
@@ -283,7 +282,7 @@
              (->> (dwm/upload-media-url name file-id url)
                   (rx/take 1)
                   ;; Saves may have failed while the upload ran
-                  (rx/tap (fn [_] (r/check-writable)))
+                  (rx/tap (fn [_] (r/check-writable file-id)))
                   (rx/map format/format-image)
                   (rx/tap #(st/emit! (se/event plugin-id "add-media")))
                   (rx/subs! resolve reject)))))))
@@ -319,7 +318,7 @@
                   :on-svg identity})
                 (rx/take 1)
                 ;; Saves may have failed while the upload ran
-                (rx/tap (fn [_] (r/check-writable)))
+                (rx/tap (fn [_] (r/check-writable file-id)))
                 (rx/map format/format-image)
                 (rx/tap #(st/emit! (se/event plugin-id "add-media")))
                 (rx/subs! resolve reject))))))
@@ -645,20 +644,16 @@
           (do (st/emit! (dcm/go-to-workspace :page-id id ::rt/new-window true))
               (js/Promise.resolve nil))
 
-          ;; Navigating to the already-active page emits no initialization
-          ;; event, so resolve right away instead of waiting forever.
-          (u/page-active? id)
+          ;; Already exportable: resolve without navigating. An active page
+          ;; whose WASM load is still running waits below.
+          (u/page-ready-to-export? id)
           (js/Promise.resolve nil)
 
           :else
-          (js/Promise.
-           (fn [resolve _]
-             (->> st/stream
-                  (rx/filter (ptk/type? ::dwpg/initialized))
-                  (rx/filter #(= (deref %) id))
-                  (rx/take 1)
-                  (rx/subs! #(resolve nil)))
-             (st/emit! (dcm/go-to-workspace :page-id id)))))))
+          (let [ready (u/wait-page-open-ready id)]
+            (when-not (u/page-active? id)
+              (st/emit! (dcm/go-to-workspace :page-id id)))
+            ready))))
 
     :alignHorizontal
     (fn [shapes direction]

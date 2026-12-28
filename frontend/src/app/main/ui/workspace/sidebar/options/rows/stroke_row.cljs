@@ -12,15 +12,12 @@
    [app.common.types.token :as ctt]
    [app.main.data.workspace.colors :as dc]
    [app.main.data.workspace.tokens.application :as dwta]
-   [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.reorder-handler :refer [reorder-handler*]]
-   [app.main.ui.components.select :refer [select]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.select :refer [select*]]
-   [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.hooks :as h]
    [app.main.ui.workspace.sidebar.options.common :as soc]
    [app.main.ui.workspace.sidebar.options.menus.input-wrapper-tokens :refer [numeric-input-wrapper*]]
@@ -110,9 +107,6 @@
 
         token-tooltip      (when token-disabled?
                              (tr "workspace.tokens.only-first-fill-or-stroke"))
-
-        token-numeric-inputs
-        (features/use-feature "tokens/numeric-input")
 
         on-drop
         (mf/use-fn
@@ -416,90 +410,49 @@
                         :icon i/remove}]]
 
      ;; Stroke Width, Alignment & Style
-     (if token-numeric-inputs
-       [:div {:class (stl/css-case :stroke-options-tokens true
-                                   :stroke-options-tokens-with-toggle per-side-available)}
-        [:> numeric-input-wrapper* {:on-change on-width-change
-                                    :on-detach on-detach-token-width
-                                    :icon i/stroke-size
-                                    :min 0
-                                    :on-focus on-focus
-                                    :on-blur on-blur
-                                    :attr :stroke-width
-                                    :class (stl/css :numeric-input-wrapper)
-                                    :property (tr "workspace.options.stroke-width")
-                                    :applied-token applied-token-width
-                                    :token-disabled token-disabled?
-                                    :token-tooltip token-tooltip
-                                    :placeholder (if show-multiple-placeholder?
-                                                   (tr "settings.multiple")
-                                                   "--")
-                                    :value stroke-width-value}]
-        [:> select* {:default-selected (d/name stroke-alignment)
-                     :options stroke-alignment-options
+     [:div {:class (stl/css-case :stroke-options-tokens true
+                                 :stroke-options-tokens-with-toggle per-side-available)}
+      [:> numeric-input-wrapper* {:on-change on-width-change
+                                  :on-detach on-detach-token-width
+                                  :icon i/stroke-size
+                                  :min 0
+                                  :on-focus on-focus
+                                  :on-blur on-blur
+                                  :attr :stroke-width
+                                  :class (stl/css :numeric-input-wrapper)
+                                  :property (tr "workspace.options.stroke-width")
+                                  :applied-token applied-token-width
+                                  :token-disabled token-disabled?
+                                  :token-tooltip token-tooltip
+                                  :placeholder (if show-multiple-placeholder?
+                                                 (tr "settings.multiple")
+                                                 "--")
+                                  :value stroke-width-value}]
+      [:> select* {:default-selected (d/name stroke-alignment)
+                   :options stroke-alignment-options
+                   :variant "icon-only"
+                   :data-testid "stroke.alignment"
+                   :disabled (if (= :multiple hidden?) true hidden?)
+                   :wrapper-class (stl/css :stroke-align-icon-select)
+                   :on-change on-alignment-change}]
+
+      (when-not disable-stroke-style
+        [:> select* {:default-selected (d/name stroke-style)
+                     :options stroke-style-options
+                     :wrapper-class (stl/css :stroke-style-icon-select)
+                     :data-testid "stroke.style"
                      :variant "icon-only"
-                     :data-testid "stroke.alignment"
                      :disabled (if (= :multiple hidden?) true hidden?)
-                     :wrapper-class (stl/css :stroke-align-icon-select)
-                     :on-change on-alignment-change}]
-
-        (when-not disable-stroke-style
-          [:> select* {:default-selected (d/name stroke-style)
-                       :options stroke-style-options
-                       :wrapper-class (stl/css :stroke-style-icon-select)
-                       :data-testid "stroke.style"
-                       :variant "icon-only"
-                       :disabled (if (= :multiple hidden?) true hidden?)
-                       :dropdown-alignment :right
-                       :on-change on-style-change}])
-        (when per-side-available
-          [:> icon-button* {:variant "ghost"
-                            :aria-pressed per-side?
-                            :aria-label per-side-toggle-label
-                            :disabled per-side-disabled
-                            :on-click on-per-side-toggle
-                            :icon i/stroke-extended
-                            :data-testid "stroke.per-side-toggle"}])]
-
-       [:div {:class (stl/css :stroke-options)}
-        [:div {:class (stl/css :stroke-width-input)
-               :title (tr "workspace.options.stroke-width")}
-         [:> icon* {:icon-id i/stroke-size
-                    :size "s"}]
-         [:> deprecated-input/numeric-input* {:value (if show-multiple-placeholder?
-                                                       nil
-                                                       stroke-width-value)
-                                              :min 0
-                                              :placeholder (if show-multiple-placeholder?
-                                                             (tr "settings.multiple")
-                                                             "--")
-                                              :on-change on-width-change
-                                              :on-focus on-focus
-                                              :select-on-focus select-on-focus
-                                              :on-blur on-blur}]]
-        [:div {:class (stl/css :stroke-alignment-select)
-               :data-testid "stroke.alignment"}
-         [:& select {:default-value stroke-alignment
-                     :options stroke-alignment-options
-                     :disabled hidden?
-                     :on-change on-alignment-change}]]
-
-        (when-not disable-stroke-style
-          [:div {:class (stl/css-case :stroke-style-select true
-                                      :stroke-style-select-compact per-side-available)
-                 :data-testid "stroke.style"}
-           [:& select {:default-value stroke-style
-                       :options stroke-style-options
-                       :disabled hidden?
-                       :on-change on-style-change}]])
-        (when per-side-available
-          [:> icon-button* {:variant "ghost"
-                            :aria-pressed per-side?
-                            :aria-label per-side-toggle-label
-                            :disabled per-side-disabled
-                            :on-click on-per-side-toggle
-                            :icon i/stroke-extended
-                            :data-testid "stroke.per-side-toggle"}])])
+                     :dropdown-alignment :right
+                     :on-change on-style-change}])
+      (when per-side-available
+        [:> icon-button* {:variant "ghost"
+                          :aria-pressed per-side?
+                          :aria-label per-side-toggle-label
+                          :disabled per-side-disabled
+                          :on-click on-per-side-toggle
+                          :icon i/stroke-extended
+                          :data-testid "stroke.per-side-toggle"}])]
 
      (when per-side?
        [:div {:class (stl/css :stroke-sides-options)

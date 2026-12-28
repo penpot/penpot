@@ -90,13 +90,7 @@
     ;; on the database (server-error-report) and notified to mattermost
     ;; (only when the webhook url is also configured).
     :error-reporting
-    ;; Disabled by default. When enabled, file-gc skips its media clean-up,
-    ;; which does not read revision rows, and the revision writer keeps
-    ;; revision rows with no expiry (penpot#13187). Enable it only where
-    ;; both are deployed.
-    :file-change-retention
-    ;; Runs the file-gc scheduler by default. Disable it to stop scheduling
-    ;; new file-gc jobs; the jobs already queued still run.
+    ;; Still recognized while the legacy scheduler is paused.
     :file-gc-scheduler
     ;; Activates the schema validation during update file.
     :file-schema-validation
@@ -154,10 +148,13 @@
     :token-combobox
     :token-color
     :token-shadow
-    :token-tokenscript
+    :tokenscript
     :token-import-from-library
     :token-typography-row
     :token-lib-sync
+    ;; With the `token-values/v1` feature, sets the other pages in the
+    ;; background right after a change of the tokens
+    :lazy-token-propagation-drain
 
     ;; Only for developtment.
     :transit-readable-response
@@ -206,6 +203,8 @@
     :available-viewer-wasm
     :stroke-path
     :stroke-per-side
+    ;; Enables bullet lists in the v3 (WASM) text editor.
+    :text-editor-wasm-v1-lists
 
     :custom-shortcuts
     :remote-media-processing
@@ -216,7 +215,23 @@
     :link-preview
 
     ;; Shows the "link later" option on the files export modal.
-    :export-link-later})
+    :export-link-later
+
+    ;; Opt-in import of deprecated binfile-v1 packages, including built-in
+    ;; templates. Disabled by default; enable it only for instances that
+    ;; still need to read v1 artifacts.
+    :binfile-v1
+
+    ;; Compact binfile-v3 export: the frontend asks for one JSON entry
+    ;; per page with every shape of the page inside, instead of one JSON
+    ;; entry per shape. On by default; a version 2 package only opens
+    ;; in an importer that reads it, so disable it during rolling upgrades.
+    :binfile-v3-compact
+
+    ;; The same compact layout with the chunks written as zstd frames
+    ;; (manifest version 3). When this flag is on it wins over the plain
+    ;; compact layout. Off by default.
+    :binfile-v3-compact-zstd})
 
 (def all-flags
   (set/union email login varia))
@@ -225,7 +240,7 @@
   "Flags with default configuration"
   [:enable-registration
    :enable-login-with-password
-   :enable-export-file-v3
+   :enable-binfile-v3-compact
    :enable-frontend-svgo
    :enable-exporter-svgo
    :enable-backend-svgo
@@ -258,6 +273,7 @@
    :enable-token-combobox
    :enable-custom-shortcuts
    :enable-token-lib-sync
+   :enable-lazy-token-propagation-drain
    :enable-admin-console])
 
 (defn parse

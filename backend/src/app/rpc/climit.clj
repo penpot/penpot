@@ -141,10 +141,31 @@
   [_ params]
   (assert (sm/valid? schema:climit-params params)))
 
+(defn- read-config
+  "Reads the limiter definitions, or says why it could not.
+
+  The bundle ships no climit.edn -- it stays inside the jar -- so a missing
+  path means the flag was enabled without providing the file. Reading it
+  blindly ends in a NoSuchFileException sixty frames deep that names neither
+  the file nor the flag."
+  [path]
+  (cond
+    (nil? path)
+    (do (l/wrn :hint "concurrency limit enabled with no config path, running unlimited")
+        nil)
+
+    (not (and (fs/exists? path) (fs/regular-file? path)))
+    (do (l/wrn :hint "concurrency limit config not found, running unlimited"
+               :path (str path))
+        nil)
+
+    :else
+    (some-> path slurp edn/read-string check-config)))
+
 (defmethod ig/init-key ::rpc/climit
   [_ {:keys [::config ::enabled ::mtx/metrics] :as cfg}]
   (when enabled
-    (when-let [params (some->> config slurp edn/read-string check-config)]
+    (when-let [params (read-config config)]
       (l/inf :hint "initializing concurrency limit" :config (str config))
       (let [params   (reduce-kv (fn [result k v]
                                   (when-not (:timeout v)

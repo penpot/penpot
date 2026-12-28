@@ -172,7 +172,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 0 (:processed result))))
 
     ;; Request profile to be deleted
@@ -197,8 +197,9 @@
                          {::db/remove-deleted false})]
       (t/is (ct/inst? (:deleted-at row))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    ;; Exercise the legacy collector on a file without an initial history base.
+    (th/delete-initial-file-base (:id file))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -359,8 +360,8 @@
 
     (th/run-pending-jobs)
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 6 (:processed result))))
 
     (let [row (th/db-get :team
@@ -398,8 +399,8 @@
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
       (t/is (= 3 (count rows))))
 
-    ;; execute permanent deletion task
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base (:id file1))
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (= 10 (:processed result))))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
@@ -445,7 +446,8 @@
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (let [result (th/run-task! :objects-gc {:min-age 0})]
+    (th/delete-initial-file-base file-id)
+    (let [result (th/run-legacy-objects-gc {})]
       (t/is (pos? (:processed result))))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]
@@ -525,7 +527,29 @@
 
     (let [profile (-> (th/db-get :profile {:email "user@example.com"})
                       (profile/decode-row))]
-      (t/is (= :wasm (get-in profile [:props :renderer]))))))
+      (t/is (= :wasm (get-in profile [:props :renderer])))
+      (t/is (= (:default-team-id profile) (:default-team-id props)))
+      (t/is (true? (:is-default (th/db-get :team {:id (:default-team-id profile)})))))))
+
+(t/deftest register-profile-emits-default-team-and-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [token    (prepare-register-token "register-audit@example.com")
+            result   (th/command-raw! {::th/type :register-profile :token token})
+            props    (:app.loggers.audit/replace-props (meta result))
+            events   (map second (:call-args-list @audit-mock))
+            teams    (filter #(= "create-team" (:name %)) events)
+            projects (filter #(= "create-project" (:name %)) events)
+            team     (th/db-get :team {:id (:default-team-id props)})
+            profile  (th/db-get :profile {:email "register-audit@example.com"})]
+        (t/is (uuid? (:default-team-id props)))
+        (t/is (true? (:is-default team)))
+        (t/is (= 1 (count teams) (count projects)))
+        (t/is (= (:id profile) (:profile-id (first teams)) (:profile-id (first projects))))
+        (t/is (= (:id team) (get-in (first teams) [:props :id])
+                 (get-in (first projects) [:props :team-id])))
+        (t/is (= (:default-project-id profile) (get-in (first projects) [:props :id])))
+        (t/is (true? (get-in (first projects) [:props :is-default])))))))
 
 (t/deftest register-profile-retry-has-no-renderer-default
   (with-redefs [cf/flags (conj cf/flags :email-verification)]
@@ -2106,3 +2130,85 @@
                                   :path (fs/path "/etc/passwd")
                                   :mtype "image/jpeg"}})]
     (t/is (th/ex-of-code? (:error out) :params-validation))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; Trusted origin on the sensitive email links
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(def ^:private canonical-public-uri "http://localhost:3449/penpot")
+
+(def ^:private trusted-link-cases
+  [{:headers {"x-penpot-origin" "https://alt.example.com"}
+    :expected "https://alt.example.com/penpot"}
+   {:headers {"origin" "https://alt.example.com"}
+    :expected "https://alt.example.com/penpot"}
+   {:headers {"x-penpot-origin" "https://evil.example.com"}
+    :expected canonical-public-uri}
+   {:headers {"x-penpot-origin" "null"}
+    :expected canonical-public-uri}
+   {:headers {}
+    :expected canonical-public-uri}])
+
+(defn- with-trusted-link-config
+  [f]
+  (binding [cf/config (assoc cf/config
+                             :public-uri canonical-public-uri
+                             :trusted-origins #{"https://alt.example.com"})]
+    (f)))
+
+(defn- sent-public-uri
+  [mock]
+  (some-> mock deref :call-args-list first second :public-uri str))
+
+(t/deftest recovery-link-base-follows-trusted-origins
+  (doseq [[i {:keys [headers expected]}] (map-indexed vector trusted-link-cases)]
+    (with-trusted-link-config
+      #(with-mocks [mock {:target 'app.email/send-template :return nil}
+                    _    {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                          :return true}]
+         (let [profile (th/create-profile* (inc i) {:is-active true})
+               out     (th/command-through-middleware
+                        {::th/type :request-profile-recovery
+                         :email    (:email profile)}
+                        {:headers headers})]
+           (t/is (th/success? out) headers)
+           (t/is (= expected (sent-public-uri mock)) headers))))))
+
+(t/deftest email-change-link-base-follows-trusted-origins
+  (doseq [[i {:keys [headers expected]}] (map-indexed vector trusted-link-cases)]
+    (with-trusted-link-config
+      #(with-mocks [mock {:target 'app.email/send-template :return nil}]
+         (let [profile (th/create-profile* (inc i))
+               out     (th/command-through-middleware
+                        {::th/type       :request-email-change
+                         ::rpc/profile-id (:id profile)
+                         :email          (str "changed-" i "@example.com")}
+                        {:headers headers})]
+           (t/is (th/success? out) headers)
+           (t/is (= expected (sent-public-uri mock)) headers))))))
+
+(t/deftest verification-link-base-follows-trusted-origins
+  (doseq [[i {:keys [headers expected]}] (map-indexed vector trusted-link-cases)]
+    (with-trusted-link-config
+      #(with-mocks [mock {:target 'app.email/send-template :return nil}]
+         (let [email   (str "verify-" (uuid/next) "@example.com")
+               itoken  (tokens/generate th/*system*
+                                        {:iss :team-invitation
+                                         :exp (ct/in-future "48h")
+                                         :role :editor
+                                         :team-id uuid/zero
+                                         :member-email email})
+               prep    (th/command-through-middleware
+                        {::th/type :prepare-register-profile
+                         :invitation-token itoken
+                         :fullname "foobar"
+                         :email email
+                         :password "Foobar12!"}
+                        {:headers headers})
+               reg     (th/command-through-middleware
+                        {::th/type :register-profile
+                         :token (:token (:result prep))}
+                        {:headers headers})]
+           (t/is (th/success? prep) headers)
+           (t/is (th/success? reg) headers)
+           (t/is (= expected (sent-public-uri mock)) headers))))))

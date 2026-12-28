@@ -13,7 +13,9 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("User haven't toolbar", async ({ page }) => {
-  await expect(page.getByTitle("toggle toolbar")).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Toggle toolbar" }),
+  ).toBeHidden();
   await expect(page.getByTitle("design")).toBeHidden();
 });
 

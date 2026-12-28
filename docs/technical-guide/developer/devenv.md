@@ -251,9 +251,25 @@ their rendering backend.
 
 ### Shared state and workers
 
-All instances share one Penpot database, one RustFS bucket and one Valkey service; users, teams, files, and MCP tokens are visible from every instance. Each workspace uses a different Valkey database for keys, but Valkey Pub/Sub channels are shared across databases.
+All workspaces share one application database and one RustFS bucket, so
+they see the same users, teams, files, and MCP tokens. They also share a
+Valkey server, but each workspace uses a separate logical database for
+runtime keys. Pub/Sub channels are not scoped to a logical database; Penpot
+separates them with a workspace-specific tenant prefix.
 
-Background workers (`enable-backend-worker`) are enabled by default in every workspace; the current Compose configuration does not disable them for ws1+. Workers in different instances can therefore process jobs from the shared PostgreSQL `job` table. `jobs/submit` inserts a row and returns without waiting for completion. Cron deduplication across instances is best-effort, so do not assume that running workers in multiple workspaces provides complete isolation.
+Background workers (`enable-backend-worker`) run in every workspace by
+default. Jobs are stored in shared PostgreSQL but dispatched by tenant: a
+worker enabled in `ws0` does not pick up jobs submitted under another
+workspace's tenant. `jobs/submit` inserts a row and returns without waiting
+for completion, and cron deduplication across instances is best-effort. If a
+job stays pending, check the submitting workspace's effective worker flags
+and tenant.
+
+Local backend test runs default to the disposable isolated runner described
+under [Backend tests](#backend-tests). Each workspace still has its own test
+PostgreSQL database and Valkey logical database for direct commands; use the
+workspace's `PENPOT_TEST_DATABASE_URI` and `PENPOT_TEST_REDIS_URI` rather
+than pointing tests at the runtime databases.
 
 Each workspace can be started and stopped independently; the shutdown rules for shared infrastructure are described above.
 
@@ -618,5 +634,5 @@ To test a Feature Flag, you can enable or disable them by team through the `dbg`
 
 1. Create a new team or navigate to an existing team in Penpot.
 2. Copy the `team-id` from the URL (e.g., `?team-id=1234bd95-69dd-805c-8005-c015415436ae`). If no team is selected, the default profile team will be used.
-3. Go to [http://localhost:3449/dbg](http://localhost:3449/dbg).
+3. Go to [https://localhost:3449/dbg](https://localhost:3449/dbg).
 4. Open the Feature Flag panel, enter the `team-id` and the `feature` name in either the enable or disable section, and click `Submit`.

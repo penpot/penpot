@@ -154,14 +154,13 @@ def run_git(*args: str) -> str:
 # ─────────────────────────────────────────────
 
 # Issue Type node IDs in penpot/penpot. ``gh issue create`` cannot set the
-# Issue Type, so it is assigned with a follow-up GraphQL mutation.
+# Issue Type, so it is assigned with a follow-up GraphQL mutation. The org
+# has no Docs or Question type: docs work is a Task with the ``docs`` label.
 ISSUE_TYPE_IDS = {
     "bug": "IT_kwDOAcyBPM4AX5Nb",
     "enhancement": "IT_kwDOAcyBPM4B_IQN",
     "feature": "IT_kwDOAcyBPM4AX5Nf",
     "task": "IT_kwDOAcyBPM4AX5NY",
-    "question": "IT_kwDOAcyBPM4B_IQj",
-    "docs": "IT_kwDOAcyBPM4B_IQz",
     "epic": "IT_kwDOAcyBPM4CEMzF",
 }
 

@@ -93,24 +93,24 @@
   (and (= (:resolved-value resolved-token) (:color stroke-type))
        (is-first-element? idx)))
 
-(defn- generate-stroke-shorthand
+(defn generate-stroke-shorthand
+  "The CSS of the strokes of `shapes` when there is only one shape."
   [shapes color-space]
   (when (= (count shapes) 1)
     (let [shape (first shapes)]
       (reduce
        (fn [acc stroke]
-         (let [stroke-type (ctc/stroke->color stroke)
+         (let [stroke-type (-> (ctc/stroke->color stroke)
+                               (assoc :size (uc/get-gradient-size shape)))
                stroke-width (:stroke-width stroke)
                stroke-style (:stroke-style stroke)
                color-value (:color stroke-type)
                formatted-color-value (uc/color->format->background stroke-type (keyword color-space))
                color-gradient (:gradient stroke-type)
-               gradient-data  {:type (get-in stroke-type [:gradient :type])
-                               :stops (get-in stroke-type [:gradient :stops])}
                color-image (:image stroke-type)
                value (cond
                        color-value (dm/str "border: " stroke-width "px " (d/name stroke-style) " " formatted-color-value ";")
-                       color-gradient (dm/str "border-image: " (uc/gradient->css gradient-data) " 100 / " stroke-width "px;")
+                       color-gradient (dm/str "border-image: " (uc/gradient->css color-gradient (:size stroke-type)) " 100 / " stroke-width "px;")
                        color-image (dm/str "border-image: url(" (cfg/resolve-file-media color-image) ") 100 / " stroke-width "px;")
                        :else "")
                value (if-let [[top right bottom left] (cssv/stroke-per-side-widths stroke)]
@@ -151,6 +151,7 @@
                 [:> color-properties-row* {:key (str idx property)
                                            :term property-name
                                            :color stroke-type
+                                           :gradient-size (uc/get-gradient-size shape)
                                            :token (when has-color-token resolved-token)
                                            :format color-space
                                            :copiable true}]

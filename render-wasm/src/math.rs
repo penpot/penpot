@@ -1,5 +1,7 @@
 use skia_safe as skia;
 
+use crate::shapes::modifiers::common::MIN_SIZE;
+
 pub mod bools;
 
 pub type Rect = skia::Rect;
@@ -50,6 +52,28 @@ pub fn identitish(m: &Matrix) -> bool {
         && is_close_to(m.translate_y(), 0.0)
         && is_close_to(m.skew_x(), 0.0)
         && is_close_to(m.skew_y(), 0.0)
+}
+
+/// The noise of `ulps` `f32` ulps at coordinates up to `magnitude`.
+pub fn f32_noise(ulps: f32, magnitude: f32) -> f32 {
+    ulps * f32::EPSILON * magnitude
+}
+
+/// Whether `transform` moves no corner of `bounds` further than the noise of
+/// `f32` coordinates at that magnitude: four ulps of the largest corner
+/// coordinate, kept between `THRESHOLD` and `MIN_SIZE`. A NaN transform is
+/// never negligible. The `MIN_SIZE` cap keeps real moves above it; past about
+/// 65,000 px two ulps exceed it, so noise there is not caught.
+pub fn is_negligible_transform(bounds: &Bounds, transform: &Matrix) -> bool {
+    let corners = bounds.points();
+    let magnitude = corners
+        .iter()
+        .fold(0.0, |max, p| f32::max(max, f32::max(p.x.abs(), p.y.abs())));
+    let tolerance = f32_noise(4.0, magnitude).clamp(THRESHOLD, MIN_SIZE);
+
+    corners
+        .iter()
+        .all(|p| Point::distance(*p, transform.map_point(*p)) <= tolerance)
 }
 
 pub fn is_move_only_matrix(m: &Matrix) -> bool {
@@ -141,6 +165,29 @@ impl Bounds {
         Point::distance(self.nw, self.ne)
     }
 
+    /// The same bounds with each side at least `min` long, as the selrect
+    /// of a flat shape keeps a minimum size. A flat side grows from `nw`,
+    /// perpendicular to the other side, or along its axis when both are flat.
+    pub fn with_min_size(&self, min: f32) -> Self {
+        let (width, height) = (self.width(), self.height());
+        if width >= min && height >= min {
+            return *self;
+        }
+
+        let h = self.horizontal_vec();
+        let v = self.vertical_vec();
+        let (h_dir, v_dir) = match (width > 0.0, height > 0.0) {
+            (true, true) => (h * (1.0 / width), v * (1.0 / height)),
+            (true, false) => (h * (1.0 / width), Vector::new(-h.y / width, h.x / width)),
+            (false, true) => (Vector::new(v.y / height, -v.x / height), v * (1.0 / height)),
+            (false, false) => (Vector::new(1.0, 0.0), Vector::new(0.0, 1.0)),
+        };
+        let h = h_dir * f32::max(min, width);
+        let v = v_dir * f32::max(min, height);
+
+        Self::new(self.nw, self.nw + h, self.nw + h + v, self.nw + v)
+    }
+
     pub fn height(&self) -> f32 {
         Point::distance(self.nw, self.sw)
     }
@@ -214,11 +261,7 @@ impl Bounds {
             result = -result;
         }
 
-        if self.flip_y() {
-            result = -result;
-        }
-
-        if self.flip_x() {
+        if self.mirrored() {
             result = -result;
         }
 
@@ -239,11 +282,7 @@ impl Bounds {
             result = -result;
         }
 
-        if self.flip_y() {
-            result = -result;
-        }
-
-        if self.flip_x() {
+        if self.mirrored() {
             result = -result;
         }
 
@@ -264,11 +303,7 @@ impl Bounds {
             result = -result;
         }
 
-        if self.flip_y() {
-            result = -result;
-        }
-
-        if self.flip_x() {
+        if self.mirrored() {
             result = -result;
         }
 
@@ -289,11 +324,7 @@ impl Bounds {
             result = -result;
         }
 
-        if self.flip_y() {
-            result = -result;
-        }
-
-        if self.flip_x() {
+        if self.mirrored() {
             result = -result;
         }
 
@@ -340,16 +371,12 @@ impl Bounds {
         Some(target_points_matrix)
     }
 
-    // TODO: Probably we can improve performance here removing the access
-    pub fn flip_x(&self) -> bool {
+    /// Whether the box is a mirror image of an upright one: its matrix's
+    /// determinant is negative. Unlike the signs of the diagonal, this holds
+    /// for a box turned a quarter, whose diagonal is float noise.
+    pub fn mirrored(&self) -> bool {
         let m = self.transform_matrix().unwrap_or_default();
-        m.scale_x() < 0.0
-    }
-
-    // TODO: Probably we can improve performance here removing the access
-    pub fn flip_y(&self) -> bool {
-        let m = self.transform_matrix().unwrap_or_default();
-        m.scale_y() < 0.0
+        m.scale_x() * m.scale_y() - m.skew_x() * m.skew_y() < 0.0
     }
 
     pub fn to_rect(self) -> Rect {
@@ -471,6 +498,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_with_min_size_keeps_bounds_with_area() {
+        let bounds = Bounds::from_rect(&Rect::from_xywh(10.0, 20.0, 100.0, 50.0));
+        assert_eq!(bounds.with_min_size(0.01), bounds);
+    }
+
+    #[test]
+    fn test_with_min_size_grows_flat_sides() {
+        // A board rotated 90 degrees with no height: its vertical side
+        // follows the rotation.
+        let p = |x, y| Point::new(x, y);
+        let flat = Bounds::new(p(0.0, 0.0), p(0.0, 100.0), p(0.0, 100.0), p(0.0, 0.0));
+        let grown = flat.with_min_size(0.01);
+        assert!(are_close_points((grown.ne.x, grown.ne.y), (0.0, 100.0)));
+        assert!(are_close_points((grown.sw.x, grown.sw.y), (-0.01, 0.0)));
+        assert!(are_close_points((grown.se.x, grown.se.y), (-0.01, 100.0)));
+
+        let point = Bounds::new(p(5.0, 5.0), p(5.0, 5.0), p(5.0, 5.0), p(5.0, 5.0));
+        let grown = point.with_min_size(0.01);
+        assert!(are_close_points((grown.se.x, grown.se.y), (5.01, 5.01)));
+    }
+
+    #[test]
+    fn test_negligible_transform_scales_with_magnitude() {
+        let near = Bounds::from_rect(&Rect::from_xywh(10.0, 10.0, 100.0, 50.0));
+        let far = Bounds::from_rect(&Rect::from_xywh(0.0, 38000.0, 100.0, 600.0));
+        let tall = Bounds::from_rect(&Rect::from_xywh(0.0, 0.0, 100.0, 38000.0));
+        let up = |dy| Matrix::translate((0.0, dy));
+
+        assert!(is_negligible_transform(&near, &Matrix::new_identity()));
+        assert!(is_negligible_transform(&near, &up(0.0005)));
+        assert!(!is_negligible_transform(&near, &up(0.002)));
+        assert!(is_negligible_transform(&far, &up(0.002)));
+        assert!(!is_negligible_transform(&far, &up(0.02)));
+        assert!(is_negligible_transform(
+            &tall,
+            &Matrix::scale((1.0, 1.0 + 1e-7))
+        ));
+        assert!(!is_negligible_transform(&far, &Matrix::scale((1.0, 1.01))));
+        assert!(!is_negligible_transform(&near, &up(f32::NAN)));
+    }
+
+    #[test]
     fn test_ray_parameter() {
         let r = Ray::new(Point::new(0.0, 0.0), Vector::new(0.5, 0.5));
         assert_eq!(r.t(1.0), Point::new(0.5, 0.5));
@@ -564,6 +633,36 @@ mod tests {
         assert_eq!(b1.top(Point::new(4.0, 8.0)), 7.0);
         assert_eq!(b1.right(Point::new(7.0, 6.0),), 1.0);
         assert_eq!(b1.bottom(Point::new(7.0, 6.0),), 4.0);
+    }
+
+    #[test]
+    fn test_bounds_distances_of_a_turned_and_flipped_box() {
+        // A 100x100 box at (100, 100) turned a quarter around its center, then
+        // flipped horizontally around it: the turn leaves its matrix's diagonal
+        // at float noise, so only its determinant tells that it is mirrored.
+        let center = Point::new(150.0, 150.0);
+        let mut turn = Matrix::rotate_deg(90.0);
+        turn.pre_translate(Vector::new(-center.x, -center.y));
+        turn.post_translate(Vector::new(center.x, center.y));
+        let mut flip = Matrix::scale((-1.0, 1.0));
+        flip.pre_translate(Vector::new(-center.x, -center.y));
+        flip.post_translate(Vector::new(center.x, center.y));
+
+        let rect = Rect::from_xywh(100.0, 100.0, 100.0, 100.0);
+        let turned = Bounds::from_rect(&rect).transform(&turn);
+        let flipped = turned.transform(&flip);
+        let child = Bounds::from_rect(&Rect::from_xywh(120.0, 130.0, 10.0, 10.0));
+
+        assert!(!turned.mirrored());
+        assert!(flipped.mirrored());
+
+        // the child flipped with its box keeps its distances to the box's sides
+        let flipped_child = child.transform(&turn).transform(&flip);
+        let turned_child = child.transform(&turn);
+        assert!((turned.left(turned_child.nw) - flipped.left(flipped_child.nw)).abs() < 0.01);
+        assert!((turned.top(turned_child.nw) - flipped.top(flipped_child.nw)).abs() < 0.01);
+        assert!((turned.right(turned_child.ne) - flipped.right(flipped_child.ne)).abs() < 0.01);
+        assert!((turned.bottom(turned_child.sw) - flipped.bottom(flipped_child.sw)).abs() < 0.01);
     }
 
     #[test]

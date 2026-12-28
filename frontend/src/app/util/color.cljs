@@ -17,17 +17,91 @@
    [app.util.i18n :as i18n :refer [tr]]
    [cuerdas.core :as str]))
 
-(defn gradient->css [{:keys [type stops]}]
-  (let [parse-stop
-        (fn [{:keys [offset color opacity]}]
-          (let [[r g b] (cc/hex->rgb color)]
-            (str/fmt "rgba(%s, %s, %s, %s) %s" r g b opacity (str (* offset 100) "%"))))
+(defn- linear-gradient-line
+  "The CSS angle, in degrees, of the linear `gradient` and the place of its
+  start and end points on the CSS gradient line (0 and 1 are the ends of
+  that line). The gradient points are relative to a box of `width` x
+  `height`. A gradient without points goes from top to bottom."
+  [{:keys [start-x start-y end-x end-y]} width height]
+  (let [no-points? (or (nil? start-x) (nil? start-y) (nil? end-x) (nil? end-y))
+        dx         (when-not no-points? (* (- end-x start-x) width))
+        dy         (when-not no-points? (* (- end-y start-y) height))]
+    (if (or no-points? (and (zero? dx) (zero? dy)))
+      {:angle 180 :start 0 :end 1}
+      (let [angle  (mth/atan2 dx (- dy))
+            ux     (mth/sin angle)
+            uy     (- (mth/cos angle))
+            length (+ (mth/abs (* width ux)) (mth/abs (* height uy)))
+            place  (fn [x y]
+                     (+ 0.5 (/ (+ (* (- (* x width) (/ width 2)) ux)
+                                  (* (- (* y height) (/ height 2)) uy))
+                               length)))]
+        {:angle (mod (mth/degrees angle) 360)
+         :start (place start-x start-y)
+         :end   (place end-x end-y)}))))
 
-        stops-css (str/join "," (map parse-stop stops))]
+(defn- radial-gradient-shape
+  "The CSS ellipse of the radial `gradient`: its radii and its center, in
+  percentages of a box of `width` x `height`. As in the renderer, one
+  radius goes from the center to the end point and the other one, across
+  it, is the gradient `:width` times as long, scaled by the proportion of
+  the box. A negative `:width` reflects the ellipse, so its size is the
+  same. CSS cannot rotate the ellipse, so a rotated one turns to the
+  axis closest to its end point. A gradient without points fills the box."
+  [{:keys [start-x start-y end-x end-y] ratio :width} width height]
+  (if (or (nil? start-x) (nil? start-y) (nil? end-x) (nil? end-y))
+    {:rx 50 :ry 50 :cx 50 :cy 50}
+    (let [dx          (* (- end-x start-x) width)
+          dy          (* (- end-y start-y) height)
+          radius      (mth/hypot dx dy)
+          across      (* radius (mth/abs (or ratio 1)) (/ width height))
+          horizontal? (> (mth/abs dx) (mth/abs dy))
+          [rx ry]     (if horizontal? [radius across] [across radius])]
+      {:rx (* (/ rx width) 100)
+       :ry (* (/ ry height) 100)
+       :cx (* start-x 100)
+       :cy (* start-y 100)})))
 
-    (if (= type :linear)
-      (str/fmt "linear-gradient(to bottom, %s)" stops-css)
-      (str/fmt "radial-gradient(circle, %s)" stops-css))))
+(defn get-gradient-size
+  "The size of the box that the gradients of `shape` are relative to."
+  [shape]
+  (select-keys (:selrect shape) [:width :height]))
+
+(defn gradient->css
+  "The CSS of `gradient`. Its points are relative to a box of `width` x
+  `height`, the size of the shape it fills; a square box when not given. A
+  linear gradient keeps its angle and the place of its stops; a radial one
+  keeps its center and the size of its ellipse. CSS needs the stops in
+  order, so they are sorted by offset."
+  ([gradient]
+   (gradient->css gradient nil))
+  ([{:keys [type stops] :as gradient} {:keys [width height]}]
+   (let [{:keys [angle start end]}
+         (when (= type :linear)
+           (linear-gradient-line gradient (or width 1) (or height 1)))
+
+         parse-stop
+         (fn [{:keys [offset color opacity]}]
+           (let [[r g b] (cc/hex->rgb color)
+                 offset  (or offset 0)
+                 place   (if (= type :linear)
+                           (+ start (* offset (- end start)))
+                           offset)]
+             (str/fmt "rgba(%s, %s, %s, %s) %s" r g b opacity
+                      (str (mth/precision (* place 100) 2) "%"))))
+
+         stops-css (->> stops
+                        (sort-by #(or (:offset %) 0))
+                        (map parse-stop)
+                        (str/join ","))]
+
+     (if (= type :linear)
+       (str/fmt "linear-gradient(%sdeg, %s)" (mth/precision angle 2) stops-css)
+       (let [{:keys [rx ry cx cy]}
+             (radial-gradient-shape gradient (or width 1) (or height 1))
+             pct #(str (mth/precision % 2) "%")]
+         (str/fmt "radial-gradient(ellipse %s %s at %s %s, %s)"
+                  (pct rx) (pct ry) (pct cx) (pct cy) stops-css))))))
 
 (defn gradient-type->string [type]
   (case type
@@ -36,13 +110,13 @@
     nil))
 
 ;; TODO: REMOVE `VALUE` WHEN COLOR IS INTEGRATED
-(defn color->background [{:keys [color opacity gradient value]}]
+(defn color->background [{:keys [color opacity gradient value size]}]
   (let [color (d/nilv color value)
         opacity (or opacity 1)]
 
     (cond
       (and gradient (not= :multiple gradient))
-      (gradient->css gradient)
+      (gradient->css gradient size)
 
       (and (some? color) (not= color :multiple))
       (let [color
@@ -54,11 +128,11 @@
 
       :else "transparent")))
 
-(defn color->format->background [{:keys [color opacity gradient]} format]
+(defn color->format->background [{:keys [color opacity gradient size]} format]
   (let [opacity (or opacity 1)]
     (cond
       (and gradient (not= :multiple gradient))
-      (gradient->css gradient)
+      (gradient->css gradient size)
 
       (not= color :multiple)
       (case format

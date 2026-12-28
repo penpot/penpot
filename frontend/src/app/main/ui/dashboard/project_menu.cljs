@@ -30,16 +30,18 @@
 ;; hidden input mounted for as long as the row itself exists instead.
 (mf/defc project-menu-items*
   {::mf/private true}
-  [{:keys [project on-edit on-import-click]}]
+  [{:keys [project can-edit can-delete on-edit on-import-click]}]
 
   (assert (some? project) "missing `project` prop")
   (assert (fn? on-edit) "missing `on-edit` prop")
 
   (let [is-default?      (:is-default project)
+        is-pinned?       (:is-pinned project)
 
         current-team-id  (mf/use-ctx ctx/current-team-id)
         teams            (mf/deref refs/teams)
-        other-teams      (-> teams (dissoc current-team-id) vals)
+        other-teams      (->> (-> teams (dissoc current-team-id) vals)
+                              (filterv #(true? (-> % :permissions :can-edit))))
 
         on-duplicate-success
         (fn [new-project]
@@ -57,20 +59,28 @@
         (fn []
           (st/emit! (dd/toggle-project-pin project)))
 
+        on-copy-link
+        (fn []
+          (st/emit! (dd/copy-link :dashboard-files {:team-id (:team-id project)
+                                                    :project-id (:id project)})))
+
         on-move-success
         (fn [team-id]
-          (st/emit! (dcm/go-to-dashboard-recent :team-id team-id)))
+          (st/emit! (ntf/success (tr "dashboard.success-move-project"))
+                    (dcm/go-to-dashboard-recent :team-id team-id)))
 
         on-move
         (fn [team-id]
           (let [data  {:id (:id project) :team-id team-id}
                 mdata {:on-success #(on-move-success team-id)}]
-            #(st/emit! (ntf/success (tr "dashboard.success-move-project"))
-                       (dd/move-project (with-meta data mdata)))))
+            #(st/emit! (dd/move-project (with-meta data mdata)))))
 
         delete-fn
         (fn [_]
-          (st/emit! (dd/delete-project project)))
+          (let [team-id (:team-id project)]
+            (st/emit! (ntf/success (tr "dashboard.success-delete-project"))
+                      (dd/delete-project project)
+                      (dcm/go-to-dashboard-recent :team-id team-id))))
 
         on-delete
         (fn []
@@ -82,19 +92,23 @@
                         :on-accept delete-fn})))]
 
     [:*
-     (when-not is-default?
+     (when (and can-edit (not is-default?))
        [:> menu-item* {:id "project-rename" :on-action on-edit}
         (tr "labels.rename")])
 
-     (when-not is-default?
+     (when (and can-edit (not is-default?))
        [:> menu-item* {:id "project-duplicate" :on-action on-duplicate}
         (tr "dashboard.duplicate")])
 
+     ;; Same id in both branches, as file-menu's shared toggle: the label
+     ;; flips with :is-pinned, the item does not.
      (when-not is-default?
        [:> menu-item* {:id "project-pin" :on-action toggle-pin}
-        (tr "dashboard.pin-unpin")])
+        (if is-pinned?
+          (tr "dashboard.unpin")
+          (tr "dashboard.pin"))])
 
-     (when (and (seq other-teams) (not is-default?))
+     (when (and can-edit (seq other-teams) (not is-default?))
        [:> sub-menu* {:id "project-move-to" :trigger (tr "dashboard.move-to") :variant "drilldown"}
         (for [team other-teams]
           [:> menu-item* {:key (:id team)
@@ -102,22 +116,29 @@
                           :on-action (on-move (:id team))}
            (:name team)])])
 
-     (when (some? on-import-click)
-       [:> menu-item* {:id "file-import" :on-action on-import-click}
-        (tr "dashboard.import")])
+     [:> menu-item* {:id "project-copy-link" :on-action on-copy-link}
+      (tr "dashboard.copy-link")]
 
-     (when-not is-default?
+     (when (and can-edit (some? on-import-click))
+       [:*
+        [:> menu-separator*]
+        [:> menu-item* {:id "file-import" :on-action on-import-click}
+         (tr "dashboard.import")]])
+
+     (when (and can-delete (not is-default?))
        [:*
         [:> menu-separator*]
         [:> menu-item* {:id "project-delete" :on-action on-delete}
          (tr "labels.delete")]])]))
 
 (mf/defc project-menu*
-  [{:keys [project is-open on-open-change on-edit on-import-click trigger placement]}]
+  [{:keys [project can-edit can-delete is-open on-open-change on-edit on-import-click trigger placement]}]
   [:> menu* {:is-open is-open
              :on-open-change on-open-change
              :placement placement
              :trigger trigger}
    [:> project-menu-items* {:project project
+                            :can-edit can-edit
+                            :can-delete can-delete
                             :on-edit on-edit
                             :on-import-click on-import-click}]])

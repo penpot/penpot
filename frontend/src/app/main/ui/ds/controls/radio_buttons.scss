@@ -37,6 +37,9 @@
 .button {
   &.extended {
     flex-grow: 1;
+
+    // The button grows, so its label must be centered.
+    justify-content: center;
   }
 }
 

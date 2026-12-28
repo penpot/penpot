@@ -471,7 +471,7 @@ pub fn delete_selection_range(text_content: &mut TextContent, selection: &TextSe
 
         delete_range_in_paragraph(&mut paragraphs[end_paragraph], 0, end.offset);
 
-        let end_para_children = std::mem::take(paragraphs[end_paragraph].children_mut());
+        let end_para_children: Vec<_> = std::mem::take(paragraphs[end_paragraph].children_mut());
         paragraphs[start.paragraph]
             .children_mut()
             .extend(end_para_children);
@@ -586,7 +586,7 @@ pub fn delete_char_before(
         let paragraphs = text_content.paragraphs_mut();
         let prev_para_len = paragraph_char_count(&paragraphs[prev_para_idx]);
 
-        let current_children = std::mem::take(paragraphs[cursor.paragraph].children_mut());
+        let current_children: Vec<_> = std::mem::take(paragraphs[cursor.paragraph].children_mut());
         paragraphs[prev_para_idx]
             .children_mut()
             .extend(current_children);
@@ -760,7 +760,7 @@ pub fn delete_char_after(text_content: &mut TextContent, cursor: &TextPositionWi
         delete_range_in_paragraph(para, cursor.offset, end);
     } else if cursor.paragraph < paragraphs.len() - 1 {
         let next_para_idx = cursor.paragraph + 1;
-        let next_children = std::mem::take(paragraphs[next_para_idx].children_mut());
+        let next_children: Vec<_> = std::mem::take(paragraphs[next_para_idx].children_mut());
         paragraphs[cursor.paragraph]
             .children_mut()
             .extend(next_children);
@@ -815,6 +815,7 @@ pub fn split_paragraph_at_cursor(
     let text_transform = para.text_transform();
     let line_height = para.line_height();
     let letter_spacing = para.letter_spacing();
+    let list_style_type = para.list_style_type();
 
     let para = &mut paragraphs[cursor.paragraph];
     let children = para.children_mut();
@@ -836,7 +837,8 @@ pub fn split_paragraph_at_cursor(
         line_height,
         letter_spacing,
         new_para_children,
-    );
+    )
+    .with_list_style_type(list_style_type);
 
     paragraphs.insert(cursor.paragraph + 1, new_para);
 
@@ -847,7 +849,7 @@ pub fn split_paragraph_at_cursor(
 mod tests {
     use super::*;
     use crate::math::Rect;
-    use crate::shapes::{FontFamily, FontStyle, GrowType, TextAlign, TextSpan};
+    use crate::shapes::{FontFamily, FontStyle, GrowType, ListStyleType, TextAlign, TextSpan};
     use crate::uuid::Uuid;
 
     fn span(text: &str) -> TextSpan {
@@ -939,6 +941,19 @@ mod tests {
 
     fn caret(paragraph: usize, offset: usize) -> TextPositionWithAffinity {
         TextPositionWithAffinity::new_downstream_affinity(paragraph, offset)
+    }
+
+    #[test]
+    fn split_paragraph_keeps_the_list_style_type() {
+        let mut content = content(vec![
+            paragraph(&["Hello world"]).with_list_style_type(ListStyleType::Disc)
+        ]);
+        assert!(split_paragraph_at_cursor(&mut content, &caret(0, 5)));
+
+        let paragraphs = content.paragraphs();
+        assert_eq!(paragraphs.len(), 2);
+        assert_eq!(paragraphs[0].list_style_type(), ListStyleType::Disc);
+        assert_eq!(paragraphs[1].list_style_type(), ListStyleType::Disc);
     }
 
     #[test]

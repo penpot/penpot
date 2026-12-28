@@ -210,13 +210,34 @@
 (def ^:private check-shortcuts
   (sm/check-fn schema:shortcuts))
 
+(defonce ^:private shortcut-suspensions (atom 0))
+
+(defn- shortcuts-suspended?
+  []
+  (pos? @shortcut-suspensions))
+
+(defn suspend-shortcuts
+  "Stop running shortcut callbacks, except keyup, until the matching
+  `resume-shortcuts`."
+  []
+  (swap! shortcut-suspensions inc))
+
+(defn resume-shortcuts
+  "Allow shortcut callbacks again after a `suspend-shortcuts`."
+  []
+  (swap! shortcut-suspensions #(max 0 (dec %))))
+
 (defn- wrap-cb
   [key cb]
   (fn [event]
-    (log/debug :msg (str "Shortcut" key))
-    (when (unchecked-get event "preventDefault")
-      (.preventDefault event))
-    (cb event)))
+    ;; Let keyup through while suspended so keys pressed before a dialog
+    ;; opened can release their state, such as measure distances.
+    (when-not (and (shortcuts-suspended?)
+                   (not= "keyup" (unchecked-get event "type")))
+      (log/debug :msg (str "Shortcut" key))
+      (when (unchecked-get event "preventDefault")
+        (.preventDefault event))
+      (cb event))))
 
 (defn- bind!
   [shortcuts]

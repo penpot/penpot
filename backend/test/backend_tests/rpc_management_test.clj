@@ -7,17 +7,23 @@
 (ns backend-tests.rpc-management-test
   (:require
    [app.binfile.common :as bfc]
-   [app.common.features :as cfeat]
    [app.common.pprint :as pp]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.fdata :as fdata]
+   [app.features.file-migrations :as fmigr]
+   [app.features.file-snapshots :as fsnap]
    [app.http :as http]
+   [app.loggers.audit :as audit]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.management :as management]
+   [app.setup.templates :as tmpl]
    [app.storage :as sto]
+   [app.util.json :as json]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :refer [configure-storage-backend]]
    [buddy.core.bytes :as b]
@@ -30,31 +36,28 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-(defn- update-file!
-  [& {:keys [profile-id file-id changes revn] :or {revn 0}}]
-  (let [params {::th/type :update-file
-                ::rpc/profile-id profile-id
-                :id file-id
-                :session-id (uuid/random)
-                :revn revn
-                :vern 0
-                :features cfeat/supported-features
-                :changes changes}
-        out    (th/command! params)]
-    ;; (th/print-result! out)
-    (t/is (nil? (:error out)))
-    (:result out)))
+(def ^:private update-file! th/update-file!)
+
+(defn- assert-initial-base
+  [file-id]
+  (let [branch (th/db-get :file-branch {:file-id file-id :id uuid/zero})
+        snap   (th/db-get :file-change {:file-id file-id :kind 1 :revn 0})
+        base   (th/db-get :file-change {:file-id file-id :kind 2 :revn 0})]
+    (t/is (= [0 0] ((juxt :replay-base-revn :replay-base-vern) branch)))
+    (t/is (uuid? (:id snap)))
+    (t/is (= (:id snap) (:base-source-change-id base)))
+    (t/is (= 0 (:vern base)))
+    snap))
 
 (t/deftest upload-tempfile-returns-fresh-object-for-same-content
   (let [profile (th/create-profile* 1 {:is-active true})
-        path    (fs/create-tempfile :dir (th/get-test-tmp-dir) :prefix "test-upload-tempfile-")
-        _       (io/write* path "content")
+        path    (th/tempfile "backend_tests/test_files/sample.png")
         params  {::th/type :upload-tempfile
                  ::rpc/profile-id (:id profile)
                  :content {:filename "export.png"
                            :path path
                            :mtype "image/png"
-                           :size 7}}
+                           :size (fs/size path)}}
         config  (assoc cf/config :public-uri "https://example.com/penpot")
         out1    (binding [cf/config config]
                   (th/multipart-management-command! params))
@@ -93,9 +96,7 @@
 (t/deftest upload-tempfile-accepts-both-declared-keys
   (let [profile (th/create-profile* 1 {:is-active true})]
     (doseq [key-id [:exporter :media-processor]]
-      (let [path (fs/create-tempfile :dir (th/get-test-tmp-dir)
-                                     :prefix (str "test-upload-" (name key-id) "-"))
-            _    (io/write* path "content")
+      (let [path (th/tempfile "backend_tests/test_files/sample.png")
             out  (th/multipart-management-command!
                   {::th/type :upload-tempfile
                    ::rpc/auth-key-id key-id
@@ -103,38 +104,44 @@
                    :content {:filename "export.png"
                              :path path
                              :mtype "image/png"
-                             :size 7}})]
+                             :size (fs/size path)}})]
         (t/is (nil? (:error out)) (name key-id))))))
 
 (t/deftest duplicate-file
-  (let [storage (-> (:app.storage/storage th/*system*)
-                    (configure-storage-backend))
+  (let [storage  (-> (:app.storage/storage th/*system*)
+                     (configure-storage-backend))
 
-        sobject (sto/put-object! storage {::sto/content (sto/content "content")
-                                          :content-type "text/plain"})
-        profile (th/create-profile* 1 {:is-active true})
-        project (th/create-project* 1 {:team-id (:default-team-id profile)
-                                       :profile-id (:id profile)})
-        file1   (th/create-file* 1 {:profile-id (:id profile)
-                                    :project-id (:id project)})
-        file2   (th/create-file* 2 {:profile-id (:id profile)
-                                    :project-id (:id project)
-                                    :is-shared true})
+        sobject  (sto/put-object! storage {::sto/content (sto/content "content")
+                                           :content-type "text/plain"})
+        profile  (th/create-profile* 1 {:is-active true})
+        project  (th/create-project* 1 {:team-id (:default-team-id profile)
+                                        :profile-id (:id profile)})
+        file1    (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:id project)})
+        file2    (th/create-file* 2 {:profile-id (:id profile)
+                                     :project-id (:id project)
+                                     :is-shared true})
+        page-id  (first (get-in file1 [:data :pages]))
+        shape-id (uuid/next)
 
-        libl    (th/link-file-to-library* {:file-id (:id file1)
-                                           :library-id (:id file2)})
+        _        (th/link-file-to-library* {:file-id (:id file1)
+                                            :library-id (:id file2)})
 
-        mobj    (th/create-file-media-object* {:file-id (:id file1)
-                                               :is-local false
-                                               :media-id (:id sobject)})]
+        mobj     (th/create-file-media-object* {:file-id (:id file1)
+                                                :is-local false
+                                                :media-id (:id sobject)})
+        image    (select-keys mobj [:id :width :height :mtype])]
     (update-file!
      :file-id (:id file1)
      :profile-id (:id profile)
      :revn 0
-     :vern 0
      :changes
      [{:type :add-media
-       :object mobj}])
+       :object mobj}
+      (assoc-in (th/add-rect-change page-id shape-id)
+                [:obj :fills] [{:fill-image image :fill-opacity 1}])])
+
+    (th/db-update! :file {:vern 17} {:id (:id file1)})
 
     (let [data {::th/type :duplicate-file
                 ::rpc/profile-id (:id profile)
@@ -146,7 +153,8 @@
 
       ;; Check that result is correct
       (t/is (nil? (:error out)))
-      (let [result (:result out)]
+      (let [result  (:result out)
+            file-id (:id result)]
         ;; Check that the returned result is a file but has different id
         ;; and different name.
         (t/is (= "file 1 (copy)" (:name result)))
@@ -158,21 +166,37 @@
           (t/is (= (:id file2) (:library-file-id item))))
 
         ;; Check that the new file has a correct file media objects
-        (let [[item :as rows] (th/db-query :file-media-object {:file-id (:id result)})]
+        (let [rows       (th/db-query :file-media-object {:file-id file-id})
+              item       (first rows)
+              snapshot   (assert-initial-base file-id)
+              live       (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+              saved      (->> (fsnap/get-snapshot th/*system* file-id (:id snapshot))
+                              (#(assoc % :id file-id))
+                              (fdata/realize th/*system*))
+              migrations (:migrations (db/run! th/*system* fmigr/resolve-applied-migrations live))
+              image-id   (get-in live [:data :pages-index page-id :objects shape-id
+                                       :fills 0 :fill-image :id])]
           (t/is (= 1 (count rows)))
 
           ;; Check that both items have different ids
           (t/is (not= (:id item) (:id mobj)))
+          (t/is (= (:id item) image-id))
 
           ;; check that both file-media-objects points to the same storage object.
           (t/is (= (:media-id item) (:media-id mobj)))
           (t/is (= (:media-id item) (:id sobject)))
 
-          ;; Check if media correctly contains the new file-media-object id
-          (t/is (contains? (get-in result [:data :media]) (:id item)))
+          ;; The response carries the file metadata only
+          (t/is (not (contains? result :data)))
+          (t/is (= [0 0] ((juxt :revn :vern) result) ((juxt :revn :vern) live)))
 
-          ;; And does not contains the old one
-          (t/is (not (contains? (get-in result [:data :media]) (:id mobj)))))
+          (t/testing "the base captures the duplicated document and its restore context"
+            (t/is (= file-id (get-in live [:data :id])))
+            (t/is (= (:data live) (:data saved)))
+            (t/is (= (:version live) (:version saved)))
+            (t/is (= (:features live) (:features saved)))
+            (t/is (seq migrations))
+            (t/is (= (vec migrations) (vec (:migrations saved))))))
 
         ;; Check the total number of files
         (let [rows (th/db-query :file {:project-id (:id project)})]
@@ -185,7 +209,7 @@
         file1   (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:id project)})]
 
-    (th/run-task! :offload-file-data {:file-id (:id file1)})
+    (th/store-file-data-in-storage (:id file1) (:id file1))
     (th/run-task! :storage-gc-touched {:skip-delay true})
 
     (let [sobject (:storage-object-id (th/db-get :file-data {:file-id (:id file1)
@@ -328,7 +352,59 @@
           ;; check that the both files are equivalent
           (doseq [[fa fb] (map vector p1-files p2-files)]
             (t/is (not= (:id fa) (:id fb)))
-            (t/is (= (:name fa) (:name fb)))))))))
+            (t/is (= (:name fa) (:name fb)))
+            (assert-initial-base (:id fb))))))))
+
+(t/deftest copied-team-files-have-their-own-base
+  (let [profile (th/create-profile* 1)
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        project (th/create-project* 1 {:profile-id (:id profile) :team-id (:id team)})
+        file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:id project)})
+        copied  (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                            management/duplicate-team
+                            :team-id (:id team) :profile-id (:id profile))
+        copied-files (db/run! th/*system* bfc/get-team-files-ids (:id copied))]
+    (t/is (= 1 (count copied-files)))
+    (t/is (not= (:id file) (first copied-files)))
+    (assert-initial-base (first copied-files))))
+
+(t/deftest duplicate-default-team-emits-create-event
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile (th/create-profile* 1 {:is-active true})
+            _       (th/reset-mock! audit-mock)
+            team    (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                                management/duplicate-team
+                                :team-id (:default-team-id profile)
+                                :profile-id (:id profile))
+            events  (->> (:call-args-list @audit-mock)
+                         (map second)
+                         (filter #(= "create-team" (:name %))))
+            event   (first events)]
+        (t/is (= 1 (count events)))
+        (t/is (= (:id profile) (:profile-id event)))
+        (t/is (= (:id team) (get-in event [:props :id]) (get-in event [:props :team-id])))
+        (t/is (true? (get-in event [:props :is-default])))))))
+
+(t/deftest duplicate-team-emits-each-cloned-project
+  (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
+    (th/with-audit-config (conj cf/flags :nexus)
+      (let [profile  (th/create-profile* 1 {:is-active true})
+            source   (th/create-team* 1 {:profile-id (:id profile)})
+            _        (th/create-project* 1 {:profile-id (:id profile) :team-id (:id source)})
+            _        (th/reset-mock! audit-mock)
+            copy     (db/tx-run! (assoc th/*system* ::bfc/timestamp (ct/now))
+                                 management/duplicate-team
+                                 :team-id (:id source) :profile-id (:id profile))
+            projects (th/db-query :project {:team-id (:id copy)})
+            events   (->> (:call-args-list @audit-mock)
+                          (map second)
+                          (filter #(= "create-project" (:name %))))]
+        (t/is (= 2 (count projects) (count events)))
+        (t/is (= (set (map :id projects)) (set (map #(get-in % [:props :id]) events))))
+        (t/is (every? #(= (:id profile) (:profile-id %)) events))
+        (t/is (every? #(= (:id copy) (get-in % [:props :team-id])) events))
+        (t/is (= #{true false} (set (map #(get-in % [:props :is-default]) events))))))))
 
 (t/deftest duplicate-project-with-deleted-files
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -589,6 +665,66 @@
     (t/is (= (:default-team-id profile) (:source-team-id props)))
     (t/is (= (:id team) (:dest-team-id props)))))
 
+(t/deftest move-files-audit-uses-destination-team
+  (let [profile (th/create-profile* 901 {:is-active true})
+        team    (th/create-team* 901 {:profile-id (:id profile)})
+        source  (th/create-project* 901 {:profile-id (:id profile)
+                                         :team-id (:default-team-id profile)})
+        dest    (th/create-project* 902 {:profile-id (:id profile) :team-id (:id team)})
+        source-webhook (th/create-webhook* {:team-id (:default-team-id profile)})
+        dest-webhook (th/create-webhook* {:team-id (:id team)})
+        file    (th/create-file* 901 {:profile-id (:id profile) :project-id (:id source)})
+        params  {::th/type :move-files
+                 ::rpc/profile-id (:id profile)
+                 :project-id (:id dest)
+                 :team-id (:default-team-id profile)
+                 :ids #{(:id file)}}
+        result  (th/command-raw! params)
+        mdata   (first (get-in th/*system* [:app.rpc/methods :move-files]))
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                         mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)
+        props   (:props event)]
+    (t/is (= "move-files" (:name event)))
+    (t/is (= (:id team) (:team-id props) (:dest-team-id props)))
+    (t/is (= (:default-team-id profile) (:source-team-id props)))
+    (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+    (let [jobs (th/db-query :job {:name "run-webhook"})
+          params (map #(db/decode-json-pgobject (:params %)) jobs)]
+      (t/is (= 1 (count jobs)))
+      (t/is (= (str (:id dest-webhook)) (get-in (first params) [:config :id])))
+      (t/is (not= (str (:id source-webhook)) (get-in (first params) [:config :id])))
+      (t/is (= (:id team) (get-in (transit/decode-str (:event (first params))) [:props :team-id])))
+      (with-mocks [http-mock {:target 'app.http.client/req :return {:status 200}}]
+        (th/run-task! :run-webhook {:event (:event (first params))
+                                    :config (select-keys dest-webhook [:id :uri :mtype])})
+        (let [payload (-> @http-mock :call-args second :body json/decode)]
+          (t/is (= 1 (:call-count @http-mock)))
+          (t/is (= (str (:id team)) (get-in payload [:props :teamId])))
+          (t/is (= (str (:id team)) (get-in payload [:props :destTeamId])))
+          (t/is (= (str (:default-team-id profile)) (get-in payload [:props :sourceTeamId]))))))))
+
+(t/deftest duplicate-project-audit-uses-result-team
+  (let [profile (th/create-profile* 902 {:is-active true})
+        team    (th/create-team* 903 {:profile-id (:id profile)})
+        project (th/create-project* 903 {:profile-id (:id profile) :team-id (:id team)})
+        webhook (th/create-webhook* {:team-id (:id team)})
+        params  {::th/type :duplicate-project
+                 ::rpc/profile-id (:id profile)
+                 :project-id (:id project)
+                 :team-id (:default-team-id profile)}
+        result  (th/command-raw! params)
+        mdata   (first (get-in th/*system* [:app.rpc/methods :duplicate-project]))
+        event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                         mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)]
+    (t/is (= "duplicate-project" (:name event)))
+    (t/is (= (:id team) (get-in event [:props :team-id])))
+    (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+    (let [jobs (th/db-query :job {:name "run-webhook"})
+          job-params (db/decode-json-pgobject (:params (first jobs)))]
+      (t/is (= 1 (count jobs)))
+      (t/is (= (str (:id webhook)) (get-in job-params [:config :id])))
+      (t/is (= (:id team) (get-in (transit/decode-str (:event job-params)) [:props :team-id]))))))
+
 
 (t/deftest move-project-carries-both-teams-in-the-event
   (let [profile (th/create-profile* 1 {:is-active true})
@@ -791,22 +927,52 @@
         (t/is (= (:library-file-id item1) (:id file2)))))))
 
 (t/deftest clone-template
-  (let [prof    (th/create-profile* 1 {:is-active true})
-        data    {::th/type :clone-template
-                 ::rpc/profile-id (:id prof)
-                 :project-id (:default-project-id prof)
-                 :template-id "test"}
+  (binding [cf/flags (conj cf/flags :binfile-v1)]
+    (let [prof    (th/create-profile* 1 {:is-active true})
+          data    {::th/type :clone-template
+                   ::rpc/profile-id (:id prof)
+                   :project-id (:default-project-id prof)
+                   :template-id "test"}
 
-        out     (th/command! data)]
-    ;; (th/print-result! out)
+          out     (th/command! data)]
+      ;; (th/print-result! out)
 
-    (t/is (nil? (:error out)))
-    (let [result (:result out)]
-      (t/is (fn? result))
+      (t/is (nil? (:error out)))
+      (let [result (:result out)]
+        (t/is (fn? result))
 
-      (let [events (th/consume-sse result)]
-        (t/is (= 5 (count events)))
-        (t/is (= :end (first (last events))))))))
+        (let [events (th/consume-sse result)
+              files  (th/db-query :file {:project-id (:default-project-id prof)})]
+          (t/is (= 5 (count events)))
+          (t/is (= :end (first (last events))))
+          (t/is (seq files))
+          (run! #(assert-initial-base (:id %)) files))))))
+
+(t/deftest clone-template-rejects-v1-template-by-default
+  (let [prof   (th/create-profile* 1 {:is-active true})
+        out    (th/command! {::th/type :clone-template
+                             ::rpc/profile-id (:id prof)
+                             :project-id (:default-project-id prof)
+                             :template-id "test"})
+        events (th/consume-sse (:result out))]
+    (t/is (= :error (first (last events))))
+    (t/is (= :binfile-v1-disabled (:code (second (last events)))))))
+
+(t/deftest clone-template-accepts-v3-template-by-default
+  (with-redefs [tmpl/get-template-stream
+                (fn [_ _] (io/input-stream
+                           (io/resource "backend_tests/test_files/svg-attrs-camel-case.penpot")))]
+    (let [prof   (th/create-profile* 1 {:is-active true})
+          out    (th/command! {::th/type :clone-template
+                               ::rpc/profile-id (:id prof)
+                               :project-id (:default-project-id prof)
+                               :template-id "test"})
+          events (th/consume-sse (:result out))
+          files  (th/db-query :file {:project-id (:default-project-id prof)})]
+      (t/is (nil? (:error out)))
+      (t/is (= :end (first (last events))))
+      (t/is (seq files))
+      (run! #(assert-initial-base (:id %)) files))))
 
 (t/deftest get-list-of-buitin-templates
   (let [prof (th/create-profile* 1 {:is-active true})
@@ -824,7 +990,7 @@
   ;; The per-file `create-file` events are built by hand, so they do not pass
   ;; through the generic resolver: the command must copy the team id itself.
   (with-mocks [audit-mock {:target 'app.loggers.audit/submit :return nil}]
-    (th/with-audit-config (conj cf/flags :nexus)
+    (th/with-audit-config (conj cf/flags :nexus :binfile-v1)
       (let [prof    (th/create-profile* 1 {:is-active true})
             team    (th/create-team* 1 {:profile-id (:id prof)})
             project (th/create-project* 1 {:profile-id (:id prof)
@@ -841,6 +1007,29 @@
           (t/is (seq events))
           (t/is (every? #(= (:id team) (get-in % [:props :team-id])) events)))))))
 
+(t/deftest clone-template-rpc-audit-uses-checked-project-team
+  (th/with-audit-config (conj cf/flags :nexus :binfile-v1)
+    (let [profile (th/create-profile* 904 {:is-active true})
+          team    (th/create-team* 904 {:profile-id (:id profile)})
+          project (th/create-project* 904 {:profile-id (:id profile) :team-id (:id team)})
+          webhook (th/create-webhook* {:team-id (:id team)})
+          params  {::th/type :clone-template ::rpc/profile-id (:id profile)
+                   :project-id (:id project) :team-id (:default-team-id profile)
+                   :template-id "test"}
+          result  (th/command-raw! params)
+          mdata   (first (get-in th/*system* [:app.rpc/methods :clone-template]))
+          event   (audit/prepare-rpc-event (assoc th/*system* ::rpc/module "main")
+                                           mdata (with-meta params {:app.http/request (th/make-dummy-request)}) result)]
+      (t/is (= "clone-template" (:name event)))
+      (t/is (= (:id team) (get-in event [:props :team-id])))
+      (th/run-task! :process-webhook-event {:event-blob (transit/encode-str event)})
+      (let [jobs (th/db-query :job {:name "run-webhook"})
+            job-params (db/decode-json-pgobject (:params (first jobs)))]
+        (t/is (= 1 (count jobs)))
+        (t/is (= (str (:id webhook)) (get-in job-params [:config :id])))
+        (t/is (= (:id team) (get-in (transit/decode-str (:event job-params)) [:props :team-id]))))
+      (th/consume-sse result))))
+
 (t/deftest duplicate-project-audit-events-carry-entity-ids
   ;; The duplicated project and files are created by internal calls, so the
   ;; command emits one create event per entity for a local projection.
@@ -852,6 +1041,7 @@
                                             :team-id (:id team)})
             _file   (th/create-file* 52 {:profile-id (:id profile)
                                          :project-id (:id project)})
+            _       (th/reset-mock! audit-mock)
             out     (th/command! {::th/type :duplicate-project
                                   ::rpc/profile-id (:id profile)
                                   :project-id (:id project)

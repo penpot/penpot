@@ -136,9 +136,10 @@
           accepted-team-id (if organization-id
                              ;; Insert the invited member to the organization
                              (when (contains? cf/flags :admin-console)
-                               (teams/initialize-user-in-organization cfg id-member organization-id member-email))
+                               (teams/initialize-user-in-organization cfg id-member organization-id member-email role id-member))
                              ;; Insert the invited member to the team
-                             (do (teams/add-profile-to-team! cfg params {::db/on-conflict-do-nothing? true})
+                             (do (teams/add-profile-to-team! cfg params {::db/on-conflict-do-nothing? true}
+                                                             {:actor-id id-member})
                                  team-id))]
 
       (when-not accepted-team-id
@@ -295,7 +296,16 @@
                                                     (assoc :profile-email (:email profile))
                                                     (audit/clean-props)))))))
 
-            (let [accepted-team-id (accept-invitation cfg claims invitation profile)]
+            (let [;; A Viewer of the organization joins its teams as
+                  ;; viewer, even from an invitation made before (for
+                  ;; instance, before the team joined the organization).
+                  invitation       (cond-> invitation
+                                     (and team-id
+                                          (:organization-id membership)
+                                          (contains? (nitrate/get-team-organization-viewer-ids-strict cfg team-id)
+                                                     (:id profile)))
+                                     (assoc :role "viewer"))
+                  accepted-team-id (accept-invitation cfg claims invitation profile)]
               ;; NOTE: the browser used to re-submit a copy of this event from
               ;; the `:organization-invitation-audit` payload of this response,
               ;; which wrote two rows per acceptance with two prop vocabularies

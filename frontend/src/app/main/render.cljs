@@ -54,7 +54,6 @@
    [app.util.thumbnails :as th]
    [app.util.timers :as ts]
    [beicon.v2.core :as rx]
-   [clojure.set :as set]
    [cuerdas.core :as str]
    [promesa.core :as p]
    [rumext.v2 :as mf]))
@@ -460,7 +459,7 @@
 
 (mf/defc object-svg
   {::mf/wrap [mf/memo]}
-  [{:keys [objects object-id embed skip-children]
+  [{:keys [objects object-id embed skip-children class]
     :or {embed false}
     :as props}]
   (let [object  (get objects object-id)
@@ -482,6 +481,7 @@
     [:& (mf/provider export/include-metadata-ctx) {:value false}
      [:& (mf/provider embed/context) {:value embed}
       [:svg {:id (dm/str "screenshot-" object-id)
+             :class class
              :view-box vbox
              :width (ust/format-precision width viewbox-decimal-precision)
              :height (ust/format-precision height viewbox-decimal-precision)
@@ -538,7 +538,7 @@
 
 (mf/defc object-wasm
   {::mf/wrap [mf/memo]}
-  [{:keys [objects object-id skip-children scale on-render] :as props}]
+  [{:keys [objects object-id skip-children scale on-complete] :as props}]
   (let [object  (get objects object-id)
         object (cond-> object
                  (:hide-fill-on-export object)
@@ -560,7 +560,7 @@
               (p/fmap
                (fn [ready?]
                  (when ready?
-                   (rwv/render-to-canvas objects canvas bounds scale object-id on-render))))))))
+                   (rwv/render-to-canvas objects canvas bounds scale object-id on-complete))))))))
 
     [:canvas {:ref canvas-ref
               :width (* scale width)
@@ -575,8 +575,7 @@
   [{:keys [component] :as props}]
   (let [name       (:name component)
         path       (:path component)
-        root-id    (or (:main-instance-id component)
-                       (:id component))
+        root-id    (:main-instance-id component)
         orig-root  (get (:objects component) root-id)
         objects    (adapt-objects-for-shape (:objects component)
                                             root-id)
@@ -647,17 +646,14 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn- get-image-data [shape]
-  (cond
-    (= :image (:type shape))
-    [(:metadata shape)]
+  (into (cond
+          (= :image (:type shape)) [(:metadata shape)]
+          (some? (:fill-image shape)) [(:fill-image shape)]
+          :else [])
+        (keep :fill-image)
+        (:fills shape)))
 
-    (some? (:fill-image shape))
-    [(:fill-image shape)]
-
-    :else
-    []))
-
-(defn- populate-images-cache
+(defn populate-images-cache
   [objects]
   (let [images (->> objects
                     (vals)
@@ -665,60 +661,6 @@
     (->> (rx/from images)
          (rx/map #(cfg/resolve-file-media %))
          (rx/merge-map http/fetch-data-uri))))
-
-(defn populate-fonts-cache [objects]
-  (let [texts (->> objects
-                   (vals)
-                   (filterv #(= (:type %) :text))
-                   (mapv :content))]
-
-    (->> (rx/from texts)
-         (rx/map fonts/get-content-fonts)
-         (rx/reduce set/union #{})
-         (rx/merge-map identity)
-         (rx/merge-map fonts/fetch-font-css)
-         (rx/merge-map fonts/extract-fontface-urls)
-         (rx/merge-map http/fetch-data-uri))))
-
-(defn render-page
-  [data]
-  (rx/concat
-   (->> (rx/merge
-         (populate-images-cache (:objects data))
-         (populate-fonts-cache (:objects data)))
-        (rx/ignore))
-
-   (->> (rx/of data)
-        (rx/map
-         (fn [data]
-           (let [elem (mf/element page-svg #js {:data data :embed true :include-metadata true})]
-             (rds/renderToStaticMarkup elem)))))))
-
-(defn render-components
-  [data deleted?]
-  (let [;; Join all components objects into a single map
-        components  (if (not deleted?)
-                      (ctkl/components-seq data)
-                      (ctkl/deleted-components-seq data))
-        objects (->> components
-                     (map (partial ctf/load-component-objects data))
-                     (map :objects)
-                     (reduce conj))]
-    (rx/concat
-     (->> (rx/merge
-           (populate-images-cache objects)
-           (populate-fonts-cache objects))
-          (rx/ignore))
-
-     (->> (rx/of data)
-          (rx/map
-           (fn [data]
-             (let [elem (mf/element components-svg
-                                    #js {:data data
-                                         :embed true
-                                         :include-metadata true
-                                         :deleted? deleted?})]
-               (rds/renderToStaticMarkup elem))))))))
 
 (defn render-frame
   ([objects shape object-id]
