@@ -10,6 +10,7 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.files.migrations :as fmg]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -338,45 +339,16 @@
       (fix-legacy-flex-dir)
       (fix-svg-transform)))
 
-(defn- clamp-non-negative
-  [value]
-  (if (and (number? value) (neg? value))
-    0
-    value))
-
-(defn- clamp-map-values
-  [m keys]
-  (if (map? m)
-    (reduce (fn [result k]
-              (if (contains? result k)
-                (update result k clamp-non-negative)
-                result))
-            m
-            keys)
-    m))
-
-(defn- fix-negative-layout-values
-  "Clamp negative layout padding and gap values to 0.
-
-  Earlier versions could save tiny negative values from rounding errors
-  (e.g. -2.27e-13). The shape schema rejects them, and the migration
-  `0028-normalize-constrained-values` that repairs them runs after the
-  v3 import validation, so normalize them here before validation."
-  [shape]
-  (-> shape
-      (d/update-when :layout-padding clamp-map-values [:p1 :p2 :p3 :p4])
-      (d/update-when :layout-gap clamp-map-values [:row-gap :column-gap])))
-
 (defn clean-v3-shape-post-decode
   "Apply v3 import compatibility repairs after decoding."
   [shape]
   (-> shape
       (clean-shape-post-decode)
+      (fmg/normalize-constrained-shape)
       (fix-v3-shadows)
       (fix-v3-fills)
       (fix-text-position-data)
       (fix-group-points)
-      (fix-negative-layout-values)
       (cond-> (= :stretch (:constraints-h shape))
         (assoc :constraints-h :leftright))
       (d/update-when :strokes
@@ -399,6 +371,19 @@
                                    (= :butt (:stroke-cap-end stroke))
                                    (dissoc :stroke-cap-end))))
                              strokes)))))
+
+(defn clean-v3-component-post-decode
+  "Apply v3 import compatibility repairs to a decoded component before
+  validation."
+  [component]
+  (-> component
+      (d/update-when :objects
+                     (fn [objects]
+                       (reduce-kv (fn [result id shape]
+                                    (assoc result id (clean-v3-shape-post-decode shape)))
+                                  objects
+                                  objects)))
+      (fmg/normalize-constrained-variant-properties)))
 
 (defn- fix-container
   [container]

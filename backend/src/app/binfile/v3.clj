@@ -1642,15 +1642,7 @@
 
 (defn- read-file-components
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (let [clean-component-post-decode
-        (fn [component]
-          (d/update-when component :objects
-                         (fn [objects]
-                           (reduce-kv (fn [objects id shape]
-                                        (assoc objects id (bfl/clean-v3-shape-post-decode shape)))
-                                      objects
-                                      objects))))
-        clean-component-pre-decode
+  (let [clean-component-pre-decode
         (fn [component]
           (d/update-when component :objects
                          (fn [objects]
@@ -1663,7 +1655,7 @@
                       (bfl/remove-container-plugin-data)
                       (clean-component-pre-decode)
                       (decode-component)
-                      (clean-component-post-decode)
+                      (bfl/clean-v3-component-post-decode)
                       (validate-component)))
         packed  (get-in entries-index [:components-packed (str file-id)])
         chunks  (get-in entries-index [:components-chunks (str file-id)])

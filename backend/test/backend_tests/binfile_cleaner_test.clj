@@ -64,8 +64,14 @@
   (let [shape {:shadow [nil "invalid"
                         (assoc shadow-attrs :hidden nil)
                         (assoc shadow-attrs :id :invalid)
-                        (assoc shadow-attrs :blur -1)]}]
+                        (assoc shadow-attrs :blur "invalid")]}]
     (t/is (= shape (clean-v3 shape)))))
+
+(t/deftest clamps-negative-shadow-blur
+  (let [shape   {:shadow [(assoc shadow-attrs :blur -1)]}
+        cleaned (clean-v3 shape)]
+    (t/is (= 0 (get-in cleaned [:shadow 0 :blur])))
+    (t/is (= cleaned (clean-v3 cleaned)))))
 
 (t/deftest does-not-add-shadow-attribute-to-shapes-without-shadows
   (let [shape {:type :rect}]
@@ -613,3 +619,46 @@
 (t/deftest preserves-partial-layout-padding-map
   (let [shape {:type :frame :layout-padding {:p1 -1 :p2 10}}]
     (t/is (= {:p1 0 :p2 10} (:layout-padding (clean-v3 shape))))))
+
+(t/deftest normalizes-other-constrained-shape-values
+  (let [shadow-id (uuid/custom 8 1)
+        blur-id   (uuid/custom 8 2)
+        bg-id     (uuid/custom 8 3)
+        shape     {:type :rect
+                   :r1 -1 :r2 -2 :r3 -3 :r4 -4
+                   :layout-item-min-w -5 :layout-item-max-w -6
+                   :layout-item-min-h -7 :layout-item-max-h -8
+                   :layout-grid-rows [{:type :fixed :value -9}]
+                   :layout-grid-columns [{:type :percent :value -10}]
+                   :strokes [{:stroke-color "#000000"
+                              :stroke-width -11 :stroke-width-top -12
+                              :stroke-width-right -13 :stroke-width-bottom -14
+                              :stroke-width-left -15}]
+                   :shadow [{:id shadow-id :style :drop-shadow
+                             :offset-x 0 :offset-y 0 :blur -16 :spread 0
+                             :hidden false :color {:color "#000000" :opacity 1}}]
+                   :blur {:id blur-id :type :layer-blur :value -17 :hidden false}
+                   :background-blur {:id bg-id :type :background-blur :value -18 :hidden false}
+                   :exports [{:type :png :scale 0 :suffix ""}]
+                   :grids [{:type :square :display true
+                            :params {:size 0 :color {:color "#000000" :opacity 1}}}
+                           {:type :column :display true
+                            :params {:size -19 :color {:color "#000000" :opacity 1}}}]}
+        cleaned   (clean-v3 shape)]
+    (t/is (every? zero? (map #(get cleaned %) [:r1 :r2 :r3 :r4])))
+    (t/is (every? zero? (map #(get cleaned %)
+                             [:layout-item-min-w :layout-item-max-w
+                              :layout-item-min-h :layout-item-max-h])))
+    (t/is (= [0] (mapv :value (:layout-grid-rows cleaned))))
+    (t/is (= [0] (mapv :value (:layout-grid-columns cleaned))))
+    (t/is (every? zero?
+                  (map (first (:strokes cleaned))
+                       [:stroke-width :stroke-width-top :stroke-width-right
+                        :stroke-width-bottom :stroke-width-left])))
+    (t/is (zero? (get-in cleaned [:shadow 0 :blur])))
+    (t/is (zero? (get-in cleaned [:blur :value])))
+    (t/is (zero? (get-in cleaned [:background-blur :value])))
+    (t/is (= 1 (get-in cleaned [:exports 0 :scale])))
+    (t/is (= 0.01 (get-in cleaned [:grids 0 :params :size])))
+    (t/is (= 1 (get-in cleaned [:grids 1 :params :size])))
+    (t/is (= cleaned (clean-v3 cleaned)))))

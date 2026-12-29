@@ -2047,107 +2047,159 @@
            (cfo/make-tokens-status-from-lib tokens-lib))
     data))
 
+(defn- clamp-minimum
+  [value minimum]
+  (if (number? value)
+    (max value minimum)
+    value))
+
+(defn- positive-or-default
+  [value default]
+  (if (and (number? value) (not (pos? value)))
+    default
+    value))
+
+(defn- normalize-attrs
+  [value attrs]
+  (if (map? value)
+    (reduce #(d/update-when %1 %2 clamp-minimum 0) value attrs)
+    value))
+
+(defn- normalize-vector
+  [value normalize-item]
+  (if (vector? value)
+    (mapv normalize-item value)
+    value))
+
+(defn- normalize-grid-params
+  [params type]
+  (if (map? params)
+    (cond
+      (= type :square)
+      (d/update-when params :size clamp-minimum 0.01)
+
+      (#{:row :column} type)
+      (d/update-when params :size clamp-minimum 1)
+
+      :else
+      params)
+    params))
+
+(defn- normalize-grid
+  [grid]
+  (if (map? grid)
+    (d/update-when grid :params normalize-grid-params (:type grid))
+    grid))
+
+(defn- normalize-default-grids
+  [grids]
+  (if (map? grids)
+    (-> grids
+        (d/update-when :square normalize-grid-params :square)
+        (d/update-when :row normalize-grid-params :row)
+        (d/update-when :column normalize-grid-params :column))
+    grids))
+
+(defn- normalize-grid-track
+  [track]
+  (if (map? track)
+    (d/update-when track :value clamp-minimum 0)
+    track))
+
+(defn- normalize-export
+  [export]
+  (if (map? export)
+    (d/update-when export :scale positive-or-default 1)
+    export))
+
+(defn- normalize-stroke
+  [stroke]
+  (normalize-attrs stroke [:stroke-width
+                           :stroke-width-top
+                           :stroke-width-right
+                           :stroke-width-bottom
+                           :stroke-width-left]))
+
+(defn- normalize-shadow
+  [shadow]
+  (if (map? shadow)
+    (d/update-when shadow :blur clamp-minimum 0)
+    shadow))
+
+(defn- normalize-blur
+  [blur]
+  (if (map? blur)
+    (d/update-when blur :value clamp-minimum 0)
+    blur))
+
+(defn normalize-constrained-shape
+  "Normalize shape attributes to the bounds the shape schema enforces.
+  Migration 0028 and the v3 import cleaner share this repair so components
+  validate before migrations run."
+  [shape]
+  (if (map? shape)
+    (-> shape
+        (normalize-attrs [:r1 :r2 :r3 :r4
+                          :layout-item-min-w :layout-item-max-w
+                          :layout-item-min-h :layout-item-max-h])
+        (d/update-when :layout-gap normalize-attrs [:row-gap :column-gap])
+        (d/update-when :layout-padding normalize-attrs [:p1 :p2 :p3 :p4])
+        (d/update-when :layout-grid-rows normalize-vector normalize-grid-track)
+        (d/update-when :layout-grid-columns normalize-vector normalize-grid-track)
+        (d/update-when :strokes normalize-vector normalize-stroke)
+        (d/update-when :shadow normalize-vector normalize-shadow)
+        (d/update-when :blur normalize-blur)
+        (d/update-when :background-blur normalize-blur)
+        (d/update-when :exports normalize-vector normalize-export)
+        (d/update-when :grids normalize-vector normalize-grid))
+    shape))
+
+(defn- truncate-property-text
+  [value]
+  (if (and (string? value)
+           (> (count value) ctv/property-max-length))
+    (subs value 0 ctv/property-max-length)
+    value))
+
+(defn- normalize-variant-property
+  [property]
+  (if (map? property)
+    (-> property
+        (d/update-when :name truncate-property-text)
+        (d/update-when :value truncate-property-text))
+    property))
+
+(defn normalize-constrained-variant-properties
+  "Truncate component variant property names and values to schema bounds."
+  [component]
+  (if (map? component)
+    (d/update-when component :variant-properties normalize-vector normalize-variant-property)
+    component))
+
+(defn normalize-constrained-container
+  "Normalize shape objects and variant properties in a page or component
+  container."
+  [container]
+  (if (map? container)
+    (-> container
+        (d/update-when :objects d/update-vals normalize-constrained-shape)
+        (normalize-constrained-variant-properties))
+    container))
+
 (defmethod migrate-data "0028-normalize-constrained-values"
   ;; Existing files can contain values outside the limits now shared by the UI
   ;; and file schemas. Normalize them before checking the migrated file.
   [data _]
-  (letfn [(clamp-minimum [value minimum]
-            (if (number? value)
-              (max value minimum)
-              value))
-
-          (positive-or-default [value default]
-            (if (and (number? value) (not (pos? value)))
-              default
-              value))
-
-          (clamp-attrs [value attrs]
-            (reduce #(d/update-when %1 %2 clamp-minimum 0) value attrs))
-
-          (repair-vector [value repair-item]
-            (if (vector? value)
-              (mapv repair-item value)
-              value))
-
-          (repair-grid-params [params type]
-            (cond
-              (= type :square)
-              (d/update-when params :size clamp-minimum 0.01)
-
-              (#{:row :column} type)
-              (d/update-when params :size clamp-minimum 1)
-
-              :else
-              params))
-
-          (repair-grid [grid]
-            (d/update-when grid :params repair-grid-params (:type grid)))
-
-          (repair-default-grids [grids]
-            (-> grids
-                (d/update-when :square repair-grid-params :square)
-                (d/update-when :row repair-grid-params :row)
-                (d/update-when :column repair-grid-params :column)))
-
-          (repair-grid-track [track]
-            (d/update-when track :value clamp-minimum 0))
-
-          (repair-export [export]
-            (d/update-when export :scale positive-or-default 1))
-
-          (repair-stroke [stroke]
-            (clamp-attrs stroke [:stroke-width
-                                 :stroke-width-top
-                                 :stroke-width-right
-                                 :stroke-width-bottom
-                                 :stroke-width-left]))
-
-          (repair-shadow [shadow]
-            (d/update-when shadow :blur clamp-minimum 0))
-
-          (repair-blur [blur]
-            (d/update-when blur :value clamp-minimum 0))
-
-          (repair-shape [shape]
-            (-> shape
-                (clamp-attrs [:r1 :r2 :r3 :r4
-                              :layout-item-min-w :layout-item-max-w
-                              :layout-item-min-h :layout-item-max-h])
-                (d/update-when :layout-gap clamp-attrs [:row-gap :column-gap])
-                (d/update-when :layout-padding clamp-attrs [:p1 :p2 :p3 :p4])
-                (d/update-when :layout-grid-rows repair-vector repair-grid-track)
-                (d/update-when :layout-grid-columns repair-vector repair-grid-track)
-                (d/update-when :strokes repair-vector repair-stroke)
-                (d/update-when :shadow repair-vector repair-shadow)
-                (d/update-when :blur repair-blur)
-                (d/update-when :background-blur repair-blur)
-                (d/update-when :exports repair-vector repair-export)
-                (d/update-when :grids repair-vector repair-grid)))
-
-          (truncate-property-text [value]
-            (if (and (string? value)
-                     (> (count value) ctv/property-max-length))
-              (subs value 0 ctv/property-max-length)
-              value))
-
-          (repair-variant-property [property]
-            (-> property
-                (d/update-when :name truncate-property-text)
-                (d/update-when :value truncate-property-text)))
-
-          (repair-container [container]
-            (-> container
-                (d/update-when :objects d/update-vals repair-shape)
-                (d/update-when :variant-properties repair-vector repair-variant-property)))
-
-          (repair-page [page]
-            (-> page
-                (repair-container)
-                (d/update-when :default-grids repair-default-grids)))]
+  (letfn [(normalize-page [page]
+            (if (map? page)
+              (-> page
+                  (normalize-constrained-container)
+                  (d/update-when :default-grids normalize-default-grids))
+              page))]
 
     (-> data
-        (update :pages-index d/update-vals repair-page)
-        (d/update-when :components d/update-vals repair-container))))
+        (update :pages-index d/update-vals normalize-page)
+        (d/update-when :components d/update-vals normalize-constrained-container))))
 
 (defmethod migrate-data "0029-move-background-blur-out-of-blur"
   ;; Before background blur got its own attribute, `:blur` accepted a

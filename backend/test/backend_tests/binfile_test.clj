@@ -1160,6 +1160,61 @@
       (t/is (uuid? (:id shadow)))
       (t/is (= [(assoc shadow-attrs :id (:id shadow) :hidden false)] shadows)))))
 
+(t/deftest import-v3-clamps-negative-layout-values-in-component-only
+  (let [profile      (th/create-profile* 1)
+        bundle       (prepare-shape-attrs-bundle
+                      profile
+                      {"layoutPadding" {"p1" -2.27e-13 "p2" -1.0e-10
+                                        "p3" 0 "p4" 5}
+                       "layoutGap" {"rowGap" -3.5e-14 "columnGap" -0.0001}}
+                      :component-only true)
+        {:keys [path page-id shape-id component-id]} bundle
+        ids          (import-bundle profile path)
+        file         (bfc/get-file th/*system* (first ids)
+                                   {:realize? true :migrate? false})
+        page-shape   (get-in file [:data :pages-index page-id :objects shape-id])
+        component-shape (get-in file [:data :components component-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (not (contains? page-shape :layout-padding)))
+    (t/is (not (contains? page-shape :layout-gap)))
+    (t/is (= {:p1 0 :p2 0 :p3 0 :p4 5} (:layout-padding component-shape)))
+    (t/is (= {:row-gap 0 :column-gap 0} (:layout-gap component-shape)))))
+
+(t/deftest import-v3-normalizes-other-constrained-values-in-component-only
+  (let [profile    (th/create-profile* 1)
+        shadow-id  (uuid/custom 8 1)
+        blur-id    (uuid/custom 8 2)
+        bundle     (prepare-shape-attrs-bundle
+                    profile
+                    {"r1" -0.5
+                     "layoutItemMinW" -1
+                     "strokes" [{"strokeColor" "#123456" "strokeWidth" -2}]
+                     "shadow" [(assoc shadow-json
+                                      "id" (str shadow-id)
+                                      "hidden" false
+                                      "blur" -3)]
+                     "blur" {"id" (str blur-id) "type" "layer-blur"
+                             "value" -4 "hidden" false}
+                     "exports" [{"type" "png" "scale" 0 "suffix" ""}]
+                     "grids" [{"type" "square" "display" true
+                               "params" {"size" -5
+                                         "color" {"color" "#000000" "opacity" 1}}}]}
+                    :component-only true)
+        {:keys [path component-id shape-id]} bundle
+        ids        (import-bundle profile path)
+        file       (bfc/get-file th/*system* (first ids)
+                                 {:realize? true :migrate? false})
+        component-shape (get-in file [:data :components component-id :objects shape-id])]
+    (t/is (= 1 (count ids)))
+    (t/is (zero? (:r1 component-shape)))
+    (t/is (zero? (:layout-item-min-w component-shape)))
+    (t/is (zero? (get-in component-shape [:strokes 0 :stroke-width])))
+    (t/is (zero? (get-in component-shape [:shadow 0 :blur])))
+    (t/is (= shadow-id (get-in component-shape [:shadow 0 :id])))
+    (t/is (zero? (get-in component-shape [:blur :value])))
+    (t/is (= 1 (get-in component-shape [:exports 0 :scale])))
+    (t/is (= 0.01 (get-in component-shape [:grids 0 :params :size])))))
+
 (t/deftest import-v3-rejects-explicit-null-shadow-visibility-and-rolls-back
   (let [profile    (th/create-profile* 1)
         project-id (:default-project-id profile)
