@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2.20.2
+
+### :lock: Security fixes
+
+- Fix SQL injection through map keys in the legacy (v1) .penpot importer gives any user full database access (https://github.com/penpot/penpot/security/advisories/GHSA-hj6w-xhw9-4j85) (PR: [#14067](https://github.com/penpot/penpot/pull/14067))
+
+- Fix credentials set by someone who never proved the address survive the owner's own registration: the owner's verification mail activates the earlier registrant's profile with the earlier registrant's password or provider identity (https://github.com/penpot/penpot/security/advisories/GHSA-rm42-fgjx-722p) (PR: [#14070](https://github.com/penpot/penpot/pull/14070))
+
 ## 2.20.1
 
 ### :bug: Bugs
@@ -204,6 +212,14 @@ Scripts or integrations that import `.penpot` files through the API and match `m
 - Fix the MCP plugin connection dropping and execute_code failing with "No Penpot sessions are connected" [#13458](https://github.com/penpot/penpot/issues/13458) (PR: [#13462](https://github.com/penpot/penpot/pull/13462), [#13464](https://github.com/penpot/penpot/pull/13464), [#13497](https://github.com/penpot/penpot/pull/13497))
 - Fix recently edited files failing to open with a 500 pointer-without-file-id error [#13490](https://github.com/penpot/penpot/issues/13490) (PR: [#13514](https://github.com/penpot/penpot/pull/13514))
 - Fix binfile v3 import failing when a package omits the file version [#13576](https://github.com/penpot/penpot/issues/13576) (PR: [#13578](https://github.com/penpot/penpot/pull/13578))
+
+## 2.19.6
+
+### :lock: Security fixes
+
+- Fix SQL injection through map keys in the legacy (v1) .penpot importer gives any user full database access (https://github.com/penpot/penpot/security/advisories/GHSA-hj6w-xhw9-4j85) (PR: [#14067](https://github.com/penpot/penpot/pull/14067))
+
+- Fix credentials set by someone who never proved the address survive the owner's own registration: the owner's verification mail activates the earlier registrant's profile with the earlier registrant's password or provider identity (https://github.com/penpot/penpot/security/advisories/GHSA-rm42-fgjx-722p) (PR: [#14070](https://github.com/penpot/penpot/pull/14070))
 
 ## 2.19.5
 

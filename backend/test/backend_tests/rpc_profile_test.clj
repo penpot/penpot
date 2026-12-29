@@ -1063,6 +1063,507 @@
                            :props {}}
                           extra)))
 
+(t/deftest register-profile-repeat-different-password-clears-credentials
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email          "repeat-password@example.com"
+          attacker-token (-> (th/command! {::th/type :prepare-register-profile
+                                           :email email
+                                           :fullname "First Registrant"
+                                           :password "Attacker1!"})
+                             :result :token)
+          _              (th/command! {::th/type :register-profile
+                                       :token attacker-token})
+          _              (th/reset-mock! mock)
+          owner-token    (-> (th/command! {::th/type :prepare-register-profile
+                                           :email email
+                                           :fullname "Owner"
+                                           :password "Owner123!"})
+                             :result :token)
+          out            (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                         :return true}]
+                           (th/command! {::th/type :register-profile
+                                         :token owner-token}))
+          profile        (profile/decode-row (th/db-get :profile {:email email}))
+          email-token    (->> (:call-args @mock)
+                              (some (fn [m] (when (map? m) (:token m)))))
+          vout           (th/command! {::th/type :verify-token
+                                       :token email-token})]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "!" (:password profile)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (false? (:is-active profile)))
+      (t/is (th/success? vout))
+
+      (let [active-profile (th/db-get :profile {:email email})
+            login-attacker (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "Attacker1!"})
+            login-owner    (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "Owner123!"})
+            set-password   (th/command! {::th/type :update-profile-password
+                                         ::rpc/profile-id (:id profile)
+                                         :password "NewOwner1!"})
+            login-new      (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "NewOwner1!"})]
+        (t/is (true? (:is-active active-profile)))
+        (t/is (th/ex-info? (:error login-attacker)))
+        (t/is (th/ex-of-code? (:error login-attacker) :account-without-password))
+        (t/is (th/ex-info? (:error login-owner)))
+        (t/is (th/ex-of-code? (:error login-owner) :account-without-password))
+        (t/is (th/success? set-password))
+        (t/is (th/success? login-new))))))
+
+(t/deftest register-profile-repeat-different-password-before-threshold-clears-credentials
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email          "repeat-password-before-threshold@example.com"
+          attacker-token (-> (th/command! {::th/type :prepare-register-profile
+                                           :email email
+                                           :fullname "First Registrant"
+                                           :password "Attacker1!"})
+                             :result :token)
+          _              (th/command! {::th/type :register-profile
+                                       :token attacker-token})
+          first-profile  (profile/decode-row (th/db-get :profile {:email email}))
+          email-token    (->> (:call-args @mock)
+                              (some (fn [m] (when (map? m) (:token m)))))
+          _              (th/reset-mock! mock)
+          owner-token    (-> (th/command! {::th/type :prepare-register-profile
+                                           :email email
+                                           :fullname "Owner"
+                                           :password "Owner123!"})
+                             :result :token)
+          out            (th/command! {::th/type :register-profile
+                                       :token owner-token})
+          profile        (profile/decode-row (th/db-get :profile {:email email}))
+          mdata          (meta (:result out))
+          vout           (th/command! {::th/type :verify-token
+                                       :token email-token})]
+      (t/is (th/success? out))
+      (t/is (zero? (:call-count @mock)))
+      (t/is (= "ignore" (get-in mdata [:app.loggers.audit/context :action])))
+      (t/is (= "!" (:password profile)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (false? (:is-active profile)))
+      (t/is (= (:modified-at first-profile) (:modified-at profile)))
+      (t/is (th/success? vout))
+
+      (let [login-attacker (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "Attacker1!"})
+            login-owner    (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "Owner123!"})
+            set-password   (th/command! {::th/type :update-profile-password
+                                         ::rpc/profile-id (:id profile)
+                                         :password "NewOwner1!"})
+            login-new      (th/command! {::th/type :login-with-password
+                                         :email email
+                                         :password "NewOwner1!"})]
+        (t/is (th/ex-info? (:error login-attacker)))
+        (t/is (th/ex-of-code? (:error login-attacker) :account-without-password))
+        (t/is (th/ex-info? (:error login-owner)))
+        (t/is (th/ex-of-code? (:error login-owner) :account-without-password))
+        (t/is (th/success? set-password))
+        (t/is (th/success? login-new))))))
+
+(t/deftest register-profile-repeat-same-credentials-before-threshold-is-noop
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email        "repeat-same-before-threshold@example.com"
+          first-token  (-> (th/command! {::th/type :prepare-register-profile
+                                         :email email
+                                         :fullname "First Registrant"
+                                         :password "SamePass1!"})
+                           :result :token)
+          _            (th/command! {::th/type :register-profile
+                                     :token first-token})
+          first-profile (profile/decode-row (th/db-get :profile {:email email}))
+          _            (th/reset-mock! mock)
+          second-token (-> (th/command! {::th/type :prepare-register-profile
+                                         :email email
+                                         :fullname "Second Registrant"
+                                         :password "SamePass1!"})
+                           :result :token)
+          out          (th/command! {::th/type :register-profile
+                                     :token second-token})
+          profile      (profile/decode-row (th/db-get :profile {:email email}))
+          mdata        (meta (:result out))]
+      (t/is (th/success? out))
+      (t/is (zero? (:call-count @mock)))
+      (t/is (= "ignore" (get-in mdata [:app.loggers.audit/context :action])))
+      (t/is (= "SamePass1!" (:password profile)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (false? (:is-active profile)))
+      (t/is (= (:modified-at first-profile) (:modified-at profile))))))
+
+(t/deftest register-profile-repeat-same-password-keeps-credentials
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email       "repeat-same-password@example.com"
+          first-token (-> (th/command! {::th/type :prepare-register-profile
+                                        :email email
+                                        :fullname "First Registrant"
+                                        :password "SamePass1!"})
+                          :result :token)
+          _           (th/command! {::th/type :register-profile
+                                    :token first-token})
+          _           (th/reset-mock! mock)
+          second-token (-> (th/command! {::th/type :prepare-register-profile
+                                         :email email
+                                         :fullname "Second Registrant"
+                                         :password "SamePass1!"})
+                           :result :token)
+          out         (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                      :return true}]
+                        (th/command! {::th/type :register-profile
+                                      :token second-token}))
+          profile     (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "SamePass1!" (:password profile)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "First Registrant" (:fullname profile)))
+      (t/is (false? (:is-active profile))))))
+
+(t/deftest register-profile-repeat-sso-different-subject-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-different-subject@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :fullname "First SSO"
+                                         :password "!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/sub "subject-1"
+                                                 :oidc/provider-id "provider-1"
+                                                 :oidc/email email
+                                                 :penpot/utm-campaign "utma"}})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-2"
+                                                       :oidc/provider-id "provider-1"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))
+          mdata   (meta (:result out))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (false? (:is-active profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub])))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id])))
+      (t/is (nil? (get-in profile [:props :oidc/email])))
+      (t/is (= "utma" (get-in profile [:props :penpot/utm-campaign])))
+      (t/is (nil? (get-in mdata [:app.loggers.audit/replace-props :oidc/sub])))
+      (t/is (= "penpot" (get-in mdata [:app.loggers.audit/replace-props :auth-backend]))))))
+
+(t/deftest register-profile-repeat-sso-different-subject-before-threshold-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email       "repeat-sso-before-threshold@example.com"
+          _           (th/create-profile* 1 {:email email
+                                             :password "!"
+                                             :is-active false
+                                             :backend "oidc"
+                                             :props {:oidc/sub "subject-1"
+                                                     :oidc/provider-id "provider-1"
+                                                     :oidc/email email
+                                                     :penpot/utm-campaign "utma"}})
+          modified-at (:modified-at (th/db-get :profile {:email email}))
+          token       (create-oidc-register-token email
+                                                  {:props {:oidc/sub "subject-2"
+                                                           :oidc/provider-id "provider-1"
+                                                           :oidc/email email}
+                                                   :email-verified false})
+          out         (th/command! {::th/type :register-profile
+                                    :token token})
+          profile     (profile/decode-row (th/db-get :profile {:email email}))
+          mdata       (meta (:result out))]
+      (t/is (th/success? out))
+      (t/is (zero? (:call-count @mock)))
+      (t/is (= "ignore" (get-in mdata [:app.loggers.audit/context :action])))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (false? (:is-active profile)))
+      (t/is (= modified-at (:modified-at profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub])))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id])))
+      (t/is (= "utma" (get-in profile [:props :penpot/utm-campaign]))))))
+
+(t/deftest register-profile-repeat-sso-same-subject-keeps-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-same-subject@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "SsoPass1!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/sub "subject-1"
+                                                 :oidc/provider-id "provider-1"
+                                                 :oidc/email email
+                                                 :penpot/utm-campaign "utma"}})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-1"
+                                                       :oidc/provider-id "provider-1"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "oidc" (:auth-backend profile)))
+      (t/is (= "SsoPass1!" (:password profile)))
+      (t/is (= "subject-1" (get-in profile [:props :oidc/sub])))
+      (t/is (= "provider-1" (get-in profile [:props :oidc/provider-id])))
+      (t/is (false? (:is-active profile))))))
+
+(t/deftest register-profile-repeat-sso-other-provider-id-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-other-provider@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/sub "subject-1"
+                                                 :oidc/provider-id "provider-1"
+                                                 :oidc/email email}})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-1"
+                                                       :oidc/provider-id "provider-2"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub])))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id]))))))
+
+(t/deftest register-profile-repeat-sso-missing-provider-id-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-missing-provider@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/sub "subject-1"
+                                                 :oidc/email email}})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-1"
+                                                       :oidc/provider-id "provider-1"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub]))))))
+
+(t/deftest register-profile-repeat-sso-missing-subject-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-missing-subject@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/provider-id "provider-1"
+                                                 :oidc/email email}})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-1"
+                                                       :oidc/provider-id "provider-1"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id]))))))
+
+(t/deftest register-profile-repeat-github-same-id-keeps-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-github@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "!"
+                                         :is-active false
+                                         :backend "github"
+                                         :props {:github/id 12345
+                                                 :github/provider-id "github"
+                                                 :github/sub "stored-sub"
+                                                 :github/email email}})
+          token   (create-oidc-register-token email
+                                              {:backend "github"
+                                               :props {:github/id 12345
+                                                       :github/provider-id "github"
+                                                       :github/sub "incoming-sub"
+                                                       :github/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "github" (:auth-backend profile)))
+      (t/is (= 12345 (get-in profile [:props :github/id])))
+      (t/is (= "stored-sub" (get-in profile [:props :github/sub])))
+      (t/is (false? (:is-active profile))))))
+
+(t/deftest register-profile-repeat-password-over-sso-clears-identity
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-password-over-sso@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "!"
+                                         :is-active false
+                                         :backend "oidc"
+                                         :props {:oidc/sub "subject-1"
+                                                 :oidc/provider-id "provider-1"
+                                                 :oidc/email email}})
+          token   (-> (th/command! {::th/type :prepare-register-profile
+                                    :email email
+                                    :fullname "Owner"
+                                    :password "Owner123!"})
+                      :result :token)
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub])))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id]))))))
+
+(t/deftest register-profile-repeat-sso-over-password-clears-password
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-sso-over-password@example.com"
+          _       (th/create-profile* 1 {:email email
+                                         :password "Original1!"
+                                         :is-active false
+                                         :backend "penpot"})
+          token   (create-oidc-register-token email
+                                              {:props {:oidc/sub "subject-1"
+                                                       :oidc/provider-id "provider-1"
+                                                       :oidc/email email}
+                                               :email-verified false})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          profile (profile/decode-row (th/db-get :profile {:email email}))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "penpot" (:auth-backend profile)))
+      (t/is (= "!" (:password profile)))
+      (t/is (nil? (get-in profile [:props :oidc/sub])))
+      (t/is (nil? (get-in profile [:props :oidc/provider-id]))))))
+
+(t/deftest register-profile-repeat-active-profile-keeps-credentials
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email   "repeat-active@example.com"
+          profile (th/create-profile* 1 {:email email
+                                         :is-active false
+                                         :password "Original1!"
+                                         :backend "penpot"
+                                         :props {:oidc/sub "keep-me"
+                                                 :oidc/provider-id "provider-keep"
+                                                 :penpot/utm-campaign "keep-utm"}})
+          token   (-> (th/command! {::th/type :prepare-register-profile
+                                    :email email
+                                    :fullname "Other"
+                                    :password "Different1!"})
+                      :result :token)
+          _       (th/db-update! :profile {:is-active true} {:id (:id profile)})
+          out     (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                  :return true}]
+                    (th/command! {::th/type :register-profile
+                                  :token token}))
+          row     (profile/decode-row (th/db-get :profile {:email email}))
+          login   (th/command! {::th/type :login-with-password
+                                :email email
+                                :password "Original1!"})]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "Original1!" (:password row)))
+      (t/is (= "penpot" (:auth-backend row)))
+      (t/is (true? (:is-active row)))
+      (t/is (= "keep-me" (get-in row [:props :oidc/sub])))
+      (t/is (= "keep-utm" (get-in row [:props :penpot/utm-campaign])))
+      (t/is (th/success? login)))))
+
+(t/deftest register-profile-repeat-concurrent-activation-keeps-credentials
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [email           "repeat-concurrent-activation@example.com"
+          profile         (th/create-profile* 1 {:email email
+                                                 :is-active false
+                                                 :password "Original1!"
+                                                 :backend "penpot"
+                                                 :props {:oidc/sub "keep-me"
+                                                         :oidc/provider-id "provider-keep"
+                                                         :penpot/utm-campaign "keep-utm"}})
+          old-modified-at (ct/in-past (ct/duration "1h"))
+          _               (th/db-update! :profile
+                                         {:modified-at old-modified-at}
+                                         {:id (:id profile)})
+          token           (-> (th/command! {::th/type :prepare-register-profile
+                                            :email email
+                                            :fullname "Other"
+                                            :password "Different1!"})
+                              :result :token)
+          out             (with-mocks [_ {:target 'app.rpc.commands.auth/elapsed-verify-threshold?
+                                          :return true}]
+                            (with-redefs [eml/has-reports?
+                                          (fn [& _]
+                                            (th/db-update! :profile
+                                                           {:is-active true}
+                                                           {:id (:id profile)})
+                                            false)]
+                              (th/command! {::th/type :register-profile
+                                            :token token})))
+          row             (profile/decode-row (th/db-get :profile {:email email}))
+          mdata           (meta (:result out))]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "Original1!" (:password row)))
+      (t/is (= "penpot" (:auth-backend row)))
+      (t/is (true? (:is-active row)))
+      (t/is (= "keep-me" (get-in row [:props :oidc/sub])))
+      (t/is (= "keep-utm" (get-in row [:props :penpot/utm-campaign])))
+      (t/is (not= old-modified-at (:modified-at row)))
+      (t/is (= "register-profile-retry"
+               (:app.loggers.audit/name mdata)))
+      (t/is (= "resend-email-verification"
+               (get-in mdata [:app.loggers.audit/context :action])))
+      (t/is (= "penpot"
+               (get-in mdata [:app.loggers.audit/replace-props :auth-backend])))
+      (t/is (= "keep-me"
+               (get-in mdata [:app.loggers.audit/replace-props :oidc/sub])))
+      (t/is (th/success? (th/command! {::th/type :login-with-password
+                                       :email email
+                                       :password "Original1!"}))))))
+
 (t/deftest register-profile-allows-oidc-registration-with-password-login-disabled
   ;; Issue #12964: with password login and public registration disabled,
   ;; a new user arriving from OIDC must still be able to register when
