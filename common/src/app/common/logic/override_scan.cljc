@@ -11,7 +11,7 @@
    it. The scan runs that sync in memory and reports what it would write.
    For debugging real files (`mem:common/component-sync-contract`)."
   (:require
-   [app.common.files.changes-builder :as pcb]
+   [app.common.files.component-index :as cfci]
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.shapes :as gsh]
@@ -117,7 +117,8 @@
   [file libraries & {:keys [skip-component?] :or {skip-component? (constantly false)}}]
   (let [file-id   (:id file)
         libraries (assoc libraries file-id file)
-        data      (:data file)]
+        data      (:data file)
+        index     (cfci/build-index data)]
     (->> (vals libraries)
          (mapcat (fn [library]
                    (->> (ctkl/components-seq (:data library))
@@ -125,14 +126,12 @@
                         (map #(vector library %)))))
          (mapcat (fn [[library component]]
                    (:redo-changes
-                    (cll/generate-sync-file-changes (pcb/empty-changes)
-                                                    nil
-                                                    :components
-                                                    file-id
-                                                    (:id component)
-                                                    (:id library)
-                                                    libraries
-                                                    file-id))))
+                    (cll/generate-sync-component-changes index
+                                                         file-id
+                                                         (:id component)
+                                                         (:id library)
+                                                         libraries
+                                                         file-id))))
          (filter :page-id)
          (mapcat #(change-findings data %))
          (merge-findings))))

@@ -10,6 +10,7 @@
    [app.common.data.macros :as dm]
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
+   [app.common.files.component-index :as cfci]
    ;; Registers the frontend :validate-shapes change.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
@@ -138,7 +139,9 @@
         (sync-wasm-structural-changes
          {:file-id file-id :page-id page-id :redo-changes changes})))))
 
-(defn- advance-token-index
+(defn- advance-page-indexes
+  "Carry the token lookup and the component index of the pages `pids` over
+  `changes`, from the file data `before` them to that `after` them."
   [before after pids changes]
   (let [replaced (into #{} (keep (fn [{:keys [type id page]}]
                                    (when (#{:add-page :del-page} type)
@@ -148,7 +151,8 @@
             :let [old-objects (dm/get-in before [:pages-index pid :objects])
                   new-objects (dm/get-in after [:pages-index pid :objects])]
             :when (and old-objects new-objects (not (contains? replaced pid)))]
-      (tlookup/advance pid old-objects new-objects changes)))
+      (tlookup/advance pid old-objects new-objects changes)
+      (cfci/advance-page pid old-objects new-objects changes)))
   after)
 
 (defn- apply-change-steps
@@ -160,8 +164,8 @@
                                updated))
                            data steps)
         pids (into #{} (comp cat xf:map-page-id) steps)]
-    (advance-token-index data (reduce ctst/update-object-indices updated pids)
-                         pids (mapcat identity steps))))
+    (advance-page-indexes data (reduce ctst/update-object-indices updated pids)
+                          pids (mapcat identity steps))))
 
 (defn- apply-model-changes
   [state {:keys [file-id ignore-wasm? observe-step]} steps libraries]
@@ -760,8 +764,8 @@
               (let [changes (into [] (comp (filter #(= target-id (:file-id %)))
                                            (mapcat :redo-changes))
                                   steps)]
-                (advance-token-index (get-in bases [target-id :data]) data
-                                     (into #{} xf:map-page-id changes) changes)))
+                (advance-page-indexes (get-in bases [target-id :data]) data
+                                      (into #{} xf:map-page-id changes) changes)))
             (vreset! accepted true)
             updated)
           state))

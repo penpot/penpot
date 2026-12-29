@@ -5,20 +5,31 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns frontend-tests.data.workspace-edit-watchers-test
-  "Tests the lifecycle of the workspace edit watchers
-  (`dw/initialize-edit-watchers`): starting them again, as a file reload
-  does, replaces the running ones instead of adding a second set. Checked
-  through the undo stack watcher, the one whose double would show in the
-  entries an edit adds."
+  "Tests the workspace edit watchers (`dw/initialize-edit-watchers`).
+
+  Their lifecycle: starting them again, as a file reload does, replaces the
+  running ones instead of adding a second set. Checked through the undo
+  stack watcher, the one whose double would show in the entries an edit
+  adds.
+
+  Their load: an edit can start thousands of commits, as the sync of a
+  main used all over a file does."
   (:require
    [app.common.test-helpers.composable.comp.setups :as setup]
+   [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.main.data.changes :as dch]
+   [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.store :as st]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.composable-tests.interpreter :as ftm]))
+   [frontend-tests.composable-tests.interpreter :as ftm]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.state :as fths]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each ftm/fixture)
 
@@ -41,3 +52,52 @@
         twice (await (undo-entries-for-an-edit 2))]
     (t/is (pos? once))
     (t/is (= once twice))))
+
+(defn- rename-page
+  "Commits a rename of the page `page-id`, with `params` for
+  `commit-changes`."
+  [page-id name & {:as params}]
+  (dch/commit-changes (merge {:redo-changes [{:type :mod-page :id page-id :name name}]
+                              :undo-changes [{:type :mod-page :id page-id :name "Page 1"}]}
+                             params)))
+
+;; Scenario: the watcher that syncs components reacts to an edit with
+;; thousands of commits, all of them emitted while that edit is still being
+;; recorded. Proves: every commit is recorded and the store goes on, so the
+;; next edit applies and gets its undo entry. Before, the recorder queued
+;; those commits and ran each one inside the end of the one before; the call
+;; stack overflowed and the store stopped with no error, so nothing after it
+;; was ever saved.
+(t/deftest ^:async thousands-of-commits-started-by-an-edit-leave-the-store-running
+  (let [file      (cthf/sample-file :file1 :page-label :page1)
+        page-id   (cthf/current-page-id file)
+        store     (fths/setup-store file {:renderer :svg})
+        total     3000
+        recorded  (atom 0)
+        page-name #(:name (dsh/lookup-page @store page-id))]
+    (try
+      (ptk/emit! store (dw/initialize-edit-watchers))
+      (->> (ptk/input-stream store)
+           (rx/filter dch/changes-recorded?)
+           (rx/subs! #(swap! recorded inc)))
+      (->> (ptk/input-stream store)
+           (rx/filter dch/changes-recorded?)
+           (rx/take 1)
+           (rx/subs! (fn [_]
+                       (dotimes [i total]
+                         (ptk/emit! store (rename-page page-id (str "Derived " i)
+                                                       :save-undo? false))))))
+
+      (ptk/emit! store (rename-page page-id "Edited"))
+      (await (async/settle))
+      (t/is (= (inc total) @recorded) "the edit and every commit it started are recorded")
+
+      (ptk/emit! store (rename-page page-id "Edited again"))
+      (await (async/settle))
+      (t/is (= "Edited again" (page-name)) "the next edit applies")
+      (t/is (= ["Edited" "Edited again"]
+               (->> (get-in @store [:workspace-undo :items])
+                    (mapv (comp :name first :redo-changes))))
+            "each edit has its undo entry, in order")
+      (finally
+        (rx/dispose! store)))))

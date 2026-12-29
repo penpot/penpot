@@ -475,8 +475,8 @@
          (ptk/emit! store #(update-in % [:files file-id :data] ctpl/add-page other)
                     (change-opacity lib-page :main-child 1 0.5 {:file-id lib-id :undo-group group}))
          (await (async/wait-for-store store #(= 0 (:index (get-history store))) "the source action is in history"))
-         (->> (ptk/watch (dwl/component-changed (cthi/id :component) lib-id group) @store (rx/empty))
-              (rx/filter (ptk/type? ::dwl/launch-component-sync))
+         (->> (ptk/watch (dwl/components-changed #{(cthi/id :component)} lib-id group) @store (rx/empty))
+              (rx/filter (ptk/type? ::dwl/launch-components-sync))
               (rx/subs! #(reset! launch %)))
          (t/is (some? @launch))
          (let [source-id (:id (first @commits))]
@@ -1625,7 +1625,7 @@
 
 (defn- get-touch-commits
   [commits]
-  (filterv #(= ::dwl/touch-component (:origin %)) @commits))
+  (filterv #(= ::dwl/touch-components (:origin %)) @commits))
 
 (t/deftest ^:async a-standalone-touch-does-not-claim-the-last-undo-group
   (await
@@ -1633,7 +1633,7 @@
      (^:async fn [{:keys [store page-id commits] :as fixture}]
        (let [group (uuid/next)]
          (ptk/emit! store (change-opacity page-id :main-child 1 0.5 {:undo-group group})
-                    (dwl/touch-component (cthi/id :component)))
+                    (dwl/touch-components [(cthi/id :component)]))
          (let [[source touch] (await (flush-commits fixture 2))
                [local] (get-touch-commits commits)]
            (t/is (= [group nil] (mapv :undo-group [source touch])))
@@ -1641,13 +1641,13 @@
            (t/is (= [group] (mapv :undo-group (get-in @store [:workspace-undo :items]))))
            (t/is (not= group (:undo-group local)))))))))
 
-(t/deftest ^:async component-changed-touch-keeps-provenance-out-of-local-rollback
+(t/deftest ^:async components-changed-touch-keeps-provenance-out-of-local-rollback
   (await
    (with-local-components
      (^:async fn [{:keys [store file-id page-id commits] :as fixture}]
        (let [group (uuid/next)]
          (ptk/emit! store (change-opacity page-id :main-child 1 0.5 {:undo-group group})
-                    (dwl/component-changed (cthi/id :component) file-id group))
+                    (dwl/components-changed #{(cthi/id :component)} file-id group))
          (let [[source touch] (await (flush-commits fixture 2))
                [local] (get-touch-commits commits)]
            (t/is (= [group group] (mapv :undo-group [source touch])))

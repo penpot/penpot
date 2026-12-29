@@ -485,10 +485,15 @@
   (->> stream
        (rx/filter dch/changes-applied?)
        (rx/map deref)
-       (rx/mapcat (fn [{:keys [commit] :as transition}]
-                    (if-let [{:keys [entry stack]} (get-undo-entry commit)]
-                      (rx/of (append-undo entry stack) (dch/changes-recorded transition))
-                      (rx/of (dch/changes-recorded transition)))))))
+       ;; `changes-recorded` starts the commits derived from the edit. Not
+       ;; `mapcat`: it queues them and runs each one inside the end of the
+       ;; one before, and about a thousand overflow the stack and stop the
+       ;; store.
+       (rx/merge-map
+        (fn [{:keys [commit] :as transition}]
+          (if-let [{:keys [entry stack]} (get-undo-entry commit)]
+            (rx/of (append-undo entry stack) (dch/changes-recorded transition))
+            (rx/of (dch/changes-recorded transition)))))))
 
 (def empty-tx
   {:undo-changes [] :redo-changes [] :translation true})

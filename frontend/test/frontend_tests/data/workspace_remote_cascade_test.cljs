@@ -22,7 +22,8 @@
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.composable-tests.interpreter :as ftm]
-   [frontend-tests.helpers.mock :as mock]))
+   [frontend-tests.helpers.mock :as mock]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each ftm/fixture)
 
@@ -99,3 +100,51 @@
          (t/is (= new-color (fill-of redone :main-a-child)))
          (t/is (= new-color (nested-child-fill redone))))
        (t/is (= new-color (fill-of (ftm/current-file) :copy-b-nested-child)))))))
+
+(defn- install-wide
+  "As `install-library`, with a second component :cc of the library that nests a
+  copy of :ca, and a copy of it in the file."
+  []
+  (let [library (-> (cthf/sample-file :library :is-shared true)
+                    (ctho/add-nested-component :ca :main-a :main-a-child
+                                               :cb :main-b :nested-a
+                                               :main1-child-params
+                                               {:fills (cths/sample-fills-color :fill-color old-color)})
+                    (ctho/add-frame :main-c)
+                    (cthc/instantiate-component :ca :nested-a2 :parent-label :main-c)
+                    (cthc/make-component :cc :main-c))
+        file    (-> (cthf/sample-file :file1)
+                    (cthc/instantiate-component :ca :copy-a
+                                                :library library
+                                                :children-labels [:copy-a-child])
+                    (cthc/instantiate-component :cb :copy-b
+                                                :library library
+                                                :children-labels [:copy-b-nested :copy-b-nested-child])
+                    (cthc/instantiate-component :cc :copy-c
+                                                :library library
+                                                :children-labels [:copy-c-nested :copy-c-nested-child]))]
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library) library})))
+    library))
+
+(t/deftest ^:async the-components-a-library-sync-changes-reach-the-file-in-one-sync
+  (let [commands (atom #{})
+        syncs    (atom 0)]
+    (await
+     (mock/with-mocks*
+       {rp/cmd!  (mock/stub (fn [command & _]
+                              (swap! commands conj command)
+                              (rx/of nil)))
+        rx/timer mock/timer-mock}
+       (let [library (install-wide)]
+         (await (ftm/await-step [(ftm/fill-commit :copy-a-child new-color {})]))
+         (let [sub (rx/sub! (rx/filter (ptk/type? ::dwl/sync-file) st/stream)
+                            #(swap! syncs inc))]
+           (await (ftm/await-step [(dwl/update-component-sync (cthi/id :copy-a) (:id library))]))
+           (rx/dispose! sub))
+         (t/is (= new-color (fill-of (ftm/current-file) :copy-b-nested-child)))
+         (t/is (= new-color (fill-of (ftm/current-file) :copy-c-nested-child)))
+         ;; :ca in the file, the library, then :cb and :cc in the file
+         (t/is (= 3 @syncs))
+         (t/is (not (contains? @commands :update-file-library-sync-status))
+               "the sync of some components doesn't mark the library as synced"))))))
