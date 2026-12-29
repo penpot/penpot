@@ -152,6 +152,9 @@
   grid-template-rows: auto minmax(0, 1fr);
   block-size: 100vh;
   inline-size: var(--right-sidebar-width);
+
+  // The controls follow the font size of the browser, and the inline width is in px
+  min-inline-size: px2rem(318);
   background-color: var(--color-background-primary);
   z-index: var(--z-index-panels);
 
