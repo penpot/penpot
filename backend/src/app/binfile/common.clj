@@ -611,7 +611,8 @@
       and exists (select 1
                     from team_profile_rel as tpr
                    where tpr.team_id = p.team_id
-                     and tpr.profile_id = fpr.profile_id)
+                     and tpr.profile_id = fpr.profile_id
+                     and tpr.can_edit is true)
    union all
    select tpr.is_owner,
           tpr.is_admin,
@@ -633,7 +634,8 @@
       and exists (select 1
                     from team_profile_rel as tpr
                    where tpr.team_id = p.team_id
-                     and tpr.profile_id = ppr.profile_id)")
+                     and tpr.profile_id = ppr.profile_id
+                     and tpr.can_edit is true)")
 
 (defn- get-file-permissions*
   [conn profile-id file-id]
