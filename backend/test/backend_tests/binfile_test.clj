@@ -4424,3 +4424,144 @@
                        (or (ex-data e) (some-> (ex-cause e) ex-data))))]
     (t/is (= :validation (:type out)))
     (t/is (= :inconsistent-penpot-file (:code out)))))
+
+(defn- v1-rels-input
+  "Build a minimal :v1/rels section body with the same writer the exporter
+  uses."
+  [rels]
+  (let [baos (java.io.ByteArrayOutputStream.)
+        out  (io/data-output-stream baos)]
+    (binding [v1/*position* (atom 0)]
+      (v1/write-obj! out rels))
+    (io/input-stream (.toByteArray baos))))
+
+(defn- read-v1-rels
+  "Run the :v1/rels import section over `rels` with the package file ids
+  and index already in the state."
+  [rels files index]
+  (let [input (v1-rels-input rels)]
+    (db/tx-run! th/*system*
+                (fn [system]
+                  (let [cfg (assoc system
+                                   ::bfc/timestamp (ct/now)
+                                   ::bfc/input (io/data-input-stream input)
+                                   ::v1/section :v1/rels)]
+                    (binding [bfc/*state* (volatile! {:files files
+                                                      :index index})
+                              v1/*position* (atom 0)]
+                      (v1/read-section cfg)))))))
+
+(t/deftest import-binfile-v1-ignores-unknown-relation-fields
+  ;; Package maps can carry arbitrary keys. The v1 importer must choose
+  ;; the columns of the insert, not accept them from the package.
+  (let [profile        (th/create-profile* 1)
+        file           (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+        library        (th/create-file* 2 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)})
+        old-file-id    (uuid/random)
+        old-library-id (uuid/random)]
+    (read-v1-rels [{:file-id old-file-id
+                    :library-file-id old-library-id
+                    :synced-at (ct/now)
+                    :unknown-field "ignored"
+                    ["no_such_column" :injected] "ignored"}]
+                  [old-file-id old-library-id]
+                  {old-file-id (:id file)
+                   old-library-id (:id library)})
+    (let [rels (th/db-query :file-library-rel {:file-id (:id file)})]
+      (t/is (= 1 (count rels)))
+      (t/is (= (:id library) (:library-file-id (first rels))))
+      (t/is (= 1 (count (th/db-query :file-library-sync {:file-id (:id file)})))))))
+
+(t/deftest import-binfile-v1-ignores-relation-file-outside-package
+  ;; A relation whose file id is not part of the package must be ignored
+  ;; even when its library id belongs to the package.
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        [_ victim]  (prepare-victim-file 2)
+        old-library-id (uuid/random)]
+    (read-v1-rels [{:file-id (:id victim)
+                    :library-file-id old-library-id
+                    :synced-at (ct/now)}]
+                  [old-library-id]
+                  {old-library-id (:id file)})
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id victim)})))
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id file)})))
+    (t/is (empty? (th/db-query :file-library-sync {:file-id (:id victim)})))))
+
+(t/deftest import-binfile-v1-ignores-relation-library-outside-package
+  ;; A relation whose library id is not part of the package must be ignored
+  ;; even when its file id belongs to the package.
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        [_ victim]  (prepare-victim-file 2)
+        old-file-id (uuid/random)]
+    (read-v1-rels [{:file-id old-file-id
+                    :library-file-id (:id victim)
+                    :synced-at (ct/now)}]
+                  [old-file-id]
+                  {old-file-id (:id file)})
+    (t/is (empty? (th/db-query :file-library-rel {:file-id (:id file)})))
+    (t/is (empty? (th/db-query :file-library-rel {:library-file-id (:id victim)})))
+    (t/is (empty? (th/db-query :file-library-sync {:file-id (:id file)})))
+    (t/is (empty? (th/db-query :file-library-sync {:library-file-id (:id victim)})))))
+
+(t/deftest import-binfile-v1-ignores-unknown-media-fields
+  ;; Package maps can carry arbitrary keys. The v1 importer must choose
+  ;; the columns of the insert, not accept them from the package.
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        old-file-id (uuid/random)
+        storage-id  (uuid/random)
+        media-id    (uuid/random)
+        media-item  {:id media-id
+                     :file-id old-file-id
+                     :name "sample"
+                     :width 10
+                     :height 20
+                     :mtype "image/png"
+                     :is-local true
+                     :media-id storage-id
+                     :unknown-field "ignored"
+                     ["no_such_column" :injected] "ignored"}]
+    (read-v1-sobjects [{:id storage-id
+                        :meta {:content-type "image/png"}
+                        :blob (.getBytes "image" "UTF-8")}]
+                      [media-item]
+                      []
+                      {old-file-id (:id file)})
+    (let [row (first (th/db-query :file-media-object {:file-id (:id file)}))]
+      (t/is (= media-id (:id row)))
+      (t/is (= "sample" (:name row)))
+      (t/is (= 10 (:width row)))
+      (t/is (= 20 (:height row)))
+      (t/is (some? (:media-id row))))))
+
+(t/deftest import-binfile-v1-ignores-unknown-thumbnail-fields
+  ;; Package maps can carry arbitrary keys. The v1 importer must choose
+  ;; the columns of the insert, not accept them from the package.
+  (let [profile     (th/create-profile* 1)
+        file        (th/create-file* 1 {:profile-id (:id profile)
+                                        :project-id (:default-project-id profile)})
+        storage-id  (uuid/random)
+        object-id   (str (:id file) "/" (uuid/random) "/" (uuid/random) "/frame")
+        thumbnail   {:file-id (:id file)
+                     :object-id object-id
+                     :tag "frame"
+                     :media-id storage-id
+                     :unknown-field "ignored"
+                     ["no_such_column" :injected] "ignored"}]
+    (read-v1-sobjects [{:id storage-id
+                        :meta {:content-type "image/png"}
+                        :blob (.getBytes "image" "UTF-8")}]
+                      []
+                      [thumbnail]
+                      {})
+    (let [row (first (th/db-query :file-tagged-object-thumbnail {:file-id (:id file)}))]
+      (t/is (= object-id (:object-id row)))
+      (t/is (= "frame" (:tag row)))
+      (t/is (some? (:media-id row))))))
