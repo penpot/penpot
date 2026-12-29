@@ -27,6 +27,7 @@
    [app.features.fdata :as fdata]
    [app.features.file-migrations :as feat.fmig]
    [app.health :as health]
+   [app.http.access-token :as actoken]
    [app.http.session :as session]
    [app.redis :as rds]
    [app.rpc.commands.auth :as auth]
@@ -679,6 +680,7 @@
                         (do
                           (db/update! conn :profile {:is-blocked true} {:id (:id profile)})
                           (session/invalidate-all cfg (:id profile))
+                          (actoken/invalidate-all cfg (:id profile))
 
                           {::yres/status  200
                            ::yres/headers {"content-type" "text/plain"}

@@ -110,8 +110,7 @@
                    {:deleted-at (ct/minus (ct/now) (ct/duration "1h"))}]]
     (let [{:keys [token profile]} (create-identity)]
       (db/update! th/*system* :profile changes {:id (:id profile)})
-      (t/is (= (if (:deleted-at changes) 404 403)
-               (::yres/status (request (:token token)))))))
+      (t/is (= 401 (::yres/status (request (:token token)))))))
   (t/is (empty? (emails))))
 
 (t/deftest validates-feedback-before-queueing

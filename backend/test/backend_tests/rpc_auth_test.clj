@@ -11,8 +11,10 @@
    [app.common.flags :as flags]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.db :as db]
    [app.http.session :as session]
    [app.loggers.audit :as-alias audit]
+   [app.rpc.commands.access-token :as access-token]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.ldap :as ldap-cmd]
    [app.storage :as sto]
@@ -84,6 +86,8 @@
         sid     (uuid/random)
         _       (th/db-exec-one! ["INSERT INTO http_session_v2 (id, profile_id, user_agent) VALUES (?, ?, ?)"
                                   sid (:id prof) "agent-1"])
+        access  (db/tx-run! th/*system* access-token/create-access-token
+                            (:id prof) "personal" nil nil)
         before  (:password (th/db-exec-one! ["SELECT password FROM profile WHERE id = ?" (:id prof)]))
         token   (tokens/generate th/*system*
                                  {:iss :password-recovery
@@ -98,7 +102,30 @@
     (t/is (some? (session/read-session manager sid))
           "a rolled-back recovery must not delete sessions")
     (t/is (= before (:password (th/db-exec-one! ["SELECT password FROM profile WHERE id = ?" (:id prof)])))
-          "a rolled-back recovery must not change the password")))
+          "a rolled-back recovery must not change the password")
+    (t/is (some? (th/db-get :access-token {:id (:id access)}))
+          "a rolled-back recovery must not delete access tokens")))
+
+(t/deftest recover-profile-revokes-access-tokens
+  (let [prof  (th/create-profile* 1 {:is-active true})
+        other (th/create-profile* 2 {:is-active true})
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id prof) "personal" nil nil)
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id prof) "MCP" nil "mcp")
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id other) "other" nil nil)
+        token (tokens/generate th/*system*
+                               {:iss :password-recovery
+                                :exp (ct/in-future "15m")
+                                :profile-id (:id prof)})]
+    (with-mocks [_ {:target 'app.email/send-template :return nil}]
+      (let [out (th/command! {::th/type :recover-profile
+                              :token token
+                              :password "Foobar12!"})]
+        (t/is (nil? (:error out)))))
+    (t/is (empty? (th/db-query :access-token {:profile-id (:id prof)})))
+    (t/is (= 1 (count (th/db-query :access-token {:profile-id (:id other)}))))))
 
 (t/deftest logout-invalidates-current-session
   (let [prof    (th/create-profile* 1)

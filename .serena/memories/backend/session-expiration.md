@@ -21,9 +21,10 @@
 
 ## Revocation paths
 
-- Profile deletion → `session/invalidate-all` (all sessions of the profile die).
-- Authenticated password change → `session/invalidate-others` (every session except the caller's dies).
-- Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current session to preserve, and a captured session must not survive recovery. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
+- Profile deletion (`delete-profile`) → `session/invalidate-all` and `app.http.access-token/invalidate-all` (all sessions and access tokens of the profile die).
+- Authenticated password change → `session/invalidate-others` (every session except the caller's dies); access tokens are not revoked.
+- Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` and `app.http.access-token/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current session to preserve, and a captured session or token must not survive recovery. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
+- Profile blocking (`debug` action and `srepl/mark-profile-as-blocked!`) → `session/invalidate-all` and `app.http.access-token/invalidate-all`.
 
 ## GC (`::tasks/gc`, cron `session-gc`, daily)
 
@@ -34,7 +35,7 @@
 ## Related lifetimes
 
 - Organization SSO entries in session `:props` (`:sso {org-id exp}`) last 4h, hardcoded in `app.auth.oidc`.
-- Access tokens (`app.rpc.commands.access-token`) have a user-chosen `:expires-at` (Never/30/60/90/180d), independent from HTTP sessions.
+- Access tokens (`app.rpc.commands.access-token`) have a user-chosen `:expires-at` (Never/30/60/90/180d), independent from HTTP sessions; token authentication requires the owning profile to be active, not blocked and not deleted, and blocking, `delete-profile` and password recovery revoke them.
 - Cookie `SameSite`/`secure` depend on `:cors`, `:strict-session-cookies`, `:secure-session-cookies`; `parse-flags` auto-adds `:disable-secure-session-cookies` for non-localhost HTTP `public-uri`.
 - Without `PENPOT_SECRET_KEY`, derived subsystem keys change on restart and all sessions/invitations are invalidated.
 - Read-only DB pool: sessions fall back to `inmemory-manager`, lost on restart, no GC.

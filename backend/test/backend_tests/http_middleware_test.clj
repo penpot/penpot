@@ -101,7 +101,7 @@
       (t/is (= 200 (::yres/status response))))))
 
 (t/deftest access-token-authz
-  (let [profile (th/create-profile* 1)
+  (let [profile (th/create-profile* 1 {:is-active true})
         token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token (:id profile) "test" nil nil)
         handler (#'app.http.access-token/wrap-authz identity th/*system*)]
 
@@ -114,7 +114,7 @@
       (t/is (= (:id profile) (:app.http.access-token/profile-id response))))))
 
 (t/deftest access-token-authz-sets-token-id-and-type
-  (let [profile (th/create-profile* 1)
+  (let [profile (th/create-profile* 1 {:is-active true})
         token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
                             (:id profile) "test" nil "mcp")
         handler (#'app.http.access-token/wrap-authz
@@ -134,7 +134,7 @@
     (t/is (= (:id profile) (:app.http.access-token/profile-id response)))))
 
 (t/deftest access-token-authz-follows-flags
-  (let [profile  (th/create-profile* 1)
+  (let [profile  (th/create-profile* 1 {:is-active true})
         create   #(db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
                               (:id profile) "test" nil %)
         request  (fn [{:keys [token]}]
@@ -156,6 +156,51 @@
     (t/testing "neither flag: the middleware is not installed"
       (with-redefs [cf/flags #{}]
         (t/is (nil? ((:compile app.http.access-token/authz))))))))
+
+(t/deftest access-token-authz-rejects-blocked-profile
+  (let [profile (th/create-profile* 1 {:is-active true})
+        token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
+                            (:id profile) "test" nil nil)
+        handler (#'app.http.access-token/wrap-authz identity th/*system*)
+        request (fn []
+                  {::http/auth-data {:type :token
+                                     :token (:token token)
+                                     :claims (tokens/verify th/*system* {:token (:token token)})}})]
+    (t/is (= (:id profile) (:app.http.access-token/profile-id (handler (request)))))
+    (db/update! th/*system* :profile {:is-blocked true} {:id (:id profile)})
+    (let [response (handler (request))]
+      (t/is (nil? (:app.http.access-token/profile-id response)))
+      (t/is (nil? (:app.http.access-token/perms response))))))
+
+(t/deftest access-token-authz-rejects-inactive-profile
+  (let [profile (th/create-profile* 1 {:is-active true})
+        token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
+                            (:id profile) "test" nil nil)
+        handler (#'app.http.access-token/wrap-authz identity th/*system*)
+        request (fn []
+                  {::http/auth-data {:type :token
+                                     :token (:token token)
+                                     :claims (tokens/verify th/*system* {:token (:token token)})}})]
+    (t/is (= (:id profile) (:app.http.access-token/profile-id (handler (request)))))
+    (db/update! th/*system* :profile {:is-active false} {:id (:id profile)})
+    (let [response (handler (request))]
+      (t/is (nil? (:app.http.access-token/profile-id response)))
+      (t/is (nil? (:app.http.access-token/perms response))))))
+
+(t/deftest access-token-authz-rejects-deleted-profile
+  (let [profile (th/create-profile* 1 {:is-active true})
+        token   (db/tx-run! th/*system* app.rpc.commands.access-token/create-access-token
+                            (:id profile) "test" nil nil)
+        handler (#'app.http.access-token/wrap-authz identity th/*system*)
+        request (fn []
+                  {::http/auth-data {:type :token
+                                     :token (:token token)
+                                     :claims (tokens/verify th/*system* {:token (:token token)})}})]
+    (t/is (= (:id profile) (:app.http.access-token/profile-id (handler (request)))))
+    (db/update! th/*system* :profile {:deleted-at (ct/now)} {:id (:id profile)})
+    (let [response (handler (request))]
+      (t/is (nil? (:app.http.access-token/profile-id response)))
+      (t/is (nil? (:app.http.access-token/perms response))))))
 
 (defrecord MethodAwareDummyRequest [req-method headers]
   yreq/IRequest

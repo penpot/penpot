@@ -11,7 +11,9 @@
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as bf.v3]
+   [app.db :as db]
    [app.http.debug :as debug]
+   [app.rpc.commands.access-token :as access-token]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.string :as str]
@@ -89,3 +91,19 @@
                         (try (debug/export-handler th/*system* {:params {:file-ids [(str id)]}})
                              (catch Exception e e))))
       (t/is @closed))))
+
+(t/deftest block-profile-revokes-access-tokens
+  (let [profile (th/create-profile* 1 {:is-active true})
+        other   (th/create-profile* 2 {:is-active true})
+        _       (db/tx-run! th/*system* access-token/create-access-token
+                            (:id profile) "personal" nil nil)
+        _       (db/tx-run! th/*system* access-token/create-access-token
+                            (:id other) "other" nil nil)
+        handler (deref #'debug/resend-email-notification)
+        result  (handler th/*system* {:params {:email (:email profile)
+                                               :force true
+                                               :block true}})]
+    (t/is (= 200 (::yres/status result)))
+    (t/is (true? (:is-blocked (th/db-get :profile {:id (:id profile)}))))
+    (t/is (empty? (th/db-query :access-token {:profile-id (:id profile)})))
+    (t/is (= 1 (count (th/db-query :access-token {:profile-id (:id other)}))))))

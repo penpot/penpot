@@ -26,6 +26,7 @@
    [app.features.fdata :as fdata]
    [app.features.file-snapshots :as fsnap]
    [app.health :as health]
+   [app.http.access-token :as actoken]
    [app.http.session :as session]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
@@ -140,8 +141,7 @@
                  :activated))))))
 
 (defn mark-profile-as-blocked!
-  "Mark the profile blocked and removes all the http sessiones
-  associated with the profile-id."
+  "Mark the profile blocked and revoke all its sessions and access tokens."
   [email]
   (some-> sys/system
           (db/tx-run!
@@ -152,6 +152,7 @@
                (when-not (:is-blocked profile)
                  (db/update! conn :profile {:is-blocked true} {:id (:id profile)})
                  (session/invalidate-all system (:id profile))
+                 (actoken/invalidate-all system (:id profile))
                  :blocked))))))
 
 (defn reset-password!

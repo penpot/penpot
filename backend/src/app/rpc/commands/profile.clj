@@ -19,6 +19,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.email :as eml]
+   [app.http.access-token :as actoken]
    [app.http.session :as session]
    [app.jobs :as jobs]
    [app.loggers.audit :as audit]
@@ -581,9 +582,10 @@
                                  :deleted-at deleted-at
                                  :id profile-id}})
 
-    ;; Invalidate all sessions for this profile to ensure immediate
-    ;; access revocation across all devices
+    ;; Invalidate all sessions and access tokens for this profile to ensure
+    ;; immediate access revocation across all devices
     (session/invalidate-all cfg profile-id)
+    (actoken/invalidate-all cfg profile-id)
 
     (-> (rph/wrap nil)
         (rph/with-meta {::audit/props {:id (:id profile)

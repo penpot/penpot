@@ -278,9 +278,13 @@
     ;; Regeneration deletes the old token row. Never substitute the profile's
     ;; latest token for the one this approval authorized, nor return it expired.
     (let [row (db/exec-one! (::db/pool cfg)
-                            [(str "SELECT token FROM access_token"
-                                  " WHERE id = ? AND profile_id = ? AND type = 'mcp'"
-                                  " AND (expires_at IS NULL OR expires_at > now())")
+                            [(str "SELECT at.token FROM access_token AS at"
+                                  " JOIN profile AS p ON p.id = at.profile_id"
+                                  " WHERE at.id = ? AND at.profile_id = ? AND at.type = 'mcp'"
+                                  " AND (at.expires_at IS NULL OR at.expires_at > now())"
+                                  " AND p.is_active = true"
+                                  " AND p.is_blocked IS NOT TRUE"
+                                  " AND p.deleted_at IS NULL")
                              (uuid/parse (:token-id value))
                              (uuid/parse (:profile-id value))])]
       (when-not row (clients/invalid! "invalid_grant"))
