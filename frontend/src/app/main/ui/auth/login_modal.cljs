@@ -14,11 +14,10 @@
    [app.main.ui.auth.recovery-request :refer [recovery-request-page*]]
    [app.main.ui.auth.register :refer [register-methods* register-success-page*
                                       register-validate-form* terms-service-privacy-policy*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
-   [app.util.keyboard :as k]
    [rumext.v2 :as mf]))
 
 (mf/defc login-register-modal*
@@ -49,11 +48,6 @@
                       (= current-section :login)
                       (= current-section :register)
                       (= current-section :register-validate))
-        close
-        (fn [event]
-          (dom/prevent-default event)
-          (dom/stop-propagation event)
-          (on-close))
 
         success-email-sent
         (fn [email]
@@ -79,75 +73,64 @@
               (reset! user-email (:email data))
               (set-current-section :email-sent))))]
 
-    [:div {:class (stl/css :modal-overlay)
-           :on-key-down #(when (k/esc? %) (close %))}
-     [:div {:class (stl/css :modal-container)
-            :role "dialog"
-            :aria-modal true
-            :aria-labelledby "login-modal-title"}
-      [:div {:class (stl/css :modal-header)}
-       [:h2 {:class (stl/css :modal-header-title)
-             :id "login-modal-title"} (tr "labels.continue-with-penpot")]
-       [:> icon-button* {:variant "ghost"
-                         :class (stl/css :modal-close)
-                         :aria-label (tr "labels.close")
-                         :on-click close
-                         :icon i/close}]]
+    [:> dialog* {:size "small"
+                 :on-close on-close}
+     [:> modal-header* {:title (tr "labels.continue-with-penpot")}]
 
-      [:div  {:class (stl/css :modal-content)}
-       (case current-section
-         :login
-         [:div {:class (stl/css :login-form)}
-          [:> login-dialog* {:params params
-                             :on-success-callback success-login
-                             :hide-recovery-link true}]
-          [:div {:class (stl/css :login-links)}
-           [:div
-            [:button {:type "button"
-                      :class (stl/css :link)
-                      :on-click set-section
-                      :data-value "recovery-request"}
-             (tr "auth.forgot-password")]]
-           (when (contains? cf/flags :registration)
-             [:div
-              [:span
-               (tr "auth.register") " "]
-              [:button {:type "button"
-                        :class (stl/css :link)
-                        :on-click set-section
-                        :data-value "register"}
-               (tr "auth.register-submit")]])]]
-
-         :register
-         [:div {:class (stl/css :login-form)}
-          [:> register-methods* {:params params :on-success-callback success-register}]
-          [:div {:class (stl/css :login-links)}
-           [:div
-            [:span (tr "auth.already-have-account") " "]
-            [:button {:type "button"
-                      :class (stl/css :link)
-                      :on-click set-section
-                      :data-value "login"}
-             (tr "auth.login-here")]]]]
-
-         :register-validate
-         [:div {:class (stl/css :login-form)}
-          [:> register-validate-form* {:params {:token @register-token}
-                                       :on-success-callback success-email-sent}]
-          [:div {:class (stl/css :login-links)}
-           [:div
-            [:a {:on-click set-section
-                 :data-value "register"}
-             (tr "labels.go-back")]]]]
-
-         :recovery-request
-         [:> recovery-request-page* {:go-back-callback go-back-to-login
-                                     :on-success-callback success-email-sent}]
-
-         :email-sent
-         [:div {:class (stl/css :login-form)}
-          [:> register-success-page* {:params {:email @user-email}}]])
-
-       (when main-section
+     [:> modal-content* {:class (stl/css :modal-content)}
+      (case current-section
+        :login
+        [:div {:class (stl/css :login-form)}
+         [:> login-dialog* {:params params
+                            :on-success-callback success-login
+                            :hide-recovery-link true}]
          [:div {:class (stl/css :login-links)}
-          [:> terms-service-privacy-policy*]])]]]))
+          [:div
+           [:button {:type "button"
+                     :class (stl/css :link)
+                     :on-click set-section
+                     :data-value "recovery-request"}
+            (tr "auth.forgot-password")]]
+          (when (contains? cf/flags :registration)
+            [:div
+             [:span
+              (tr "auth.register") " "]
+             [:button {:type "button"
+                       :class (stl/css :link)
+                       :on-click set-section
+                       :data-value "register"}
+              (tr "auth.register-submit")]])]]
+
+        :register
+        [:div {:class (stl/css :login-form)}
+         [:> register-methods* {:params params :on-success-callback success-register}]
+         [:div {:class (stl/css :login-links)}
+          [:div
+           [:span (tr "auth.already-have-account") " "]
+           [:button {:type "button"
+                     :class (stl/css :link)
+                     :on-click set-section
+                     :data-value "login"}
+            (tr "auth.login-here")]]]]
+
+        :register-validate
+        [:div {:class (stl/css :login-form)}
+         [:> register-validate-form* {:params {:token @register-token}
+                                      :on-success-callback success-email-sent}]
+         [:div {:class (stl/css :login-links)}
+          [:div
+           [:a {:on-click set-section
+                :data-value "register"}
+            (tr "labels.go-back")]]]]
+
+        :recovery-request
+        [:> recovery-request-page* {:go-back-callback go-back-to-login
+                                    :on-success-callback success-email-sent}]
+
+        :email-sent
+        [:div {:class (stl/css :login-form)}
+         [:> register-success-page* {:params {:email @user-email}}]])
+
+      (when main-section
+        [:div {:class (stl/css :login-links)}
+         [:> terms-service-privacy-policy*]])]]))
