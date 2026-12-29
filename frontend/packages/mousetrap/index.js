@@ -350,7 +350,18 @@ class Mousetrap {
           element?.tagName === "BUTTON" && !element.matches(":focus-visible");
       });
       targetElement.addEventListener("pointerdown", (e) => {
-        if (e.composedPath()[0]?.closest?.("button")) {
+        if (e.button !== 0) {
+          return;
+        }
+        const button = e.composedPath()[0]?.closest?.("button");
+        if (!button) {
+          return;
+        }
+        const activeElement =
+          button.getRootNode?.()?.activeElement ??
+          targetElement.activeElement ??
+          targetElement.ownerDocument?.activeElement;
+        if (button === activeElement) {
           this._pointerFocus = true;
         }
       });

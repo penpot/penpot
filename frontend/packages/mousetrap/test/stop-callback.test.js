@@ -50,12 +50,66 @@ describe("stopCallback", () => {
 
     fire(target, focus);
     assert.equal(mousetrap.stopCallback(event, button, "enter"), true);
+    target.activeElement = button;
     fire(target, {
       type: "pointerdown",
+      button: 0,
       composedPath: () => [{ closest: () => button }],
     });
     assert.equal(mousetrap.stopCallback(event, button, "enter"), false);
   });
+
+  it("keeps Enter on a keyboard-focused button after pointerdown on another button", () => {
+    const { mousetrap, target } = freshInstance();
+    let calls = 0;
+    mousetrap.bind("enter", () => {
+      calls++;
+    });
+
+    const focused = makeElement({ tagName: "BUTTON" });
+    const other = makeElement({ tagName: "BUTTON" });
+    target.activeElement = focused;
+    fire(target, { type: "focusin", composedPath: () => [focused] });
+    fire(target, {
+      type: "pointerdown",
+      button: 0,
+      composedPath: () => [{ closest: () => other }],
+    });
+
+    fire(
+      target,
+      makeKeyEvent({ key: "Enter", code: "Enter", target: focused }),
+    );
+    assert.equal(calls, 0);
+  });
+
+  for (const [name, button] of [
+    ["middle", 1],
+    ["right", 2],
+  ]) {
+    it(`ignores ${name}-button pointerdown on a focused button`, () => {
+      const { mousetrap, target } = freshInstance();
+      let calls = 0;
+      mousetrap.bind("enter", () => {
+        calls++;
+      });
+
+      const focused = makeElement({ tagName: "BUTTON" });
+      target.activeElement = focused;
+      fire(target, { type: "focusin", composedPath: () => [focused] });
+      fire(target, {
+        type: "pointerdown",
+        button,
+        composedPath: () => [{ closest: () => focused }],
+      });
+
+      fire(
+        target,
+        makeKeyEvent({ key: "Enter", code: "Enter", target: focused }),
+      );
+      assert.equal(calls, 0);
+    });
+  }
 
   it("preserves button navigation and allows other shortcuts", () => {
     assert.equal(stopped({ tagName: "BUTTON" }, {}, "ctrl+enter"), false);
