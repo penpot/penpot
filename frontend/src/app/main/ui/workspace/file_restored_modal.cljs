@@ -12,8 +12,9 @@
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.typography :as t]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.i18n :refer [tr]]
    [rumext.v2 :as mf]))
 
@@ -40,22 +41,18 @@
   ;; so every prop of this component must be a one-word name.
   [{:keys [fullname label date unsaved]}]
   (let [on-close (mf/use-fn #(st/emit! (modal/hide)))]
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)
-            :role "dialog"
-            :aria-modal true
-            :aria-labelledby "file-restored-title"}
-      [:> heading* {:id "file-restored-title"
-                    :level 2
-                    :typography t/title-medium
-                    :class (stl/css :modal-title)}
-       (tr "workspace.file-restored.title")]
-      [:> text* {:as "p" :typography t/body-large}
+    [:> dialog* {:size "medium"
+                 :hide-close true
+                 :on-close on-close
+                 :on-enter on-close}
+     [:> modal-header* {:title (tr "workspace.file-restored.title")}]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-text)}
        (restored-message fullname label date)]
       (when unsaved
-        [:> text* {:as "p" :typography t/body-large}
-         (tr "workspace.file-restored.unsaved-changes")])
-      [:footer {:class (stl/css :modal-footer)}
-       [:> button* {:on-click on-close
-                    :variant "primary"}
-        (tr "workspace.file-restored.accept")]]]]))
+        [:> text* {:as "p" :typography t/body-large :class (stl/css :modal-text)}
+         (tr "workspace.file-restored.unsaved-changes")])]
+     [:> modal-footer* {}
+      [:> button* {:on-click on-close
+                   :variant "primary"}
+       (tr "workspace.file-restored.accept")]]]))
