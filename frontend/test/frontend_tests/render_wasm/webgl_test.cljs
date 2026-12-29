@@ -8,6 +8,8 @@
   "Unit tests for `app.render-wasm.api.webgl` context init and release."
   (:require
    [app.common.render-wasm.wasm :as wasm]
+   [app.main.data.event :as ev]
+   [app.main.store :as st]
    [app.render-wasm.api :as wasm.api]
    [app.render-wasm.api.webgl :as webgl]
    [cljs.test :as t :include-macros true]))
@@ -130,3 +132,32 @@
           "no handle exists to delete")
     (t/is (= 1 (effect-count @calls :lose))
           "the browser context is still released")))
+
+(defn- fake-gl
+  "WebGL context that reports `renderer` as its renderer name."
+  [renderer]
+  #js {:RENDERER         "renderer"
+       :MAX_TEXTURE_SIZE "max-texture-size"
+       :isContextLost    (constantly false)
+       :getExtension     (constantly nil)
+       :getParameter     #(if (= % "renderer") renderer 8192)})
+
+(t/deftest software-renderer-is-reported-once-per-session
+  (let [events (atom [])]
+    ;; Multi-arity like st/emit!, so its direct arity-1 call reaches the stub.
+    (with-redefs [st/emit! (fn
+                             ([event] (swap! events conj event) nil)
+                             ([event & more] (swap! events into (cons event more)) nil))]
+      (webgl/remember-gpu-info (fake-gl "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060, D3D11)"))
+      (wasm.api/report-software-renderer)
+      (t/is (empty? @events) "a hardware renderer sends nothing")
+
+      (webgl/remember-gpu-info
+       (fake-gl "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)"))
+      (wasm.api/report-software-renderer)
+      (wasm.api/report-software-renderer))
+    (t/is (= 1 (count @events)))
+    (let [data (deref (first @events))]
+      (t/is (= "webgl-software-renderer" (::ev/name data)))
+      (t/is (= "workspace" (::ev/origin data)))
+      (t/is (= "swiftshader" (:gpu-family data))))))

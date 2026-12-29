@@ -391,6 +391,13 @@ void main() {
   (when-let [info (try (read-gpu-info gl) (catch :default _ nil))]
     (vreset! gpu-info info)))
 
+(defn using-software-renderer?
+  "True when the remembered GPU family is a renderer that runs on the CPU.
+  False when the browser hides the renderer name."
+  []
+  (contains? #{"swiftshader" "llvmpipe" "microsoft-basic-render"}
+             (:gpu-family @gpu-info)))
+
 (defn get-environment
   "Environment details for WebGL telemetry: GPU family, GPU backend and max
   texture size when already remembered, device memory, CPU cores and

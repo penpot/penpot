@@ -514,7 +514,9 @@
                                   false))]
                     (cond
                       init?
-                      (reset! canvas-init? true)
+                      (do
+                        (reset! canvas-init? true)
+                        (wasm.api/report-software-renderer))
 
                       (pos? retries)
                       (vreset! timeout-id-ref
