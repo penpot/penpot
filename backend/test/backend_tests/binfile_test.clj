@@ -5774,6 +5774,44 @@
      :sobject sobject
      :storage storage}))
 
+(t/deftest v3-export-omits-media-from-another-team
+  (let [victim-profile (th/create-profile* 1)
+        {:keys [row]}  (prepare-file-with-media-object victim-profile)
+        attacker       (th/create-profile* 2)
+        attacker-file  (th/create-file* 2 {:profile-id (:id attacker)
+                                           :project-id (:default-project-id attacker)
+                                           :is-shared false})
+        _              (update-file!
+                        :profile-id (:id attacker)
+                        :file-id (:id attacker-file)
+                        :revn 0
+                        :vern 0
+                        :changes [{:type :add-media :object row}])
+        entries        (read-zip-entries (export-file attacker-file))]
+    (t/is (contains? entries (str "files/" (:id attacker-file) ".json")))
+    (t/is (not (contains? entries (str "files/" (:id attacker-file)
+                                       "/media/" (:id row) ".json"))))
+    (t/is (not-any? #(str/starts-with? % (str "objects/" (:media-id row) "."))
+                    (keys entries)))))
+
+(t/deftest v3-export-keeps-media-from-same-team-file
+  (let [profile (th/create-profile* 1)
+        {:keys [row]} (prepare-file-with-media-object profile)
+        file2   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        _       (update-file!
+                 :profile-id (:id profile)
+                 :file-id (:id file2)
+                 :revn 0
+                 :vern 0
+                 :changes [{:type :add-media :object row}])
+        entries (read-zip-entries (export-file file2))]
+    (t/is (contains? entries (str "files/" (:id file2)
+                                  "/media/" (:id row) ".json")))
+    (t/is (some #(str/starts-with? % (str "objects/" (:media-id row) "."))
+                (keys entries)))))
+
 (t/deftest import-v3-ignores-storage-bucket-label
   (let [profile (th/create-profile* 1)
         {:keys [file sobject storage]} (prepare-file-with-media-object profile)

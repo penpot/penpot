@@ -765,8 +765,14 @@
 (def ^:private sql:get-missing-media-references
   "SELECT fmo.*
      FROM file_media_object AS fmo
+     JOIN file AS f ON f.id = fmo.file_id
+     JOIN project AS p ON p.id = f.project_id
     WHERE fmo.id = ANY(?::uuid[])
-      AND file_id != ?")
+      AND fmo.file_id != ?
+      AND p.team_id = (SELECT p2.team_id
+                         FROM file AS f2
+                         JOIN project AS p2 ON p2.id = f2.project_id
+                        WHERE f2.id = ?)")
 
 (defn update-media-references!
   "Given a file and a coll of media-refs, check if all provided
@@ -784,6 +790,7 @@
                 (db/exec! conn [sql:get-missing-media-references
                                 (->> (into #{} xf-map-id media-refs)
                                      (db/create-array conn "uuid"))
+                                file-id
                                 file-id]))
 
         lookup-index
@@ -816,13 +823,18 @@
     file))
 
 (def sql:get-file-media
-  "SELECT * FROM file_media_object WHERE id = ANY(?)")
+  "SELECT fmo.*
+     FROM file_media_object AS fmo
+     JOIN file AS f ON f.id = fmo.file_id
+     JOIN project AS p ON p.id = f.project_id
+    WHERE fmo.id = ANY(?)
+      AND p.team_id = ?")
 
 (defn get-file-media*
   [{:keys [::db/conn] :as cfg} {:keys [data id] :as file}]
   (let [used (cfh/collect-used-media data)
         used (db/create-array conn "uuid" used)]
-    (->> (db/exec! conn [sql:get-file-media used])
+    (->> (db/exec! conn [sql:get-file-media used (:team-id file)])
          (mapv (fn [row] (assoc row :file-id id))))))
 
 (defn get-file-media
