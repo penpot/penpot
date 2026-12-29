@@ -1,10 +1,9 @@
 /**
  * Repairs the JavaScript intrinsics needed by the SES sandbox.
  *
- * SES can throw during this step when the host page already contains a
- * `Temporal` global it does not recognize (for example, one wrapped by a
- * browser extension). The exception happens at module load time in
- * `index.ts`, so an uncaught failure here takes down the whole app.
+ * SES throws during this step when a global has a prototype it does not
+ * expect, since it cannot restore one. The exception happens at module load
+ * time in `index.ts`, so an uncaught failure here takes down the whole app.
  *
  * Returns the caught error so callers can report it and disable plugins,
  * instead of propagating it to the bundle loader.

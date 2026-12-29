@@ -636,7 +636,8 @@ export async function compilePolyfills() {
   await fs.mkdir(ASSET_PATHS.outputJs, { recursive: true });
   await fs.writeFile(
     ph.join(ASSET_PATHS.outputJs, "polyfills.js"),
-    result.join("\n"),
+    // The semicolon keeps a file that ends without one apart from the next
+    result.join("\n;\n"),
   );
 
   // Host event-callback registry must load before config.js (see

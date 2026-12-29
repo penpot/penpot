@@ -170,6 +170,7 @@
    [frontend-tests.plugins.utils-test]
    [frontend-tests.plugins.value-objects-test]
    [frontend-tests.plugins.wait-for-save-test]
+   [frontend-tests.polyfills-test]
    [frontend-tests.render-dimensions-test]
    [frontend-tests.render-export-images-test]
    [frontend-tests.render-wasm.call-test]
@@ -537,6 +538,7 @@
    'frontend-tests.plugins.utils-test
    'frontend-tests.plugins.value-objects-test
    'frontend-tests.plugins.wait-for-save-test
+   'frontend-tests.polyfills-test
    'frontend-tests.render-wasm.call-test
    'frontend-tests.render-wasm.modifiers-test
    'frontend-tests.render-wasm.fonts-test
