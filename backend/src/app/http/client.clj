@@ -18,6 +18,7 @@
    policy are the same ones used by the connection. Requests marked with
    `:skip-ssrf-check? true` use a separate direct client."
   (:require
+   [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.util.ssrf :as ssrf]
    [cuerdas.core :as str]
@@ -28,6 +29,7 @@
    java.io.InputStream
    java.net.http.HttpConnectTimeoutException
    java.net.http.HttpTimeoutException
+   java.net.ProxySelector
    java.net.SocketTimeoutException
    java.net.URI
    java.nio.charset.StandardCharsets
@@ -37,16 +39,21 @@
    org.apache.hc.client5.http.config.RequestConfig
    org.apache.hc.client5.http.ConnectTimeoutException
    org.apache.hc.client5.http.DnsResolver
+   org.apache.hc.client5.http.HttpRoute
    org.apache.hc.client5.http.impl.classic.CloseableHttpClient
+   org.apache.hc.client5.http.impl.classic.CloseableHttpResponse
    org.apache.hc.client5.http.impl.classic.HttpClients
    org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder
+   org.apache.hc.client5.http.impl.routing.SystemDefaultRoutePlanner
    org.apache.hc.client5.http.protocol.HttpClientContext
+   org.apache.hc.client5.http.routing.HttpRoutePlanner
    org.apache.hc.core5.http.ConnectionRequestTimeoutException
    org.apache.hc.core5.http.ContentType
    org.apache.hc.core5.http.Header
    org.apache.hc.core5.http.io.entity.ByteArrayEntity
    org.apache.hc.core5.http.io.entity.EntityUtils
    org.apache.hc.core5.http.io.entity.InputStreamEntity
+   org.apache.hc.core5.io.CloseMode
    org.apache.hc.core5.util.Timeout))
 
 (def default-max-redirects 5)
@@ -78,6 +85,18 @@
     (resolveCanonicalHostname [_ hostname]
       hostname)))
 
+(defn- reject-proxy-route-planner
+  [^ProxySelector proxy-selector]
+  (let [delegate (SystemDefaultRoutePlanner. proxy-selector)]
+    (reify HttpRoutePlanner
+      (determineRoute [_ host context]
+        (let [route (.determineRoute ^SystemDefaultRoutePlanner delegate host context)]
+          (when (.getProxyHost ^HttpRoute route)
+            (ex/raise :type :validation
+                      :code :ssrf-blocked-target
+                      :hint "proxy routes are not allowed for SSRF-checked requests"))
+          route)))))
+
 (defn- build-http-client
   [dns-resolver]
   (let [connection-manager
@@ -96,6 +115,8 @@
     (-> (HttpClients/custom)
         (.useSystemProperties)
         (.setConnectionManager connection-manager)
+        (cond-> dns-resolver
+          (.setRoutePlanner (reject-proxy-route-planner (ProxySelector/getDefault))))
         (.disableRedirectHandling)
         (.disableCookieManagement)
         (.disableContentCompression)
@@ -198,34 +219,56 @@
          context       (HttpClientContext/create)
          response-type (or response-type :string)]
      (try
-       (let [response (.execute ^CloseableHttpClient http-client
-                                ^HttpUriRequestBase request
-                                ^HttpClientContext context)
-             status   (.getCode response)
-             headers  (into {}
-                            (map (fn [[k hs]]
-                                   (let [values (mapv #(.getValue ^Header %) hs)]
-                                     [k (if (= 1 (count values))
-                                          (first values)
-                                          values)])))
-                            (group-by #(str/lower (.getName ^Header %))
-                                      (seq (.getHeaders response))))]
+       (let [^CloseableHttpResponse response
+             (.execute ^CloseableHttpClient http-client
+                       ^HttpUriRequestBase request
+                       ^HttpClientContext context)
+             status  (.getCode response)
+             headers (into {}
+                           (map (fn [[k hs]]
+                                  (let [values (mapv #(.getValue ^Header %) hs)]
+                                    [k (if (= 1 (count values))
+                                         (first values)
+                                         values)])))
+                           (group-by #(str/lower (.getName ^Header %))
+                                     (seq (.getHeaders response))))]
          (if (= response-type :input-stream)
            (let [entity (.getEntity response)]
              (if entity
                (let [stream (try
                               (.getContent entity)
                               (catch Throwable cause
-                                (.close response)
-                                (throw (translate-exception cause))))]
+                                (.close response CloseMode/IMMEDIATE)
+                                (throw (translate-exception cause))))
+                     eof? (atom false)
+                     closed? (atom false)]
                  {:status status
                   :headers headers
                   :body (proxy [FilterInputStream] [stream]
+                          (read
+                            ([]
+                             (let [value (.read ^InputStream stream)]
+                               (when (neg? value)
+                                 (reset! eof? true))
+                               value))
+                            ([^bytes buffer]
+                             (let [value (.read ^InputStream stream buffer)]
+                               (when (neg? value)
+                                 (reset! eof? true))
+                               value))
+                            ([^bytes buffer offset length]
+                             (let [value (.read ^InputStream stream buffer (int offset) (int length))]
+                               (when (neg? value)
+                                 (reset! eof? true))
+                               value)))
                           (close []
-                            (try
-                              (proxy-super close)
-                              (finally
-                                (.close ^Closeable response)))))
+                            (when (compare-and-set! closed? false true)
+                              (if @eof?
+                                (try
+                                  (.close ^InputStream stream)
+                                  (finally
+                                    (.close response)))
+                                (.close response CloseMode/IMMEDIATE)))))
                   :version :http1.1})
                (do
                  (.close response)
@@ -233,7 +276,8 @@
                   :headers headers
                   :body (InputStream/nullInputStream)
                   :version :http1.1})))
-           (let [entity (.getEntity response)]
+           (let [entity (.getEntity response)
+                 completed? (atom false)]
              (try
                (let [body (case response-type
                             :string
@@ -253,12 +297,15 @@
 
                             (throw (IllegalArgumentException.
                                     (str "unsupported response type: " response-type))))]
+                 (reset! completed? true)
                  {:status status
                   :headers headers
                   :body body
                   :version :http1.1})
                (finally
-                 (.close ^Closeable response))))))
+                 (if @completed?
+                   (.close response)
+                   (.close response CloseMode/IMMEDIATE)))))))
        (catch Throwable cause
          (throw (translate-exception cause)))))))
 

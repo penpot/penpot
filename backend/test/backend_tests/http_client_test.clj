@@ -20,10 +20,14 @@
    java.net.http.HttpTimeoutException
    java.net.InetAddress
    java.net.InetSocketAddress
+   java.net.Proxy
+   java.net.Proxy$Type
+   java.net.ProxySelector
    java.net.SocketTimeoutException
    java.net.URI
    java.nio.charset.StandardCharsets
    java.time.Duration
+   java.util.concurrent.Executors
    org.apache.hc.client5.http.classic.methods.HttpUriRequestBase
    org.apache.hc.client5.http.ConnectTimeoutException
    org.apache.hc.client5.http.DnsResolver
@@ -56,7 +60,9 @@
 
 (defn- with-server
   [handler f]
-  (let [server (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+  (let [executor (Executors/newCachedThreadPool)
+        server   (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)]
+    (.setExecutor server executor)
     (.createContext server "/"
                     (reify HttpHandler
                       (handle [_ exchange]
@@ -65,7 +71,25 @@
     (try
       (f (str "http://127.0.0.1:" (.getPort (.getAddress server))))
       (finally
-        (.stop server 0)))))
+        (.stop server 0)
+        (.shutdownNow executor)))))
+
+(defn- fixed-proxy-selector
+  [proxy-instance]
+  (proxy [ProxySelector] []
+    (select [_]
+      (java.util.Collections/singletonList proxy-instance))
+    (connectFailed [_ _ _]
+      nil)))
+
+(defn- with-proxy-selector
+  [selector f]
+  (let [original (ProxySelector/getDefault)]
+    (try
+      (ProxySelector/setDefault selector)
+      (f)
+      (finally
+        (ProxySelector/setDefault original)))))
 
 (defn- request-info
   [exchange]
@@ -98,6 +122,22 @@
     (when-not (= -1 length)
       (with-open [output (.getResponseBody exchange)]
         (.write output bytes)))))
+
+(defn- respond-partial
+  [exchange {:keys [status headers partial total gate]}]
+  (doseq [[name value] headers]
+    (.add (.getResponseHeaders exchange) name value))
+  (.sendResponseHeaders exchange status (long total))
+  (let [output (.getResponseBody exchange)]
+    (try
+      (.write output (.getBytes ^String partial StandardCharsets/UTF_8))
+      (.flush output)
+      (deref gate 5000 nil)
+      (catch java.io.IOException _ nil)
+      (finally
+        (try
+          (.close output)
+          (catch java.io.IOException _ nil))))))
 
 (defn- capture-request
   [requests exchange]
@@ -227,6 +267,99 @@
                 (t/is (= 2 (count @requests)))
                 (t/is (= (:remote-port (first @requests))
                          (:remote-port (second @requests))))))))))))
+
+(t/deftest closing-input-stream-before-eof-does-not-drain
+  (let [gate      (promise)
+        requests  (atom [])
+        call-count (atom 0)]
+    (with-server
+      (fn [exchange]
+        (let [call (swap! call-count inc)]
+          (capture-request requests exchange)
+          (if (= call 1)
+            (respond-partial exchange {:status 200
+                                       :headers {}
+                                       :partial "head"
+                                       :total 1024
+                                       :gate gate})
+            (respond exchange {:status 200 :headers {} :body "after"}))))
+      (fn [base]
+        (with-allowed-hosts
+          #{"127.0.0.1"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [response (http/req client
+                                         {:method :get
+                                          :uri (str base "/partial")}
+                                         {:response-type :input-stream})
+                      body (:body response)
+                      prefix (byte-array 4)
+                      read-count (.read ^java.io.InputStream body prefix)
+                      close-future (future (.close ^java.io.Closeable body))]
+                  (try
+                    (t/is (= 4 read-count))
+                    (t/is (= "head" (String. prefix StandardCharsets/UTF_8)))
+                    (t/is (not= ::timeout (deref close-future 1000 ::timeout)))
+                    (.close ^java.io.Closeable body)
+                    (deliver gate true)
+                    (let [second-response (http/req client
+                                                    {:method :get
+                                                     :uri (str base "/after")})]
+                      (t/is (= 200 (:status second-response)))
+                      (t/is (= 2 (count @requests)))
+                      (t/is (not= (:remote-port (first @requests))
+                                  (:remote-port (second @requests)))))
+                    (finally
+                      (deliver gate true)
+                      (try
+                        (deref close-future 2000 nil)
+                        (catch Exception _ nil)))))))))))))
+
+(t/deftest redirect-with-pending-body-does-not-drain
+  (let [gate  (promise)
+        paths (atom [])]
+    (with-server
+      (fn [exchange]
+        (swap! paths conj (str (.getRequestURI exchange)))
+        (if (= "/start" (str (.getRequestURI exchange)))
+          (respond-partial exchange {:status 302
+                                     :headers {"Location" "/final"}
+                                     :partial "part"
+                                     :total 1024
+                                     :gate gate})
+          (respond exchange {:status 200 :headers {} :body "final"})))
+      (fn [base]
+        (with-allowed-hosts
+          #{"127.0.0.1"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [result (future
+                               (http/req-with-redirects
+                                client
+                                {:method :get
+                                 :uri (str base "/start")}
+                                {:response-type :input-stream
+                                 :max-redirects 2}))
+                      response (try
+                                 (deref result 2000 ::timeout)
+                                 (finally
+                                   (deliver gate true)))]
+                  (try
+                    (t/is (not= ::timeout response))
+                    (when (map? response)
+                      (t/is (= 200 (:status response)))
+                      (t/is (= "final"
+                               (with-open [body (:body response)]
+                                 (String. (.readAllBytes ^java.io.InputStream body)
+                                          StandardCharsets/UTF_8)))))
+                    (t/is (= ["/start" "/final"] @paths))
+                    (finally
+                      (deliver gate true)
+                      (try
+                        (deref result 2000 nil)
+                        (catch Exception _ nil)))))))))))))
 
 (t/deftest empty-responses-return-empty-values-per-response-type
   (with-server
@@ -459,6 +592,87 @@
                 (t/is (= "ok" (:body response)))
                 (t/is (= 0 @resolver-calls))
                 (t/is (= 1 (count @requests)))))))))))
+
+(t/deftest validating-client-rejects-proxy-route-for-http
+  (let [proxy (Proxy. Proxy$Type/HTTP (InetSocketAddress. "127.0.0.1" 8888))]
+    (with-proxy-selector
+      (fixed-proxy-selector proxy)
+      (fn []
+        (with-allowed-hosts
+          #{"public.example"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [error (catch-error
+                             #(http/req client
+                                        {:method :get
+                                         :uri "http://public.example/"
+                                         :timeout 1000}))]
+                  (t/is (= :validation (:type (ex-data error))))
+                  (t/is (= :ssrf-blocked-target (:code (ex-data error))))
+                  (t/is (= "proxy routes are not allowed for SSRF-checked requests"
+                           (:hint (ex-data error)))))))))))))
+
+(t/deftest validating-client-rejects-proxy-route-for-https
+  (let [proxy (Proxy. Proxy$Type/HTTP (InetSocketAddress. "127.0.0.1" 8888))]
+    (with-proxy-selector
+      (fixed-proxy-selector proxy)
+      (fn []
+        (with-allowed-hosts
+          #{"public.example"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [error (catch-error
+                             #(http/req client
+                                        {:method :get
+                                         :uri "https://public.example/"
+                                         :timeout 1000}))]
+                  (t/is (= :validation (:type (ex-data error))))
+                  (t/is (= :ssrf-blocked-target (:code (ex-data error))))
+                  (t/is (= "proxy routes are not allowed for SSRF-checked requests"
+                           (:hint (ex-data error)))))))))))))
+
+(t/deftest validating-client-allows-no-proxy-route
+  (with-server
+    (fn [exchange]
+      (respond exchange {:status 200 :headers {} :body "ok"}))
+    (fn [base]
+      (with-proxy-selector
+        (fixed-proxy-selector Proxy/NO_PROXY)
+        (fn []
+          (with-allowed-hosts
+            #{"127.0.0.1"}
+            (fn []
+              (with-client
+                (fn [client]
+                  (let [response (http/req client
+                                           {:method :get
+                                            :uri (str base "/no-proxy")})]
+                    (t/is (= 200 (:status response)))
+                    (t/is (= "ok" (:body response)))))))))))))
+
+(t/deftest direct-client-keeps-system-proxy
+  (let [requests (atom [])]
+    (with-server
+      (fn [exchange]
+        (capture-request requests exchange)
+        (respond exchange {:status 200 :headers {} :body "proxy-ok"}))
+      (fn [base]
+        (let [port  (.getPort (URI/create base))
+              proxy (Proxy. Proxy$Type/HTTP (InetSocketAddress. "127.0.0.1" port))]
+          (with-proxy-selector
+            (fixed-proxy-selector proxy)
+            (fn []
+              (with-client
+                (fn [client]
+                  (let [response (http/req client
+                                           {:method :get
+                                            :uri "http://public.example/"}
+                                           {:skip-ssrf-check? true})]
+                    (t/is (= 200 (:status response)))
+                    (t/is (= "proxy-ok" (:body response)))
+                    (t/is (= 1 (count @requests)))))))))))))
 
 (t/deftest direct-send-rejects-blocked-ip-literals
   (let [requests (atom [])]

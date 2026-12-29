@@ -176,24 +176,28 @@
                            "user-agent" (str/ffmt "penpot/%" (:main cf/version))}
                  :timeout (ct/duration "4s")
                  :method :post
-                 :body body}]
-        (try
-          (let [rsp (http/req cfg req {:response-type :input-stream :sync? true})]
+                 :body body}
+            {:keys [rsp err cause]}
             (try
-              (let [err (interpret-response rsp)]
-                (report-delivery! whook req (dissoc rsp :body) err)
-                (update-webhook! whook err))
-              (finally
-                (when-let [body (:body rsp)]
-                  (when (instance? java.io.Closeable body)
-                    (.close ^java.io.Closeable body))))))
-          (catch Throwable cause
-            (let [err (interpret-exception cause)]
-              (report-delivery! whook req nil err)
-              (update-webhook! whook err)
-              (when (= err "unknown")
-                (l/err :hint "unknown error on webhook request"
-                       :cause cause)))))))))
+              (let [rsp (http/req cfg req {:response-type :input-stream :sync? true})
+                    err (interpret-response rsp)]
+                (try
+                  (when-let [body (:body rsp)]
+                    (when (instance? java.io.Closeable body)
+                      (.close ^java.io.Closeable body)))
+                  (catch Throwable _
+                    nil))
+                {:rsp (dissoc rsp :body)
+                 :err err})
+              (catch Throwable cause
+                {:rsp nil
+                 :err (interpret-exception cause)
+                 :cause cause}))]
+        (report-delivery! whook req rsp err)
+        (update-webhook! whook err)
+        (when (= err "unknown")
+          (l/err :hint "unknown error on webhook request"
+                 :cause cause))))))
 
 
 (def schema:run-webhook-config
