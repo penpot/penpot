@@ -20,18 +20,19 @@
     (catch Exception cause
       cause)))
 
+(defn- ipv6-address
+  "Build an Inet6Address from its 16 address bytes."
+  [values]
+  (let [bs (byte-array 16)]
+    (doseq [[idx value] (map-indexed vector values)]
+      (aset-byte bs idx (unchecked-byte value)))
+    (java.net.Inet6Address/getByAddress nil bs -1)))
+
 (defn- mapped-ipv6-address
   "Build an IPv4-mapped IPv6 address (::ffff:a.b.c.d) like the ones returned by
    DNS AAAA resolution, without Java converting it to an Inet4Address."
   [a b c d]
-  (let [bs (byte-array 16)]
-    (aset-byte bs 10 (unchecked-byte 0xFF))
-    (aset-byte bs 11 (unchecked-byte 0xFF))
-    (aset-byte bs 12 (unchecked-byte a))
-    (aset-byte bs 13 (unchecked-byte b))
-    (aset-byte bs 14 (unchecked-byte c))
-    (aset-byte bs 15 (unchecked-byte d))
-    (java.net.Inet6Address/getByAddress nil bs -1)))
+  (ipv6-address [0 0 0 0 0 0 0 0 0 0 0xFF 0xFF a b c d]))
 
 (defn- with-resolved-address
   [address f]
@@ -159,6 +160,18 @@
     (mapped-ipv6-address 93 184 216 34)
     (fn []
       (t/is (true? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-allows-ipv6-with-unrelated-ffff-bytes
+  (with-resolved-address
+    (ipv6-address [0 1 0 0 0 0 0 0 0 0 0xFF 0xFF 10 0 0 1])
+    (fn []
+      (t/is (true? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-multicast-address
+  (with-resolved-address
+    (mapped-ipv6-address 224 0 0 1)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
 
 (t/deftest resolve-allowed-addresses-blocks-ipv4-mapped-loopback
   (with-resolved-address
