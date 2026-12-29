@@ -774,7 +774,10 @@
       AND p.team_id = (SELECT p2.team_id
                          FROM file AS f2
                          JOIN project AS p2 ON p2.id = f2.project_id
-                        WHERE f2.id = ?)")
+                        WHERE f2.id = ?)
+      AND fmo.deleted_at IS NULL
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL")
 
 (defn update-media-references!
   "Given a file and a coll of media-refs, check if all provided
@@ -830,7 +833,10 @@
      JOIN file AS f ON f.id = fmo.file_id
      JOIN project AS p ON p.id = f.project_id
     WHERE fmo.id = ANY(?)
-      AND p.team_id = ?")
+      AND p.team_id = ?
+      AND fmo.deleted_at IS NULL
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL")
 
 (defn get-file-media*
   [{:keys [::db/conn] :as cfg} {:keys [data id] :as file}]

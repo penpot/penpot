@@ -5812,6 +5812,72 @@
     (t/is (some #(str/starts-with? % (str "objects/" (:media-id row) "."))
                 (keys entries)))))
 
+(t/deftest v3-export-omits-soft-deleted-same-team-media
+  (let [profile (th/create-profile* 1)
+        {:keys [row]} (prepare-file-with-media-object profile)
+        file2   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        _       (update-file!
+                 :profile-id (:id profile)
+                 :file-id (:id file2)
+                 :revn 0
+                 :vern 0
+                 :changes [{:type :add-media :object row}])
+        _       (th/db-update! :file-media-object
+                               {:deleted-at (ct/now)}
+                               {:id (:id row)})
+        entries (read-zip-entries (export-file file2))]
+    (t/is (contains? entries (str "files/" (:id file2) ".json")))
+    (t/is (not (contains? entries (str "files/" (:id file2)
+                                       "/media/" (:id row) ".json"))))
+    (t/is (not-any? #(str/starts-with? % (str "objects/" (:media-id row) "."))
+                    (keys entries)))))
+
+(t/deftest v3-export-omits-media-from-deleted-same-team-file
+  (let [profile (th/create-profile* 1)
+        {:keys [file row]} (prepare-file-with-media-object profile)
+        file2   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared false})
+        _       (update-file!
+                 :profile-id (:id profile)
+                 :file-id (:id file2)
+                 :revn 0
+                 :vern 0
+                 :changes [{:type :add-media :object row}])
+        _       (th/db-update! :file {:deleted-at (ct/now)} {:id (:id file)})
+        entries (read-zip-entries (export-file file2))]
+    (t/is (contains? entries (str "files/" (:id file2) ".json")))
+    (t/is (not (contains? entries (str "files/" (:id file2)
+                                       "/media/" (:id row) ".json"))))
+    (t/is (not-any? #(str/starts-with? % (str "objects/" (:media-id row) "."))
+                    (keys entries)))))
+
+(t/deftest v3-export-omits-media-from-deleted-same-team-project
+  (let [profile (th/create-profile* 1)
+        {:keys [file row]} (prepare-file-with-media-object profile)
+        project (th/create-project* 2 {:profile-id (:id profile)
+                                       :team-id (:default-team-id profile)})
+        file2   (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:id project)
+                                    :is-shared false})
+        _       (update-file!
+                 :profile-id (:id profile)
+                 :file-id (:id file2)
+                 :revn 0
+                 :vern 0
+                 :changes [{:type :add-media :object row}])
+        _       (th/db-update! :project
+                               {:deleted-at (ct/now)}
+                               {:id (:project-id file)})
+        entries (read-zip-entries (export-file file2))]
+    (t/is (contains? entries (str "files/" (:id file2) ".json")))
+    (t/is (not (contains? entries (str "files/" (:id file2)
+                                       "/media/" (:id row) ".json"))))
+    (t/is (not-any? #(str/starts-with? % (str "objects/" (:media-id row) "."))
+                    (keys entries)))))
+
 (t/deftest import-v3-ignores-storage-bucket-label
   (let [profile (th/create-profile* 1)
         {:keys [file sobject storage]} (prepare-file-with-media-object profile)
