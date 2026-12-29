@@ -44,8 +44,20 @@
    (when (contains? router id)
      ;; The target screen always wins: callers often forward the
      ;; current query params (which carry the previous screen).
-     (str "?" (u/map->query-string
-               (into {:screen (name id)} (dissoc params :screen)))))))
+     (let [params  (dissoc params :screen)
+           section (:section params)
+           params  (dissoc params :section)
+           query   (u/map->query-string
+                    (into {:screen (name id)} params))]
+       (if (some? section)
+         ;; A `&section=` that follows another query param is decoded as
+         ;; `§ion=` by tools that decode HTML entities, which breaks
+         ;; copied links and address-bar URLs (#13632, #13742). Leading
+         ;; with `section` keeps that sequence out of the URL; the
+         ;; viewer reads query params by name, so their order is
+         ;; irrelevant to it.
+         (str "?" (u/map->query-string {:section section}) "&" query)
+         (str "?" query))))))
 
 (defn resolve-uri
   "Build the absolute URL string for a route under `cf/public-uri`."
