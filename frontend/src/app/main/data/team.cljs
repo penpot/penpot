@@ -109,6 +109,12 @@
   (or (true? (:can-edit permissions))
       (true? (:is-owner permissions))))
 
+(defn can-manage-webhooks?
+  "True when `permissions` allow listing and managing the team webhooks.
+  Webhook URLs carry bearer credentials, so the team role must allow editing."
+  [permissions]
+  (true? (:can-edit permissions)))
+
 (defn get-viewer-organization
   "The organization of `team` when `team` is the Personal Projects of a
   Viewer in that organization, nil otherwise."

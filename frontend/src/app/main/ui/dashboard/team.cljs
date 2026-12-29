@@ -133,7 +133,8 @@
                :href (section-href :dashboard-invitations)
                :aria-current (when invitations-section? "page")
                :on-click on-nav-invitations} (tr "labels.invitations")]])
-       (when (contains? cfg/flags :webhooks)
+       (when (and (contains? cfg/flags :webhooks)
+                  (dtm/can-manage-webhooks? permissions))
          [:li
           [:a {:class (stl/css-case :dashboard-header-link true
                                     :active webhooks-section?)
@@ -1606,9 +1607,21 @@
        :key (dm/str (:id webhook))
        :permissions permissions}])])
 
+(defn webhooks-section-content
+  "What the webhooks section shows: the webhook list for members that can
+  manage webhooks, or the permission notice. Webhook URLs carry bearer
+  credentials, so the section is edit-gated."
+  [permissions]
+  (if (dtm/can-manage-webhooks? permissions)
+    :list
+    :no-permission))
+
 (mf/defc webhooks-page*
   [{:keys [team]}]
-  (let [webhooks (:webhooks team)]
+  (let [webhooks        (:webhooks team)
+        permissions     (:permissions team)
+        section-content (webhooks-section-content permissions)
+        can-manage?     (dtm/can-manage-webhooks? permissions)]
 
     (mf/with-effect [team]
       (dom/set-html-title
@@ -1617,21 +1630,28 @@
              (tr "dashboard.personal-projects")
              (:name team)))))
 
-    (mf/with-effect []
-      (st/emit! (dtm/fetch-webhooks)))
+    (mf/with-effect [can-manage?]
+      (when can-manage?
+        (st/emit! (dtm/fetch-webhooks))))
 
     [:*
      [:> header* {:team team :section :dashboard-team-webhooks}]
      [:section {:class (stl/css :dashboard-container :dashboard-team-webhooks)}
-      [:*
-       [:> webhooks-hero* {}]
-       (if (empty? webhooks)
-         [:div {:class (stl/css :webhooks-empty)}
-          [:div (tr "dashboard.webhooks.empty.no-webhooks")]
-          [:div (tr "dashboard.webhooks.empty.add-one")]]
-         [:> webhooks-list*
-          {:webhooks webhooks
-           :permissions (:permissions team)}])]]]))
+      (case section-content
+        :no-permission
+        [:div {:class (stl/css :webhooks-empty)}
+         [:div (tr "dashboard.webhooks.no-permission")]]
+
+        :list
+        [:*
+         [:> webhooks-hero* {}]
+         (if (empty? webhooks)
+           [:div {:class (stl/css :webhooks-empty)}
+            [:div (tr "dashboard.webhooks.empty.no-webhooks")]
+            [:div (tr "dashboard.webhooks.empty.add-one")]]
+           [:> webhooks-list*
+            {:webhooks webhooks
+             :permissions permissions}])])]]))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; SETTINGS SECTION

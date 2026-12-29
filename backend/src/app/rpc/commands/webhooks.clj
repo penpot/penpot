@@ -17,7 +17,7 @@
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as webhooks]
    [app.rpc :as-alias rpc]
-   [app.rpc.commands.teams :refer [check-read-permissions!] :as t]
+   [app.rpc.commands.teams :as t]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
@@ -172,8 +172,8 @@
 (sv/defmethod ::get-webhooks
   {::doc/added "1.17"
    ::sm/params schema:get-webhooks}
-  [{:keys [::db/pool] :as cfg} {:keys [::rpc/profile-id team-id]}]
+  [{:keys [::db/pool]} {:keys [::rpc/profile-id team-id]}]
   (dm/with-open [conn (db/open pool)]
-    (check-read-permissions! cfg profile-id team-id)
+    (check-webhook-edition-permissions! conn profile-id team-id)
     (->> (db/exec! conn [sql:get-webhooks team-id])
          (mapv decode-row))))
