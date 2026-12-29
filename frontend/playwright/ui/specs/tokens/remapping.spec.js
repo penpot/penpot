@@ -144,7 +144,7 @@ test.describe("Remapping a single token", () => {
         await renameToken(page, "foundation-shadow", "shadow-base");
 
         await expect(remappingModal).toBeVisible({ timeout: 5000 });
-        await remappingModal.getByRole("button", { name: "close" }).click();
+        await page.getByRole("button", { name: "close" }).click();
 
         await expect(
           tokensSidebar.getByRole("button", { name: "foundation-shadow" }),
