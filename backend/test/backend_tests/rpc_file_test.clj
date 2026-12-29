@@ -2429,6 +2429,99 @@
                              (cfo/get-tokens-lib file-data))))
     (t/is (nil? (cfo/get-tokens-lib other-data)))))
 
+(defn- update-file-response
+  [profile-id file-id changes]
+  (th/command! {::th/type :update-file
+                ::rpc/profile-id profile-id
+                :id file-id
+                :session-id (uuid/random)
+                :revn 0
+                :vern 0
+                :features cfeat/supported-features
+                :changes changes}))
+
+(t/deftest update-file-rejects-tokens-source-from-another-team
+  (let [profile (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        foreign (th/create-file* 2 {:profile-id (:id other)
+                                    :project-id (:default-project-id other)})
+        before  (bfc/get-file th/*system* (:id file))
+        out     (update-file-response
+                 (:id profile)
+                 (:id file)
+                 [{:type :set-tokens-source
+                   :file-id (:id file)
+                   :library-id (:id foreign)}])
+        error   (:error out)
+        after   (bfc/get-file th/*system* (:id file))]
+
+    (t/is (th/ex-info? error))
+    (t/is (= :not-found (:type (ex-data error))))
+    (t/is (= :object-not-found (:code (ex-data error))))
+    (t/is (= (:revn before) (:revn after)))
+    (t/is (nil? (cfo/get-tokens-source (:data after))))))
+
+(t/deftest update-file-rejects-missing-tokens-source
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        before  (bfc/get-file th/*system* (:id file))
+        out     (update-file-response
+                 (:id profile)
+                 (:id file)
+                 [{:type :set-tokens-source
+                   :file-id (:id file)
+                   :library-id (uuid/next)}])
+        error   (:error out)
+        after   (bfc/get-file th/*system* (:id file))]
+
+    (t/is (th/ex-info? error))
+    (t/is (= :not-found (:type (ex-data error))))
+    (t/is (= :object-not-found (:code (ex-data error))))
+    (t/is (= (:revn before) (:revn after)))
+    (t/is (nil? (cfo/get-tokens-source (:data after))))))
+
+(t/deftest update-file-rejects-deleted-tokens-source
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        library (th/create-file* 2 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})
+        _       (th/db-update! :file
+                               {:deleted-at (ct/in-future {:days 7})}
+                               {:id (:id library)})
+        out     (update-file-response
+                 (:id profile)
+                 (:id file)
+                 [{:type :set-tokens-source
+                   :file-id (:id file)
+                   :library-id (:id library)}])
+        error   (:error out)
+        after   (bfc/get-file th/*system* (:id file))]
+
+    (t/is (th/ex-info? error))
+    (t/is (= :not-found (:type (ex-data error))))
+    (t/is (= :object-not-found (:code (ex-data error))))
+    (t/is (nil? (cfo/get-tokens-source (:data after))))))
+
+(t/deftest update-file-accepts-own-tokens-source
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        out     (update-file-response
+                 (:id profile)
+                 (:id file)
+                 [{:type :set-tokens-source
+                   :file-id (:id file)
+                   :library-id (:id file)}])
+        after   (bfc/get-file th/*system* (:id file))]
+
+    (t/is (nil? (:error out)))
+    (t/is (nil? (cfo/get-tokens-source (:data after))))))
+
 (t/deftest delete-shared-library-absorbs-its-tokens-lib
   (let [profile (th/create-profile* 1)
         {:keys [library file] :as prepared} (prepare-tokens-library profile)
