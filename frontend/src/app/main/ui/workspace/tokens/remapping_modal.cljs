@@ -94,7 +94,7 @@
     [:> dialog* {:size "medium"
                  :data-testid "token-remapping-modal"
                  :on-close cancel-action
-                 :on-enter cancel-action}
+                 :on-enter confirm-remap}
      [:> modal-header* {:title (if (= (:type remap-data) "token")
                                  (tr "workspace.tokens.remap-token-references-title" old-name new-name)
                                  (tr "workspace.tokens.remap-node-references-title" old-name new-name))}]
