@@ -15,6 +15,7 @@
    [app.email.whitelist :as email.whitelist]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.access-token :as access-token]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams-invitations :as teams-invitations]
    [app.tokens :as tokens]
@@ -2581,6 +2582,21 @@
     (t/is (ct/inst? (:created-at props)))
     (t/is (ct/inst? (:modified-at props)))
     (t/is (ct/inst? (:deleted-at props)))))
+
+(t/deftest delete-profile-revokes-access-tokens
+  (let [prof  (th/create-profile* 1 {:is-active true})
+        other (th/create-profile* 2 {:is-active true})
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id prof) "personal" nil nil)
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id prof) "MCP" nil "mcp")
+        _     (db/tx-run! th/*system* access-token/create-access-token
+                          (:id other) "other" nil nil)]
+    (let [out (th/command! {::th/type :delete-profile
+                            ::rpc/profile-id (:id prof)})]
+      (t/is (nil? (:error out))))
+    (t/is (empty? (th/db-query :access-token {:profile-id (:id prof)})))
+    (t/is (= 1 (count (th/db-query :access-token {:profile-id (:id other)}))))))
 
 (t/deftest delete-profile-is-idempotent
   ;; Deleting an already-deleted profile (client retry after a lost response)

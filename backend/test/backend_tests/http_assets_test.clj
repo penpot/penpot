@@ -407,7 +407,7 @@
   ;; authenticate request → access protected asset.
   (let [cfg     th/*system*
         manager (session/inmemory-manager)
-        profile (th/create-profile* 1)
+        profile (th/create-profile* 1 {:is-active true})
 
         ;; Create a session and generate a token
         session (->> (session/create-session manager {:profile-id (:id profile)
@@ -449,7 +449,7 @@
 (t/deftest access-token-auth-integration
   ;; Test the full access token flow: create token → authenticate
   ;; request → access protected asset.
-  (let [profile (th/create-profile* 1)
+  (let [profile (th/create-profile* 1 {:is-active true})
 
         ;; Create an access token in the database
         atoken  (db/tx-run! th/*system*
@@ -489,7 +489,7 @@
   ;; in the middleware chain, matching the assets route configuration.
   (let [cfg     th/*system*
         manager (session/inmemory-manager)
-        profile (th/create-profile* 1)
+        profile (th/create-profile* 1 {:is-active true})
 
         ;; Create a session
         session (->> (session/create-session manager {:profile-id (:id profile)

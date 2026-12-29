@@ -6,6 +6,7 @@
 
 (ns backend-tests.mcp-oauth-http-test
   (:require
+   [app.common.time :as ct]
    [app.common.uri :as uri]
    [app.config :as cf]
    [app.db :as db]
@@ -217,6 +218,61 @@
                          :body-bytes (form {:grant_type "authorization_code" :code code
                                             :client_id (:client_id client) :code_verifier verifier
                                             :redirect_uri "https://example.com/callback"}))]
+      (t/is (= 400 (::yres/status reply)))
+      (t/is (= "invalid_grant" (:error (body reply)))))))
+
+(defn- redeem-exchange
+  [verifier client code]
+  (request "/api/mcp/oauth/token" :method :post
+           :headers {"content-type" "application/x-www-form-urlencoded"}
+           :body-bytes (form {:grant_type "authorization_code" :code code
+                              :client_id (:client_id client) :code_verifier verifier
+                              :redirect_uri "https://example.com/callback"})))
+
+(defn- create-exchange-code
+  [profile stored verifier client]
+  (state/create! th/*system* :code
+                 {:client-id (:client_id client)
+                  :redirect-uri "https://example.com/callback"
+                  :resource (oauth/resource)
+                  :challenge (state/digest verifier)
+                  :profile-id (str (:id profile))
+                  :token-id (str (:id stored))}
+                 120))
+
+(t/deftest exchange-rejects-blocked-profile
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        stored   (db/tx-run! th/*system* access-token/ensure-mcp-access! (:id profile))
+        verifier (apply str (repeat 43 "a"))
+        client   (clients/register! th/*system* {:redirect_uris ["https://example.com/callback"]
+                                                 :token_endpoint_auth_method "none"})
+        code     (create-exchange-code profile stored verifier client)]
+    (db/update! th/*system* :profile {:is-blocked true} {:id (:id profile)})
+    (let [reply (redeem-exchange verifier client code)]
+      (t/is (= 400 (::yres/status reply)))
+      (t/is (= "invalid_grant" (:error (body reply)))))))
+
+(t/deftest exchange-rejects-inactive-profile
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        stored   (db/tx-run! th/*system* access-token/ensure-mcp-access! (:id profile))
+        verifier (apply str (repeat 43 "a"))
+        client   (clients/register! th/*system* {:redirect_uris ["https://example.com/callback"]
+                                                 :token_endpoint_auth_method "none"})
+        code     (create-exchange-code profile stored verifier client)]
+    (db/update! th/*system* :profile {:is-active false} {:id (:id profile)})
+    (let [reply (redeem-exchange verifier client code)]
+      (t/is (= 400 (::yres/status reply)))
+      (t/is (= "invalid_grant" (:error (body reply)))))))
+
+(t/deftest exchange-rejects-deleted-profile
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        stored   (db/tx-run! th/*system* access-token/ensure-mcp-access! (:id profile))
+        verifier (apply str (repeat 43 "a"))
+        client   (clients/register! th/*system* {:redirect_uris ["https://example.com/callback"]
+                                                 :token_endpoint_auth_method "none"})
+        code     (create-exchange-code profile stored verifier client)]
+    (db/update! th/*system* :profile {:deleted-at (ct/now)} {:id (:id profile)})
+    (let [reply (redeem-exchange verifier client code)]
       (t/is (= 400 (::yres/status reply)))
       (t/is (= "invalid_grant" (:error (body reply)))))))
 

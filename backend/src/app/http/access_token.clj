@@ -30,11 +30,15 @@
       (l/trc :hint "exception on decoding token"))))
 
 (def sql:get-token-data
-  "SELECT perms, profile_id, expires_at, type
-     FROM access_token
-    WHERE id = ?
-      AND (expires_at IS NULL
-           OR (expires_at > now()));")
+  "SELECT at.perms, at.profile_id, at.expires_at, at.type
+     FROM access_token AS at
+     JOIN profile AS p ON p.id = at.profile_id
+    WHERE at.id = ?
+      AND (at.expires_at IS NULL
+           OR at.expires_at > now())
+      AND p.is_active = true
+      AND p.is_blocked IS NOT TRUE
+      AND p.deleted_at IS NULL;")
 
 (defn- get-token-data
   [pool claims]
@@ -46,6 +50,15 @@
         (when (and (= (:uid claims) (:profile-id token))
                    (= mcp-claims? mcp-token?))
           (update token :perms db/decode-pgarray #{}))))))
+
+(def ^:private sql:invalidate-all
+  "DELETE FROM access_token WHERE profile_id = ?")
+
+(defn invalidate-all
+  "Delete every access token of a profile."
+  [cfg profile-id]
+  (-> (db/exec-one! cfg [sql:invalidate-all profile-id])
+      (db/get-update-count)))
 
 (defn- wrap-authz
   "Authenticate requests carrying an access token. Personal tokens need the

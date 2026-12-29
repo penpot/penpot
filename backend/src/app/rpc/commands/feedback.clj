@@ -40,7 +40,8 @@
   [cfg {:keys [::rpc/profile-id subject feedback]}]
   (let [profile     (profile/get-profile cfg profile-id)
         destination (cf/get :mcp-feedback-email)]
-    ;; Blocking a profile invalidates its sessions but not its access tokens
+    ;; Keep profile checks as defense in depth: token authentication also
+    ;; rejects blocked, inactive, and deleted profiles.
     (when (:is-blocked profile)
       (ex/raise :type :authorization
                 :code :profile-blocked

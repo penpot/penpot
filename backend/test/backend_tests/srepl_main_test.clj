@@ -10,6 +10,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.jobs :as jobs]
+   [app.rpc.commands.access-token :as access-token]
    [app.srepl.main :as srepl]
    [app.system :as sys]
    [backend-tests.helpers :as th]
@@ -425,3 +426,16 @@
           (t/is (= "clear-email-complaint-reports" (:name event)))
           (t/is (= email (get-in event [:props :email])))
           (t/is (nil? (get-in event [:props :id]))))))))
+
+(t/deftest mark-profile-as-blocked-revokes-access-tokens
+  (let [profile (th/create-profile* 1 {:is-active true})
+        other   (th/create-profile* 2 {:is-active true})
+        _       (db/tx-run! th/*system* access-token/create-access-token
+                            (:id profile) "personal" nil nil)
+        _       (db/tx-run! th/*system* access-token/create-access-token
+                            (:id other) "other" nil nil)]
+    (with-redefs [sys/system th/*system*]
+      (t/is (= :blocked (srepl/mark-profile-as-blocked! (:email profile)))))
+    (t/is (true? (:is-blocked (th/db-get :profile {:id (:id profile)}))))
+    (t/is (empty? (th/db-query :access-token {:profile-id (:id profile)})))
+    (t/is (= 1 (count (th/db-query :access-token {:profile-id (:id other)}))))))
