@@ -11,47 +11,261 @@
    are validated against the SSRF blocklist by default. Pass
    `:skip-ssrf-check? true` in the options map only when the target
    is a well-known, operator-configured endpoint that cannot be
-   influenced by user input (e.g. internal telemetry, error webhooks)."
+   influenced by user input (e.g. internal telemetry, error webhooks).
+
+   Normal requests use an Apache HttpClient 5 connection manager with a
+   validating DNS resolver, so the resolved addresses checked by the SSRF
+   policy are the same ones used by the connection. Requests marked with
+   `:skip-ssrf-check? true` use a separate direct client."
   (:require
    [app.common.schema :as sm]
    [app.util.ssrf :as ssrf]
-   [app.worker :as-alias wrk]
    [cuerdas.core :as str]
-   [integrant.core :as ig]
-   [java-http-clj.core :as http])
+   [integrant.core :as ig])
   (:import
-   java.net.http.HttpClient
-   java.net.URI))
+   java.io.Closeable
+   java.io.FilterInputStream
+   java.io.InputStream
+   java.net.http.HttpConnectTimeoutException
+   java.net.http.HttpTimeoutException
+   java.net.SocketTimeoutException
+   java.net.URI
+   java.nio.charset.StandardCharsets
+   java.time.Duration
+   org.apache.hc.client5.http.classic.methods.HttpUriRequestBase
+   org.apache.hc.client5.http.config.ConnectionConfig
+   org.apache.hc.client5.http.config.RequestConfig
+   org.apache.hc.client5.http.ConnectTimeoutException
+   org.apache.hc.client5.http.DnsResolver
+   org.apache.hc.client5.http.impl.classic.CloseableHttpClient
+   org.apache.hc.client5.http.impl.classic.HttpClients
+   org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder
+   org.apache.hc.client5.http.protocol.HttpClientContext
+   org.apache.hc.core5.http.ConnectionRequestTimeoutException
+   org.apache.hc.core5.http.ContentType
+   org.apache.hc.core5.http.Header
+   org.apache.hc.core5.http.io.entity.ByteArrayEntity
+   org.apache.hc.core5.http.io.entity.EntityUtils
+   org.apache.hc.core5.http.io.entity.InputStreamEntity
+   org.apache.hc.core5.util.Timeout))
 
 (def default-max-redirects 5)
 (def default-connect-timeout 30000)
 (def default-request-timeout 30000)
 
+(defrecord Client [validating direct]
+  Closeable
+  (close [_]
+    (when validating
+      (.close ^Closeable validating))
+    (when direct
+      (.close ^Closeable direct))))
+
 (defn client?
   [o]
-  (instance? HttpClient o))
+  (instance? Client o))
 
 (sm/register!
  {:type ::client
   :pred client?})
 
+(defn- validating-dns-resolver
+  []
+  (reify DnsResolver
+    (resolve [_ hostname]
+      (ssrf/resolve-allowed-addresses hostname))
+
+    (resolveCanonicalHostname [_ hostname]
+      hostname)))
+
+(defn- build-http-client
+  [dns-resolver]
+  (let [connection-manager
+        (-> (PoolingHttpClientConnectionManagerBuilder/create)
+            (.useSystemProperties)
+            (.setMaxConnTotal 200)
+            (.setMaxConnPerRoute 100)
+            (.setDefaultConnectionConfig
+             (-> (ConnectionConfig/custom)
+                 (.setConnectTimeout (Timeout/ofMilliseconds default-connect-timeout))
+                 (.build)))
+            (cond-> dns-resolver
+              (.setDnsResolver ^DnsResolver dns-resolver))
+            (.build))]
+
+    (-> (HttpClients/custom)
+        (.useSystemProperties)
+        (.setConnectionManager connection-manager)
+        (.disableRedirectHandling)
+        (.disableCookieManagement)
+        (.disableContentCompression)
+        (.disableAutomaticRetries)
+        (.setDefaultRequestConfig
+         (-> (RequestConfig/custom)
+             (.setRedirectsEnabled false)
+             (.setContentCompressionEnabled false)
+             (.setProtocolUpgradeEnabled false)
+             (.setResponseTimeout (Timeout/ofMilliseconds default-request-timeout))
+             (.setConnectionRequestTimeout (Timeout/ofMilliseconds default-request-timeout))
+             (.setConnectTimeout (Timeout/ofMilliseconds default-connect-timeout))
+             (.build)))
+        (.build))))
+
 (defmethod ig/init-key ::client
-  [_ {:keys [::wrk/executor]}]
-  (http/build-client {:connect-timeout default-connect-timeout
-                      :executor executor
-                      :follow-redirects :never}))
+  [_ _]
+  (->Client (build-http-client (validating-dns-resolver))
+            (build-http-client nil)))
+
+(defmethod ig/halt-key! ::client
+  [_ client]
+  (when client
+    (.close ^Closeable client)))
+
+(defn- build-request
+  [request]
+  (let [{:keys [method uri headers body timeout]} request
+        timeout-ms (cond
+                     (nil? timeout) default-request-timeout
+                     (instance? Duration timeout) (.toMillis ^Duration timeout)
+                     (integer? timeout) (long timeout)
+                     :else (throw (IllegalArgumentException.
+                                   (str "invalid timeout: " timeout))))
+        connect-ms (min default-connect-timeout timeout-ms)
+        request    (HttpUriRequestBase. (str/upper (name (or method :get)))
+                                        (URI/create (str uri)))
+        config     (-> (RequestConfig/custom)
+                       (.setRedirectsEnabled false)
+                       (.setContentCompressionEnabled false)
+                       (.setProtocolUpgradeEnabled false)
+                       (.setResponseTimeout (Timeout/ofMilliseconds timeout-ms))
+                       (.setConnectionRequestTimeout (Timeout/ofMilliseconds timeout-ms))
+                       (.setConnectTimeout (Timeout/ofMilliseconds connect-ms))
+                       (.build))]
+    (.setConfig request config)
+    (doseq [[header value] headers]
+      (let [header (if (keyword? header) (name header) (str header))]
+        (if (sequential? value)
+          (doseq [item value]
+            (.addHeader request header (str item)))
+          (.addHeader request header (str value)))))
+    (when (some? body)
+      (let [^ContentType content-type nil
+            entity (cond
+                     (string? body)
+                     (ByteArrayEntity. (.getBytes ^String body StandardCharsets/UTF_8)
+                                       content-type)
+                     (bytes? body)
+                     (ByteArrayEntity. ^bytes body content-type)
+                     (instance? InputStream body)
+                     (InputStreamEntity. ^InputStream body -1 content-type)
+                     :else
+                     (throw (IllegalArgumentException.
+                             "unsupported request body")))]
+        (.setEntity request entity)))
+    request))
+
+(defn- translate-exception
+  [cause]
+  (letfn [(find-cause [pred]
+            (loop [current cause]
+              (when current
+                (cond
+                  (pred current) current
+                  (identical? current (ex-cause current)) nil
+                  :else (recur (ex-cause current))))))]
+    (if-let [ssrf-error (find-cause
+                         (fn [current]
+                           (and (instance? clojure.lang.IExceptionInfo current)
+                                (= :validation (:type (ex-data current)))
+                                (= :ssrf-blocked-target (:code (ex-data current))))))]
+      ssrf-error
+      (if-let [timeout (find-cause #(instance? ConnectTimeoutException %))]
+        (doto (HttpConnectTimeoutException. (.getMessage ^Throwable timeout))
+          (.initCause timeout))
+        (if-let [timeout (find-cause #(or (instance? ConnectionRequestTimeoutException %)
+                                          (instance? SocketTimeoutException %)))]
+          (doto (HttpTimeoutException. (.getMessage ^Throwable timeout))
+            (.initCause timeout))
+          cause)))))
 
 (defn send!
   ([client req] (send! client req {}))
-  ([client req {:keys [response-type] :or {response-type :string}}]
+  ([client req {:keys [response-type skip-ssrf-check?]
+                :or {response-type :string}}]
    (assert (client? client) "expected valid http client")
-   (http/send (merge {:timeout default-request-timeout} req)
-              {:client client :as response-type})))
+   (let [http-client   (if skip-ssrf-check? (:direct client) (:validating client))
+         request       (build-request req)
+         context       (HttpClientContext/create)
+         response-type (or response-type :string)]
+     (try
+       (let [response (.execute ^CloseableHttpClient http-client
+                                ^HttpUriRequestBase request
+                                ^HttpClientContext context)
+             status   (.getCode response)
+             headers  (into {}
+                            (map (fn [[k hs]]
+                                   (let [values (mapv #(.getValue ^Header %) hs)]
+                                     [k (if (= 1 (count values))
+                                          (first values)
+                                          values)])))
+                            (group-by #(str/lower (.getName ^Header %))
+                                      (seq (.getHeaders response))))]
+         (if (= response-type :input-stream)
+           (let [entity (.getEntity response)]
+             (if entity
+               (let [stream (try
+                              (.getContent entity)
+                              (catch Throwable cause
+                                (.close response)
+                                (throw (translate-exception cause))))]
+                 {:status status
+                  :headers headers
+                  :body (proxy [FilterInputStream] [stream]
+                          (close []
+                            (try
+                              (proxy-super close)
+                              (finally
+                                (.close ^Closeable response)))))
+                  :version :http1.1})
+               (do
+                 (.close response)
+                 {:status status
+                  :headers headers
+                  :body (InputStream/nullInputStream)
+                  :version :http1.1})))
+           (let [entity (.getEntity response)]
+             (try
+               (let [body (case response-type
+                            :string
+                            (if entity
+                              (let [content-type (get headers "content-type")
+                                    charset (when (string? content-type)
+                                              (try
+                                                (.getCharset (ContentType/parse ^String content-type))
+                                                (catch Exception _ nil)))]
+                                (EntityUtils/toString entity (or charset StandardCharsets/UTF_8)))
+                              "")
+
+                            :byte-array
+                            (if entity
+                              (EntityUtils/toByteArray entity)
+                              (byte-array 0))
+
+                            (throw (IllegalArgumentException.
+                                    (str "unsupported response type: " response-type))))]
+                 {:status status
+                  :headers headers
+                  :body body
+                  :version :http1.1})
+               (finally
+                 (.close ^Closeable response))))))
+       (catch Throwable cause
+         (throw (translate-exception cause)))))))
 
 (defn- resolve-client
   [params]
   (cond
-    (instance? HttpClient params)
+    (client? params)
     params
 
     (map? params)
@@ -71,7 +285,7 @@
                    (update request :uri str)
                    (update request :uri ssrf/validate-uri))
          client  (resolve-client cfg-or-client)]
-     (send! client request (dissoc options :skip-ssrf-check?)))))
+     (send! client request options))))
 
 (defn- resolve-location
   "Resolve a Location header value against the original request URI.
@@ -123,19 +337,31 @@
   ([cfg-or-client request {:keys [max-redirects skip-ssrf-check?]
                            :or   {max-redirects default-max-redirects}
                            :as opts}]
-   (let [send-opts  (dissoc opts :max-redirects :skip-ssrf-check?)
+   (let [send-opts  (dissoc opts :max-redirects)
          uri-coerce (if skip-ssrf-check? str ssrf/validate-uri)]
-     (loop [current-req (update request :uri uri-coerce)
-            hops        0]
-       (let [client (resolve-client cfg-or-client)
-             resp   (send! client current-req send-opts)
-             status (:status resp)]
-         (if (and (<= 300 status 399)
-                  (< hops max-redirects))
-           (if-let [location (get-in resp [:headers "location"])]
-             (let [next-uri (resolve-location (str (:uri current-req)) location)]
-               (recur (update (redirect-request current-req next-uri status) :uri uri-coerce)
-                      (inc hops)))
-             ;; No Location header on a 3xx — return the response as-is
-             resp)
-           resp))))))
+     (letfn [(close-body [resp]
+               (when-let [body (:body resp)]
+                 (when (instance? Closeable body)
+                   (.close ^Closeable body))))]
+       (loop [current-req (update request :uri uri-coerce)
+              hops        0]
+         (let [client (resolve-client cfg-or-client)
+               resp   (send! client current-req send-opts)
+               status (:status resp)]
+           (if (and (<= 300 status 399)
+                    (< hops max-redirects))
+             (if-let [location (get-in resp [:headers "location"])]
+               (let [next-req (try
+                                (-> current-req
+                                    (redirect-request
+                                     (resolve-location (str (:uri current-req)) location)
+                                     status)
+                                    (update :uri uri-coerce))
+                                (catch Throwable cause
+                                  (close-body resp)
+                                  (throw cause)))]
+                 (close-body resp)
+                 (recur next-req (inc hops)))
+               ;; No Location header on a 3xx — return the response as-is
+               resp)
+             resp)))))))

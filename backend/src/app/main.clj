@@ -489,7 +489,7 @@
    {::wrk/executor (ig/ref ::wrk/executor)}
 
    ::http.client/client
-   {::wrk/executor (ig/ref ::wrk/executor)}
+   {}
 
    ::session/manager
    {::db/pool (ig/ref ::db/pool)}

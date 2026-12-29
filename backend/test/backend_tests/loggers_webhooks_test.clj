@@ -193,6 +193,34 @@
         (t/is (= 3 (:error-count whk')))
         (t/is (false? (:is-active whk')))))))
 
+(t/deftest run-webhook-handler-closes-stream-and-stores-serializable-response
+  (let [closed? (atom false)
+        stream  (proxy [java.io.ByteArrayInputStream] [(byte-array 0)]
+                  (close []
+                    (reset! closed? true)))]
+    (with-mocks [http-mock {:target 'app.http.client/req
+                            :return {:status 200
+                                     :headers {"content-type" "application/json"}
+                                     :version :http1.1
+                                     :body stream}}]
+      (let [prof (th/create-profile* 1 {:is-active true})
+            whk  (th/create-webhook* {:team-id (:default-team-id prof)})
+            evt  {:type "command"
+                  :name "create-project"
+                  :props {:team-id (:default-team-id prof)}}]
+        (th/run-task! :run-webhook
+                      {:event (transit/encode-str evt)
+                       :config whk})
+        (t/is (= 1 (:call-count @http-mock)))
+        (t/is (true? @closed?))
+        (let [row (first (th/db-query :webhook-delivery {:webhook-id (:id whk)}))
+              rsp (if (db/pgobject? (:rsp-data row))
+                    (db/decode-transit-pgobject (:rsp-data row))
+                    (:rsp-data row))]
+          (t/is (nil? (:body rsp)))
+          (t/is (= 200 (:status rsp)))
+          (t/is (= :http1.1 (:version rsp))))))))
+
 (t/deftest webhook-json-round-trip-preserves-uuid-types
   "Integration test: drives process-webhook-event through the real pipeline
   (submit → decode → handler) to verify uuid types survive: the JSON hop

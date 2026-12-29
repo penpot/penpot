@@ -178,10 +178,15 @@
                  :method :post
                  :body body}]
         (try
-          (let [rsp (http/req cfg req {:response-type :input-stream :sync? true})
-                err (interpret-response rsp)]
-            (report-delivery! whook req rsp err)
-            (update-webhook! whook err))
+          (let [rsp (http/req cfg req {:response-type :input-stream :sync? true})]
+            (try
+              (let [err (interpret-response rsp)]
+                (report-delivery! whook req (dissoc rsp :body) err)
+                (update-webhook! whook err))
+              (finally
+                (when-let [body (:body rsp)]
+                  (when (instance? java.io.Closeable body)
+                    (.close ^java.io.Closeable body))))))
           (catch Throwable cause
             (let [err (interpret-exception cause)]
               (report-delivery! whook req nil err)
