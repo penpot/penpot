@@ -183,6 +183,23 @@
   [changes]
   (into [] (remove #(= :validate-shapes (:type %))) changes))
 
+(defn- check-tokens-source-changes
+  [cfg file changes]
+  (doseq [{:keys [type library-id]} changes
+          :when (and (= :set-tokens-source type)
+                     (some? library-id)
+                     (not= library-id (:id file)))]
+    (let [source (bfc/get-file cfg library-id
+                               :include-deleted? false
+                               :load-data? false
+                               :load-migrations? false
+                               :migrate? false
+                               :throw-if-not-exists? false)]
+      (when-not (and source (= (:team-id file) (:team-id source)))
+        (ex/raise :type :not-found
+                  :code :object-not-found
+                  :hint "tokens source not found")))))
+
 ;; If features are specified from params and the final feature
 ;; set is different than the persisted one, update it on the
 ;; database.
@@ -258,6 +275,8 @@
                 :hint "The incoming revision number is greater that stored version."
                 :context {:incoming-revn (:revn params)
                           :stored-revn (:revn file)}))
+
+    (check-tokens-source-changes cfg file changes)
 
     ;; When newly computed features does not match exactly with the
     ;; features defined on team row, we update it

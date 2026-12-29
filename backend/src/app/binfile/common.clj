@@ -898,25 +898,49 @@
              colors
              colors))
 
+(defn normalize-imported-tokens-source
+  "Resolve or detach the tokens source of an imported file. `source-id` is
+  the id stored in the package and `valid-source-ids` are the file or
+  resolved library ids that the import can reference. A missing source
+  leaves the data untouched."
+  [data file-id source-id valid-source-ids]
+  (if (some? source-id)
+    (let [mapped (when (and (not= source-id file-id)
+                            (contains? valid-source-ids source-id))
+                   (lookup-index source-id))]
+      (if mapped
+        (assoc data :tokens-source mapped)
+        (cfo/detach-tokens-source data)))
+    data))
+
 (defn absorb-unlinked-tokens-source
   "Make the file its own tokens source when its tokens source is not one
   of the given library-ids, as happens when the library was deleted. The
-  tokens lib of the source is copied while the library still exists, even
-  if deleted; otherwise the tokens source is removed and the file gets back
-  the tokens status kept aside for its own tokens lib, if any."
-  [cfg data library-ids]
+  tokens lib of the source is copied while the library still exists and
+  belongs to `team-id`, even if deleted; otherwise the tokens source is
+  removed and the file gets back the tokens status kept aside for its own
+  tokens lib, if any."
+  [cfg team-id data library-ids]
   (let [source-id (cfo/get-tokens-source data)]
     (if (and (some? source-id)
              (not (contains? library-ids source-id)))
-      (if-let [library (get-file cfg source-id
-                                 :include-deleted? true
-                                 :throw-if-not-exists? false)]
-        (cfo/absorb-tokens-lib data (:data library))
-        (cfo/detach-tokens-source data))
+      (let [source (get-file cfg source-id
+                             :include-deleted? true
+                             :load-data? false
+                             :load-migrations? false
+                             :migrate? false
+                             :throw-if-not-exists? false)]
+        (if (and source (= team-id (:team-id source)))
+          (if-let [library (get-file cfg source-id
+                                     :include-deleted? true
+                                     :throw-if-not-exists? false)]
+            (cfo/absorb-tokens-lib data (:data library))
+            (cfo/detach-tokens-source data))
+          (cfo/detach-tokens-source data)))
       data)))
 
 (defn embed-assets
-  [cfg data file-id]
+  [cfg team-id data file-id]
   (let [library-ids (get-libraries cfg [file-id])
         data        (reduce (fn [data library-id]
                               (if-let [library (get-file cfg library-id :include-deleted? true)]
@@ -931,7 +955,7 @@
                                 data))
                             data
                             library-ids)]
-    (absorb-unlinked-tokens-source cfg data library-ids)))
+    (absorb-unlinked-tokens-source cfg team-id data library-ids)))
 
 (def transaction-idle-timeout-ms
   "Idle-in-transaction guard for the long binfile transactions: 30

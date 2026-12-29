@@ -255,6 +255,62 @@
       (v3/import-files!)
       (:file-ids)))
 
+(defn- set-tokens-state-direct
+  ([file-id source-id]
+   (set-tokens-state-direct file-id source-id nil))
+  ([file-id source-id tokens-status]
+   (db/tx-run! th/*system*
+               (fn [cfg]
+                 (let [file (bfc/get-file cfg file-id :realize? true)
+                       data (cond-> (cfo/set-tokens-source (:data file) source-id)
+                              (some? tokens-status)
+                              (assoc :tokens-status tokens-status))]
+                   (bfc/update-file! cfg (assoc file :data data)))))))
+
+(defn- set-raw-tokens-state-direct
+  [file-id source-id]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (let [file (bfc/get-file cfg file-id :realize? true)]
+                  (bfc/update-file! cfg (assoc-in file [:data :tokens-source] source-id))))))
+
+(defn- prepare-tokens-source
+  [profile idx token-name]
+  (let [set-id     (uuid/next)
+        theme-id   (uuid/next)
+        tokens-lib (-> (ctob/make-tokens-lib)
+                       (ctob/add-set (ctob/make-token-set :id set-id :name "foreign-set"))
+                       (ctob/add-theme (ctob/make-token-theme :id theme-id
+                                                              :name "foreign-theme"
+                                                              :sets #{"foreign-set"}))
+                       (ctob/add-token set-id (ctob/make-token :id (uuid/next)
+                                                               :name token-name
+                                                               :type :border-radius
+                                                               :value 10)))
+        file       (th/create-file* idx {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)
+                                         :name "Foreign tokens"})]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :changes
+     (-> (pcb/empty-changes nil)
+         (pcb/with-library-data (:data file))
+         (pcb/set-tokens-lib tokens-lib)
+         (:redo-changes)))
+    {:file       file
+     :set-id     set-id
+     :theme-id   theme-id
+     :tokens-lib tokens-lib}))
+
+(defn- prepare-tokens-file
+  [profile idx token-name]
+  (:file (prepare-tokens-source profile idx token-name)))
+
+(defn- tokens-lib-token-names
+  [tokens-lib]
+  (into #{} (map :name) (when tokens-lib (ctob/get-all-tokens tokens-lib))))
+
 (defn- read-bundle-json-entry
   [path name]
   (with-open [zip (ZipFile. (.toFile ^java.nio.file.Path path))]
@@ -1831,7 +1887,7 @@
 
     (t/testing "a plain library is absorbed"
       (let [file-data (-> (bfc/get-file th/*system* (:id file) :realize? true) :data)
-            result    (bfc/embed-assets th/*system* file-data (:id file))]
+            result    (bfc/embed-assets th/*system* (:default-team-id profile) file-data (:id file))]
         (t/is (contains? (:components result) component-id))))
 
     (t/testing "a library that needed a migration is absorbed too"
@@ -1843,7 +1899,7 @@
                      {:file-id (:id library)
                       :name "0031-migrate-stroke-width-token-attr"})
       (let [file-data (-> (bfc/get-file th/*system* (:id file) :realize? true) :data)
-            result    (bfc/embed-assets th/*system* file-data (:id file))]
+            result    (bfc/embed-assets th/*system* (:default-team-id profile) file-data (:id file))]
         (t/is (contains? (:components result) component-id))))))
 
 (t/deftest export-detach-libraries-preserves-own-tokens-and-status
@@ -1981,14 +2037,7 @@
 
     ;; The tokens source points to a library that does not exist anymore
     (th/db-delete! :file-library-rel {:library-file-id (:id library)})
-    (update-file!
-     :file-id (:id file)
-     :profile-id (:id profile)
-     :changes
-     (-> (pcb/empty-changes nil)
-         (pcb/with-library-data (:data (bfc/get-file th/*system* (:id file))))
-         (pcb/set-tokens-source (uuid/next))
-         (:redo-changes)))
+    (set-tokens-state-direct (:id file) (uuid/next))
 
     (v3/export-files!
      (assoc th/*system*
@@ -2002,6 +2051,89 @@
       (t/is (nil? (cfo/get-tokens-source file-data)))
       (t/is (nil? (cfo/get-tokens-status file-data)))
       (t/is (nil? (cfo/get-tokens-lib file-data))))))
+
+(t/deftest export-include-libraries-drops-cross-team-tokens-source
+  (let [profile   (th/create-profile* 1)
+        other     (th/create-profile* 2)
+        file      (th/create-file* 1 {:profile-id (:id profile)
+                                      :project-id (:default-project-id profile)
+                                      :name "Attacker"})
+        foreign   (prepare-tokens-source other 2 "foreign-token")
+        status    (ctos/make-tokens-status :active-theme-ids #{(:theme-id foreign)}
+                                           :active-set-ids #{(:set-id foreign)})
+        _         (set-tokens-state-direct (:id file) (:id (:file foreign)) status)
+        output    (export-file file :include-libraries true)
+        names     (zip-entry-names output)
+        file-json (read-bundle-json-entry output (str "files/" (:id file) ".json"))
+        files     (import-output profile output)
+        data      (:data (get files "Attacker"))]
+
+    (t/is (= 1 (count files)))
+    (t/is (not (contains? file-json "tokensSource")))
+    (t/is (not (contains? file-json "tokens-source")))
+    (t/is (not (contains? names (str "files/" (:id file) "/tokens.json"))))
+    (t/is (not (contains? names (str "files/" (:id file) "/tokens-status.json"))))
+    (t/is (nil? (cfo/get-tokens-source data)))
+    (t/is (not (contains? (tokens-lib-token-names (cfo/get-tokens-lib data))
+                          "foreign-token")))))
+
+(t/deftest export-merge-libraries-drops-cross-team-tokens-source
+  (let [profile (th/create-profile* 1)
+        other   (th/create-profile* 2)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :name "Attacker"})
+        foreign (prepare-tokens-file other 2 "foreign-token")
+        _       (set-tokens-state-direct (:id file) (:id foreign))
+        output  (tmp/tempfile :suffix ".zip")]
+
+    (v3/export-files!
+     (assoc th/*system*
+            ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :merge-libraries
+            ::bfc/output (io/output-stream output)))
+
+    (let [names     (zip-entry-names output)
+          file-json (read-bundle-json-entry output (str "files/" (:id file) ".json"))
+          files     (import-output profile output)
+          data      (:data (get files "Attacker"))]
+      (t/is (= 1 (count files)))
+      (t/is (not (contains? file-json "tokensSource")))
+      (t/is (not (contains? file-json "tokens-source")))
+      (t/is (not (contains? names (str "files/" (:id file) "/tokens.json"))))
+      (t/is (nil? (cfo/get-tokens-source data)))
+      (t/is (not (contains? (tokens-lib-token-names (cfo/get-tokens-lib data))
+                            "foreign-token"))))))
+
+(t/deftest export-v1-embed-assets-absorbs-deleted-same-team-tokens-library
+  (let [profile  (th/create-profile* 1)
+        {:keys [library file]} (prepare-file-with-tokens-lib profile)
+        tokens-lib (-> (bfc/get-file th/*system* (:id library))
+                       (:data)
+                       (cfo/get-tokens-lib))
+        output   (tmp/tempfile :suffix ".penpot")]
+
+    (th/db-update! :file {:deleted-at (ct/in-future {:days 7})} {:id (:id library)})
+    (th/db-delete! :file-library-rel {:library-file-id (:id library)})
+
+    (v1/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/embed-assets true)
+         (assoc ::bfc/include-libraries false))
+     (io/output-stream output))
+
+    (let [result   (-> th/*system*
+                       (assoc ::bfc/project-id (:default-project-id profile))
+                       (assoc ::bfc/profile-id (:id profile))
+                       (assoc ::bfc/input output)
+                       (v1/import-files!))
+          imported (bfc/get-file th/*system* (first (:file-ids result)))
+          data     (:data imported)]
+      (t/is (= 1 (count (:file-ids result))))
+      (t/is (nil? (cfo/get-tokens-source data)))
+      (t/is (= (ctob/export-dtcg-json tokens-lib)
+               (ctob/export-dtcg-json (cfo/get-tokens-lib data)))))))
 
 (t/deftest import-auto-links-single-candidate
   (let [profile (th/create-profile* 1)
@@ -5399,6 +5531,10 @@
                   [name data])))
         entries))
 
+(defn- file-entry?
+  [name]
+  (some? (re-matches #"files/[^/]+\.json" name)))
+
 (defn- media-entry?
   [name]
   (some? (re-matches #"files/[^/]+/media/[^/]+\.json" name)))
@@ -5451,6 +5587,152 @@
       (assoc ::bfc/team-id (:default-team-id profile))
       (assoc ::bfc/input input)
       (v3/import-files!)))
+
+(t/deftest import-binfile-v3-drops-unresolved-tokens-source
+  (let [profile  (th/create-profile* 1)
+        other    (th/create-profile* 2)
+        foreign  (prepare-tokens-file other 2 "foreign-token")
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        input    (export-to-zip (:id file))
+        bundle   (prepare-bundle input file-entry?
+                                 #(assoc % :tokens-source (:id foreign))
+                                 {})
+        result   (import-zip profile bundle)
+        imported (bfc/get-file th/*system* (first (:file-ids result)))
+        data     (:data imported)]
+    (t/is (nil? (cfo/get-tokens-source data)))
+    (t/is (not (contains? (tokens-lib-token-names (cfo/get-tokens-lib data))
+                          "foreign-token")))))
+
+(t/deftest import-binfile-v3-drops-self-tokens-source
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        input    (export-to-zip (:id file))
+        file-id  (uuid/parse (bundle-file-id (read-zip-entries input)))
+        bundle   (prepare-bundle input file-entry?
+                                 #(assoc % :tokens-source file-id)
+                                 {})
+        result   (import-zip profile bundle)
+        imported (bfc/get-file th/*system* (first (:file-ids result)))]
+    (t/is (nil? (cfo/get-tokens-source (:data imported))))))
+
+(t/deftest import-binfile-v3-remaps-tokens-source-to-linked-external-library
+  (let [profile  (th/create-profile* 1)
+        {:keys [library file]} (prepare-file-with-tokens-lib profile)
+        output   (tmp/tempfile :suffix ".zip")]
+
+    (v3/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
+
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+
+    (let [replacement (th/create-file* 3 {:profile-id (:id profile)
+                                          :project-id (:default-project-id profile)
+                                          :is-shared true
+                                          :name (:name library)})
+          result      (import-zip profile output)
+          imported    (bfc/get-file th/*system* (first (:file-ids result)))]
+      (t/is (= (:id replacement)
+               (cfo/get-tokens-source (:data imported)))))))
+
+(t/deftest import-binfile-v3-drops-unresolved-external-tokens-source
+  (let [profile  (th/create-profile* 1)
+        {:keys [library file]} (prepare-file-with-tokens-lib profile)
+        output   (tmp/tempfile :suffix ".zip")]
+
+    (v3/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/export-type :link-later)
+         (assoc ::bfc/output (io/output-stream output))))
+
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+
+    (dotimes [i 2]
+      (th/create-file* (+ 3 i) {:profile-id (:id profile)
+                                :project-id (:default-project-id profile)
+                                :is-shared true
+                                :name (:name library)}))
+
+    (let [result   (import-zip profile output)
+          imported (bfc/get-file th/*system* (first (:file-ids result)))]
+      (t/is (nil? (cfo/get-tokens-source (:data imported)))))))
+
+(t/deftest import-binfile-v1-drops-unresolved-tokens-source
+  (let [profile  (th/create-profile* 1)
+        other    (th/create-profile* 2)
+        foreign  (prepare-tokens-file other 2 "foreign-token")
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        _        (set-tokens-state-direct (:id file) (:id foreign))
+        output   (tmp/tempfile :suffix ".penpot")]
+
+    (v1/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/embed-assets false)
+         (assoc ::bfc/include-libraries true))
+     (io/output-stream output))
+
+    (let [result   (-> th/*system*
+                       (assoc ::bfc/project-id (:default-project-id profile))
+                       (assoc ::bfc/profile-id (:id profile))
+                       (assoc ::bfc/input output)
+                       (v1/import-files!))
+          imported (bfc/get-file th/*system* (first (:file-ids result)))]
+      (t/is (nil? (cfo/get-tokens-source (:data imported)))))))
+
+(t/deftest import-binfile-v1-drops-self-tokens-source
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        _        (set-raw-tokens-state-direct (:id file) (:id file))
+        output   (tmp/tempfile :suffix ".penpot")]
+
+    (v1/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/embed-assets false)
+         (assoc ::bfc/include-libraries true))
+     (io/output-stream output))
+
+    (let [result   (-> th/*system*
+                       (assoc ::bfc/project-id (:default-project-id profile))
+                       (assoc ::bfc/profile-id (:id profile))
+                       (assoc ::bfc/input output)
+                       (v1/import-files!))
+          imported (bfc/get-file th/*system* (first (:file-ids result)))]
+      (t/is (nil? (cfo/get-tokens-source (:data imported)))))))
+
+(t/deftest import-binfile-v1-remaps-tokens-source
+  (let [profile  (th/create-profile* 1)
+        {:keys [library file]} (prepare-file-with-tokens-lib profile)
+        output   (tmp/tempfile :suffix ".penpot")]
+
+    (v1/export-files!
+     (-> th/*system*
+         (assoc ::bfc/file-ids #{(:id file)})
+         (assoc ::bfc/embed-assets false)
+         (assoc ::bfc/include-libraries true))
+     (io/output-stream output))
+
+    (let [result       (-> th/*system*
+                           (assoc ::bfc/project-id (:default-project-id profile))
+                           (assoc ::bfc/profile-id (:id profile))
+                           (assoc ::bfc/input output)
+                           (v1/import-files!))
+          files        (mapv #(bfc/get-file th/*system* %) (:file-ids result))
+          imported     (first (filter #(some? (cfo/get-tokens-source (:data %))) files))
+          imported-lib (first (filter #(= (:name library) (:name %)) files))]
+      (t/is (some? imported))
+      (t/is (some? imported-lib))
+      (t/is (= (:id imported-lib)
+               (cfo/get-tokens-source (:data imported)))))))
 
 (defn- put-image-object
   "Store a real image from the test files as a storage object."

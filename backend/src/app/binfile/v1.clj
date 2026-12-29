@@ -352,14 +352,15 @@
     (let [detach?    (and (not embed-assets) (not include-libraries))
           thumbnails (->> (bfc/get-file-object-thumbnails cfg file-id)
                           (mapv #(dissoc % :file-id)))
-
-          file       (cond-> (bfc/get-file cfg file-id :realize? true)
+          file       (bfc/get-file cfg file-id :realize? true)
+          team-id    (:team-id file)
+          file       (cond-> file
                        detach?
                        (-> (ctf/detach-external-references file-id)
                            (dissoc :libraries))
 
                        embed-assets
-                       (update :data #(bfc/embed-assets cfg % file-id))
+                       (update :data #(bfc/embed-assets cfg team-id % file-id))
 
                        :always
                        (assoc :thumbnails thumbnails))
@@ -530,7 +531,8 @@
 
 (defmethod read-section :v1/files
   [{:keys [::bfc/input ::bfc/project-id ::bfc/name] :as system}]
-  (let [imported (volatile! #{})]
+  (let [imported (volatile! #{})
+        file-ids (set (-> bfc/*state* deref :files))]
     (doseq [[idx expected-file-id] (d/enumerate (-> bfc/*state* deref :files))]
       (let [file    (read-obj! input)
             media   (read-obj! input)
@@ -554,6 +556,9 @@
           (let [file-id'        (bfc/lookup-index file-id)
                 recover-legacy? (fmg/legacy-page-flows-pending? file)
                 file            (bfc/clean-file-features file)
+                tokens-source   (-> file :data :tokens-source)
+                file            (update file :data bfc/normalize-imported-tokens-source
+                                        file-id tokens-source file-ids)
                 thumbnails      (:thumbnails file)]
 
             (vswap! imported conj file-id)
