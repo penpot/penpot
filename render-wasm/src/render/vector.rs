@@ -1,12 +1,13 @@
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use skia_safe::{self as skia, Canvas, Matrix, Paint, RRect};
 
 use crate::error::Result;
 use crate::shapes::{
     circle_segments_local, has_only_image_fills, merge_fills, radius_to_sigma, rect_segments_local,
-    stroke_to_path, BlurType, Fill, Frame, Path, Rect, Shape, SolidColor, Stroke, StrokeKind,
-    StrokeStyle, Type,
+    stroke_to_path, BlurType, Fill, Frame, Path, Rect, Shadow, Shape, SolidColor, Stroke,
+    StrokeKind, StrokeStyle, Type,
 };
 use crate::state::ShapesPoolRef;
 use crate::uuid::Uuid;
@@ -445,10 +446,12 @@ impl ShapeRenderer for VectorRenderer<'_> {
 // Tree traversal
 // ---------------------------------------------------------------------------
 
-/// Options threaded through the whole traversal. Carries the export root/page
+/// Options shared by the whole traversal. Carries the export root/page
 /// (needed to re-render the backdrop for background blur) and the background
 /// blur strategy for the active canvas.
 struct TreeOpts<'a> {
+    tree: ShapesPoolRef<'a>,
+    scale: f32,
     /// The exported root shape id — the backdrop for any shape is re-rendered
     /// from here.
     root: &'a Uuid,
@@ -464,35 +467,50 @@ struct TreeOpts<'a> {
     /// (so the blur samples only what is *behind* it).
     skip: Option<&'a Uuid>,
     /// Fills the root inherits from its ancestors; backdrops restart from it.
-    root_fills: &'a [Fill],
+    root_fills: Rc<[Fill]>,
+}
+
+/// Options a shape gets from the containers above it.
+#[derive(Clone)]
+struct NodeOpts {
     /// Nearest group's fills, painted by fill-less leaves (GPU `nested_fills`).
-    inherited_fills: &'a [Fill],
+    inherited_fills: Rc<[Fill]>,
     /// Set inside a container's drop-shadow pass: the spread to grow every
     /// shape by.
     silhouette: Option<f32>,
 }
 
-impl<'a> TreeOpts<'a> {
+impl NodeOpts {
     /// Options for `container`'s children: a group hands its fills down, a
     /// frame breaks the inheritance.
-    fn for_children_of<'b>(&self, container: &'b Shape) -> TreeOpts<'b>
-    where
-        'a: 'b,
-    {
-        let inherited_fills: &'b [Fill] = match container.shape_type {
-            Type::Group(_) => &container.fills,
-            _ => &[],
+    fn for_children_of(&self, container: &Shape) -> Self {
+        let inherited_fills: Rc<[Fill]> = match container.shape_type {
+            Type::Group(_) => Rc::from(container.fills.as_slice()),
+            _ => Rc::from([]),
         };
-        TreeOpts {
-            root: self.root,
-            page: self.page,
-            embed_bg_blur: self.embed_bg_blur,
-            skip: self.skip,
-            root_fills: self.root_fills,
+        NodeOpts {
             inherited_fills,
             silhouette: self.silhouette,
         }
     }
+}
+
+/// A group or frame being rendered.
+struct Container<'a> {
+    element: Cow<'a, Shape>,
+    opts: NodeOpts,
+}
+
+/// Pending work of the traversal. Steps are pushed in reverse: the last one
+/// pushed runs first.
+enum Step<'a> {
+    Shape(Uuid, NodeOpts),
+    DropShadow(Rc<Container<'a>>, Shadow),
+    Content(Rc<Container<'a>>),
+    CloseFrame(Rc<Container<'a>>),
+    /// Opens the layer that keeps only what the next shape covers.
+    MaskLayer(skia::Rect),
+    Restore(usize),
 }
 
 /// Depth-first render of the shape tree rooted at `id`. Used for raster export
@@ -538,42 +556,94 @@ fn render_tree_dispatch(
         .map(|shape| shape.inherited_fills(tree))
         .unwrap_or_default();
     let opts = TreeOpts {
+        tree,
+        scale,
         root: id,
         page,
         embed_bg_blur,
         skip: None,
-        root_fills: &root_fills,
-        inherited_fills: &root_fills,
-        silhouette: None,
+        root_fills: root_fills.into(),
     };
-    render_tree_inner(shared, canvas, id, tree, scale, &opts)
+    render_from_root(shared, canvas, &opts)
 }
 
-fn render_tree_inner(
+/// Renders the tree with a list of pending steps. A loop, because recursion
+/// would use stack for every nesting level.
+fn render_from_root(shared: &mut RenderResources, canvas: &Canvas, opts: &TreeOpts) -> Result<()> {
+    let root_opts = NodeOpts {
+        inherited_fills: opts.root_fills.clone(),
+        silhouette: None,
+    };
+    let mut steps = vec![Step::Shape(*opts.root, root_opts)];
+
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Shape(id, node) => {
+                if let Some(container) = render_shape(shared, canvas, &id, opts, node)? {
+                    open_container(canvas, container, &mut steps);
+                }
+            }
+            Step::DropShadow(container, shadow) => {
+                render_container_drop_shadow(shared, canvas, &container, shadow, opts, &mut steps)?;
+            }
+            Step::Content(container) => {
+                let group = match &container.element.shape_type {
+                    Type::Group(group) => Some(*group),
+                    _ => None,
+                };
+                if let Some(group) = group {
+                    render_group(canvas, &container, group.masked, opts, &mut steps);
+                } else {
+                    render_frame(shared, canvas, container, opts, &mut steps)?;
+                }
+            }
+            Step::CloseFrame(container) => {
+                close_frame(shared, canvas, &container.element, opts.scale)?;
+            }
+            Step::MaskLayer(bounds) => {
+                let mut mask_paint = Paint::default();
+                mask_paint.set_blend_mode(skia::BlendMode::DstIn);
+                canvas.save_layer(
+                    &skia::canvas::SaveLayerRec::default()
+                        .bounds(&bounds)
+                        .paint(&mask_paint),
+                );
+            }
+            Step::Restore(count) => {
+                for _ in 0..count {
+                    canvas.restore();
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renders a leaf, or returns the container whose steps come next.
+fn render_shape<'a>(
     shared: &mut RenderResources,
     canvas: &Canvas,
     id: &Uuid,
-    tree: ShapesPoolRef,
-    scale: f32,
-    opts: &TreeOpts,
-) -> Result<()> {
+    opts: &TreeOpts<'a>,
+    node: NodeOpts,
+) -> Result<Option<Container<'a>>> {
     // When re-rendering a backdrop, omit the blur shape's own subtree so it only
     // samples what is behind it.
     if opts.skip == Some(id) {
-        return Ok(());
+        return Ok(None);
     }
 
-    let Some(element) = tree.get(id) else {
-        return Ok(());
+    let Some(element) = opts.tree.get(id) else {
+        return Ok(None);
     };
 
     if element.hidden {
-        return Ok(());
+        return Ok(None);
     }
-    let silhouette = opts
-        .silhouette
-        .map(|spread| silhouette_shape(element, spread));
-    let element: &Shape = silhouette.as_deref().unwrap_or(element);
+    let element = match node.silhouette {
+        Some(spread) => silhouette_shape(element, spread),
+        None => Cow::Borrowed(element),
+    };
 
     // Background blur samples already-drawn content behind the shape, so it must
     // run before the shape (and its subtree) paints. SVGRaw is excluded,
@@ -583,21 +653,19 @@ fn render_tree_inner(
         if let Some(blur) = element.visible_background_blur() {
             if blur.value > 0.0 {
                 if opts.embed_bg_blur {
-                    render_background_blur_image(shared, canvas, element, tree, scale, opts)?;
+                    render_background_blur_image(shared, canvas, &element, opts)?;
                 } else {
-                    render_background_blur_backdrop(canvas, element, blur.value * scale);
+                    render_background_blur_backdrop(canvas, &element, blur.value * opts.scale);
                 }
             }
         }
     }
 
     match &element.shape_type {
-        Type::Group(group) => {
-            render_group(shared, canvas, element, group.masked, tree, scale, opts)?;
-        }
-        Type::Frame(_) => {
-            render_frame(shared, canvas, element, tree, scale, opts)?;
-        }
+        Type::Group(_) | Type::Frame(_) => Ok(Some(Container {
+            element,
+            opts: node,
+        })),
         // Leaf types listed explicitly (no `_`) so a new Type must be handled.
         Type::Rect(_)
         | Type::Circle
@@ -605,16 +673,39 @@ fn render_tree_inner(
         | Type::Bool(_)
         | Type::Text(_)
         | Type::SVGRaw(_) => {
-            let fills = if element.inherits_fills() {
-                opts.inherited_fills
+            let fills: &[Fill] = if element.inherits_fills() {
+                &node.inherited_fills
             } else {
-                element.fills.as_slice()
+                &element.fills
             };
-            render_leaf(shared, canvas, element, fills, scale, opts.silhouette)?;
+            render_leaf(shared, canvas, &element, fills, opts.scale, node.silhouette)?;
+            Ok(None)
         }
     }
+}
 
-    Ok(())
+/// Queues a container: its drop shadows, below its opacity/clip layer, and
+/// then its content. The content's steps restore the first `save`.
+fn open_container<'a>(canvas: &Canvas, container: Container<'a>, steps: &mut Vec<Step<'a>>) {
+    canvas.save();
+
+    canvas.save();
+    let matrix = container.element.centered_transform();
+    clip_out_drop_shadow_underneath(canvas, &container.element, &matrix);
+
+    let shadows: Vec<Shadow> = container.element.drop_shadows_visible().copied().collect();
+    let container = Rc::new(container);
+    steps.push(Step::Content(container.clone()));
+    steps.push(Step::Restore(1)); // shadow clip
+    for shadow in shadows.into_iter().rev() {
+        steps.push(Step::DropShadow(container.clone(), shadow));
+    }
+}
+
+fn push_children(children: &[Uuid], opts: &NodeOpts, steps: &mut Vec<Step>) {
+    for child_id in children.iter().rev() {
+        steps.push(Step::Shape(*child_id, opts.clone()));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -717,10 +808,9 @@ fn render_background_blur_image(
     shared: &mut RenderResources,
     canvas: &Canvas,
     shape: &Shape,
-    tree: ShapesPoolRef,
-    scale: f32,
     opts: &TreeOpts,
 ) -> Result<()> {
+    let scale = opts.scale;
     let bounds = opts.page;
     let width = (bounds.width() * scale).ceil() as i32;
     let height = (bounds.height() * scale).ceil() as i32;
@@ -739,15 +829,15 @@ fn render_background_blur_image(
         oc.scale((scale, scale));
         oc.translate((-bounds.left(), -bounds.top()));
         let sub = TreeOpts {
+            tree: opts.tree,
+            scale,
             root: opts.root,
             page: opts.page,
             embed_bg_blur: false,
             skip: Some(&shape.id),
-            root_fills: opts.root_fills,
-            inherited_fills: opts.root_fills,
-            silhouette: None,
+            root_fills: opts.root_fills.clone(),
         };
-        render_tree_inner(shared, oc, opts.root, tree, scale, &sub)?;
+        render_from_root(shared, oc, &sub)?;
     }
     let image = surface.image_snapshot();
 
@@ -826,22 +916,19 @@ fn render_background_blur_image(
 // ---------------------------------------------------------------------------
 
 fn render_group(
-    shared: &mut RenderResources,
     canvas: &Canvas,
-    element: &Shape,
+    container: &Container,
     masked: bool,
-    tree: ShapesPoolRef,
-    scale: f32,
     opts: &TreeOpts,
-) -> Result<()> {
+    steps: &mut Vec<Step>,
+) {
+    let element: &Shape = &container.element;
+    let (tree, scale) = (opts.tree, opts.scale);
+
     // A group has no geometry of its own and does NOT propagate a transform to
     // its children: child shapes are stored in absolute coordinates and each
     // applies its own `centered_transform`. (Concatenating the group transform
     // here would double-apply it to children — visible on rotated/nested groups.)
-    canvas.save();
-
-    // Group drop shadow: subtree silhouette, below the opacity/clip layer.
-    render_container_drop_shadows(shared, canvas, element, tree, scale, false, opts)?;
 
     // Layer for opacity / blend mode (and group-level layer blur)
     let needs_layer = element.needs_layer();
@@ -868,98 +955,74 @@ fn render_group(
     }
 
     let children: Vec<Uuid> = element.children_ids_iter_forward(false).copied().collect();
-    let child_opts = opts.for_children_of(element);
+    let child_opts = container.opts.for_children_of(element);
+
+    // The opacity/blend layer and the save in `open_container`.
+    steps.push(Step::Restore(1 + usize::from(needs_layer)));
 
     if masked {
         // Inner shadows filter the masked pixels, so they follow the mask's
         // outline. The canvas matrix already carries `scale`.
-        let inner_shadows = element.masked_group_inner_shadow_filter();
-        if let Some(filter) = &inner_shadows {
+        if let Some(filter) = element.masked_group_inner_shadow_filter() {
             let mut paint = Paint::default();
-            paint.set_image_filter(filter.clone());
+            paint.set_image_filter(filter);
             canvas.save_layer(
                 &skia::canvas::SaveLayerRec::default()
                     .bounds(&element.extrect(tree, scale))
                     .paint(&paint),
             );
+            steps.push(Step::Restore(1));
         }
-        render_masked_children(shared, canvas, element, &children, tree, scale, &child_opts)?;
-        if inner_shadows.is_some() {
-            canvas.restore(); // inner shadow layer
-        }
+        render_masked_children(canvas, element, &children, opts, &child_opts, steps);
     } else {
-        for child_id in &children {
-            render_tree_inner(shared, canvas, child_id, tree, scale, &child_opts)?;
-        }
+        push_children(&children, &child_opts, steps);
     }
-
-    if needs_layer {
-        canvas.restore(); // opacity/blend layer
-    }
-    canvas.restore();
-    Ok(())
 }
 
 fn render_masked_children(
-    shared: &mut RenderResources,
     canvas: &Canvas,
     element: &Shape,
     children: &[Uuid],
-    tree: ShapesPoolRef,
-    scale: f32,
-    child_opts: &TreeOpts,
-) -> Result<()> {
-    let subtree_bounds = element.extrect(tree, scale);
+    opts: &TreeOpts,
+    child_opts: &NodeOpts,
+    steps: &mut Vec<Step>,
+) {
+    let subtree_bounds = element.extrect(opts.tree, opts.scale);
     canvas.save_layer(
         &skia::canvas::SaveLayerRec::default()
             .bounds(&subtree_bounds)
             .paint(&Paint::default()),
     );
 
-    for child_id in children {
-        render_tree_inner(shared, canvas, child_id, tree, scale, child_opts)?;
-    }
-
+    steps.push(Step::Restore(1)); // composition layer
     if let Some(mask_id) = element.mask_id() {
-        let mut mask_paint = Paint::default();
-        mask_paint.set_blend_mode(skia::BlendMode::DstIn);
-        canvas.save_layer(
-            &skia::canvas::SaveLayerRec::default()
-                .bounds(&subtree_bounds)
-                .paint(&mask_paint),
-        );
-        render_tree_inner(shared, canvas, &mask_id, tree, scale, child_opts)?;
-        canvas.restore(); // mask layer
+        steps.push(Step::Restore(1)); // mask layer
+        steps.push(Step::Shape(mask_id, child_opts.clone()));
+        steps.push(Step::MaskLayer(subtree_bounds));
     }
-
-    canvas.restore(); // composition layer
-    Ok(())
+    push_children(children, child_opts, steps);
 }
 
 // ---------------------------------------------------------------------------
 // Frames
 // ---------------------------------------------------------------------------
 
-fn render_frame(
+fn render_frame<'a>(
     shared: &mut RenderResources,
     canvas: &Canvas,
-    element: &Shape,
-    tree: ShapesPoolRef,
-    scale: f32,
+    container: Rc<Container<'a>>,
     opts: &TreeOpts,
+    steps: &mut Vec<Step<'a>>,
 ) -> Result<()> {
+    let element: &Shape = &container.element;
+    let (tree, scale) = (opts.tree, opts.scale);
+
     // A frame's own geometry (background, clip, strokes) is placed by its
     // `centered_transform`, but — like groups — it does NOT propagate that
     // transform to its children, which are stored in absolute coordinates. So
     // the transform is applied only around the frame's own draws; children are
     // rendered untransformed.
     let matrix = element.centered_transform();
-
-    canvas.save();
-
-    // Frame drop shadow: background + subtree silhouette, below the clip layer
-    // so it extends outside the frame bounds.
-    render_container_drop_shadows(shared, canvas, element, tree, scale, true, opts)?;
 
     let needs_layer = element.needs_layer();
 
@@ -1004,7 +1067,7 @@ fn render_frame(
         let mut renderer = VectorRenderer::new(canvas, shared, scale, true);
         // The opacity/blend layer above carries the frame's layer blur.
         renderer.blur_in_layer = needs_layer;
-        renderer.silhouette = opts.silhouette;
+        renderer.silhouette = container.opts.silhouette;
         renderer.draw_fills(element, &element.fills)?;
         renderer.draw_fill_inner_shadows(element)?;
         canvas.restore();
@@ -1012,96 +1075,96 @@ fn render_frame(
 
     // Children (absolute coords, no frame transform).
     let children = children_paint_order(tree, element);
-    let child_opts = opts.for_children_of(element);
-    for child_id in &children {
-        render_tree_inner(shared, canvas, child_id, tree, scale, &child_opts)?;
-    }
-    canvas.restore(); // content clip
+    let child_opts = container.opts.for_children_of(element);
+    steps.push(Step::CloseFrame(container));
+    steps.push(Step::Restore(1)); // content clip
+    push_children(&children, &child_opts, steps);
+    Ok(())
+}
 
+/// Finishes a frame once its children are painted and its clip is gone.
+fn close_frame(
+    shared: &mut RenderResources,
+    canvas: &Canvas,
+    element: &Shape,
+    scale: f32,
+) -> Result<()> {
     // Strokes over children, outside the frame content clip.
     let visible_strokes: Vec<&Stroke> = element.visible_strokes().collect();
     if !visible_strokes.is_empty() {
         canvas.save();
-        canvas.concat(&matrix);
+        canvas.concat(&element.centered_transform());
         let mut renderer = VectorRenderer::new(canvas, shared, scale, true);
         renderer.draw_strokes(element, &visible_strokes)?;
         canvas.restore();
     }
 
-    if needs_layer {
+    if element.needs_layer() {
         canvas.restore(); // opacity/blend layer
     }
     canvas.restore();
     Ok(())
 }
 
-/// Drop shadows for a container: render the subtree into a drop-shadow filter
-/// layer (its alpha becomes the shadow). `draw_fills` includes the frame
-/// background in the silhouette.
-fn render_container_drop_shadows(
+/// One drop shadow of a container: render the subtree into a drop-shadow
+/// filter layer (its alpha becomes the shadow). A frame adds its background to
+/// the silhouette.
+fn render_container_drop_shadow(
     shared: &mut RenderResources,
     canvas: &Canvas,
-    element: &Shape,
-    tree: ShapesPoolRef,
-    scale: f32,
-    draw_fills: bool,
+    container: &Container,
+    mut shadow: Shadow,
     opts: &TreeOpts,
+    steps: &mut Vec<Step>,
 ) -> Result<()> {
-    let subtree_bounds = element.extrect(tree, scale);
+    let element: &Shape = &container.element;
     let matrix = element.centered_transform();
-    canvas.save();
-    clip_out_drop_shadow_underneath(canvas, element, &matrix);
-    for shadow in element.drop_shadows_visible() {
-        // The offset is local to the container, like the GPU frame shadow.
-        let mut shadow = *shadow;
-        let offset = matrix.map_vector(shadow.offset);
-        shadow.offset = (offset.x, offset.y);
-        let Some(filter) = shadow.get_drop_shadow_blur_filter() else {
-            continue;
-        };
-        let mut paint = Paint::default();
-        paint.set_image_filter(filter);
-        canvas.save_layer(
-            &skia::canvas::SaveLayerRec::default()
-                .bounds(&subtree_bounds)
-                .paint(&paint),
-        );
 
-        // Spread grows every silhouette shape instead of dilating the layer.
-        let spread = opts.silhouette.unwrap_or(0.0) + shadow.spread.max(0.0);
-        if draw_fills && element.has_only_image_fills() {
-            canvas.save();
-            canvas.concat(&matrix);
-            draw_image_silhouette(shared, canvas, element, &element.fills, spread)?;
-            canvas.restore();
-        } else if draw_fills && !element.fills.is_empty() {
-            let mut background = Cow::Borrowed(element);
-            if spread > 0.0 {
-                background.to_mut().selrect.outset((spread, spread));
-            }
-            canvas.save();
-            canvas.concat(&matrix);
-            let mut renderer = VectorRenderer::new(canvas, shared, scale, true);
-            renderer.draw_fills(&background, &[Fill::Solid(SolidColor(skia::Color::BLACK))])?;
-            canvas.restore();
+    // The offset is local to the container, like the GPU frame shadow.
+    let offset = matrix.map_vector(shadow.offset);
+    shadow.offset = (offset.x, offset.y);
+    let Some(filter) = shadow.get_drop_shadow_blur_filter() else {
+        return Ok(());
+    };
+    let mut paint = Paint::default();
+    paint.set_image_filter(filter);
+    canvas.save_layer(
+        &skia::canvas::SaveLayerRec::default()
+            .bounds(&element.extrect(opts.tree, opts.scale))
+            .paint(&paint),
+    );
+
+    // Spread grows every silhouette shape instead of dilating the layer.
+    let spread = container.opts.silhouette.unwrap_or(0.0) + shadow.spread.max(0.0);
+    let draw_fills = matches!(element.shape_type, Type::Frame(_));
+    if draw_fills && element.has_only_image_fills() {
+        canvas.save();
+        canvas.concat(&matrix);
+        draw_image_silhouette(shared, canvas, element, &element.fills, spread)?;
+        canvas.restore();
+    } else if draw_fills && !element.fills.is_empty() {
+        let mut background = Cow::Borrowed(element);
+        if spread > 0.0 {
+            background.to_mut().selrect.outset((spread, spread));
         }
-
-        let children = children_paint_order(tree, element);
-        let child_opts = TreeOpts {
-            silhouette: Some(spread),
-            ..opts.for_children_of(element)
-        };
-        if element.is_masked_group() {
-            render_masked_children(shared, canvas, element, &children, tree, scale, &child_opts)?;
-        } else {
-            for child_id in &children {
-                render_tree_inner(shared, canvas, child_id, tree, scale, &child_opts)?;
-            }
-        }
-
+        canvas.save();
+        canvas.concat(&matrix);
+        let mut renderer = VectorRenderer::new(canvas, shared, opts.scale, true);
+        renderer.draw_fills(&background, &[Fill::Solid(SolidColor(skia::Color::BLACK))])?;
         canvas.restore();
     }
-    canvas.restore();
+
+    let children = children_paint_order(opts.tree, element);
+    let child_opts = NodeOpts {
+        silhouette: Some(spread),
+        ..container.opts.for_children_of(element)
+    };
+    steps.push(Step::Restore(1)); // shadow layer
+    if element.is_masked_group() {
+        render_masked_children(canvas, element, &children, opts, &child_opts, steps);
+    } else {
+        push_children(&children, &child_opts, steps);
+    }
     Ok(())
 }
 
@@ -1789,5 +1852,46 @@ fn clip_to_shape(canvas: &Canvas, shape: &Shape, antialias: bool) {
         Type::Text(_) | Type::SVGRaw(_) | Type::Group(_) => {
             canvas.clip_rect(*container, skia::ClipOp::Intersect, antialias);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::globals::TestRenderResourcesGuard;
+    use crate::shapes::Group;
+    use crate::state::ShapesPool;
+    use crate::utils::{add_nested_shapes, run_with_small_stack};
+
+    /// Renders 300 nested containers and checks that the rect inside them is
+    /// painted and that every canvas save is restored.
+    fn assert_renders_nested(container: fn() -> Type) {
+        run_with_small_stack(move || {
+            let mut pool = ShapesPool::new();
+            let (outer, _) = add_nested_shapes(&mut pool, 300, container);
+            let mut resources = RenderResources::try_new_headless().expect("headless resources");
+            let _guard = TestRenderResourcesGuard::install(&mut resources);
+            let mut surface = skia::surfaces::raster_n32_premul((100, 100)).expect("surface");
+            let canvas = surface.canvas();
+            let page = skia::Rect::from_wh(100.0, 100.0);
+            let saves = canvas.save_count();
+
+            render_tree(&mut resources, canvas, &outer, &pool, 1.0, page).expect("render");
+
+            assert_eq!(canvas.save_count(), saves);
+            let pixels = surface.image_snapshot();
+            let pixels = pixels.peek_pixels().expect("pixels");
+            assert_eq!(pixels.get_color((50, 50)), skia::Color::RED);
+        });
+    }
+
+    #[test]
+    fn renders_deeply_nested_groups() {
+        assert_renders_nested(|| Type::Group(Group::default()));
+    }
+
+    #[test]
+    fn renders_deeply_nested_boards() {
+        assert_renders_nested(|| Type::Frame(Frame::default()));
     }
 }

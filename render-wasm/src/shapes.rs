@@ -1400,18 +1400,8 @@ impl Shape {
         include_hidden: bool,
         include_self: bool,
     ) -> Vec<Uuid> {
-        let all_children = self.children_ids_iter(include_hidden).flat_map(|id| {
-            shapes
-                .get(id)
-                .map(|s| s.all_children(shapes, include_hidden, true))
-                .unwrap_or_default()
-        });
-
-        if include_self {
-            once(self.id).chain(all_children).collect()
-        } else {
-            all_children.collect()
-        }
+        self.all_children_iter(shapes, include_hidden, include_self)
+            .collect()
     }
 
     pub fn all_children_iter<'a>(
@@ -1420,12 +1410,17 @@ impl Shape {
         include_hidden: bool,
         include_self: bool,
     ) -> Box<dyn Iterator<Item = Uuid> + 'a> {
-        let all_children = self.children_ids_iter(include_hidden).flat_map(move |id| {
-            if let Some(shape) = shapes.get(id) {
-                shape.all_children_iter(shapes, include_hidden, true)
-            } else {
-                Box::new(std::iter::empty())
-            }
+        let mut pending: Vec<&Uuid> = self.children_ids_iter(include_hidden).collect();
+        pending.reverse();
+
+        let all_children = std::iter::from_fn(move || loop {
+            let Some(shape) = shapes.get(pending.pop()?) else {
+                continue;
+            };
+            let first_child = pending.len();
+            pending.extend(shape.children_ids_iter(include_hidden));
+            pending[first_child..].reverse();
+            return Some(shape.id);
         });
 
         if include_self {

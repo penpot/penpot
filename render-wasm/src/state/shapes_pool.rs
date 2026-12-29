@@ -237,6 +237,9 @@ impl ShapesPoolImpl {
                     let mut modified_shape =
                         shape.transformed(self.modifiers.get(&idx), self.structure.get(&idx));
 
+                    if modified_shape.is_bool() {
+                        self.compute_nested_bools(&modified_shape);
+                    }
                     if self.to_update_bool(&modified_shape) {
                         math_bools::update_bool_to_path(&mut modified_shape, self);
                     }
@@ -583,6 +586,31 @@ impl ShapesPoolImpl {
         }
     }
 
+    /// Fills the cache of the bools under `shape`, deepest first, so that
+    /// updating `shape` does not recurse once per nested bool.
+    fn compute_nested_bools(&self, shape: &Shape) {
+        let mut pending = shape.children_ids(true);
+        let mut bools = Vec::new();
+
+        while let Some(id) = pending.pop() {
+            let Some(&idx) = self.uuid_to_idx.get(&id) else {
+                continue;
+            };
+            let child = &self.shapes[idx];
+            if child.is_bool() {
+                match self.modified_shape_cache.get(&idx) {
+                    Some(cell) if cell.get().is_none() => bools.push(id),
+                    _ => continue,
+                }
+            }
+            pending.extend(child.children_ids_iter(true).copied());
+        }
+
+        for id in bools.iter().rev() {
+            self.get(id);
+        }
+    }
+
     fn to_update_bool(&self, shape: &Shape) -> bool {
         if !shape.is_bool() {
             return false;
@@ -650,6 +678,29 @@ mod tests {
 
         pool.get_mut(&id).expect("shape").set_opacity(0.5);
         assert_eq!(pool.get(&id).expect("shape").opacity, 0.5);
+    }
+
+    #[test]
+    fn moving_a_shape_inside_deeply_nested_bools_updates_the_outer_bool() {
+        crate::utils::run_with_small_stack(|| {
+            let mut pool = ShapesPool::new();
+            let (outer, inner) = crate::utils::add_nested_shapes(&mut pool, 1000, || {
+                shapes::Type::Bool(shapes::Bool::default())
+            });
+
+            pool.set_modifiers(FxHashMap::from_iter([(
+                inner,
+                skia::Matrix::translate((10.0, 0.0)),
+            )]));
+
+            let shapes::Type::Bool(data) = &pool.get(&outer).expect("outer").shape_type else {
+                panic!("expected a bool");
+            };
+            assert!(matches!(
+                data.path.segments()[0],
+                shapes::Segment::MoveTo((x, _)) if x == 10.0
+            ));
+        });
     }
 
     fn pool_with_parent_and_child() -> (ShapesPool, Uuid, Uuid) {
