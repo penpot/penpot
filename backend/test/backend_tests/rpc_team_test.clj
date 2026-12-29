@@ -1640,6 +1640,140 @@
       (t/is (= 1 (:call-count @mock))))))
 
 
+(t/deftest create-team-access-request-rejects-file-from-another-team
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [requester (th/create-profile* 1 {:is-active true :email "requester@bar.com"})
+          victim    (th/create-profile* 2 {:is-active true :email "victim@bar.com"})
+          team-a    (th/create-team* 1 {:profile-id (:id requester)})
+          team-b    (th/create-team* 2 {:profile-id (:id victim)})
+          proj-b    (th/create-project* 1 {:profile-id (:id victim)
+                                           :team-id (:id team-b)})
+          file-b    (th/create-file* 1 {:profile-id (:id victim)
+                                        :project-id (:id proj-b)})
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :team-id (:id team-a)
+                     :file-id (:id file-b)}
+          out       (th/command! data)
+          edata     (-> out :error ex-data)
+          requests  (th/db-query :team-access-request
+                                 {:requester-id (:id requester)})]
+      (t/is (not (th/success? out)))
+      (t/is (= 0 (:call-count @mock)))
+      (t/is (= :not-found (:type edata)))
+      (t/is (= :object-not-found (:code edata)))
+      (t/is (empty? requests)))))
+
+(t/deftest create-team-access-request-accepts-file-with-matching-team-id
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [owner     (th/create-profile* 1 {:is-active true :email "owner@bar.com"})
+          requester (th/create-profile* 2 {:is-active true :email "requester@bar.com"})
+          team      (th/create-team* 1 {:profile-id (:id owner)})
+          proj      (th/create-project* 1 {:profile-id (:id owner)
+                                           :team-id (:id team)})
+          file      (th/create-file* 1 {:profile-id (:id owner)
+                                        :project-id (:id proj)})
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :team-id (:id team)
+                     :file-id (:id file)}
+          out       (th/command! data)
+          requests  (th/db-query :team-access-request
+                                 {:team-id (:id team)
+                                  :requester-id (:id requester)})]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= 1 (count requests))))))
+
+(t/deftest create-team-access-request-with-team-id-only
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [owner     (th/create-profile* 1 {:is-active true :email "owner@bar.com"})
+          requester (th/create-profile* 2 {:is-active true :email "requester@bar.com"})
+          team      (th/create-team* 1 {:profile-id (:id owner)})
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :team-id (:id team)}
+          out       (th/command! data)
+          requests  (th/db-query :team-access-request
+                                 {:team-id (:id team)
+                                  :requester-id (:id requester)})]
+      (t/is (th/success? out))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= 1 (count requests))))))
+
+(t/deftest create-team-access-request-rejects-file-moved-between-check-and-read
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [owner     (th/create-profile* 1 {:is-active true :email "owner@bar.com"})
+          requester (th/create-profile* 2 {:is-active true :email "requester@bar.com"})
+          team-a    (th/create-team* 1 {:profile-id (:id owner)})
+          team-b    (th/create-team* 2 {:profile-id (:id owner)})
+          proj-a    (th/create-project* 1 {:profile-id (:id owner)
+                                           :team-id (:id team-a)})
+          proj-b    (th/create-project* 2 {:profile-id (:id owner)
+                                           :team-id (:id team-b)})
+          file      (th/create-file* 1 {:profile-id (:id owner)
+                                        :project-id (:id proj-a)})
+          original  teams/get-team-for-file
+          moved?    (atom false)
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :team-id (:id team-a)
+                     :file-id (:id file)}]
+      (with-redefs [teams/get-team-for-file
+                    (fn [conn file-id]
+                      (let [team (original conn file-id)]
+                        (when (compare-and-set! moved? false true)
+                          (th/db-update! :file
+                                         {:project-id (:id proj-b)}
+                                         {:id file-id}))
+                        team))]
+        (let [out      (th/command! data)
+              edata    (-> out :error ex-data)
+              requests (th/db-query :team-access-request
+                                    {:requester-id (:id requester)})]
+          (t/is (not (th/success? out)))
+          (t/is (= 0 (:call-count @mock)))
+          (t/is (= :not-found (:type edata)))
+          (t/is (= :object-not-found (:code edata)))
+          (t/is (= (:id proj-b) (:project-id (th/db-get :file {:id (:id file)}))))
+          (t/is (empty? requests)))))))
+
+(t/deftest create-team-access-request-rejects-file-moved-between-lookup-and-read
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [owner     (th/create-profile* 1 {:is-active true :email "owner@bar.com"})
+          requester (th/create-profile* 2 {:is-active true :email "requester@bar.com"})
+          team-a    (th/create-team* 1 {:profile-id (:id owner)})
+          team-b    (th/create-team* 2 {:profile-id (:id owner)})
+          proj-a    (th/create-project* 1 {:profile-id (:id owner)
+                                           :team-id (:id team-a)})
+          proj-b    (th/create-project* 2 {:profile-id (:id owner)
+                                           :team-id (:id team-b)})
+          file      (th/create-file* 1 {:profile-id (:id owner)
+                                        :project-id (:id proj-a)})
+          original  teams/get-team-for-file
+          moved?    (atom false)
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :file-id (:id file)}]
+      (with-redefs [teams/get-team-for-file
+                    (fn [conn file-id]
+                      (let [team (original conn file-id)]
+                        (when (compare-and-set! moved? false true)
+                          (th/db-update! :file
+                                         {:project-id (:id proj-b)}
+                                         {:id file-id}))
+                        team))]
+        (let [out      (th/command! data)
+              edata    (-> out :error ex-data)
+              requests (th/db-query :team-access-request
+                                    {:requester-id (:id requester)})]
+          (t/is (not (th/success? out)))
+          (t/is (= 0 (:call-count @mock)))
+          (t/is (= :not-found (:type edata)))
+          (t/is (= :object-not-found (:code edata)))
+          (t/is (= (:id proj-b) (:project-id (th/db-get :file {:id (:id file)}))))
+          (t/is (empty? requests)))))))
+
 (t/deftest create-team-access-request-owner-muted
   (with-mocks [mock {:target 'app.email/send-template :return nil}]
     (let [owner       (th/create-profile* 1 {:is-active true :is-muted true :email "owner@bar.com"})
@@ -1712,6 +1846,33 @@
         (t/is (= :restriction (:type edata)))
         (t/is (= :email-has-permanent-bounces (:code edata)))
         (t/is (= "private" (:email edata)))))))
+
+(t/deftest create-team-access-request-owner-complaint-hides-email
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [owner     (th/create-profile* 1 {:is-active true :email "owner@bar.com"})
+          requester (th/create-profile* 2 {:is-active true :email "requester@bar.com"})
+          team      (th/create-team* 1 {:profile-id (:id owner)})
+          proj      (th/create-project* 1 {:profile-id (:id owner)
+                                           :team-id (:id team)})
+          file      (th/create-file* 1 {:profile-id (:id owner)
+                                        :project-id (:id proj)})
+          pool      (:app.db/pool th/*system*)
+          data      {::th/type :create-team-access-request
+                     ::rpc/profile-id (:id requester)
+                     :file-id (:id file)}]
+
+      (th/create-global-complaint-for pool {:type :complaint :email "owner@bar.com"})
+      (let [out      (th/command! data)
+            edata    (-> out :error ex-data)
+            requests (th/db-query :team-access-request
+                                  {:requester-id (:id requester)})]
+
+        (t/is (not (th/success? out)))
+        (t/is (= 0 (:call-count @mock)))
+        (t/is (= :restriction (:type edata)))
+        (t/is (= :email-has-complaints (:code edata)))
+        (t/is (= "private" (:email edata)))
+        (t/is (empty? requests))))))
 
 (t/deftest create-team-access-request-requester-bounce
   (with-mocks [mock {:target 'app.email/send-template :return nil}]

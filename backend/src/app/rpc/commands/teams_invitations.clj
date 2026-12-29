@@ -794,6 +794,13 @@
         (bfc/file->response)
         (assoc :page-id (-> file :data :pages first)))))
 
+(defn- check-team-file-relation
+  [team-id file-team-id]
+  (when-not (= team-id file-team-id)
+    (ex/raise :type :not-found
+              :code :object-not-found
+              :hint "database object not found")))
+
 (def ^:private schema:create-team-access-request
   [:and
    [:map {:title "create-team-access-request"}
@@ -814,54 +821,58 @@
   [{:keys [::db/conn] :as cfg}
    {:keys [::rpc/profile-id file-id team-id is-viewer] :as params}]
 
-  (let [requester  (profile/get-profile conn profile-id)
-        team       (if team-id
-                     (->> (db/get-by-id conn :team team-id)
-                          (teams/decode-row))
-                     (teams/get-team-for-file conn file-id))
+  (let [requester (profile/get-profile conn profile-id)
+        team      (if team-id
+                    (->> (db/get-by-id conn :team team-id)
+                         (teams/decode-row))
+                    (teams/get-team-for-file conn file-id))]
+    (when (and (some? (:team-id params)) (some? file-id))
+      (check-team-file-relation (:team-id params)
+                                (:id (teams/get-team-for-file conn file-id))))
 
-        team-id    (:id team)
+    (let [team-id    (:id team)
+          team-owner (get-team-owner conn team-id)
+          file       (when (some? file-id)
+                       (get-file-for-team-access-request cfg file-id))]
 
-        team-owner (get-team-owner conn team-id)
+      (when (some? file)
+        (check-team-file-relation team-id (:team-id file)))
 
-        file       (when (some? file-id)
-                     (get-file-for-team-access-request cfg file-id))]
+      (-> cfg
+          (assoc ::quotes/profile-id profile-id)
+          (assoc ::quotes/team-id team-id)
+          (quotes/check! {::quotes/id ::quotes/team-access-requests-per-team}
+                         {::quotes/id ::quotes/team-access-requests-per-requester}))
 
-    (-> cfg
-        (assoc ::quotes/profile-id profile-id)
-        (assoc ::quotes/team-id team-id)
-        (quotes/check! {::quotes/id ::quotes/team-access-requests-per-team}
-                       {::quotes/id ::quotes/team-access-requests-per-requester}))
+      (teams/check-profile-muted conn requester)
+      (teams/check-email-bounce conn (:email team-owner) false)
+      (teams/check-email-spam conn (:email team-owner) false)
 
-    (teams/check-profile-muted conn requester)
-    (teams/check-email-bounce conn (:email team-owner) false)
-    (teams/check-email-spam conn (:email team-owner) true)
+      (let [request (upsert-team-access-request cfg team-id profile-id)
+            template (cond
+                       (and (some? file) (:is-default team) is-viewer)
+                       "request-file-access-yourpenpot-view"
 
-    (let [request (upsert-team-access-request cfg team-id profile-id)
-          template (cond
-                     (and (some? file) (:is-default team) is-viewer)
-                     "request-file-access-yourpenpot-view"
+                       (and (some? file) (:is-default team))
+                       "request-file-access-yourpenpot"
 
-                     (and (some? file) (:is-default team))
-                     "request-file-access-yourpenpot"
+                       (some? file)
+                       "request-file-access"
 
-                     (some? file)
-                     "request-file-access"
+                       :else
+                       "request-team-access")]
 
-                     :else
-                     "request-team-access")]
+        (eml/send-template cfg {::eml/reuse-conn true
+                                ::eml/template template
+                                :public-uri (cf/get :public-uri)
+                                :to (:email team-owner)
+                                :requested-by (:fullname requester)
+                                :requested-by-email (:email requester)
+                                :team-name (:name team)
+                                :team-id team-id
+                                :file-name (:name file)
+                                :file-id file-id
+                                :page-id (:page-id file)})
 
-      (eml/send-template cfg {::eml/reuse-conn true
-                              ::eml/template template
-                              :public-uri (cf/get :public-uri)
-                              :to (:email team-owner)
-                              :requested-by (:fullname requester)
-                              :requested-by-email (:email requester)
-                              :team-name (:name team)
-                              :team-id team-id
-                              :file-name (:name file)
-                              :file-id file-id
-                              :page-id (:page-id file)})
-
-      (with-meta {:request request}
-        {::audit/props {:request 1}}))))
+        (with-meta {:request request}
+          {::audit/props {:request 1}})))))
