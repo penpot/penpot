@@ -1153,9 +1153,10 @@
 
 (def ^:private sql:retry-job
   "UPDATE job
-      SET status='retry', modified_at=?, scheduled_at=?, retry_num=?, error=?
+      SET status='retry', modified_at=?, scheduled_at=GREATEST(?::timestamptz, scheduled_at + interval '1 millisecond'), retry_num=?, error=?
     WHERE id=?
-      AND status IN ('running','retry')
+      AND status='running'
+      AND scheduled_at=?
     RETURNING retry_num")
 
 (defn retry-job
@@ -1165,9 +1166,10 @@
   how we got there, one of `:backoff` or `:noop`. A backoff increments the
   counter, a noop keeps it, so the event always reports the attempt that
   counts against `max-retries`: a noop retry re-reports the same number,
-  because it consumed no budget. Returns the number of affected rows; a
-  terminal job is left untouched and writes no event."
-  [cfg job-id next-retry-num scheduled-at error reason]
+  because it consumed no budget. The retry must match the schedule of
+  the claimed attempt; the next schedule is at least one millisecond later.
+  Returns the number of affected rows; a stale or terminal job writes no event."
+  [cfg job-id expected-at next-retry-num scheduled-at error reason]
   (assert (mtx/instance cfg) "missing ::mtx/metrics on the jobs cfg")
   (let [job     (get-job cfg job-id)
         encoded (db/json (check-job-error error))]
@@ -1175,7 +1177,7 @@
                 (fn [{:keys [::db/conn] :as tx-cfg}]
                   (if-let [{:keys [retry-num]}
                            (db/exec-one! conn [sql:retry-job (ct/now) scheduled-at
-                                               next-retry-num encoded job-id])]
+                                               next-retry-num encoded job-id expected-at])]
                     (do
                       (insert-event tx-cfg
                                     job-id "retry" {:attempt (inc (long retry-num))
