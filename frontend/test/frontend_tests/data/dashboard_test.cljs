@@ -696,3 +696,19 @@
     (t/is (= [{:level :success
                :content (pr-str ["dashboard.restore-success-notification" "Project"])}]
              toasts))))
+
+;; ----- Template links
+
+(t/deftest template-name-of-a-url
+  (t/is (= "Bulma%20Kit.penpot"
+           (dd/get-template-name (str cf/templates-uri "Bulma%20Kit.penpot")))))
+
+(t/deftest template-name-of-a-url-with-spaces-around-it
+  (t/is (= "Bulma%20Kit.penpot"
+           (dd/get-template-name (str " " cf/templates-uri "Bulma%20Kit.penpot ")))))
+
+(t/deftest template-name-of-a-file-name
+  (t/is (= "Iconoir.penpot" (dd/get-template-name "Iconoir.penpot"))))
+
+(t/deftest no-template-name-for-another-kind-of-file
+  (t/is (nil? (dd/get-template-name (str cf/templates-uri "Iconoir.svg")))))
