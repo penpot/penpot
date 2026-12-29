@@ -34,6 +34,8 @@ RPC commands are defined with `app.util.services/defmethod` and schemas. Use `ge
 
 Backend RPC command areas without focused memories include access tokens, binfile, demo, feedback, file snapshots, fonts, management, Nitrate, and webhooks beyond the notes in `mem:backend/auth-permissions-product-domains`; inspect nearby command tests and command metadata before changing them.
 
+`app.binfile.v1` rebuilds library relations, media objects and thumbnails from fixed column allowlists before inserting; never pass package maps directly to `db/insert!`, because next.jdbc turns map keys (including vector expression keys) into SQL text. It only materializes a library relation when both endpoints belong to the package.
+
 ## DB conventions
 
 `app.db` helpers accept cfg, pool, or conn in most places and convert kebab-case to snake_case:
