@@ -7,6 +7,7 @@
 (ns backend-tests.rpc-font-test
   (:require
    [app.common.time :as ct]
+   [app.common.types.shape :as cts]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -25,6 +26,90 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(defn- update-file
+  [& {:keys [profile-id file-id changes]}]
+  (let [out (th/command! {::th/type :update-file
+                          ::rpc/profile-id profile-id
+                          :id file-id
+                          :session-id (uuid/random)
+                          :revn 0
+                          :vern 0
+                          :changes changes})]
+    (t/is (nil? (:error out)))
+    (:result out)))
+
+(defn- add-page
+  [owner file-id page-id]
+  (update-file
+   :profile-id (:id owner)
+   :file-id file-id
+   :changes [{:type :add-page
+              :id page-id
+              :page {:id page-id
+                     :name "Extra page"
+                     :options {}
+                     :objects {}}}]))
+
+(defn- insert-team-font
+  [owner font-id family weight style]
+  (let [id (uuid/random)]
+    (th/db-insert! :team-font-variant
+                   {:id id
+                    :team-id (:default-team-id owner)
+                    :profile-id (:id owner)
+                    :font-id font-id
+                    :font-family family
+                    :font-weight weight
+                    :font-style style})
+    id))
+
+(defn- text-shape
+  [shape-id node-attrs]
+  (cts/setup-shape
+   {:id shape-id
+    :name "Text"
+    :frame-id uuid/zero
+    :parent-id uuid/zero
+    :type :text
+    :content {:type "root"
+              :children [{:type "paragraph-set"
+                          :children [{:type "paragraph"
+                                      :children [(merge {:text "hello"
+                                                         :fills [{:fill-color "#000000"
+                                                                  :fill-opacity 1}]}
+                                                        node-attrs)]}]}]}}))
+
+(defn- add-text-shape
+  [owner file-id page-id node-attrs]
+  (let [shape-id (uuid/random)]
+    (update-file
+     :profile-id (:id owner)
+     :file-id file-id
+     :changes [{:type :add-obj
+                :page-id page-id
+                :id shape-id
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (text-shape shape-id node-attrs)}])
+    shape-id))
+
+(defn- create-share-link
+  [owner file-id pages]
+  (let [out (th/command! {::th/type :create-share-link
+                          ::rpc/profile-id (:id owner)
+                          :file-id file-id
+                          :pages pages
+                          :who-comment "team"
+                          :who-inspect "all"})]
+    (t/is (nil? (:error out)))
+    (get-in out [:result :id])))
+
+(defn- variant-ids
+  [out]
+  (t/is (nil? (:error out)))
+  (set (map :id (:result out))))
 
 ;; -----------------------------------------------------------------------
 ;; Helpers for chunked-upload font tests
@@ -809,3 +894,105 @@
         err   (:error out)]
     (t/is (th/ex-info? err))
     (t/is (th/ex-of-type? err :not-found))))
+
+(t/deftest get-font-variants-share-link-filters-team-fonts
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        member   (th/create-profile* 2 {:is-active true})
+        outsider (th/create-profile* 3 {:is-active true})
+        _        (th/create-team-role* {:team-id (:default-team-id owner)
+                                        :profile-id (:id member)
+                                        :role :viewer})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        page-b   (uuid/random)
+        font-a   (uuid/random)
+        font-b   (uuid/random)
+        used     (insert-team-font owner font-a "Brand" 400 "normal")
+        unused   (insert-team-font owner font-a "Brand" 700 "normal")
+        excluded (insert-team-font owner font-b "Excluded" 400 "normal")
+        all-ids  #{used unused excluded}]
+
+    (add-page owner file-id page-b)
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id (str "custom-" font-a)
+      :font-variant-id "normal-400"
+      :font-family "Brand"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (add-text-shape
+     owner file-id page-b
+     {:font-id (str "custom-" font-b)
+      :font-variant-id "normal-400"
+      :font-family "Excluded"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (let [share-id (create-share-link owner file-id #{page-a})]
+
+      (t/testing "outsider with share-id receives only variants used on allowed pages"
+        (let [out (th/command! {::th/type :get-font-variants
+                                ::rpc/profile-id (:id outsider)
+                                :file-id file-id
+                                :share-id share-id})]
+          (t/is (= #{used} (variant-ids out)))))
+
+      (t/testing "outsider without share-id still has no access"
+        (let [out (th/command! {::th/type :get-font-variants
+                                ::rpc/profile-id (:id outsider)
+                                :file-id file-id})
+              err (:error out)]
+          (t/is (th/ex-info? err))
+          (t/is (th/ex-of-type? err :not-found))))
+
+      (t/testing "owner keeps all team fonts with and without share-id"
+        (let [out-no-share  (th/command! {::th/type :get-font-variants
+                                          ::rpc/profile-id (:id owner)
+                                          :file-id file-id})
+              out-with-share (th/command! {::th/type :get-font-variants
+                                           ::rpc/profile-id (:id owner)
+                                           :file-id file-id
+                                           :share-id share-id})]
+          (t/is (= all-ids (variant-ids out-no-share)))
+          (t/is (= all-ids (variant-ids out-with-share)))))
+
+      (t/testing "member keeps all team fonts with and without share-id"
+        (let [out-no-share  (th/command! {::th/type :get-font-variants
+                                          ::rpc/profile-id (:id member)
+                                          :file-id file-id})
+              out-with-share (th/command! {::th/type :get-font-variants
+                                           ::rpc/profile-id (:id member)
+                                           :file-id file-id
+                                           :share-id share-id})]
+          (t/is (= all-ids (variant-ids out-no-share)))
+          (t/is (= all-ids (variant-ids out-with-share)))))
+
+      (t/testing "team-id and project-id branches return all team fonts to members"
+        (let [team-out (th/command! {::th/type :get-font-variants
+                                     ::rpc/profile-id (:id owner)
+                                     :team-id (:default-team-id owner)})
+              proj-out (th/command! {::th/type :get-font-variants
+                                     ::rpc/profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})]
+          (t/is (= all-ids (variant-ids team-out)))
+          (t/is (= all-ids (variant-ids proj-out)))))
+
+      (t/testing "team-id branch rejects outsiders"
+        (let [out (th/command! {::th/type :get-font-variants
+                                ::rpc/profile-id (:id outsider)
+                                :team-id (:default-team-id owner)})
+              err (:error out)]
+          (t/is (th/ex-info? err))
+          (t/is (th/ex-of-type? err :not-found))))
+
+      (t/testing "project-id branch rejects outsiders"
+        (let [out (th/command! {::th/type :get-font-variants
+                                ::rpc/profile-id (:id outsider)
+                                :project-id (:default-project-id owner)})
+              err (:error out)]
+          (t/is (th/ex-info? err))
+          (t/is (th/ex-of-type? err :not-found)))))))

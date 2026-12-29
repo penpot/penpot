@@ -6,6 +6,7 @@
 
 (ns app.rpc.commands.fonts
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data.macros :as dm]
    [app.common.exceptions :as ex]
    [app.common.logging :as l]
@@ -28,6 +29,7 @@
    [app.rpc.commands.media :refer [assemble-chunks]]
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
+   [app.rpc.commands.viewer :as viewer]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
@@ -86,9 +88,16 @@
             project (db/get-by-id conn :project (:project-id file) {:columns [:id :team-id]})
             perms   (perms/get-file-read-permissions cfg profile-id file-id share-id)]
         (files/check-read-permissions! perms)
-        (db/query conn :team-font-variant
-                  {:team-id (:team-id project)
-                   :deleted-at nil})))))
+        (let [variants (db/query conn :team-font-variant
+                                 {:team-id (:team-id project)
+                                  :deleted-at nil})]
+          (if (= :share-link (:type perms))
+            (let [cfg     (assoc cfg ::db/conn conn)
+                  file    (-> (bfc/get-file cfg file-id)
+                              (bfc/file->response))
+                  content (viewer/get-share-link-content cfg file perms)]
+              (viewer/filter-used-font-variants variants content))
+            variants))))))
 
 
 (declare create-font-variant)

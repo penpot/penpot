@@ -41,6 +41,86 @@
     (t/is (nil? (:error out)))
     (:result out)))
 
+(defn- add-page
+  [owner file-id page-id]
+  (update-file!
+   :profile-id (:id owner)
+   :file-id file-id
+   :changes [{:type :add-page
+              :id page-id
+              :page {:id page-id
+                     :name "Extra page"
+                     :options {}
+                     :objects {}}}]))
+
+(defn- insert-team-font
+  [owner font-id family weight style]
+  (let [id (uuid/random)]
+    (th/db-insert! :team-font-variant
+                   {:id id
+                    :team-id (:default-team-id owner)
+                    :profile-id (:id owner)
+                    :font-id font-id
+                    :font-family family
+                    :font-weight weight
+                    :font-style style})
+    id))
+
+(defn- text-shape
+  [shape-id shape-attrs node-attrs]
+  (cts/setup-shape
+   (merge
+    {:id shape-id
+     :name "Text"
+     :frame-id uuid/zero
+     :parent-id uuid/zero
+     :type :text
+     :content {:type "root"
+               :children [{:type "paragraph-set"
+                           :children [{:type "paragraph"
+                                       :children [(merge {:text "hello"
+                                                          :fills [{:fill-color "#000000"
+                                                                   :fill-opacity 1}]}
+                                                         node-attrs)]}]}]}}
+    shape-attrs)))
+
+(defn- add-text-shape
+  [owner file-id page-id node-attrs]
+  (let [shape-id (uuid/random)]
+    (update-file!
+     :profile-id (:id owner)
+     :file-id file-id
+     :changes [{:type :add-obj
+                :page-id page-id
+                :id shape-id
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (text-shape shape-id {} node-attrs)}])
+    shape-id))
+
+(defn- create-share-link
+  [owner file-id pages]
+  (let [out (th/command! {::th/type :create-share-link
+                          ::rpc/profile-id (:id owner)
+                          :file-id file-id
+                          :pages pages
+                          :who-comment "team"
+                          :who-inspect "all"})]
+    (t/is (nil? (:error out)))
+    (get-in out [:result :id])))
+
+(defn- bundle-fonts
+  [file-id {:keys [profile-id share-id]}]
+  (let [out (th/command! (cond-> {::th/type :get-view-only-bundle
+                                  :file-id file-id}
+                           profile-id (assoc ::rpc/profile-id profile-id)
+                           share-id (assoc :share-id share-id)))
+        result (:result out)]
+    (t/is (nil? (:error out)))
+    (t/is (vector? (:fonts result)))
+    (:fonts result)))
+
 (t/deftest obfuscate-email-happy-path
   (t/is (= "a****@****.com" (viewer/obfuscate-email "alice@example.com")))
   (t/is (= "a****@****.example.com" (viewer/obfuscate-email "alice@sub.example.com")))
@@ -2148,3 +2228,368 @@
     (t/is (true? (#'viewer/same-file-component-ref? file-id own)))
     (t/is (false? (#'viewer/same-file-component-ref? file-id library)))
     (t/is (false? (#'viewer/same-file-component-ref? file-id plain)))))
+
+(t/deftest share-link-bundle-filters-team-fonts-to-used-variants
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        page-b   (uuid/random)
+        page-blank (uuid/random)
+        font-a   (uuid/random)
+        font-b   (uuid/random)
+        font-c   (uuid/random)
+        used-a   (insert-team-font owner font-a "Brand" 400 "normal")
+        unused-a (insert-team-font owner font-a "Brand" 700 "normal")
+        unused-b (insert-team-font owner font-b "Other" 400 "normal")
+        used-c   (insert-team-font owner font-c "Excluded" 400 "normal")]
+
+    (add-page owner file-id page-b)
+    (add-page owner file-id page-blank)
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id (str "custom-" font-a)
+      :font-variant-id "normal-400"
+      :font-family "Old Brand Name"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (add-text-shape
+     owner file-id page-b
+     {:font-id (str "custom-" font-c)
+      :font-variant-id "normal-400"
+      :font-family "Excluded"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (let [share-id   (create-share-link owner file-id #{page-a})
+          blank-id   (create-share-link owner file-id #{page-blank})
+          all-variants #{used-a unused-a unused-b used-c}]
+
+      (t/testing "share-link returns only the used variant on allowed pages"
+        (t/is (= #{used-a}
+                 (set (map :id (bundle-fonts file-id {:share-id share-id}))))))
+
+      (t/testing "share-link to a page without text returns no team fonts"
+        (t/is (= [] (bundle-fonts file-id {:share-id blank-id}))))
+
+      (t/testing "membership bundle keeps every team font variant"
+        (t/is (= all-variants
+                 (set (map :id (bundle-fonts file-id {:profile-id (:id owner)})))))))))
+
+(t/deftest share-link-bundle-keeps-fonts-of-referenced-primary-component
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        page-b   (uuid/random)
+        font-id  (uuid/random)
+        used     (insert-team-font owner font-id "Component Font" 400 "normal")
+        unused   (insert-team-font owner (uuid/random) "Unused" 400 "normal")
+        comp     (uuid/random)
+        main     (uuid/random)
+        child    (uuid/random)
+        inst     (uuid/random)]
+
+    (add-page owner file-id page-b)
+    (update-file!
+     :profile-id (:id owner)
+     :file-id file-id
+     :changes [{:type :add-obj
+                :page-id page-b
+                :id main
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (cts/setup-shape
+                      {:id main
+                       :name "Board"
+                       :frame-id uuid/zero
+                       :parent-id uuid/zero
+                       :type :frame
+                       :main-instance true
+                       :component-root true
+                       :component-file file-id
+                       :component-id comp})}
+               {:type :add-obj
+                :page-id page-b
+                :id child
+                :parent-id main
+                :frame-id main
+                :components-v2 true
+                :obj (text-shape child
+                                 {:parent-id main
+                                  :frame-id main}
+                                 {:font-id (str "custom-" font-id)
+                                  :font-variant-id "normal-400"
+                                  :font-family "Component Font"
+                                  :font-weight "400"
+                                  :font-style "normal"})}
+               {:type :add-component
+                :path ""
+                :name "component-font"
+                :main-instance-id main
+                :main-instance-page page-b
+                :id comp
+                :anotation nil}
+               {:type :add-obj
+                :page-id page-a
+                :id inst
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (cts/setup-shape
+                      {:id inst
+                       :name "instance"
+                       :frame-id uuid/zero
+                       :parent-id uuid/zero
+                       :type :frame
+                       :component-file file-id
+                       :component-id comp})}])
+
+    (let [share-id (create-share-link owner file-id #{page-a})]
+      (t/is (= #{used}
+               (set (map :id (bundle-fonts file-id {:share-id share-id})))))
+      (t/is (not (contains? (set (map :id (bundle-fonts file-id {:share-id share-id})))
+                            unused))))))
+
+(t/deftest share-link-bundle-keeps-fonts-of-used-library-component
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        proj-id  (:default-project-id owner)
+        lib      (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id proj-id
+                                     :is-shared true})
+        lib-id   (:id lib)
+        lib-page (first (get-in lib [:data :pages]))
+        file     (th/create-file* 2 {:profile-id (:id owner)
+                                     :project-id proj-id
+                                     :is-shared false})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        used     (insert-team-font owner font-id "Library Font" 400 "normal")
+        unused   (insert-team-font owner (uuid/random) "Unused" 400 "normal")
+        comp     (uuid/random)
+        main     (uuid/random)
+        child    (uuid/random)
+        inst     (uuid/random)]
+
+    (update-file!
+     :profile-id (:id owner)
+     :file-id lib-id
+     :changes [{:type :add-obj
+                :page-id lib-page
+                :id main
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (cts/setup-shape
+                      {:id main
+                       :name "Board"
+                       :frame-id uuid/zero
+                       :parent-id uuid/zero
+                       :type :frame
+                       :main-instance true
+                       :component-root true
+                       :component-file lib-id
+                       :component-id comp})}
+               {:type :add-obj
+                :page-id lib-page
+                :id child
+                :parent-id main
+                :frame-id main
+                :components-v2 true
+                :obj (text-shape child
+                                 {:parent-id main
+                                  :frame-id main}
+                                 {:font-id (str "custom-" font-id)
+                                  :font-variant-id "normal-400"
+                                  :font-family "Library Font"
+                                  :font-weight "400"
+                                  :font-style "normal"})}
+               {:type :add-component
+                :path ""
+                :name "library-font"
+                :main-instance-id main
+                :main-instance-page lib-page
+                :id comp
+                :anotation nil}])
+
+    (update-file!
+     :profile-id (:id owner)
+     :file-id file-id
+     :changes [{:type :add-obj
+                :page-id page-a
+                :id inst
+                :parent-id uuid/zero
+                :frame-id uuid/zero
+                :components-v2 true
+                :obj (cts/setup-shape
+                      {:id inst
+                       :name "instance"
+                       :frame-id uuid/zero
+                       :parent-id uuid/zero
+                       :type :frame
+                       :component-file lib-id
+                       :component-id comp})}])
+
+    (th/link-file-to-library* {:file-id file-id
+                               :library-id lib-id})
+
+    (let [share-id (create-share-link owner file-id #{page-a})
+          ids      (set (map :id (bundle-fonts file-id {:share-id share-id})))]
+      (t/is (= #{used} ids))
+      (t/is (not (contains? ids unused))))))
+
+(t/deftest share-link-bundle-uses-weight-style-fallback-without-variant-id
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        v400     (insert-team-font owner font-id "Brand" 400 "normal")
+        v700     (insert-team-font owner font-id "Brand" 700 "italic")]
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id (str "custom-" font-id)
+      :font-family "Stale Brand"
+      :font-weight "700"
+      :font-style "italic"})
+
+    (let [share-id (create-share-link owner file-id #{page-a})]
+      (t/is (= #{v700}
+               (set (map :id (bundle-fonts file-id {:share-id share-id})))))
+      (t/is (not (contains? (set (map :id (bundle-fonts file-id {:share-id share-id})))
+                            v400))))))
+
+(t/deftest share-link-bundle-uses-family-fallback-without-font-id
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        v400     (insert-team-font owner font-id "Brand" 400 "normal")
+        v700     (insert-team-font owner font-id "Brand" 700 "normal")]
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-family "brand"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (let [share-id (create-share-link owner file-id #{page-a})]
+      (t/is (= #{v400}
+               (set (map :id (bundle-fonts file-id {:share-id share-id})))))
+      (t/is (not (contains? (set (map :id (bundle-fonts file-id {:share-id share-id})))
+                            v700))))))
+
+(t/deftest share-link-bundle-uses-default-variant-without-match
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        v700     (insert-team-font owner font-id "Brand" 700 "normal")
+        v400i    (insert-team-font owner font-id "Brand" 400 "italic")
+        v400n    (insert-team-font owner font-id "Brand" 400 "normal")]
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id (str "custom-" font-id)
+      :font-weight "500"
+      :font-style "italic"})
+
+    (let [share-id (create-share-link owner file-id #{page-a})
+          ids      (set (map :id (bundle-fonts file-id {:share-id share-id})))]
+      (t/is (= #{v400n} ids))
+      (t/is (not (contains? ids v700)))
+      (t/is (not (contains? ids v400i))))))
+
+(t/deftest share-link-bundle-ignores-team-fonts-for-non-custom-font-id
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-a   (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        _        (insert-team-font owner font-id "Shared" 400 "normal")]
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id "sourcesanspro"
+      :font-variant-id "regular"
+      :font-family "Shared"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id "gfont-inter"
+      :font-variant-id "normal-400"
+      :font-family "Shared"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (add-text-shape
+     owner file-id page-a
+     {:font-id "custom-not-a-uuid"
+      :font-variant-id "normal-400"
+      :font-family "Shared"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (let [share-id (create-share-link owner file-id #{page-a})]
+      (t/is (= [] (bundle-fonts file-id {:share-id share-id}))))))
+
+(t/deftest share-link-bundle-prefers-explicit-font-variant-id
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-id  (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        v400     (insert-team-font owner font-id "Brand" 400 "normal")
+        v700     (insert-team-font owner font-id "Brand" 700 "normal")]
+
+    (add-text-shape
+     owner file-id page-id
+     {:font-id (str "custom-" font-id)
+      :font-variant-id "normal-700"
+      :font-family "Brand"
+      :font-weight "400"
+      :font-style "normal"})
+
+    (let [share-id (create-share-link owner file-id #{page-id})
+          ids      (set (map :id (bundle-fonts file-id {:share-id share-id})))]
+      (t/is (= #{v700} ids))
+      (t/is (not (contains? ids v400))))))
+
+(t/deftest share-link-bundle-falls-back-when-variant-id-is-missing
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:default-project-id owner)})
+        file-id  (:id file)
+        page-id  (first (get-in file [:data :pages]))
+        font-id  (uuid/random)
+        v400     (insert-team-font owner font-id "Brand" 400 "normal")
+        v700     (insert-team-font owner font-id "Brand" 700 "normal")]
+
+    (add-text-shape
+     owner file-id page-id
+     {:font-id (str "custom-" font-id)
+      :font-variant-id "normal-999"
+      :font-family "Brand"
+      :font-weight "700"
+      :font-style "normal"})
+
+    (let [share-id (create-share-link owner file-id #{page-id})
+          ids      (set (map :id (bundle-fonts file-id {:share-id share-id})))]
+      (t/is (= #{v700} ids))
+      (t/is (not (contains? ids v400))))))
