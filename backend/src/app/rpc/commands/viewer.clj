@@ -13,6 +13,7 @@
    [app.common.files.helpers :as cfh]
    [app.common.schema :as sm]
    [app.common.types.file :as ctf]
+   [app.common.types.text :as txt]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as fdata]
@@ -183,6 +184,178 @@
       (update :email obfuscate-email)
       (assoc :can-read true)))
 
+(defn- font-attr-value?
+  [value]
+  (and (some? value) (not= "" value)))
+
+(defn- select-font-attrs
+  [obj]
+  (cond-> {}
+    (font-attr-value? (:font-id obj))         (assoc :font-id (:font-id obj))
+    (font-attr-value? (:font-family obj))     (assoc :font-family (:font-family obj))
+    (font-attr-value? (:font-variant-id obj)) (assoc :font-variant-id (:font-variant-id obj))
+    (font-attr-value? (:font-weight obj))     (assoc :font-weight (:font-weight obj))
+    (font-attr-value? (:font-style obj))      (assoc :font-style (:font-style obj))))
+
+(defn- font-weight-value
+  [value]
+  (or (some-> value str parse-long) 400))
+
+(defn- font-style-value
+  [value]
+  (if (and (string? value) (not= "" value))
+    (str/lower value)
+    "normal"))
+
+(defn- family-match?
+  [a b]
+  (and (string? a)
+       (string? b)
+       (= (str/lower a) (str/lower b))))
+
+(defn- custom-font-id?
+  [font-id]
+  (and (string? font-id)
+       (str/starts-with? font-id "custom-")))
+
+(defn- custom-font-name
+  [row]
+  (str "custom-" (:font-id row)))
+
+(defn- font-variant-id
+  [row]
+  (str (:font-style row) "-" (:font-weight row)))
+
+(defn- weight-style-match?
+  [selector row]
+  (and (= (font-weight-value (:font-weight selector))
+          (font-weight-value (:font-weight row)))
+       (= (font-style-value (:font-style selector))
+          (font-style-value (:font-style row)))))
+
+(defn- default-variant-rows
+  [rows]
+  (when (seq rows)
+    (let [sorted    (sort-by (juxt #(font-weight-value (:font-weight %))
+                                   #(if (= "normal" (font-style-value (:font-style %)))
+                                      0
+                                      1))
+                             rows)
+          first-row (first sorted)
+          weight    (font-weight-value (:font-weight first-row))
+          style     (font-style-value (:font-style first-row))]
+      (filterv #(and (= weight (font-weight-value (:font-weight %)))
+                     (= style (font-style-value (:font-style %))))
+               sorted))))
+
+(defn- matching-variants
+  [variants selector]
+  (let [font-id    (:font-id selector)
+        variant-id (:font-variant-id selector)]
+    (cond
+      (custom-font-id? font-id)
+      (let [font-variants (filterv #(= (custom-font-name %) font-id) variants)]
+        (or (when (some? variant-id)
+              (seq (filterv #(and (= variant-id (font-variant-id %))
+                                  (= font-id (custom-font-name %)))
+                            font-variants)))
+            (seq (filterv #(weight-style-match? selector %) font-variants))
+            (seq (default-variant-rows font-variants))))
+
+      (and (nil? font-id) (some? (:font-family selector)))
+      (seq (filterv #(and (family-match? (:font-family selector) (:font-family %))
+                          (weight-style-match? selector %))
+                    variants))
+
+      :else
+      nil)))
+
+(defn- text-node-selectors
+  [attrs content]
+  (letfn [(walk [attrs node]
+            (let [attrs    (merge attrs (select-font-attrs node))
+                  children (:children node)]
+              (if (txt/is-text-node? node)
+                [attrs]
+                (mapcat #(walk attrs %) children))))]
+    (if (map? content)
+      (walk attrs content)
+      [])))
+
+(defn- text-shape-selectors
+  [shape]
+  (when (and (= :text (:type shape))
+             (map? (:content shape)))
+    (text-node-selectors (select-font-attrs shape) (:content shape))))
+
+(defn- scope-shapes
+  [{:keys [file realized-data libs-by-id used-refs]}]
+  (let [allowed-pages  (set (:pages (:data file)))
+        pages          (select-keys (:pages-index (:data realized-data)) allowed-pages)
+        page-shapes    (mapcat (comp vals :objects) (vals pages))
+        primary-shapes (mapcat (fn [component]
+                                 (when (some? component)
+                                   (ctf/get-component-shapes (:data realized-data) component)))
+                               (vals (:components (:data file))))
+        library-shapes (mapcat (fn [[lib-id component-ids]]
+                                 (mapcat (fn [component-id]
+                                           (when-let [component (get-in libs-by-id
+                                                                        [lib-id :data :components component-id])]
+                                             (component-shapes libs-by-id lib-id component)))
+                                         component-ids))
+                               used-refs)]
+    (concat page-shapes primary-shapes library-shapes)))
+
+(defn filter-used-font-variants
+  "Return only the team font variant rows used by text shapes in the
+   share-link view-only content `content`."
+  [variants content]
+  (let [selectors (->> (scope-shapes content)
+                       (mapcat text-shape-selectors)
+                       (into []))
+        used-ids  (into #{}
+                        (comp (mapcat #(matching-variants variants %))
+                              (keep :id))
+                        selectors)]
+    (filterv #(contains? used-ids (:id %)) variants)))
+
+(defn get-share-link-content
+  "Return the share-link view-only content scope: scoped file data,
+   trimmed libraries and the realized structures used to derive them."
+  [{:keys [::db/conn] :as cfg} file perms]
+  (let [;; The share-link bundle carries the primary file's components
+        ;; too: reuse the realization the library trim already needs and
+        ;; keep the emitted map inline. The walk may cross onto excluded
+        ;; pages (a retained component's subtree can live there), so the
+        ;; whole file is realized on each share-link bundle request.
+        ;; Pointer-map is operator-enabled and not active in production;
+        ;; revisit if it ships.
+        file-id       (:id file)
+        realized-data (fdata/realize-pointers cfg file)
+        scoped-file   (-> file
+                          (update :data remove-not-allowed-pages (:pages perms))
+                          (assoc-in [:data :components]
+                                    (select-keys (:components (:data realized-data))
+                                                 (referenced-component-ids realized-data (:pages perms))))
+                          (update :data select-keys view-only-data-keys))
+        libs          (->> (bfc/get-file-libraries conn file-id)
+                           (mapv (fn [{:keys [id] :as lib}]
+                                   (-> (merge lib (bfc/get-file cfg id))
+                                       (bfc/file->response)))))
+        libs'         (mapv #(fdata/realize-pointers cfg %) libs)
+        libs-by-id    (d/index-by :id libs')
+        allowed-data  (-> realized-data
+                          (update :data remove-not-allowed-pages (:pages perms))
+                          (assoc-in [:data :components]
+                                    (get-in scoped-file [:data :components])))
+        used-refs     (collect-used-library-components (:data allowed-data) libs-by-id)
+        trimmed-libs  (mapv #(trim-library-data used-refs %) libs')]
+    {:file scoped-file
+     :libraries trimmed-libs
+     :realized-data realized-data
+     :libs-by-id libs-by-id
+     :used-refs used-refs}))
+
 (defn- get-view-only-bundle
   [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id ::perms] :as params}]
   (let [;; The storage pointer is internal bookkeeping: this bundle is an RPC
@@ -209,49 +382,19 @@
                     (cfeat/check-client-features! (:features params))
                     (cfeat/check-file-features! (:features file)))
 
-        ;; The share-link bundle carries the primary file's components
-        ;; too: reuse the realization the library trim already needs and
-        ;; keep the emitted map inline. The walk may cross onto excluded
-        ;; pages (a retained component's subtree can live there), so the
-        ;; whole file is realized on each share-link bundle request.
-        ;; Pointer-map is operator-enabled and not active in production;
-        ;; revisit if it ships.
-        realized-data
-        (when (= :share-link (:type perms))
-          (fdata/realize-pointers cfg file))
+        content (when (= :share-link (:type perms))
+                  (get-share-link-content cfg file perms))
 
-        file    (cond-> file
-                  (= :share-link (:type perms))
-                  (-> (update :data remove-not-allowed-pages (:pages perms))
-                      (assoc-in [:data :components]
-                                (select-keys (:components (:data realized-data))
-                                             (referenced-component-ids realized-data (:pages perms)))))
+        file    (if content
+                  (:file content)
+                  (update file :data select-keys view-only-data-keys))
 
-                  :always
-                  (update :data select-keys view-only-data-keys))
-
-        libs    (->> (bfc/get-file-libraries conn file-id)
-                     (mapv (fn [{:keys [id] :as lib}]
-                             (-> (merge lib (bfc/get-file cfg id))
-                                 (bfc/file->response)))))
-
-        ;; A share link never grants pages of a linked library, so trim
-        ;; each library to the components the emitted bundle references:
-        ;; pages are scoped to the link and the components map already
-        ;; dropped deleted components, so neither of them seeds library
-        ;; references. The pages must come from the realized file, not
-        ;; from `file`: lazy pointer-mapped pages only load in their own
-        ;; loader. Membership bundles keep the full libraries.
-        libs    (if (= :share-link (:type perms))
-                  (let [allowed-data (-> realized-data
-                                         (update :data remove-not-allowed-pages (:pages perms))
-                                         (assoc-in [:data :components]
-                                                   (get-in file [:data :components])))
-                        libs'        (mapv #(fdata/realize-pointers cfg %) libs)
-                        libs-by-id   (d/index-by :id libs')
-                        used         (collect-used-library-components (:data allowed-data) libs-by-id)]
-                    (mapv #(trim-library-data used %) libs'))
-                  libs)
+        libs    (if content
+                  (:libraries content)
+                  (->> (bfc/get-file-libraries conn file-id)
+                       (mapv (fn [{:keys [id] :as lib}]
+                               (-> (merge lib (bfc/get-file cfg id))
+                                   (bfc/file->response))))))
 
         decode-link
         (fn [row]
@@ -279,9 +422,12 @@
                     (mapv decode-link (db/query conn :share-link {:file-id file-id}))
                     []))
 
-        fonts   (db/query conn :team-font-variant
-                          {:team-id (:id team)
-                           :deleted-at nil})]
+        fonts   (let [fonts (db/query conn :team-font-variant
+                                      {:team-id (:id team)
+                                       :deleted-at nil})]
+                  (if content
+                    (filter-used-font-variants fonts content)
+                    fonts))]
 
     {:users members
      :profiles members
