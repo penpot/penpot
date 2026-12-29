@@ -41,7 +41,7 @@
    [:variant {:optional true} bfc/schema:variant]])
 
 (defn- export-binfile
-  [{:keys [::sto/storage] :as cfg} {:keys [file-id] :as params}]
+  [{:keys [::sto/storage] :as cfg} {:keys [::rpc/profile-id file-id] :as params}]
   (let [output (tmp/tempfile*)]
 
     (try
@@ -56,7 +56,8 @@
                                     {::sto/content data
                                      ::sto/touched-at (ct/in-future {:minutes 60})
                                      :content-type "application/zip"
-                                     :bucket sto/tempfile-bucket})]
+                                     :bucket sto/tempfile-bucket
+                                     :profile-id profile-id})]
 
         (-> (cf/get :public-uri)
             (u/ensure-path-slash)

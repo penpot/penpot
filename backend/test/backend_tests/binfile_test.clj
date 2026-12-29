@@ -50,7 +50,9 @@
    [app.features.file-changes :as fchanges]
    [app.features.file-migrations :as fmigr]
    [app.features.file-snapshots :as fsnap]
+   [app.http.assets :as assets]
    [app.http.errors :as http-errors]
+   [app.http.session :as-alias session]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.binfile :as binfile]
    [app.storage :as sto]
@@ -2026,11 +2028,37 @@
         file    (prepare-simple-file profile)
         config  (assoc cf/config :public-uri "https://example.com/penpot")
         params  {:file-id (:id file)
-                 ::bfc/export-type :detach-libraries}
+                 ::bfc/export-type :detach-libraries
+                 ::rpc/profile-id (:id profile)}
         uri     (binding [cf/config config]
                   (#'binfile/export-binfile th/*system* params))]
     (t/is (str/starts-with? (str uri)
                             "https://example.com/penpot/assets/by-id/"))))
+
+(t/deftest export-binfile-tempfile-is-owned-by-the-caller
+  (let [owner    (th/create-profile* 1)
+        stranger (th/create-profile* 2)
+        file     (prepare-simple-file owner)
+        storage  (-> (:app.storage/storage th/*system*)
+                     stt/configure-storage-backend)
+        cfg      (assoc th/*system* ::sto/storage storage)
+        uri      (#'binfile/export-binfile cfg {:file-id (:id file)
+                                                ::rpc/profile-id (:id owner)})
+        id       (d/parse-uuid (last (cstr/split (str uri) #"/")))
+        object   (sto/get-object storage id)
+        hcfg     (assoc th/*system* ::sto/storage storage ::assets/path "/assets")
+        owner-response
+        (assets/objects-handler hcfg {:path-params {:id (str id)}
+                                      ::session/profile-id (:id owner)})
+        stranger-response
+        (assets/objects-handler hcfg {:path-params {:id (str id)}
+                                      ::session/profile-id (:id stranger)})]
+    (t/is (uuid? id))
+    (t/is (= sto/tempfile-bucket (:bucket (meta object))))
+    (t/is (= "application/zip" (:content-type (meta object))))
+    (t/is (= (:id owner) (:profile-id (meta object))))
+    (t/is (= 204 (::yres/status owner-response)))
+    (t/is (= 404 (::yres/status stranger-response)))))
 
 (t/deftest import-binfile-v3-persists-manifest-metadata
   (let [profile (th/create-profile* 1)
