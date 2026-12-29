@@ -100,7 +100,7 @@ test("Save and restore version", async ({ page }) => {
 
 test("BUG 11006 - Fix history panel shortcut", async ({ page }) => {
   const workspacePage = new WasmWorkspacePage(page);
-  await workspacePage.mockRPC(/get\-file\?/, "workspace/versions-init.json");
+  await workspacePage.mockGetFile("workspace/versions-init.json");
   await workspacePage.mockRPC(
     "get-file-snapshots?file-id=*",
     "workspace/versions-snapshot-1.json",

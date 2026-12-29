@@ -8,6 +8,7 @@
   "Tests for loading and unpublishing workspace libraries."
   (:require
    [app.common.uuid :as uuid]
+   [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.errors :as errors]
    [app.main.repo :as rp]
@@ -91,3 +92,27 @@
        (t/is (= :warning (get-in @store [:notification :level])))
        (t/is (= "errors.cutover-operation-paused" (get-in @store [:notification :content])))
        (t/is (nil? (:exception @store)))))))
+
+(t/deftest ^:async invalid-library-response-does-not-detach-the-library
+  (let [file-id    (uuid/next)
+        library-id (uuid/next)
+        library    {:id library-id :name "Linked library" :is-indirect false}
+        failure    (ex-info "invalid get-file response"
+                            {:type :internal :code :invalid-get-file-response})
+        caught     (atom nil)
+        events     (atom [])
+        cmd        (fn [command _]
+                     (->> (case command
+                            :get-file-libraries (rx/of [library])
+                            :get-file (rx/throw failure)
+                            :get-file-object-thumbnails (rx/of {})
+                            (throw (ex-info "Unexpected library request" {:command command})))
+                          (rx/observe-on :async)))]
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub cmd)}
+       (await (async/observe (ptk/watch (#'dw/fetch-libraries file-id #{}) {} (rx/empty))
+                             :on-next #(swap! events conj (ptk/type %))
+                             :on-error #(reset! caught %)))))
+    (t/is (identical? failure @caught))
+    (t/is (not (some #{::dwl/library-load-failed ::dwl/detach-library} @events)))))
