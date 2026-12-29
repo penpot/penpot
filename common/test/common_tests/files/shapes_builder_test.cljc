@@ -9,6 +9,7 @@
    [app.common.files.shapes-builder :as sb]
    [app.common.svg :as csvg]
    [app.common.types.color :as clr]
+   [app.common.types.shape :as cts]
    [clojure.test :as t]))
 
 ;; Regression for https://github.com/penpot/penpot/issues/7869.
@@ -232,6 +233,73 @@
       (t/is (= "3" (get-in content [:attrs :stroke-width])) "camel is kebab-ized")
       (t/is (= "keep-me" (get-in content [:attrs :data-foo])) "unknown content keys survive")
       (t/is (= ["hello"] (:content content)) "values are untouched"))))
+
+(t/deftest create-svg-shapes-drops-unsafe-svg-data
+  (let [svg-data {:name "unsafe"
+                  :tag :svg
+                  :attrs {:width "100" :height "100"
+                          :viewBox "0 0 100 100"
+                          :href "mailto:root@example.com"}
+                  :content [{:tag :style
+                             :attrs {:id "top-style"}
+                             :content ["} body { color: red }"]}
+                            {:tag :foreignObject
+                             :attrs {:width "10" :height "10"}
+                             :content [{:tag :div
+                                        :attrs {}
+                                        :content ["not allowed"]}]}
+                            {:tag :g
+                             :attrs {:id "group"}
+                             :content [{:tag :animate
+                                        :attrs {:attributeName "fill" :to "red"}
+                                        :content []}
+                                       {:tag :style
+                                        :attrs {}
+                                        :content ["} .nested { display: none }"]}
+                                       {:tag :animateTransform
+                                        :attrs {:attributeName "transform"}
+                                        :content []}
+                                       {:tag :rect
+                                        :attrs {:x "0" :y "0" :width "10" :height "10"}
+                                        :content []}]}
+                            {:tag :a
+                             :attrs {:id "unsafe-link"
+                                     :href "mailto:someone@example.com"}
+                             :content [{:tag :rect
+                                        :attrs {:x "10" :y "10" :width "10" :height "10"}
+                                        :content []}]}
+                            {:tag :a
+                             :attrs {:id "safe-link"
+                                     :href "https://example.com"}
+                             :content [{:tag :rect
+                                        :attrs {:x "20" :y "20" :width "10" :height "10"}
+                                        :content []}]}
+                            {:tag :rect
+                             :attrs {:id "safe-rect"
+                                     :style "color:blue"
+                                     :x "30" :y "30" :width "10" :height "10"}
+                             :content []}]}
+        [root children] (sb/create-svg-shapes svg-data {:x 0 :y 0} {} nil nil #{} false)
+        all-shapes      (cons root children)
+        find-shape      (fn [shape-name]
+                          (first (filter #(= shape-name (:name %)) children)))
+        unsafe-link     (find-shape "unsafe-link")
+        safe-link       (find-shape "safe-link")
+        safe-rect       (find-shape "safe-rect")]
+    (t/is (every? #(some? (cts/check-shape-svg-data %)) all-shapes))
+    (t/is (not (contains? (:svg-attrs root) :href)))
+    (t/is (some? (find-shape "group")))
+    (t/is (some? safe-rect))
+    (t/is (= {:color "blue"} (get-in safe-rect [:svg-attrs :style])))
+    (t/is (some? unsafe-link))
+    (t/is (not (contains? (:svg-attrs unsafe-link) :href)))
+    (t/is (= "https://example.com" (get-in safe-link [:svg-attrs :href])))
+    (t/is (not-any? #(= :style (:tag (:content %))) all-shapes))
+    (t/is (not (contains? (:svg-defs root) "top-style")))
+    (t/is (not-any? #(= :style (:tag %)) (vals (:svg-defs root))))
+    (t/is (not-any? #(= :foreignObject (:tag (:content %))) all-shapes))
+    (t/is (not-any? #(= :animate (:tag (:content %))) all-shapes))
+    (t/is (not-any? #(= :animateTransform (:tag (:content %))) all-shapes))))
 
 (t/deftest birth-setup-fill-reads-kebab-attrs
   (let [svg-data {:name "fill"

@@ -1303,7 +1303,8 @@
       ;; The file schema checks component objects only as maps.
       (doseq [component (vals (get-in file [:data :components]))
               shape (vals (:objects component))]
-        (cts/check-shape-gradients shape))
+        (cts/check-shape-gradients shape)
+        (cts/check-shape-svg-structure shape))
 
       (bfm/register-pending-migrations! cfg file)
       (bfc/save-file! cfg file)

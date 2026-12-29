@@ -122,6 +122,8 @@ This will fetch the latest images. When you do <code class="language-bash">docke
     It is strongly recommended to update the Penpot version in small increments, rather than updating between two distant versions.
 </p>
 
+After updating the backend, reload every open Penpot workspace tab before continuing to edit. A tab loaded before the update can keep sending shape data that the updated backend rejects, such as an SVG with a `<style>` element; its save fails with a validation error, stops saving, and pending edits may be lost. Finish pending edits before updating.
+
 #### Upgrade to 2.20
 
 The backend now requires a stable master key and fails to start without one. Keep your existing `PENPOT_SECRET_KEY` when you upgrade. If you do not have a stable key, configure one before upgrading; setting a new key can invalidate existing sessions, invitations, and other tokens.

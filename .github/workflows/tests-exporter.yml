@@ -64,6 +64,11 @@ jobs:
           pnpm run check-fmt:clj
           pnpm run lint:clj
 
+      - name: Install Playwright Chromium
+        working-directory: ./exporter
+        run: |
+          pnpm exec playwright install chromium
+
       - name: Tests
         working-directory: ./exporter
         run: |

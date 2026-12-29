@@ -28,6 +28,7 @@
   [{:keys [type node prefix-id transform bounds]}]
   (cond
     (string? node) node
+    (not (csvg/safe-svg-tag? (:tag node))) nil
 
     :else
     (let [{:keys [tag attrs content]} node
@@ -50,6 +51,7 @@
 
           attrs
           (-> attrs
+              (csvg/filter-safe-svg-attrs)
               (csvg/update-attr-ids prefix-id)
               (csvg/attrs->props)
               ;; This clasname will be used to change the transform on the viewport

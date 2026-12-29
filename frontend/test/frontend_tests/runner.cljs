@@ -77,6 +77,7 @@
    [frontend-tests.logic.comp-remove-swap-slots-test]
    [frontend-tests.logic.comp-watcher-test]
    [frontend-tests.logic.components-and-tokens]
+   [frontend-tests.logic.copy-paste-svg-test]
    [frontend-tests.logic.copy-paste-typography-test]
    [frontend-tests.logic.copying-and-duplicating-test]
    [frontend-tests.logic.drag-on-save-failure-test]
@@ -200,6 +201,7 @@
    [frontend-tests.ui.static-test]
    [frontend-tests.ui.stroke-menu-test]
    [frontend-tests.ui.subscription-test]
+   [frontend-tests.ui.svg-safety-test]
    [frontend-tests.ui.team-container-test]
    [frontend-tests.ui.text-attrs-multiple-test]
    [frontend-tests.ui.text-styles-test]
@@ -317,6 +319,7 @@
    'frontend-tests.logic.comp-remove-swap-slots-test
    'frontend-tests.logic.comp-watcher-test
    'frontend-tests.logic.components-and-tokens
+   'frontend-tests.logic.copy-paste-svg-test
    'frontend-tests.logic.copy-paste-typography-test
    'frontend-tests.logic.copying-and-duplicating-test
    'frontend-tests.logic.drag-on-save-failure-test
@@ -436,6 +439,7 @@
    'frontend-tests.ui.flow-order-test
    'frontend-tests.ui.shape-filters-test
    'frontend-tests.ui.shortcuts-labels-test
+   'frontend-tests.ui.svg-safety-test
    'frontend-tests.ui.sidebar-scroll-test
    'frontend-tests.ui.sortable-auto-scroll-test
    'frontend-tests.ui.static-test

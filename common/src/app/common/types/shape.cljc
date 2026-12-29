@@ -212,13 +212,20 @@
   programmatic svg data), except `:style`, which birth parses into a
   map. `:tag` stays a keyword: switching it to string would touch ~22
   comparison sites and 7 tag sets for zero behavior gain."
-  (into [:map {:title "SvgAttrs" :closed true}]
-        (map (fn [k]
-               [k {:optional true}
-                (if (= k :style)
-                  [:map-of :keyword schema:svg-scalar]
-                  schema:svg-scalar)]))
-        csvg/svg-stored-attr-keys))
+  [:and
+   (into [:map {:title "SvgAttrs" :closed true}]
+         (map (fn [k]
+                [k {:optional true}
+                 (if (= k :style)
+                   [:map-of :keyword schema:svg-scalar]
+                   schema:svg-scalar)]))
+         csvg/svg-stored-attr-keys)
+   [:fn {:error/message "expected safe svg attrs"}
+    csvg/safe-svg-attrs?]])
+
+(def ^:private schema:svg-tag
+  [:and :keyword [:fn {:error/message "expected a safe svg tag"}
+                  csvg/safe-svg-tag?]])
 
 (def ^:private schema:svg-shallow-node-gen
   "Bounded generator for the svg node schemas below: one shallow node.
@@ -239,7 +246,7 @@
             {::svg-def-node
              [:map {:closed true
                     :gen/gen schema:svg-shallow-node-gen}
-              [:tag :keyword]
+              [:tag schema:svg-tag]
               [:attrs schema:svg-attrs]
               [:content {:optional true}
                [:vector [:or :string [:ref ::svg-def-node]]]]]}}
@@ -252,8 +259,11 @@
   [:schema {:registry
             {::svg-content-node
              [:map {:gen/gen schema:svg-shallow-node-gen}
-              [:tag :keyword]
-              [:attrs {:optional true} :map]
+              [:tag schema:svg-tag]
+              [:attrs {:optional true}
+               [:and :map
+                [:fn {:error/message "expected safe svg attrs"}
+                 csvg/safe-svg-attrs?]]]
               [:content {:optional true}
                [:vector [:or :string [:ref ::svg-content-node]]]]]}}
    [:ref ::svg-content-node]])
@@ -582,6 +592,35 @@
 (def check-shape
   (sm/check-fn schema:shape
                :hint "expected valid shape"))
+
+(def check-shape-svg-data
+  (sm/check-fn [:fn csvg/safe-shape-svg-data?]
+               :hint "invalid shape svg data"))
+
+(def ^:private check-svg-attrs
+  (sm/check-fn schema:svg-attrs
+               :hint "invalid shape svg attrs"))
+
+(def ^:private check-svg-defs
+  (sm/check-fn [:map-of [:or :string :keyword] schema:svg-def-node]
+               :hint "invalid shape svg defs"))
+
+(def ^:private check-svg-content
+  (sm/check-fn [:or schema:svg-content-node :string]
+               :hint "invalid shape svg content"))
+
+(defn check-shape-svg-structure
+  "Checks the stored structure of a shape's SVG data fields without
+  requiring the rest of a legacy shape to match the current schema."
+  [shape]
+  (when (contains? shape :svg-attrs)
+    (check-svg-attrs (:svg-attrs shape)))
+  (when (contains? shape :svg-defs)
+    (check-svg-defs (:svg-defs shape)))
+  (when (and (= :svg-raw (:type shape))
+             (contains? shape :content))
+    (check-svg-content (:content shape)))
+  shape)
 
 (def valid-shape?
   (sm/lazy-validator schema:shape))

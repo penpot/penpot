@@ -3951,3 +3951,126 @@
     (t/is (th/ex-of-type? (:error out) :assertion))
     (t/is (th/ex-of-code? (:error out) :data-validation))
     (t/is (not (contains? (get-in stored [:data :pages-index]) page-id)))))
+
+(defn- add-invalid-page
+  [profile file page-id shape]
+  (let [page (-> (ctp/make-empty-page {:id page-id :name "Invalid"})
+                 (assoc-in [:objects (:id shape)] shape)
+                 (update-in [:objects uuid/zero :shapes] (fnil conj []) (:id shape)))]
+    (th/command! {::th/type :update-file
+                  ::rpc/profile-id (:id profile)
+                  :id (:id file)
+                  :session-id (uuid/random)
+                  :revn 0
+                  :vern 0
+                  :features cfeat/supported-features
+                  :changes [{:type :add-page :id page-id :page page}]})))
+
+(t/deftest update-file-rejects-unsafe-svg-shape-data
+  (let [profile        (th/create-profile* 1 {:is-active true})
+        file           (th/create-file* 1 {:profile-id (:id profile)
+                                           :project-id (:default-project-id profile)
+                                           :is-shared false})
+        base-shape     {:type :rect :name "rect"
+                        :x 0 :y 0 :width 10 :height 10
+                        :parent-id uuid/zero :frame-id uuid/zero}
+        script-page-id (uuid/next)
+        script-shape   (cts/setup-shape (assoc base-shape
+                                               :id (uuid/next)
+                                               :svg-defs {"evil" {:tag :script
+                                                                  :attrs {}
+                                                                  :content []}}))
+        attr-page-id   (uuid/next)
+        attr-shape     (cts/setup-shape (assoc base-shape
+                                               :id (uuid/next)
+                                               :type :svg-raw
+                                               :content {:tag :g
+                                                         :attrs {:on-click "alert(1)"}
+                                                         :content []}))
+        style-def-page-id (uuid/next)
+        style-def-shape   (cts/setup-shape (assoc base-shape
+                                                  :id (uuid/next)
+                                                  :svg-defs {"evil" {:tag :style
+                                                                     :attrs {}
+                                                                     :content ["} body { color: red }"]}}))
+        style-page-id  (uuid/next)
+        style-shape    (cts/setup-shape (assoc base-shape
+                                               :id (uuid/next)
+                                               :type :svg-raw
+                                               :content {:tag :style
+                                                         :attrs {}
+                                                         :content ["} body { color: red }"]}))
+        script-out     (add-invalid-page profile file script-page-id script-shape)
+        attr-out       (add-invalid-page profile file attr-page-id attr-shape)
+        style-def-out  (add-invalid-page profile file style-def-page-id style-def-shape)
+        style-out      (add-invalid-page profile file style-page-id style-shape)
+        stored         (bfc/get-file th/*system* (:id file) :migrate? false :realize? true)]
+    (t/is (th/ex-of-code? (:error script-out) :data-validation))
+    (t/is (th/ex-of-code? (:error attr-out) :data-validation))
+    (t/is (th/ex-of-code? (:error style-def-out) :data-validation))
+    (t/is (th/ex-of-code? (:error style-out) :data-validation))
+    (t/is (not (contains? (get-in stored [:data :pages-index]) script-page-id)))
+    (t/is (not (contains? (get-in stored [:data :pages-index]) attr-page-id)))
+    (t/is (not (contains? (get-in stored [:data :pages-index]) style-def-page-id)))
+    (t/is (not (contains? (get-in stored [:data :pages-index]) style-page-id)))))
+
+(t/deftest update-file-rejects-unsafe-component-svg-objects
+  (let [profile      (th/create-profile* 1 {:is-active true})
+        file         (th/create-file* 1 {:profile-id (:id profile)
+                                         :project-id (:default-project-id profile)
+                                         :is-shared false})
+        page-id      (first (get-in file [:data :pages]))
+        shape-id     (uuid/next)
+        component-id (uuid/next)
+        shape        (cts/setup-shape
+                      {:id shape-id
+                       :name "Component"
+                       :frame-id uuid/zero
+                       :parent-id uuid/zero
+                       :type :frame
+                       :main-instance true
+                       :component-root true
+                       :component-file (:id file)
+                       :component-id component-id})]
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 0
+     :vern 0
+     :changes
+     [{:type :add-obj
+       :page-id page-id
+       :id shape-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :components-v2 true
+       :obj shape}
+      {:type :add-component
+       :path ""
+       :name "Component"
+       :main-instance-id shape-id
+       :main-instance-page page-id
+       :id component-id
+       :anotation nil}
+      {:type :mod-component
+       :id component-id
+       :objects {shape-id shape}}])
+
+    (let [stored-before (bfc/get-file th/*system* (:id file) :migrate? false :realize? true)
+          unsafe-shape  (assoc shape :svg-defs {"evil" {:tag :script
+                                                        :attrs {}
+                                                        :content []}})
+          out           (th/command! {::th/type :update-file
+                                      ::rpc/profile-id (:id profile)
+                                      :id (:id file)
+                                      :session-id (uuid/random)
+                                      :revn 0
+                                      :vern 0
+                                      :features cfeat/supported-features
+                                      :changes [{:type :mod-component
+                                                 :id component-id
+                                                 :objects {shape-id unsafe-shape}}]})
+          stored-after  (bfc/get-file th/*system* (:id file) :migrate? false :realize? true)]
+      (t/is (th/ex-of-code? (:error out) :data-validation))
+      (t/is (= (get-in stored-before [:data :components component-id :objects])
+               (get-in stored-after [:data :components component-id :objects]))))))

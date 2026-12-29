@@ -17,6 +17,7 @@
    [app.common.geom.shapes.tree-seq :as gsts]
    [app.common.logging :as l]
    [app.common.schema :as sm]
+   [app.common.svg :as csvg]
    [app.common.time :as ct]
    [app.common.types.color :as ctc]
    [app.common.types.component :as ctk]
@@ -130,6 +131,40 @@
 
 (def check-file-data
   (sm/check-fn schema:data :hint "invalid file data"))
+
+(defn sanitize-file-svg-data
+  "Remove unsafe SVG tags and attributes from every page and component
+  shape in decoded file data. Clean containers are returned unchanged."
+  [data]
+  (letfn [(sanitize-objects [objects]
+            (reduce-kv (fn [result id shape]
+                         (let [shape' (csvg/sanitize-shape-svg-data shape)]
+                           (if (= shape shape')
+                             result
+                             (assoc result id shape'))))
+                       objects
+                       objects))
+
+          (sanitize-container [container]
+            (let [objects (:objects container)]
+              (if (map? objects)
+                (let [objects' (sanitize-objects objects)]
+                  (if (identical? objects objects')
+                    container
+                    (assoc container :objects objects')))
+                container)))
+
+          (sanitize-containers [containers]
+            (reduce-kv (fn [result id container]
+                         (let [container' (sanitize-container container)]
+                           (if (identical? container container')
+                             result
+                             (assoc result id container'))))
+                       containers
+                       containers))]
+    (-> data
+        (d/update-when :pages-index sanitize-containers)
+        (d/update-when :components sanitize-containers))))
 
 (def check-file-media
   (sm/check-fn schema:media))

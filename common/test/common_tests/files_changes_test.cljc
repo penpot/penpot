@@ -258,6 +258,66 @@
     (t/is (= shape (get-in (ch/process-changes data [change])
                            [:components component-id :objects shape-id])))))
 
+#?(:clj
+   (t/deftest mod-component-rejects-objects-with-unsafe-svg-data
+     (let [component-id (uuid/custom 12 1)
+           shape-id     (uuid/custom 12 2)
+           data         {:components {component-id {:id component-id :name "Component"}}}
+           base         {:id shape-id :type :rect :name "Shape"}
+           change       (fn [shape]
+                          {:type :mod-component
+                           :id component-id
+                           :objects {shape-id shape}})
+           rejects?     (fn [shape]
+                          (try
+                            (ch/process-changes data [(change shape)])
+                            false
+                            (catch clojure.lang.ExceptionInfo e
+                              (= "invalid shape svg data" (ex-message e)))))]
+       (t/is (rejects? (assoc base :svg-defs {"evil" {:tag :script
+                                                      :attrs {}
+                                                      :content []}})))
+       (t/is (rejects? (assoc base :svg-defs {"evil" {:tag :style
+                                                      :attrs {}
+                                                      :content []}})))
+       (t/is (rejects? (assoc base :svg-defs {"evil" {:tag :foreignObject
+                                                      :attrs {}
+                                                      :content []}})))
+       (t/is (rejects? (assoc base
+                              :type :svg-raw
+                              :content {:tag :style
+                                        :attrs {}
+                                        :content ["} body { color: red }"]})))
+       (t/is (rejects? (assoc base
+                              :type :svg-raw
+                              :content {:tag :g
+                                        :attrs {:on-click "alert(1)"}
+                                        :content []})))
+       (t/is (rejects? (assoc base :svg-attrs {:href "javascript:alert(1)"}))))))
+
+(t/deftest mod-component-retains-objects-with-safe-svg-data
+  (let [component-id (uuid/custom 13 1)
+        shape-id     (uuid/custom 13 2)
+        data         {:components {component-id {:id component-id :name "Component"}}}
+        safe-shape   {:id shape-id
+                      :type :rect
+                      :name "Shape"
+                      :svg-defs {"g1" {:tag :linearGradient
+                                       :attrs {:id "g1"}
+                                       :content []}}
+                      :svg-attrs {:style {:fill "red"}}}
+        plain-shape  {:id shape-id :type :rect :name "Shape"}
+        change       (fn [shape]
+                       {:type :mod-component
+                        :id component-id
+                        :objects {shape-id shape}})]
+    (t/is (= safe-shape
+             (get-in (ch/process-changes data [(change safe-shape)])
+                     [:components component-id :objects shape-id])))
+    (t/is (= plain-shape
+             (get-in (ch/process-changes data [(change plain-shape)])
+                     [:components component-id :objects shape-id])))))
+
 (t/deftest component-gradient-check-rejects-invalid-legacy-text-gradients
   (let [gradient {:type :linear :start-x 0 :start-y 0 :end-x 1 :end-y 1
                   :width 1 :stops []}

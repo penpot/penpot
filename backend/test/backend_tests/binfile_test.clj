@@ -1524,6 +1524,196 @@
           "svg-transform comes back as a matrix, not a plain map")
     (t/is (= (gmt/matrix 1 0 0 1 10 20) (:svg-transform shape)))))
 
+(defn- assert-invalid-svg-import
+  [profile path]
+  (let [project-id (:default-project-id profile)
+        before     (get-project-file-data project-id)
+        error      (try
+                     (binding [cf/flags (conj cf/flags :file-schema-validation)]
+                       (db/tx-run! th/*system*
+                                   (fn [cfg]
+                                     (v3/import-files! (assoc cfg
+                                                              ::bfc/project-id project-id
+                                                              ::bfc/team-id (:default-team-id profile)
+                                                              ::bfc/profile-id (:id profile)
+                                                              ::bfc/input path)))))
+                     nil
+                     (catch Exception e (ex-data e)))
+        after      (get-project-file-data project-id)]
+    (t/is (= :data-validation (:code error)))
+    (t/is (= before after))
+    error))
+
+(defn- import-svg-shape-bundle
+  [profile attrs]
+  (let [bundle (prepare-shape-attrs-bundle profile attrs)
+        ids    (import-bundle profile (:path bundle))
+        file   (bfc/get-file th/*system* (first ids) :migrate? false :realize? true)]
+    {:ids             ids
+     :page-shape      (get-in file [:data :pages-index
+                                    (:page-id bundle) :objects (:shape-id bundle)])
+     :component-shape (get-in file [:data :components
+                                    (:component-id bundle) :objects (:shape-id bundle)])}))
+
+(t/deftest import-binfile-v3-sanitizes-unsafe-svg-data
+  (let [profile (th/create-profile* 1)
+        {:keys [ids page-shape component-shape]}
+        (import-svg-shape-bundle
+         profile
+         {"svgDefs" {"good" {"tag" "linearGradient"
+                             "attrs" {"id" "good"}
+                             "content" []}
+                     "evil" {"tag" "script"
+                             "attrs" {}
+                             "content" []}
+                     "style" {"tag" "style"
+                              "attrs" {}
+                              "content" ["} body { color: red }"]}}
+          "svgAttrs" {"style" {"fill" "red"}}})]
+    (t/is (= 1 (count ids)))
+    (doseq [shape [page-shape component-shape]]
+      (t/is (= #{:linearGradient}
+               (set (map :tag (vals (:svg-defs shape))))))
+      (t/is (= {:fill "red"} (get-in shape [:svg-attrs :style]))))))
+
+(t/deftest import-binfile-v3-sanitizes-legacy-svg-import-data
+  (let [profile (th/create-profile* 1)
+        {:keys [ids page-shape component-shape]}
+        (import-svg-shape-bundle
+         profile
+         {"type" "svg-raw"
+          "content" {"tag" "g"
+                     "attrs" {"id" "g" "onclick" "alert(1)"}
+                     "content" [{"tag" "foreignObject"
+                                 "attrs" {}
+                                 "content" []}
+                                {"tag" "animate"
+                                 "attrs" {"attributeName" "fill"}
+                                 "content" []}
+                                {"tag" "style"
+                                 "attrs" {}
+                                 "content" ["} .evil { display: none }"]}
+                                {"tag" "path"
+                                 "attrs" {"d" "M0 0 L10 10"}
+                                 "content" []}]}
+          "svgAttrs" {"href" "mailto:someone@example.com"
+                      "fill" "red"
+                      "style" {"fill" "red"}}
+          "svgDefs" {"bad" {"tag" "foreignObject"
+                            "attrs" {}
+                            "content" []}
+                     "style" {"tag" "style"
+                              "attrs" {}
+                              "content" ["} body { color: red }"]}
+                     "good" {"tag" "linearGradient"
+                             "attrs" {"id" "good"}
+                             "content" []}}})]
+    (t/is (= 1 (count ids)))
+    (doseq [shape [page-shape component-shape]]
+      (t/is (= {:tag :g
+                :attrs {:id "g"}
+                :content [{:tag :path
+                           :attrs {:d "M0 0 L10 10"}
+                           :content []}]}
+               (:content shape)))
+      (t/is (= "red" (get-in shape [:svg-attrs :fill])))
+      (t/is (= {:fill "red"} (get-in shape [:svg-attrs :style])))
+      (t/is (not (contains? (:svg-attrs shape) :href)))
+      (t/is (= #{:linearGradient}
+               (set (map :tag (vals (:svg-defs shape)))))))))
+
+(t/deftest import-binfile-v3-rejects-malformed-svg-data
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle
+                        profile
+                        "svgDefs"
+                        "junk")]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-non-map-svg-attrs
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle
+                        profile
+                        "svgAttrs"
+                        "junk")]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-non-node-svg-content
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attrs-bundle
+                        profile
+                        {"type" "svg-raw"
+                         "content" 42})]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-malformed-svg-def-entry
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle
+                        profile
+                        "svgDefs"
+                        {"bad" 42})]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-non-string-svg-href
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attr-bundle
+                        profile
+                        "svgAttrs"
+                        {"href" 1})]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-non-vector-svg-node-content
+  (let [profile (th/create-profile* 1)
+        {:keys [path]} (prepare-shape-attrs-bundle
+                        profile
+                        {"type" "svg-raw"
+                         "content" {"tag" "g"
+                                    "attrs" {}
+                                    "content" "text"}})]
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-component-only-non-string-svg-href
+  (let [profile (th/create-profile* 1)
+        {:keys [path source-file-id page-id shape-id component-id]}
+        (prepare-shape-attr-bundle
+         profile
+         "svgAttrs"
+         {"href" 1}
+         :component-only true)
+        page-shape (read-bundle-json-entry
+                    path
+                    (str "files/" source-file-id "/pages/" page-id "/" shape-id ".json"))
+        component  (read-bundle-json-entry
+                    path
+                    (str "files/" source-file-id "/components/" component-id ".json"))]
+    (t/is (not (contains? page-shape "svgAttrs")))
+    (t/is (= {"href" 1}
+             (get-in component ["objects" (str shape-id) "svgAttrs"])))
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
+(t/deftest import-binfile-v3-rejects-component-only-non-vector-svg-node-content
+  (let [profile (th/create-profile* 1)
+        {:keys [path source-file-id page-id shape-id component-id]}
+        (prepare-shape-attrs-bundle
+         profile
+         {"type" "svg-raw"
+          "content" {"tag" "g"
+                     "attrs" {}
+                     "content" "text"}}
+         :component-only true)
+        page-shape (read-bundle-json-entry
+                    path
+                    (str "files/" source-file-id "/pages/" page-id "/" shape-id ".json"))
+        component  (read-bundle-json-entry
+                    path
+                    (str "files/" source-file-id "/components/" component-id ".json"))]
+    (t/is (not (contains? page-shape "content")))
+    (t/is (= {"tag" "g"
+              "attrs" {}
+              "content" "text"}
+             (get-in component ["objects" (str shape-id) "content"])))
+    (t/is (some? (assert-invalid-svg-import profile path)))))
+
 (t/deftest export-import-svg-roundtrip-converges
   ;; The determinism proof: export, import, export, import. The first
   ;; import lands on the kebab end state and the second trip leaves it

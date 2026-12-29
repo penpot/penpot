@@ -28,15 +28,14 @@
   [{:keys [xml]}]
   (cond
     (map? xml)
-    (let [{:keys [tag attrs content]}
-          xml
-
-          props (-> (csvg/attrs->props attrs)
-                    (json/->js :key-fn name))]
-
-      [:> (d/name tag) props
-       (for [child content]
-         [:> render-xml* {:xml child :key (swap! internal-counter inc)}])])
+    (let [{:keys [tag attrs content]} xml]
+      (when (csvg/safe-svg-tag? tag)
+        (let [props (-> (csvg/filter-safe-svg-attrs attrs)
+                        (csvg/attrs->props)
+                        (json/->js :key-fn name))]
+          [:> (d/name tag) props
+           (for [child content]
+             [:> render-xml* {:xml child :key (swap! internal-counter inc)}])])))
 
     (string? xml)
     xml
@@ -258,26 +257,34 @@
    [:*
     (when (contains? shape :svg-attrs)
       (let [svg-transform (get shape :svg-transform)
-            svg-attrs     (->> shape :svg-attrs keys (mapv (comp d/name str/kebab)) (str/join ","))
-            svg-defs      (->> shape :svg-defs keys (mapv d/name) (str/join ","))]
+            attrs         (csvg/filter-safe-svg-attrs (get shape :svg-attrs))
+            svg-attrs     (->> attrs keys (mapv (comp d/name str/kebab)) (str/join ","))
+            defs          (into {}
+                                (filter (fn [[_ node]]
+                                          (or (string? node)
+                                              (and (map? node)
+                                                   (csvg/safe-svg-tag? (:tag node))))))
+                                (:svg-defs shape))
+            svg-defs      (->> defs keys (mapv d/name) (str/join ","))]
         [:> "penpot:svg-import"
          #js {:penpot:svg-attrs          (when-not (empty? svg-attrs) svg-attrs)
               ;; Style and filter are special properties so we need to save it otherwise will be indistingishible from
               ;; standard properties
-              :penpot:svg-style          (when (contains? (:svg-attrs shape) :style) (style->str (get-in shape [:svg-attrs :style])))
-              :penpot:svg-filter         (when (contains? (:svg-attrs shape) :filter) (get-in shape [:svg-attrs :filter]))
+              :penpot:svg-style          (when (contains? attrs :style) (style->str (get attrs :style)))
+              :penpot:svg-filter         (when (contains? attrs :filter) (get attrs :filter))
               :penpot:svg-defs           (when-not (empty? svg-defs) svg-defs)
               :penpot:svg-transform      (when svg-transform (str svg-transform))
               :penpot:svg-viewbox-x      (get-in shape [:svg-viewbox :x])
               :penpot:svg-viewbox-y      (get-in shape [:svg-viewbox :y])
               :penpot:svg-viewbox-width  (get-in shape [:svg-viewbox :width])
               :penpot:svg-viewbox-height (get-in shape [:svg-viewbox :height])}
-         (for [[def-id def-xml] (:svg-defs shape)]
+         (for [[def-id def-xml] defs]
            [:> "penpot:svg-def" #js {:def-id def-id
                                      :key (swap! internal-counter inc)}
             [:> render-xml* {:xml def-xml}]])]))
 
-    (when (= (:type shape) :svg-raw)
+    (when (and (= (:type shape) :svg-raw)
+               (csvg/safe-svg-tag? (get-in shape [:content :tag])))
       (let [shape (-> shape (d/update-in-when [:content :attrs :style] str->style))
             props
             (-> (obj/create)
@@ -287,6 +294,7 @@
                 (obj/set! "penpot:height" (:height shape))
                 (obj/set! "penpot:tag" (-> (get-in shape [:content :tag]) d/name))
                 (obj/merge! (-> (get-in shape [:content :attrs])
+                                (csvg/filter-safe-svg-attrs)
                                 (clj->js))))]
         [:> "penpot:svg-content" props
          (for [leaf (->> shape :content :content (filter string?))]

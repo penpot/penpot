@@ -51,7 +51,8 @@
 
 (mf/defc svg-element*
   [{:keys [shape children]}]
-  (let [ids-mapping (mf/use-ctx svg-ids-ctx)
+  (let [safe?       (csvg/safe-svg-tag? (-> shape :content :tag))
+        ids-mapping (mf/use-ctx svg-ids-ctx)
         render-id   (mf/use-ctx muc/render-id)
 
         tag         (-> shape :content :tag)
@@ -79,7 +80,8 @@
 
             props))]
 
-    [:> (name tag) props children]))
+    (when safe?
+      [:> (name tag) props children])))
 
 (defn svg-raw-shape
   [shape-wrapper]
@@ -96,20 +98,9 @@
           svg-root?  (and (map? content) (= tag :svg))
           svg-tag?   (map? content)
           svg-leaf?  (string? content)
-          valid-tag? (contains? csvg/svg-tags tag)
-
-          current-svg-root-id (mf/use-ctx muc/current-svg-root-id)
-
-          ;; We need to create a "scope" for svg classes. The root of the imported SVG (first group) will
-          ;; be stored in the context and with this we scoped the styles:
-          style-content
-          (when (= tag :style)
-            (dm/str "#shape-" current-svg-root-id "{ " (->> shape :content :content (str/join "\n")) " }"))]
+          valid-tag? (csvg/safe-svg-tag? tag)]
 
       (cond
-        (= tag :style)
-        [:style style-content]
-
         ^boolean svg-root?
         [:> svg-root* {:shape shape}
          (for [item childs]

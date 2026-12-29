@@ -107,3 +107,116 @@
                    (json/encode :key-fn json/write-camel-key)
                    (json/decode :key-fn json/read-kebab-key))]
     (t/is (= attrs (:svg-attrs data)))))
+
+(defn- throws-check?
+  [shape]
+  (try
+    (tsh/check-shape-attrs shape)
+    false
+    (catch #?(:clj Exception :cljs js/Error) _ true)))
+
+(t/deftest svg-attrs-rejects-event-handlers-and-unsafe-urls
+  (let [shape (sample-shape)]
+    (t/is (throws-check? (assoc shape :svg-attrs {:on-click "alert(1)"})))
+    (t/is (throws-check? (assoc shape :svg-attrs {:href "javascript:alert(1)"})))
+    (t/is (throws-check? (assoc shape :svg-attrs {:href "data:text/html,boom"})))
+    (t/is (not (throws-check? (assoc shape :svg-attrs {:href "https://example.com/a.png"}))))
+    (t/is (not (throws-check? (assoc shape :svg-attrs {:href "data:image/png;base64,AA=="}))))))
+
+(t/deftest svg-def-node-rejects-active-tags-and-unsafe-attrs
+  (let [shape (sample-shape)
+        node  {:tag :linearGradient
+               :attrs {:id "g1"
+                       :href "#gradient"}
+               :content []}
+        with-defs (fn [def] (assoc shape :svg-defs {"g1" def}))]
+    (t/is (not (throws-check? (with-defs node))))
+    (t/is (throws-check? (with-defs (assoc node :tag :script))))
+    (t/is (throws-check? (with-defs (assoc node :tag :style))))
+    (t/is (throws-check? (with-defs (assoc node :tag :foreignObject))))
+    (t/is (throws-check? (with-defs (assoc node :tag :set))))
+    (t/is (throws-check? (with-defs (assoc node :attrs {:id "g1" :href "javascript:alert(1)"}))))))
+
+(t/deftest svg-content-node-rejects-active-tags-and-unsafe-attrs
+  (let [shape (->> (sg/sample (sg/generator schema:shape) {:size 50 :seed 42})
+                   (filter #(= :svg-raw (:type %)))
+                   (first))
+        with-content (fn [content] (assoc shape :content content))]
+    (t/is (some? shape) "an svg-raw shape was sampled")
+    (t/is (not (throws-check? (with-content {:tag :g
+                                             :attrs {:stroke-style "dotted"}
+                                             :content []}))))
+    (t/is (throws-check? (with-content {:tag :script
+                                        :attrs {}
+                                        :content []})))
+    (t/is (throws-check? (with-content {:tag :style
+                                        :attrs {}
+                                        :content ["} body { color: red }"]})))
+    (t/is (throws-check? (with-content {:tag :g
+                                        :attrs {:on-click "alert(1)"}
+                                        :content []})))
+    (t/is (throws-check? (with-content {:tag :g
+                                        :attrs {:xlink:href "javascript:alert(1)"}
+                                        :content []})))))
+
+(defn- malformed-svg-structure?
+  [shape]
+  (try
+    (tsh/check-shape-svg-structure shape)
+    false
+    (catch #?(:clj clojure.lang.ExceptionInfo :cljs cljs.core/ExceptionInfo) cause
+      (= :data-validation (:code (ex-data cause))))))
+
+(t/deftest shape-svg-structure-accepts-valid-and-missing-svg-fields
+  (let [node     {:tag :linearGradient
+                  :attrs {:id "g1"}
+                  :content []}
+        missing  {:type :rect}
+        shape    {:type :rect
+                  :svg-attrs {:href "https://example.com/a.png"
+                              :fill "red"}
+                  :svg-defs {"string-key" node
+                             :keyword-key node}}
+        raw      {:type :svg-raw
+                  :content {:tag :g
+                            :attrs {}
+                            :content []}}
+        raw-text {:type :svg-raw
+                  :content "text"}
+        text     {:type :text
+                  :content {:tag :script}}]
+    (t/is (identical? missing (tsh/check-shape-svg-structure missing)))
+    (t/is (identical? shape (tsh/check-shape-svg-structure shape)))
+    (t/is (identical? raw (tsh/check-shape-svg-structure raw)))
+    (t/is (identical? raw-text (tsh/check-shape-svg-structure raw-text)))
+    (t/is (identical? text (tsh/check-shape-svg-structure text)))))
+
+(t/deftest shape-svg-structure-rejects-malformed-svg-attrs
+  (t/is (malformed-svg-structure? {:type :rect :svg-attrs {:href 1}}))
+  (t/is (malformed-svg-structure? {:type :rect :svg-attrs "junk"}))
+  (t/is (malformed-svg-structure? {:type :rect :svg-attrs nil}))
+  (t/is (not (malformed-svg-structure? {:type :rect :svg-attrs {:href "https://example.com"}}))))
+
+(t/deftest shape-svg-structure-rejects-malformed-svg-defs
+  (t/is (malformed-svg-structure? {:type :rect :svg-defs "junk"}))
+  (t/is (malformed-svg-structure? {:type :rect :svg-defs nil}))
+  (t/is (malformed-svg-structure? {:type :rect :svg-defs {"bad" 42}}))
+  (t/is (not (malformed-svg-structure?
+              {:type :rect
+               :svg-defs {"g1" {:tag :linearGradient
+                                :attrs {:id "g1"}
+                                :content []}}}))))
+
+(t/deftest shape-svg-structure-rejects-malformed-svg-raw-content
+  (t/is (malformed-svg-structure? {:type :svg-raw :content 42}))
+  (t/is (malformed-svg-structure? {:type :svg-raw :content nil}))
+  (t/is (malformed-svg-structure?
+         {:type :svg-raw
+          :content {:tag :g
+                    :attrs {}
+                    :content "text"}}))
+  (t/is (not (malformed-svg-structure?
+              {:type :svg-raw
+               :content {:tag :g
+                         :attrs {}
+                         :content []}}))))
