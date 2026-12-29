@@ -142,6 +142,23 @@
           (t/is (= (:id file) (get-in out [:result :id])))
           (t/is (false? (get-in out [:result :permissions :can-edit]))))
 
+        (let [share (th/command! {::th/type :create-share-link
+                                  ::rpc/profile-id (:id team-owner)
+                                  :file-id (:id file)
+                                  :pages #{(get-in file [:data :pages 0])}
+                                  :who-comment "team"
+                                  :who-inspect "team"})
+              share-id (get-in share [:result :id])]
+          (t/is (nil? (:error share)))
+          (t/is (some? share-id))
+          (let [out    (th/command! {::th/type :get-view-only-bundle
+                                     ::rpc/profile-id (:id organization-owner)
+                                     :file-id (:id file)})
+                result (:result out)]
+            (t/is (nil? (:error out)))
+            (t/is (= [] (:share-links result)))
+            (t/is (= false (get-in result [:permissions :can-edit])))))
+
         (let [out   (th/command! {::th/type :rename-project
                                   ::rpc/profile-id (:id organization-owner)
                                   :id (:id project)

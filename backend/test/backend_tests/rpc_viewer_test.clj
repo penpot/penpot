@@ -155,7 +155,16 @@
 
 (t/deftest share-link-token-disclosure
   (let [owner  (th/create-profile* 1 {:is-active true})
+        viewer (th/create-profile* 2 {:is-active true})
+        editor (th/create-profile* 3 {:is-active true})
         proj-id (:default-project-id owner)
+
+        _      (th/create-team-role* {:team-id (:default-team-id owner)
+                                      :profile-id (:id viewer)
+                                      :role :viewer})
+        _      (th/create-team-role* {:team-id (:default-team-id owner)
+                                      :profile-id (:id editor)
+                                      :role :editor})
 
         file   (th/create-file* 1 {:profile-id (:id owner)
                                    :project-id proj-id
@@ -226,6 +235,31 @@
         (t/is (nil? err))
 
         ;; Team member should see both share-links
+        (t/is (= 2 (count share-links)))
+        (t/is (some #(= link-a-id (:id %)) share-links))
+        (t/is (some #(= link-b-id (:id %)) share-links))))
+
+    (t/testing "read-only team member gets no share-link tokens"
+      (let [out    (th/command! {::th/type :get-view-only-bundle
+                                 ::rpc/profile-id (:id viewer)
+                                 :file-id (:id file)})
+            err    (:error out)
+            result (:result out)]
+        (t/is (nil? err))
+        (t/is (vector? (:share-links result)))
+        (t/is (empty? (:share-links result)))
+        (t/is (= false (get-in result [:permissions :can-edit])))
+        (t/is (= :membership (get-in result [:permissions :type])))))
+
+    (t/testing "editor team member still sees all share-links"
+      (let [out         (th/command! {::th/type :get-view-only-bundle
+                                      ::rpc/profile-id (:id editor)
+                                      :file-id (:id file)})
+            err         (:error out)
+            result      (:result out)
+            share-links (:share-links result)]
+        (t/is (nil? err))
+        (t/is (= true (get-in result [:permissions :can-edit])))
         (t/is (= 2 (count share-links)))
         (t/is (some #(= link-a-id (:id %)) share-links))
         (t/is (some #(= link-b-id (:id %)) share-links))))
