@@ -111,6 +111,11 @@
 ;; now guard on `initialized?`, which the mock forces to `true`, so they would
 ;; reach the real WASM heap. Stub them as no-ops to preserve that behavior.
 
+(defn- mock-has-shape
+  [_id]
+  (track! :has-shape)
+  true)
+
 (defn- mock-use-shape
   [_id]
   (track! :use-shape)
@@ -199,6 +204,7 @@
   ;; Save originals
   (reset! originals
           {:initialized?            wasm.api/initialized?
+           :has-shape               wasm.api/has-shape
            :use-shape                wselect/use-shape
            :calculate-position-data wasm.api/calculate-position-data
            :request-render          wasm.api/request-render
@@ -218,6 +224,7 @@
            :get-content-fonts       wasm.fonts/get-content-fonts})
   ;; Install mocks
   (set! wasm.api/initialized?            mock-initialized?)
+  (set! wasm.api/has-shape               mock-has-shape)
   (set! wselect/use-shape               mock-use-shape)
   (set! wasm.api/calculate-position-data mock-calculate-position-data)
   (set! wasm.api/request-render          mock-request-render)
@@ -249,6 +256,7 @@
   []
   (when-let [orig (not-empty @originals)]
     (set! wasm.api/initialized?            (:initialized? orig))
+    (set! wasm.api/has-shape               (:has-shape orig))
     (set! wselect/use-shape               (:use-shape orig))
     (set! wasm.api/calculate-position-data (:calculate-position-data orig))
     (set! wasm.api/request-render          (:request-render orig))

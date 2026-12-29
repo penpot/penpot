@@ -86,6 +86,12 @@
            (new-size nil :auto-width {:layout-item-h-sizing :fill
                                       :layout-item-v-sizing :fill}))))
 
+(t/deftest a-text-the-renderer-does-not-hold-is-not-measured
+  (with-redefs [wasm.api/has-shape (constantly false)]
+    (t/is (nil? (new-size nil :auto-width {})))
+    (t/is (zero? (thw/call-count :use-shape))
+          "selecting it would create an empty shape in the renderer")))
+
 (t/deftest disposing-a-store-releases-text-resize-before-debounce
   (let [store   (ths/setup-store (cthf/sample-file :file))
         id      (uuid/next)

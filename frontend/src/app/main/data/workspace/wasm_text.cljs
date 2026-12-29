@@ -53,8 +53,10 @@
   ([objects {:keys [id selrect grow-type] :as shape} content]
    ;; Skip when the WASM context is not ready (e.g. switching renderer while a
    ;; text shape is being edited): there is no design state to query, and
-   ;; returning nil makes callers skip the WASM resize/modifier path.
-   (when (and id (wasm.api/initialized?))
+   ;; returning nil makes callers skip the WASM resize/modifier path. The same
+   ;; goes for a shape not loaded yet: `use-shape` would create it empty, and
+   ;; it rejects text content. The page load measures its texts once loaded.
+   (when (and id (wasm.api/initialized?) (wasm.api/has-shape id))
      (wselect/use-shape id)
      ;; While the WASM text editor is actively editing it already holds the live
      ;; content and layout. Re-pushing the content here calls `_clear_shape_text`
@@ -66,7 +68,6 @@
        (wasm.api/set-shape-text-images id content))
      (let [dimension (when (not= :fixed grow-type)
                        (wasm.api/get-text-dimensions))]
-       ;; nil dimension = shape not present in WASM state; skip the resize.
        (when (or (= :fixed grow-type) (some? dimension))
          (keep-layout-fill-size
           objects
