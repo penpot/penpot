@@ -674,6 +674,7 @@
     (-> changes
         ;; a copy laid out under another parent keeps the orientation it showed
         (cll/generate-keep-advanced-placement (ctn/make-container (assoc page :objects objects) :page) libraries heads)
+        (cll/generate-take-main-constraints (ctn/make-container (assoc page :objects objects) :page) libraries heads)
         (generate-duplicate-flows shapes page ids-map)
         (generate-duplicate-guides shapes page ids-map delta)
         (cond-> (seq ids-to-validate)

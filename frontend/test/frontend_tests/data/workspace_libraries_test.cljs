@@ -22,6 +22,7 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as ctht]
+   [app.common.test-helpers.variants :as cthv]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
    [app.common.types.tokens-lib :as ctob]
@@ -197,6 +198,23 @@
                                             (cthi/id :c2) file-id})))
       (t/is (= 2 (component-count)))
       (t/is (= (inc before) (undo-entries))))))
+
+;; Scenario: a set and its variants are deleted, and one variant is restored,
+;; now on the page. Proves: undo removes it and redo brings it back.
+(t/deftest ^:async redo-of-a-restored-variant-whose-set-is-gone
+  (install-file (-> (cthf/sample-file :file1)
+                    (cthv/add-variant :set :c1 :main1 :c2 :main2)))
+  (await (step (dwl/delete-component {:id (cthi/id :c1)})
+               (dwl/delete-component {:id (cthi/id :c2)})))
+  (t/is (nil? (shape :set)))
+  (await (step (dwl/restore-component (:id (ftm/current-file)) (cthi/id :c1))))
+  (t/is (some? (shape :main1)))
+  (await (step dwu/undo))
+  (t/is (nil? (shape :main1)))
+  (t/is (= 0 (component-count)))
+  (await (step dwu/redo))
+  (t/is (some? (shape :main1)))
+  (t/is (= 1 (component-count))))
 
 (t/deftest ^:async update-component-of-a-library-main
   (let [library (-> (cthf/sample-file :library :is-shared true)

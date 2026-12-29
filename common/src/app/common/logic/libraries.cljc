@@ -1633,6 +1633,15 @@
                      (cons {:type :reg-objects :shapes all-parents}
                            (map (comp del-obj-change :id) new-shapes)))))
 
+(defn- author-pushed-constraints
+  "A pushed shape keeps the constraints the copy showed, authored when they
+   differ from those of its new `reference`."
+  [shape reference]
+  (cond-> shape
+    (and reference
+         (not-every? #(ctk/attr-equal? % reference shape) [:constraints-h :constraints-v :fixed-scroll]))
+    (update :touched ctk/set-touched-group :constraints-group)))
+
 (defn- rehead-pushed-swap
   "A pushed swap becomes a plain nested copy. Its old position's
    orientation and constraints become authored when they differ from its
@@ -1654,19 +1663,8 @@
       (seq groups)
       (update :touched #(reduce ctk/set-touched-group % groups))
 
-      (and main (some #(not= (get shape %) (get main %)) [:constraints-h :constraints-v :fixed-scroll]))
-      (update :touched ctk/set-touched-group :constraints-group))))
-
-(defn- author-pushed-constraints
-  "A shape pushed below a swap keeps the constraints the copy showed,
-   authored when they differ from those of its new `reference`."
-  [shape reference]
-  (cond-> shape
-    (and reference
-         (some #(not= (cond-> (get shape %) (= % :fixed-scroll) boolean)
-                      (cond-> (get reference %) (= % :fixed-scroll) boolean))
-               [:constraints-h :constraints-v :fixed-scroll]))
-    (update :touched ctk/set-touched-group :constraints-group)))
+      :always
+      (author-pushed-constraints main))))
 
 (defn- same-pushed-value?
   "Whether a pushed shape's `value` of `attr` shows as its reference's
@@ -2431,6 +2429,14 @@
                        omit-touched?
                        (with-own-text-size (assoc dest-shape :grow-type synced-grow)))
 
+        ;; A main of another type than the one the copy keeps has no placement
+        ;; the copy can take (a path has no :x nor :width): it mirrors its own.
+        origin-shape (if (and mirrored? (not= synced-type (:type origin-shape)))
+                       (let [[x? y?] (mirror-difference (flip-difference dest-shape origin-shape))]
+                         (merge origin-shape
+                                (select-keys (mirrored-on-own-axes dest-shape x? y?) placement-geometry-attrs)))
+                       origin-shape)
+
         [roperations uoperations]
         (attr-operations dest-shape
                          #(when-not (and content-only? (contains? placement-attrs %))
@@ -2636,6 +2642,29 @@
                             #(update % :touched (fn [touched] (reduce ctk/set-touched-group touched groups)))
                             {:ignore-touched true})
          changes)))
+   changes ids))
+
+(defn generate-take-main-constraints
+  "Give the copy shapes `ids` the constraints of their mains, unless they
+   override them: under a new parent, those that the old one gave them by
+   default would show as a change that nobody made."
+  [changes container libraries ids]
+  (reduce
+   (fn [changes id]
+     (let [objects (pcb/get-objects changes)
+           shape   (get objects id)
+           main    (when-not (ctk/touched-group? shape :constraints-group)
+                     (ctf/find-ref-shape nil (assoc container :objects objects) libraries shape
+                                         :include-deleted? true))
+           attrs   (when (some? main)
+                     (into []
+                           (remove #(ctk/attr-equal? % main shape))
+                           [:constraints-h :constraints-v :fixed-scroll]))]
+       (cond-> changes
+         (seq attrs)
+         (pcb/update-shapes [id]
+                            #(reduce (fn [shape attr] (d/patch-object shape {attr (get main attr)})) % attrs)
+                            {:ignore-touched true}))))
    changes ids))
 
 (defn- update-swapped-placement

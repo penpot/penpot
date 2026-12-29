@@ -232,7 +232,8 @@
 (defn- generate-rehead-swapped
   [changes container libraries shape]
   (if-let [main (ctf/find-content-ref-shape nil container libraries shape :include-deleted? true)]
-    (pcb/update-shapes changes [(:id shape)] #(rehead-swapped % main))
+    ;; it marks its own overrides: taking an equivalent value is none
+    (pcb/update-shapes changes [(:id shape)] #(rehead-swapped % main) {:ignore-touched true})
     (generate-detach-immediate changes container (:id shape) (atom #{}))))
 
 (defn swapped-descendant-ids
@@ -347,6 +348,12 @@
                              (not inside-component?)
                              (assoc :component-root true))
 
+         ;; Where it was may be deleted since. The changes name the page root it
+         ;; goes to then: a replay refuses to add a shape under a missing one
+         first-shape       (cond-> first-shape
+                             (not (contains? objects (:parent-id first-shape)))
+                             (assoc :parent-id uuid/zero :frame-id uuid/zero))
+
          restoring-into-parent (get objects (:parent-id first-shape))
          into-variant?         (ctk/is-variant-container? restoring-into-parent)
 
@@ -362,11 +369,9 @@
                                    changes
                                    (rest moved-shapes))
          changes           (cond-> changes
-                             ;; Transform variant info into name when restoring into a parent that is not a variant-container,
-                             ;; or when restoring into a variant-container that doesn't exists anymore
-                             (and is-variant?
-                                  (or (and parent (not (ctk/is-variant-container? parent)))
-                                      (nil? restoring-into-parent)))
+                             ;; Transform variant info into name when restoring into a parent that is not a
+                             ;; variant-container, as the page root when its container doesn't exist anymore
+                             (and is-variant? (not into-variant?))
                              (clvp/generate-make-shapes-no-variant [first-shape])
                              ;; Add variant info and rename when restoring into a variant-container
                              into-variant?
@@ -379,7 +384,7 @@
                                                   [(:id restoring-into-parent)]
                                                   (str "prepare-restore-component: " component-id)))]
      {:changes changes
-      :shape (first moved-shapes)})))
+      :shape first-shape})))
 
 (defn generate-add-component-changes
   [changes root objects file-id page-id variant-props]
