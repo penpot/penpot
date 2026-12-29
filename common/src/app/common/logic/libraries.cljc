@@ -699,6 +699,18 @@
   [[x? y?]]
   (if (and x? y?) [false false] [x? y?]))
 
+(defn mirrors-placed?
+  "Whether `shape` points its axes as `main`, placed from its parent
+   `main-parent` into `parent`, does: as it is, or once mirrored on its own
+   axes by the flips `[x? y?]`."
+  [shape main main-parent parent [x? y?]]
+  (let [placed (gmt/multiply (ctk/axes-matrix parent)
+                             (gmt/inverse (ctk/axes-matrix main-parent))
+                             (ctk/axes-matrix main))
+        mirror (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))
+        alike? #(gmt/unit? (gmt/multiply (gmt/inverse %) (ctk/axes-matrix shape)))]
+    (or (alike? placed) (alike? (gmt/multiply placed mirror)))))
+
 (defn- kept-orientation-groups
   "The override groups that keep the orientation of the copy shape `shape`
    where `like?` tells it apart from its main: none when alike, `:flip-group`

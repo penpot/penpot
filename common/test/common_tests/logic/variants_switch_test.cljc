@@ -9,6 +9,7 @@
    [app.common.data :as d]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
+   [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes :as gsh]
@@ -99,6 +100,31 @@
     (t/is (= #{:swap-group} (:touched head)))
     ;; it follows the main when that is mirrored back
     (t/is (not (:flip-x (tm/resolve-shape undone :copy-near))))))
+
+(t/deftest switch-keeps-the-turn-a-flip-gave-a-turned-copy
+  ;; :main-a is turned 135 degrees, unlike :main-b. A flip of a copy of it
+  ;; mirrors it on the canvas, which turns it to 225: under a flip, 225 may
+  ;; read as 135, but the copy points its axes elsewhere, and the switch
+  ;; keeps them
+  (let [file     (-> (thf/sample-file :file)
+                     (thv/add-variant :variants :a :main-a :b :main-b
+                                      :variant1-params {:width 100 :height 100}
+                                      :variant2-params {:width 100 :height 100})
+                     (tho/add-frame :outer {:width 200 :height 200})
+                     (thc/instantiate-component :a :near :parent-label :outer)
+                     (thc/make-component :outer-component :outer)
+                     (thc/instantiate-component :outer-component :copy
+                                                :children-labels [:copy-near]))
+        before   (-> (tm/make-situation file)
+                     (r/step (n/rotate :main-a 135)) r/settle
+                     (r/step (n/transform-shape :copy-near :flip-y nil)) r/settle)
+        switched (-> before (r/step (n/switch-variant :copy-near "Value2")) r/settle)
+        old      (tm/resolve-shape before :copy-near)
+        head     (tm/resolve-shape switched :copy-near)]
+    (t/is (= #{:geometry-group :flip-group} (:touched old)))
+    (t/is (= #{:swap-group :geometry-group :flip-group} (:touched head)))
+    (t/is (gmt/close? (ctk/axes-matrix old) (ctk/axes-matrix head)))
+    (t/is (gsh/close-attrs? :points (:points old) (:points head) 0.001))))
 
 (t/deftest switch-places-the-child-of-a-turned-nested-copy-by-its-parent
   ;; the variants hold a copy whose child a main of its chain resized, and the

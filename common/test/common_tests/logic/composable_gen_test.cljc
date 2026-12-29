@@ -4720,3 +4720,10 @@
                              [:transform 6 0 0 7] [:move 17 0 0 0] [:transform 12 4 0 0] [:delete 1 0 0 0]
                              [:apply-token 8 0] [:token-value 0 0 0] [:apply-token 17 0] [:style 17 3 0 1]
                              [:edit 3 0 1 1] [:update-main 3]]}))))
+
+(t/deftest ^:generative generated-a-switch-of-a-copy-flipped-after-a-turn-keeps-the-way-it-points
+  ;; the flip mirrors a turned copy on the canvas, so the copy points its axes
+  ;; other than its near main mirrored on its own axes does
+  (t/is (map? (cg/run {:world [3 3 {:variants true :text-styles true :scale true :layout nil :variant-diff false :grid-square false :copies 3 :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:swap 0 0 0 0] [:rotate 1 0 2 0] [:make-variant 1 0 0 0] [:update-main 0 0 0 0]
+                             [:transform 1 5 0 3] [:variant-property 0 0 0 0] [:switch 4]]}))))

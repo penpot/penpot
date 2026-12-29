@@ -476,10 +476,13 @@
                                               (get main-parent key)]))))
         flipped? (or (not= (boolean (:flip-x shape)) (flip :flip-x))
                      (not= (boolean (:flip-y shape)) (flip :flip-y)))
-        ;; under one flip, the turn a flip stores reads the other way
-        turned?  (not (or (mth/close? (mod (or (:rotation shape) 0) 360) rotation 0.01)
-                          (and flipped? (not= (boolean (:flip-x shape)) (boolean (:flip-y shape)))
-                               (mth/close? (mod (- (or (:rotation shape) 0)) 360) rotation 0.01))))
+        turned?  (if (and flipped? (not= (boolean (:flip-x shape)) (boolean (:flip-y shape))))
+                   ;; under one flip the same stored turn reads either way, so
+                   ;; the axes tell whether mirroring alone gives the orientation
+                   (not (cll/mirrors-placed? shape baseline main-parent parent
+                                             [(not= (boolean (:flip-x shape)) (flip :flip-x))
+                                              (not= (boolean (:flip-y shape)) (flip :flip-y))]))
+                   (not (mth/close? (mod (or (:rotation shape) 0) 360) rotation 0.01)))
         groups   (cond-> #{}
                    turned?  (conj :geometry-group)
                    flipped? (conj :flip-group))]
