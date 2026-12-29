@@ -143,9 +143,9 @@ export class PenpotMcpServer {
 
     /**
      * Whether MCP clients may send the user token in the URL query string of the MCP endpoint
-     * (`?userToken=`; `/mcp/stream` behind the Penpot proxy). On by default for one release while clients and
-     * documentation move to the `Authorization: Bearer` header; `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false`
-     * turns it off. Each use is logged as deprecated. Multi-user mode only.
+     * (`?userToken=`; `/mcp/stream` behind the Penpot proxy). Off by default; set
+     * `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true` to accept it for clients that cannot send the
+     * `Authorization: Bearer` header. Its use is deprecated and logged. Multi-user mode only.
      */
     public readonly allowStreamUrlToken: boolean;
 
@@ -225,7 +225,7 @@ export class PenpotMcpServer {
         }
         this.tokenVerifier = isMultiUser ? (tokenVerifier ?? new TokenVerifier(this.backendClient!)) : null;
         this.allowPluginUrlToken = isMultiUser && process.env.PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN === "true";
-        this.allowStreamUrlToken = isMultiUser && process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN !== "false";
+        this.allowStreamUrlToken = isMultiUser && process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN === "true";
         this.authentication = new McpAuthentication(
             process.env.PENPOT_MCP_AUTH_URI,
             isMultiUser,
@@ -470,11 +470,11 @@ export class PenpotMcpServer {
                 this.logger.info(`Remote mode: ${this.isRemoteMode()}`);
                 this.logger.info(`DevEnv mode: ${this.isDevEnv()}`);
                 this.logger.info(`Allowed hosts and origins: ${this.requestGuard.describe()}`);
-                if (this.isMultiUserMode() && this.allowStreamUrlToken) {
+                if (this.allowStreamUrlToken) {
                     this.logger.warn(
-                        "DEPRECATED: MCP clients may still send the user token in the URL (?userToken=), where " +
-                            "access logs, browser history and proxies record it. Configure clients to send " +
-                            "'Authorization: Bearer <token>'; set PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false to refuse the URL form."
+                        "PENPOT_MCP_ALLOW_STREAM_URL_TOKEN is enabled: MCP clients may send the user token in " +
+                            "the URL (?userToken=), where access logs, browser history and proxies record it. " +
+                            "Configure clients to send 'Authorization: Bearer <token>' and turn this off."
                     );
                 }
                 if (this.allowPluginUrlToken) {

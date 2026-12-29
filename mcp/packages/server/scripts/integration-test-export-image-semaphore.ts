@@ -21,6 +21,8 @@ import * as net from "node:net";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 import { PenpotMcpServer } from "../src/PenpotMcpServer";
+import { FakeMcpTokenAuthority } from "../src/FakeMcpTokenAuthority";
+import { TokenVerifier } from "../src/TokenVerifier";
 import { ExportShapeTool } from "../src/tools/ExportShapeTool";
 import { TextResponse } from "../src/ToolResponse";
 import { Semaphore } from "../src/utils/Semaphore";
@@ -45,9 +47,11 @@ async function findFreePort(): Promise<number> {
     });
 }
 
-async function callExportShape(url: URL, idx: number): Promise<unknown> {
+async function callExportShape(url: URL, token: string, idx: number): Promise<unknown> {
     const client = new Client({ name: `integration-test-client-${idx}`, version: "0.0.0" });
-    const transport = new StreamableHTTPClientTransport(url);
+    const transport = new StreamableHTTPClientTransport(url, {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    });
     await client.connect(transport);
     try {
         return await client.callTool({
@@ -76,17 +80,16 @@ async function main(): Promise<void> {
         return new TextResponse("stubbed export");
     };
 
-    const server = new PenpotMcpServer(/* isMultiUser */ true);
+    const tokens = Array.from({ length: M }, (_, i) => `test-token-${i}`);
+    const server = new PenpotMcpServer(/* isMultiUser */ true, new TokenVerifier(new FakeMcpTokenAuthority(...tokens)));
     await server.start();
 
     console.log(`\n=== integration test: N=${N} permits, M=${M} clients, sleep=${SLEEP_MS}ms ===\n`);
 
-    // fire M parallel tool calls, each via its own MCP session with a distinct userToken
+    // fire M parallel tool calls, each via its own MCP session with a distinct user token
     const start = Date.now();
     const results = await Promise.allSettled(
-        Array.from({ length: M }, (_, i) =>
-            callExportShape(new URL(`http://127.0.0.1:${httpPort}/mcp?userToken=test-token-${i}`), i)
-        )
+        Array.from({ length: M }, (_, i) => callExportShape(new URL(`http://127.0.0.1:${httpPort}/mcp`), tokens[i], i))
     );
     const elapsed = Date.now() - start;
 

@@ -162,7 +162,7 @@ test("supports older Streamable HTTP clients without allocating a session", asyn
     }
 });
 
-test("OAuth challenges missing credentials and accepts bearer tokens, and query tokens while they are allowed", async () => {
+test("OAuth challenges missing credentials and accepts bearer tokens, and query tokens only when allowed", async () => {
     await server.stop();
     process.env.PENPOT_MCP_AUTH_URI = "https://penpot.example/api/mcp/oauth";
     server = new PenpotMcpServer(true, new TokenVerifier(authority));
@@ -172,20 +172,36 @@ test("OAuth challenges missing credentials and accepts bearer tokens, and query 
     assert.equal(missing.status, 401);
     assert.match(missing.headers.get("www-authenticate") ?? "", /resource_metadata=/);
 
-    for (const useBearer of [true, false]) {
-        const client = new Client({ name: "oauth-test", version: "1" });
-        const transport = new StreamableHTTPClientTransport(
-            new URL(`${baseUrl}/mcp${useBearer ? "" : "?userToken=alice"}`),
-            useBearer ? { requestInit: { headers: { Authorization: "Bearer alice" } } } : undefined
-        );
-        try {
-            await client.connect(transport);
-            const result = await client.listTools();
-            const tool = result.tools.find((tool) => tool.name === "execute_code");
-            assert.ok(tool, "authenticated clients can discover execute_code");
-        } finally {
-            await client.close();
-        }
+    const refused = await modernRequest("tools/list", {}, "?userToken=alice");
+    assert.equal(refused.status, 401);
+    assert.match(((await refused.json()) as { error_description: string }).error_description, /Authorization: Bearer/);
+
+    const bearer = new Client({ name: "oauth-test", version: "1" });
+    const bearerTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: { headers: { Authorization: "Bearer alice" } },
+    });
+    try {
+        await bearer.connect(bearerTransport);
+        const result = await bearer.listTools();
+        assert.ok(result.tools.some((tool) => tool.name === "execute_code"));
+    } finally {
+        await bearer.close();
+    }
+
+    await server.stop();
+    process.env.PENPOT_MCP_SERVER_PORT = String(nextPort++);
+    process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = "true";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    await server.start();
+    const query = new Client({ name: "oauth-test-query", version: "1" });
+    const queryTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp?userToken=alice`));
+    try {
+        await query.connect(queryTransport);
+        const result = await query.listTools();
+        assert.ok(result.tools.some((tool) => tool.name === "execute_code"));
+    } finally {
+        await query.close();
     }
 });
 
@@ -316,7 +332,12 @@ async function pluginSocketOutcome(query: string, message?: object) {
     return outcome;
 }
 
-test("a token in /mcp/stream?userToken= still works, with a deprecation warning that has no token", async (t) => {
+test("PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true accepts a token in /mcp/stream?userToken=, with a warning that has no token", async (t) => {
+    await server.stop();
+    process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = "true";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    await server.start();
     t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
     const warn = t.mock.method((server as any).authentication.logger, "warn");
     const call = (query: string) =>
@@ -334,7 +355,7 @@ test("a token in /mcp/stream?userToken= still works, with a deprecation warning 
     );
 });
 
-test("the plugin WebSocket refuses a token in its URL by default, while the MCP endpoint still accepts one", async (t) => {
+test("the plugin WebSocket and the MCP endpoint both refuse a token in their URL by default", async (t) => {
     t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
     const init = { type: "initialize", userToken: "alice", session: { sessionId: "tab", fileId: "f", fileName: "d" } };
     const viaUrl = await pluginSocketOutcome("?userToken=alice", init);
@@ -348,30 +369,37 @@ test("the plugin WebSocket refuses a token in its URL by default, while the MCP 
         { name: "execute_code", arguments: { code: "1" } },
         "?userToken=alice"
     );
-    assert.equal(stream.status, 200);
+    assert.equal(stream.status, 401);
 });
 
-test("PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false refuses a token in the MCP URL, with a hint", async (t) => {
-    await server.stop();
-    process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = "false";
-    server = new PenpotMcpServer(true, new TokenVerifier(authority));
-    baseUrl = `http://127.0.0.1:${server.port}`;
-    await server.start();
-    t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
-    const refused = await modernRequest(
-        "tools/call",
-        { name: "execute_code", arguments: { code: "1" } },
-        "?userToken=alice"
-    );
-    assert.equal(refused.status, 401);
-    const body = (await refused.json()) as { error: string; error_description: string };
-    assert.equal(body.error, "invalid_token");
-    assert.match(body.error_description, /Authorization: Bearer/);
-    assert.match(refused.headers.get("www-authenticate") ?? "", /error_description="/);
-    assert.equal(
-        (await modernRequest("tools/call", { name: "execute_code", arguments: { code: "1" } }, "", "alice")).status,
-        200
-    );
+test("a token in the MCP URL is refused by default and with PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false, with a hint", async (t) => {
+    for (const value of [undefined, "false"]) {
+        await server.stop();
+        process.env.PENPOT_MCP_SERVER_PORT = String(nextPort++);
+        if (value === undefined) {
+            delete process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN;
+        } else {
+            process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = value;
+        }
+        server = new PenpotMcpServer(true, new TokenVerifier(authority));
+        baseUrl = `http://127.0.0.1:${server.port}`;
+        await server.start();
+        t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+        const refused = await modernRequest(
+            "tools/call",
+            { name: "execute_code", arguments: { code: "1" } },
+            "?userToken=alice"
+        );
+        assert.equal(refused.status, 401);
+        const body = (await refused.json()) as { error: string; error_description: string };
+        assert.equal(body.error, "invalid_token");
+        assert.match(body.error_description, /Authorization: Bearer/);
+        assert.match(refused.headers.get("www-authenticate") ?? "", /error_description="/);
+        assert.equal(
+            (await modernRequest("tools/call", { name: "execute_code", arguments: { code: "1" } }, "", "alice")).status,
+            200
+        );
+    }
 });
 
 test("PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true lets the plugin WebSocket take a token in its URL", async (t) => {

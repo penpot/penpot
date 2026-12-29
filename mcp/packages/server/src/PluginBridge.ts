@@ -36,12 +36,14 @@ export const MAX_INITIALIZE_MESSAGE_BYTES = 16 * 1024;
 /**
  * The size, in bytes, of the largest message that a plugin socket accepts in multi-user mode.
  *
- * The integrated plugin bounds the task responses it sends to 15,000,000 characters, so this leaves room for
- * them (and for multi-byte text) while replacing the 100 MiB default of the `ws` library. The `ws` library
- * buffers a whole message before it hands it over, so this is also the most that one unauthenticated message
- * can make the server buffer; {@link MAX_INITIALIZE_MESSAGE_BYTES} stops it from being parsed.
+ * The integrated plugin bounds the task responses it sends to 15,000,000 UTF-16 code units. Each unit of
+ * the Basic Multilingual Plane can take up to 3 bytes in UTF-8, so the worst case is 45,000,000 bytes,
+ * plus the JSON envelope; 48 MiB (50,331,648 bytes) covers it while staying below the 100 MiB default of
+ * the `ws` library. The `ws` library buffers a whole message before it hands it over, so this is also the
+ * most that one unauthenticated message can make the server buffer;
+ * {@link MAX_INITIALIZE_MESSAGE_BYTES} stops it from being parsed.
  */
-export const MAX_MESSAGE_BYTES_MULTI_USER = 32 * 1024 * 1024;
+export const MAX_MESSAGE_BYTES_MULTI_USER = 48 * 1024 * 1024;
 
 /**
  * The interval, in ms, between the checks of the user tokens of the open plugin connections (multi-user mode).

@@ -36,7 +36,7 @@ test("multi-user mode requires a token verifier", () => {
 async function withEndpoint(
     uri: string | undefined,
     run: (base: string, auth: McpAuthentication) => Promise<void>,
-    allowUrlToken = true,
+    allowUrlToken?: boolean,
     now?: () => number
 ) {
     const auth = new McpAuthentication(uri, true, verifier, allowUrlToken, now);
@@ -91,22 +91,26 @@ test("missing credentials challenge the client only when OAuth is enabled", asyn
     });
 });
 
-test("bearer credentials take precedence over query credentials, which are still accepted by default", async () => {
+test("bearer credentials take precedence over query credentials when URL tokens are allowed", async () => {
     for (const uri of [undefined, "https://penpot.example/api/mcp/oauth"]) {
-        await withEndpoint(uri, async (base) => {
-            const bearer = await fetch(base + "?userToken=query-token", {
-                headers: { Authorization: "bEaReR header-token" },
-            });
-            assert.deepEqual(await bearer.json(), {
-                token: "header-token",
-                userId: FakeMcpTokenAuthority.profileOf("header-token"),
-            });
-            const query = await fetch(base + "?userToken=query-token");
-            assert.deepEqual(await query.json(), {
-                token: "query-token",
-                userId: FakeMcpTokenAuthority.profileOf("query-token"),
-            });
-        });
+        await withEndpoint(
+            uri,
+            async (base) => {
+                const bearer = await fetch(base + "?userToken=query-token", {
+                    headers: { Authorization: "bEaReR header-token" },
+                });
+                assert.deepEqual(await bearer.json(), {
+                    token: "header-token",
+                    userId: FakeMcpTokenAuthority.profileOf("header-token"),
+                });
+                const query = await fetch(base + "?userToken=query-token");
+                assert.deepEqual(await query.json(), {
+                    token: "query-token",
+                    userId: FakeMcpTokenAuthority.profileOf("query-token"),
+                });
+            },
+            true
+        );
     }
 });
 
@@ -122,7 +126,16 @@ test("malformed credentials never fall back to another token", async () => {
     });
 });
 
-test("a token in the URL is refused when the setting turns it off, and the 401 says to send a header", async () => {
+test("a token in the URL is refused by default, and the 401 says to send a header", async () => {
+    await withEndpoint(undefined, async (base) => {
+        const query = await fetch(base + "?userToken=query-token");
+        await assertRejection(query, "invalid_token", /send the token as an Authorization: Bearer header/);
+        const bearer = await fetch(base, { headers: { Authorization: "Bearer header-token" } });
+        assert.equal(bearer.status, 200);
+    });
+});
+
+test("a token in the URL is refused when the setting is explicitly off, and the 401 says to send a header", async () => {
     await withEndpoint(
         undefined,
         async (base) => {

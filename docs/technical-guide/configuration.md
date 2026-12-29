@@ -1201,8 +1201,10 @@ PENPOT_MCP_FEEDBACK_EMAIL: mcp-feedback@example.com
 
 - `PENPOT_MCP_BACKEND_URI`: The URI the MCP server uses to reach the backend. The
   MCP server in multi-user mode (the `penpotapp/mcp` image) needs it to verify
-  every MCP key with the backend, and does not start without it. It also offers
-  the feedback tool.
+  every MCP key with the backend, and does not start without it. The backend must
+  offer the `verify-mcp-token` RPC. It also offers the feedback tool. Update the
+  backend first, then all MCP replicas, then the frontend, as described in the
+  [MCP README](https://github.com/penpot/penpot/blob/main/mcp/README.md#updating-a-deployment).
 - `PENPOT_MCP_FEEDBACK_EMAIL`: The address that receives the feedback. When unset,
   the backend rejects submissions.
 
@@ -1227,12 +1229,15 @@ PENPOT_MCP_AUTH_URI: https://penpot.example.com/api/mcp/oauth
 - `PENPOT_MCP_AUTH_URI`: Your Penpot public URI followed by `/api/mcp/oauth`. It
   must use HTTPS and have no credentials, query or fragment. When unset, clients
   must send the key in the `Authorization: Bearer` header.
-- `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN`: Whether the MCP endpoint (`/mcp/stream`)
-  still accepts the key as a `userToken` URL parameter. This is deprecated,
-  since URLs end up in access logs, browser history and proxies, and each use
-  is logged as a warning. It defaults to `true` for now, so that clients
-  configured with the URL keep working while they move to the header; set it to
-  `false` on the MCP container to refuse the URL form.
+- `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN`: Set to `true` on the MCP container to let
+  the MCP endpoint (`/mcp/stream`) accept the key as a `userToken` URL parameter,
+  for clients that cannot send an `Authorization` header. This is deprecated,
+  since URLs end up in access logs, browser history and proxies: the server logs
+  at most one warning per minute, with the number of requests, and the response
+  carries a `Warning` header. It defaults to `false`, so clients must send the
+  key in the `Authorization: Bearer` header. The nginx error log prints the
+  request line, query string included, when the upstream fails, so enabling this
+  form may record the key there.
 - `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN`: Set to `true` on the MCP container to let
   the plugin WebSocket (`/mcp/ws`) accept the key in its URL, for plugins older
   than the one that sends it in its first message. It defaults to `false`.
@@ -1245,8 +1250,8 @@ The frontend container forwards the sign-in requests to the backend. If your pro
 sends `/api/` straight to the backend instead, send
 `/.well-known/oauth-authorization-server/api/mcp/oauth` to the backend too.
 
-Clients that add the key to the URL keep working with sign-in on while
-`PENPOT_MCP_ALLOW_STREAM_URL_TOKEN` is not `false`; they should move to the
+Clients that add the key to the URL keep working with sign-in on only if
+`PENPOT_MCP_ALLOW_STREAM_URL_TOKEN` is set to `true`; they should move to the
 `Authorization: Bearer` header.
 
 ### Internal resolver

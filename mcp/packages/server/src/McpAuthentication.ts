@@ -71,8 +71,9 @@ export class McpAuthentication {
      * @param authUri the authentication URI from PENPOT_MCP_AUTH_URI, or undefined/empty to disable OAuth
      * @param multiUser whether the server is running in multi-user mode
      * @param tokenVerifier the verifier of user tokens; required in multi-user mode, unused otherwise
-     * @param allowUrlToken whether a token in the `userToken` query parameter is accepted in multi-user mode;
-     *   its use is deprecated and logged, since URLs end up in access logs, browser history and proxies
+     * @param allowUrlToken whether a token in the `userToken` query parameter is accepted in multi-user mode
+     *   (off by default; opt-in for clients that cannot send the header); its use is deprecated and logged,
+     *   since URLs end up in access logs, browser history and proxies
      * @param now the clock, in ms since epoch
      */
     constructor(
@@ -148,10 +149,7 @@ export class McpAuthentication {
             // a URL ends up in access logs, browser history and proxies
             if (this.multiUser) {
                 if (!this.allowUrlToken) {
-                    this.logger.warn(
-                        "Rejected a user token in the URL; send it as 'Authorization: Bearer <token>' " +
-                            "(PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false)"
-                    );
+                    this.logger.warn("Rejected a user token in the URL; send it as 'Authorization: Bearer <token>'");
                     this.rejectOAuth(res, "invalid_token", DESCRIPTIONS.urlTokenRefused);
                     return new McpAuthenticationResult(undefined, true);
                 }

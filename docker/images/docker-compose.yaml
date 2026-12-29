@@ -244,12 +244,12 @@ services:
       ## names, list all of them here, comma separated.
       # PENPOT_MCP_ALLOWED_HOSTS: penpot.example.com
 
-      ## MCP clients should send the MCP user token in the Authorization:
-      ## Bearer header. For now the server still accepts it in the URL query
-      ## string (?userToken=...), which access logs, browser history and
-      ## proxies record, and logs a deprecation warning when it does. Set this
-      ## to "false" to refuse the URL form.
-      # PENPOT_MCP_ALLOW_STREAM_URL_TOKEN: "false"
+      ## MCP clients must send the MCP user token in the Authorization: Bearer
+      ## header; the server refuses it in the URL query string (?userToken=...)
+      ## by default. Set this to "true" to accept the deprecated URL form for
+      ## clients that cannot send a header; access logs, browser history and
+      ## proxies record it.
+      # PENPOT_MCP_ALLOW_STREAM_URL_TOKEN: "true"
 
       ## Accept the MCP user token in the WebSocket URL of the plugin, for
       ## plugins older than the first-message token. Off by default.

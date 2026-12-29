@@ -495,10 +495,10 @@ Once the TMUX is showing, create a new tmux tab (Ctrl+b c). And in the new tab r
 
 ```bash
 cd mcp
-pnpm run bootstrap:multi-user
+PENPOT_MCP_BACKEND_URI=http://localhost:6060/ pnpm run bootstrap:multi-user
 ```
 
-This will start the MCP server and the multi-user plugin that will be loaded automatically by Penpot.
+This will start the MCP server and the multi-user plugin that will be loaded automatically by Penpot. The multi-user server needs `PENPOT_MCP_BACKEND_URI` to verify user tokens with the backend and does not start without it; `mcp/scripts/start-mcp-devenv-oauth` already sets it for the OAuth variant.
 
 There is a NGINX proxy that makes a proxy-pass from outside the docker container so you don't need to remember the ports it's using.
 

@@ -359,6 +359,29 @@ test(
     }
 );
 
+test("the multi-user payload bound covers the worst-case UTF-8 size of a plugin response", () => {
+    assert.ok(MAX_MESSAGE_BYTES_MULTI_USER >= 3 * 15_000_000, `${MAX_MESSAGE_BYTES_MULTI_USER} bytes`);
+});
+
+test("single-user mode keeps the ws default payload bound", TEST_OPTIONS, async () => {
+    port++;
+    const single = new PluginBridge(
+        {
+            host: "127.0.0.1",
+            isMultiUserMode: () => false,
+            getSessionContext: () => undefined,
+            requestGuard: RequestGuard.fromEnvironment({}, false),
+        } as unknown as PenpotMcpServer,
+        port,
+        1
+    );
+    try {
+        assert.notEqual((single as any).wsServer.options.maxPayload, MAX_MESSAGE_BYTES_MULTI_USER);
+    } finally {
+        await single.close();
+    }
+});
+
 test("an ordinary first message is accepted", TEST_OPTIONS, async () => {
     start(new FakeMcpTokenAuthority("alice"));
     const state = await plugin("tab", "alice");

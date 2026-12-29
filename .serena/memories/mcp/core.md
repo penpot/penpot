@@ -91,6 +91,7 @@ From the `mcp/` directory, run
 ## OAuth for remote MCP clients
 
 - Authorization/discovery URLs, self-contained client IDs, consent and PKCE/code binding, backend Redis state, deployment wiring, and compatibility limits: `mem:mcp/oauth`.
+- Multi-user deployment updates go backend (with `verify-mcp-token`) first, then all MCP replicas together (`PENPOT_MCP_BACKEND_URI` is required; old and new replicas do not share Redis channels), then frontend and open tabs. `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true` and `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true` are temporary opt-ins for old plugins and old MCP clients; both default to `false`. See `mcp/README.md` (Updating a deployment).
 
 ## Host and Origin allowlist (`RequestGuard`)
 

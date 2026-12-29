@@ -309,7 +309,7 @@ The Penpot MCP server can be configured using environment variables.
 | `PENPOT_MCP_REDIS_URI`                           | Redis connection URI (e.g. `redis://host:6379`) enabling multi-instance horizontal scaling via Redis pub/sub task routing (multi-user mode only). When unset, the server runs in single-instance mode, requiring the plugin and MCP client to connect to the same instance. | (unset)        |
 | `PENPOT_MCP_BACKEND_URI` | Penpot instance base URI. Required in multi-user mode, where the server verifies every user token with the backend (`api/main/methods/verify-mcp-token`). Setting a nonblank value also enables tools that communicate with the Penpot backend (currently only the `submit_feedback` tool). The MCP server appends suffixes such as `api/main/methods/send-mcp-feedback`. Backend interactions require MCP user tokens to be provided.  | (unset) |
 | `PENPOT_PUBLIC_URI` | Public URI of the Penpot instance, as the frontend and the backend know it (multi-user mode only). Its host is allowed in `Host` and `Origin` when `PENPOT_MCP_ALLOWED_HOSTS` is unset. | (unset) |
-| `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN` | Whether the MCP endpoint accepts a user token in the URL query string (`?userToken=...`; `/mcp/stream` behind the Penpot proxy), for MCP clients that cannot send an `Authorization` header (multi-user mode only). This is deprecated: URLs end up in access logs, browser history and proxies, each use is logged as a warning, and the response carries a `Warning` header. Set it to `false` to accept a token only in the `Authorization: Bearer` header. | `true` |
+| `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN` | Set to `true` to accept a user token in the URL query string (`?userToken=...`; `/mcp/stream` behind the Penpot proxy), for MCP clients that cannot send an `Authorization` header (multi-user mode only). This is deprecated: URLs end up in access logs, browser history and proxies; the server logs at most one warning per minute, with the number of requests, and the response carries a `Warning` header. By default the server accepts a token only in the `Authorization: Bearer` header. | `false` |
 | `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN` | Set to `true` to accept a user token in the URL of the plugin WebSocket, for plugins older than the first-message token (multi-user mode only). By default the plugin sends the token in its first WebSocket message and a token in the URL is refused. | `false` |
 | `PENPOT_TRUSTED_ORIGINS` | The alternate origins from which Penpot is served, as for the frontend and the backend. In multi-user mode their hosts are allowed in `Host` and `Origin` when `PENPOT_MCP_ALLOWED_HOSTS` is unset. | (unset) |
 
@@ -367,6 +367,23 @@ Some of the aforementioned configuration options control these modes.
   This can result in connections from the same user being owned by different server instances,
   making it necessary to dispatch tasks to the correct instance. This is handled through Redis,
   and the mode is thus enabled by setting the environment variable providing the Redis connection URI.
+
+### Updating a deployment
+
+A new MCP server verifies every user token with the backend, and a new plugin sends the token in
+its first WebSocket message. Because of that, update an existing deployment in this order:
+
+1. Update the backend first: it must offer the `verify-mcp-token` RPC.
+2. Update all MCP server replicas together, with `PENPOT_MCP_BACKEND_URI` set; multi-user mode does
+   not start without it. Do not mix old and new MCP replicas: they use different Redis channels and
+   do not route tasks to each other.
+3. While old plugins or MCP clients remain, set `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true` for plugins
+   older than the first-message token, and `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true` for MCP clients
+   that still send `?userToken=`. Both forms are deprecated, and the nginx error log records the
+   query string on upstream errors.
+4. Update the frontend and reload the open Penpot tabs. A new plugin does not connect to an old MCP
+   server.
+5. Turn both allow flags off once no old plugin or MCP client remains.
 
 ## Development
 
