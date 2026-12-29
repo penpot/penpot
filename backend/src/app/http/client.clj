@@ -32,6 +32,7 @@
    java.net.ProxySelector
    java.net.SocketTimeoutException
    java.net.URI
+   java.nio.charset.Charset
    java.nio.charset.StandardCharsets
    java.time.Duration
    org.apache.hc.client5.http.classic.methods.HttpUriRequestBase
@@ -51,7 +52,6 @@
    org.apache.hc.core5.http.ContentType
    org.apache.hc.core5.http.Header
    org.apache.hc.core5.http.io.entity.ByteArrayEntity
-   org.apache.hc.core5.http.io.entity.EntityUtils
    org.apache.hc.core5.http.io.entity.InputStreamEntity
    org.apache.hc.core5.io.CloseMode
    org.apache.hc.core5.util.Timeout))
@@ -277,22 +277,30 @@
                   :body (InputStream/nullInputStream)
                   :version :http1.1})))
            (let [entity (.getEntity response)
+                 stream (when entity
+                          (try
+                            (.getContent entity)
+                            (catch Throwable cause
+                              (.close response CloseMode/IMMEDIATE)
+                              (throw (translate-exception cause)))))
                  completed? (atom false)]
              (try
                (let [body (case response-type
                             :string
-                            (if entity
+                            (if stream
                               (let [content-type (get headers "content-type")
-                                    charset (when (string? content-type)
-                                              (try
-                                                (.getCharset (ContentType/parse ^String content-type))
-                                                (catch Exception _ nil)))]
-                                (EntityUtils/toString entity (or charset StandardCharsets/UTF_8)))
+                                    charset (or (when (string? content-type)
+                                                  (try
+                                                    (.getCharset (ContentType/parse ^String content-type))
+                                                    (catch Exception _ nil)))
+                                                StandardCharsets/UTF_8)]
+                                (String. ^bytes (.readAllBytes ^InputStream stream)
+                                         ^Charset charset))
                               "")
 
                             :byte-array
-                            (if entity
-                              (EntityUtils/toByteArray entity)
+                            (if stream
+                              (.readAllBytes ^InputStream stream)
                               (byte-array 0))
 
                             (throw (IllegalArgumentException.
@@ -304,7 +312,11 @@
                   :version :http1.1})
                (finally
                  (if @completed?
-                   (.close response)
+                   (try
+                     (when stream
+                       (.close ^InputStream stream))
+                     (finally
+                       (.close response)))
                    (.close response CloseMode/IMMEDIATE)))))))
        (catch Throwable cause
          (throw (translate-exception cause)))))))

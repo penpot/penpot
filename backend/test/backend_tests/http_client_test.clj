@@ -361,6 +361,101 @@
                         (deref result 2000 nil)
                         (catch Exception _ nil)))))))))))))
 
+(t/deftest string-read-error-closes-without-draining
+  (let [gate       (promise)
+        requests   (atom [])
+        call-count (atom 0)]
+    (with-server
+      (fn [exchange]
+        (let [call (swap! call-count inc)]
+          (capture-request requests exchange)
+          (if (= call 1)
+            (respond-partial exchange {:status 200
+                                       :headers {"Content-Type" "text/plain; charset=UTF-8"}
+                                       :partial "head"
+                                       :total 1024
+                                       :gate gate})
+            (respond exchange {:status 200 :headers {} :body "next"}))))
+      (fn [base]
+        (with-allowed-hosts
+          #{"127.0.0.1"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [result (future
+                               (catch-error
+                                #(http/req client
+                                           {:method :get
+                                            :uri (str base "/partial")
+                                            :timeout 100})))
+                      error  (try
+                               (deref result 2000 ::timeout)
+                               (finally
+                                 (deliver gate true)))]
+                  (try
+                    (t/is (instance? HttpTimeoutException error))
+                    (let [response (http/req client
+                                             {:method :get
+                                              :uri (str base "/next")})]
+                      (t/is (= 200 (:status response)))
+                      (t/is (= "next" (:body response)))
+                      (t/is (= 2 (count @requests)))
+                      (t/is (not= (:remote-port (first @requests))
+                                  (:remote-port (second @requests)))))
+                    (finally
+                      (deliver gate true)
+                      (try
+                        (deref result 2000 nil)
+                        (catch Exception _ nil)))))))))))))
+
+(t/deftest byte-array-read-error-closes-without-draining
+  (let [gate       (promise)
+        requests   (atom [])
+        call-count (atom 0)]
+    (with-server
+      (fn [exchange]
+        (let [call (swap! call-count inc)]
+          (capture-request requests exchange)
+          (if (= call 1)
+            (respond-partial exchange {:status 200
+                                       :headers {}
+                                       :partial "head"
+                                       :total 1024
+                                       :gate gate})
+            (respond exchange {:status 200 :headers {} :body "next"}))))
+      (fn [base]
+        (with-allowed-hosts
+          #{"127.0.0.1"}
+          (fn []
+            (with-client
+              (fn [client]
+                (let [result (future
+                               (catch-error
+                                #(http/req client
+                                           {:method :get
+                                            :uri (str base "/partial")
+                                            :timeout 100}
+                                           {:response-type :byte-array})))
+                      error  (try
+                               (deref result 2000 ::timeout)
+                               (finally
+                                 (deliver gate true)))]
+                  (try
+                    (t/is (instance? HttpTimeoutException error))
+                    (let [response (http/req client
+                                             {:method :get
+                                              :uri (str base "/next")})]
+                      (t/is (= 200 (:status response)))
+                      (t/is (= "next" (:body response)))
+                      (t/is (= 2 (count @requests)))
+                      (t/is (not= (:remote-port (first @requests))
+                                  (:remote-port (second @requests)))))
+                    (finally
+                      (deliver gate true)
+                      (try
+                        (deref result 2000 nil)
+                        (catch Exception _ nil)))))))))))))
+
 (t/deftest empty-responses-return-empty-values-per-response-type
   (with-server
     (fn [exchange]

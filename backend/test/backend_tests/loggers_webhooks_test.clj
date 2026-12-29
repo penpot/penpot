@@ -280,6 +280,27 @@
             (t/is (= "unexpected-status:400" (:error-code whk')))
             (t/is (= 1 (:error-count whk')))))))))
 
+(t/deftest run-webhook-handler-single-delivery-when-request-fails-before-response
+  (with-mocks [http-mock {:target 'app.http.client/req
+                          :throw (java.net.ConnectException. "connection refused")}]
+    (let [prof (th/create-profile* 1 {:is-active true})
+          whk  (th/create-webhook* {:team-id (:default-team-id prof)})
+          evt  {:type "command"
+                :name "create-project"
+                :props {:team-id (:default-team-id prof)}}]
+      (th/run-task! :run-webhook
+                    {:event (transit/encode-str evt)
+                     :config whk})
+      (t/is (= 1 (:call-count @http-mock)))
+      (let [rows (th/db-query :webhook-delivery {:webhook-id (:id whk)})
+            row  (first rows)]
+        (t/is (= 1 (count rows)))
+        (t/is (= "connection-error" (:error-code row)))
+        (t/is (nil? (:rsp-data row)))
+        (let [whk' (th/db-get :webhook {:id (:id whk)})]
+          (t/is (= "connection-error" (:error-code whk')))
+          (t/is (= 1 (:error-count whk'))))))))
+
 (t/deftest webhook-json-round-trip-preserves-uuid-types
   "Integration test: drives process-webhook-event through the real pipeline
   (submit → decode → handler) to verify uuid types survive: the JSON hop
