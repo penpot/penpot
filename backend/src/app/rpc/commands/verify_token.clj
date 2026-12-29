@@ -62,29 +62,37 @@
 
 (defmethod process-token :verify-email
   [{:keys [::db/conn] :as cfg} _ {:keys [profile-id] :as claims}]
-  (let [profile (profile/get-profile conn profile-id)
-        claims  (assoc claims :profile profile)]
+  (let [profile (profile/get-profile conn profile-id ::db/for-update true)]
 
-    (when-not (:is-active profile)
-      (when (not= (:email profile)
-                  (:email claims))
-        (ex/raise :type :validation
-                  :code :invalid-token))
+    (when (:is-blocked profile)
+      (ex/raise :type :restriction
+                :code :profile-blocked
+                :hint "profile is marked as blocked"))
 
-      (db/update! conn :profile
-                  {:is-active true}
-                  {:id (:id profile)}))
+    (when (:is-active profile)
+      (ex/raise :type :validation
+                :code :email-already-validated))
+
+    (when (not= (:email profile)
+                (:email claims))
+      (ex/raise :type :validation
+                :code :invalid-token))
+
+    (db/update! conn :profile
+                {:is-active true}
+                {:id (:id profile)})
 
     ;; NOTE: `claims` is returned verbatim (besides :profile). When the
     ;; verify-email JWE was minted by `register-profile` for a not-yet-
     ;; active profile that came from an invitation flow, `:invitation-
     ;; token` will be present here and the frontend will use it to
     ;; complete the team-invitation flow after login.
-    (-> claims
-        (rph/with-transform (session/create-fn cfg profile))
-        (rph/with-meta {::audit/name "verify-profile-email"
-                        ::audit/props (audit/profile->props profile)
-                        ::audit/profile-id (:id profile)}))))
+    (let [claims (assoc claims :profile (profile/strip-private-attrs profile))]
+      (-> claims
+          (rph/with-transform (session/create-fn cfg profile))
+          (rph/with-meta {::audit/name "verify-profile-email"
+                          ::audit/props (audit/profile->props profile)
+                          ::audit/profile-id (:id profile)})))))
 
 (defn- with-nitrate-licence
   [profile cfg]
