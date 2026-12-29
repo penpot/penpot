@@ -444,6 +444,22 @@
         (t/is (string? (get-in email [:body "text/html"])))
         (t/is (= "user@example.com" (:to email)))))))
 
+(t/deftest file-access-email-links-lead-with-section
+  (doseq [template-id ["request-file-access"
+                       "request-file-access-yourpenpot"
+                       "request-file-access-yourpenpot-view"]]
+    (t/testing template-id
+      (let [encode (get-in emails/templates [template-id ::emails/encode])
+            params (-> (get template-recipes template-id)
+                       (assoc :to "user@example.com"
+                              :public-uri (str (cf/get :public-uri))))
+            email  (emails/render-template template-id (encode params))]
+        (doseq [[content-type body] [["text/plain" (email-text-body email)]
+                                     ["text/html" (get-in email [:body "text/html"])]]]
+          (t/testing content-type
+            (t/is (not (str/includes? body "&sect")))
+            (t/is (str/includes? body "section=interactions"))))))))
+
 (t/deftest render-with-unavailable-language-raises
   (let [code (try
                (emails/render emails/register {:to "user@example.com"

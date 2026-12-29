@@ -6,12 +6,14 @@
 
 (ns frontend-tests.router-test
   (:require
+   [app.common.uri :as u]
    [app.config :as cf]
    [app.main.router :as rt]
-   [cljs.test :as t :include-macros true]))
+   [cljs.test :as t :include-macros true]
+   [clojure.string :as str]))
 
 (def ^:private test-routes
-  #{:auth-login :auth-register :dashboard-recent :workspace})
+  #{:auth-login :auth-register :dashboard-recent :viewer :workspace})
 
 (t/deftest resolve-target-screen-wins-over-forwarded-params
   ;; Screens forward the current query params when navigating (e.g.
@@ -32,6 +34,27 @@
   (let [uri (rt/resolve-uri test-routes :workspace {:file-id "file-1"})]
     (t/is (string? uri))
     (t/is (re-find #"\?screen=workspace&file-id=file-1$" uri))))
+
+(t/deftest resolve-leads-with-section
+  (let [token (rt/resolve test-routes :viewer {:screen "dashboard-recent"
+                                               :file-id "file-1"
+                                               :page-id "page-1"
+                                               :section "interactions"})]
+    (t/is (not (str/includes? token "&sect")))
+    (t/is (str/starts-with? token "?section=interactions&screen=viewer&"))
+    (t/is (= {:screen "viewer"
+              :file-id "file-1"
+              :page-id "page-1"
+              :section "interactions"}
+             (u/query-string->map (subs token 1))))))
+
+(t/deftest resolve-encodes-section
+  (let [token (rt/resolve test-routes :viewer {:section "in teractions"
+                                               :file-id "file-1"})]
+    (t/is (not (str/includes? token " ")))
+    (t/is (str/starts-with? token "?section=in+teractions&"))
+    (t/is (= "in teractions"
+             (:section (u/query-string->map (subs token 1)))))))
 
 (t/deftest match-resolves-screen-token
   (let [match (rt/match test-routes "?screen=workspace&team-id=team-1&file-id=file-1")]
