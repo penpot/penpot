@@ -163,6 +163,32 @@
       (t/is (not (#'oidc/provider-has-email-verified? provider {:props {}})))
       (t/is (not (#'oidc/provider-has-email-verified? provider {:props {:github/email-verified false}}))))))
 
+(t/deftest provider-allows-email-accepts-configured-domain
+  (let [provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"
+                  :domain "example.com"}]
+    (t/is (#'oidc/provider-allows-email? provider "user@example.com"))
+    (t/is (#'oidc/provider-allows-email? provider "User@Example.COM"))
+    (t/is (#'oidc/provider-allows-email? (assoc provider :domain "Example.COM")
+                                         "user@example.com"))))
+
+(t/deftest provider-allows-email-rejects-subdomain-and-lookalike-domain
+  (let [provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"
+                  :domain "example.com"}]
+    (t/is (not (#'oidc/provider-allows-email? provider "user@sub.example.com")))
+    (t/is (not (#'oidc/provider-allows-email? provider "user@notexample.com")))))
+
+(t/deftest provider-allows-email-rejects-custom-provider-without-domain
+  (let [provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"}]
+    (t/is (not (#'oidc/provider-allows-email? provider "user@example.com")))))
+
+(t/deftest provider-allows-email-accepts-any-email-for-global-provider
+  (let [provider {:id "oidc" :type "oidc"}]
+    (t/is (#'oidc/provider-allows-email? provider "user@example.com"))
+    (t/is (#'oidc/provider-allows-email? provider "user@other.example"))))
+
 (t/deftest profile-has-provider-props-matches-provider
   (t/testing "non-OIDC provider with string id checks for qualified email key"
     (let [provider {:type "github" :id "github"}]
@@ -672,6 +698,75 @@
         (let [result (#'oidc/callback-handler cfg request)
               loc    (redirect-location result)]
           (t/is (.contains loc "error=auth-provider-not-allowed")))))))
+
+(t/deftest callback-custom-provider-rejects-email-from-another-domain
+  (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        state    (make-state-token cfg {})
+        request  (default-request cfg :state state)
+        provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"
+                  :domain "example.com"}]
+    (binding [cf/config {:public-uri "http://localhost:3449"}
+              cf/flags #{:registration}]
+      (with-redefs [app.auth.oidc/resolve-provider (constantly provider)
+                    app.auth.oidc/get-info         (constantly {:email "user@sub.example.com"
+                                                                :fullname "U"
+                                                                :backend "oidc"
+                                                                :email-verified true
+                                                                :props {}})
+                    app.auth.oidc/get-profile      (constantly test-profile)]
+        (let [result (#'oidc/callback-handler cfg request)
+              query  (get-uri-query (redirect-location result))]
+          (t/is (= 302 (::yres/status result)))
+          (t/is (= {:screen "auth-login" :error "email-domain-not-allowed"} query)))))))
+
+(t/deftest callback-custom-provider-rejects-registration-email-from-another-domain
+  (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        state    (make-state-token cfg {})
+        request  (default-request cfg :state state)
+        provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"
+                  :domain "example.com"}]
+    (binding [cf/config {:public-uri "http://localhost:3449"}
+              cf/flags #{:registration}]
+      (with-redefs [app.auth.oidc/resolve-provider (constantly provider)
+                    app.auth.oidc/get-info         (constantly {:email "user@sub.example.com"
+                                                                :fullname "U"
+                                                                :backend "oidc"
+                                                                :email-verified false
+                                                                :props {}})
+                    app.auth.oidc/get-profile      (constantly nil)]
+        (let [result (#'oidc/callback-handler cfg request)
+              loc    (redirect-location result)
+              query  (get-uri-query loc)]
+          (t/is (= 302 (::yres/status result)))
+          (t/is (= {:screen "auth-login" :error "email-domain-not-allowed"} query))
+          (t/is (not (.contains loc "screen=auth-register-validate")))
+          (t/is (not (.contains loc "token="))))))))
+
+(t/deftest callback-custom-provider-accepts-email-from-its-domain
+  (let [cfg      (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
+        state    (make-state-token cfg {})
+        request  (default-request cfg :state state)
+        provider {:id #uuid "00000000-0000-0000-0000-000000000001"
+                  :type "oidc"
+                  :domain "example.com"}]
+    (binding [cf/config {:public-uri "http://localhost:3449"}
+              cf/flags #{:registration}]
+      (with-redefs [app.auth.oidc/resolve-provider      (constantly provider)
+                    app.auth.oidc/get-info              (constantly {:email "User@Example.COM"
+                                                                     :fullname "U"
+                                                                     :backend "oidc"
+                                                                     :email-verified false
+                                                                     :props {}})
+                    app.auth.oidc/get-profile           (constantly test-profile)
+                    app.auth.oidc/update-profile-with-info (fn [cfg profile info] profile)
+                    app.loggers.audit/submit            (constantly nil)]
+        (let [result (#'oidc/callback-handler cfg request)
+              query  (get-uri-query (redirect-location result))]
+          (t/is (= 302 (::yres/status result)))
+          (t/is (= "auth-verify-token" (:screen query)))
+          (t/is (some? (:token query))))))))
 
 (t/deftest callback-profile-inactive-redirects-to-register
   (let [cfg     (dissoc base-cfg :app.email/blacklist :app.email/whitelist)

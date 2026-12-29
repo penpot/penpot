@@ -852,16 +852,6 @@
 
 ;; --- COMMAND: get-sso-config
 
-(defn- extract-domain
-  "Extract the domain part from email"
-  [email]
-  (let [at (str/last-index-of email "@")]
-    (when (and (>= at 0)
-               (< at (dec (count email))))
-      (-> (subs email (inc at))
-          (str/trim)
-          (str/lower)))))
-
 (def ^:private schema:get-sso-provider
   [:map {:title "get-sso-config"}
    [:email ::sm/email]])
@@ -876,6 +866,6 @@
    ::sm/params schema:get-sso-provider
    ::sm/result schema:get-sso-provider-result}
   [cfg {:keys [email]}]
-  (when-let [domain (extract-domain email)]
+  (when-let [domain (profile/extract-domain email)]
     (when-let [config (db/get* cfg :sso-provider {:domain domain})]
       (select-keys config [:id]))))
