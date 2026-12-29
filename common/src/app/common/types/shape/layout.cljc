@@ -1616,6 +1616,12 @@
           (recur (next shapes) (next ordered) (conj! result (first ordered)))
           (recur (next shapes) ordered (conj! result id)))))))
 
+(defn reorder-children
+  "Give the children `ordered-ids` of `parent` that order; the others keep
+  their index."
+  [parent ordered-ids]
+  (update parent :shapes refill-slots (set ordered-ids) ordered-ids))
+
 (defn reorder-grid-children
   "Order cell children by grid position while preserving the indices of
   hidden and absolute-positioned children."
@@ -1630,9 +1636,7 @@
                     (distinct))
               cells)]
     ;; :shapes is ordered in reverse relative to the visual cell order
-    (assoc parent :shapes (refill-slots (:shapes parent)
-                                        (set in-cell-ids)
-                                        (reverse in-cell-ids)))))
+    (reorder-children parent (reverse in-cell-ids))))
 
 (defn- reflow-eligible-cell?
   [{:keys [position row-span column-span id]}]

@@ -21,3 +21,4 @@
 (dm/export fld/calc-layout-data)
 (dm/export fmo/layout-child-modifiers)
 (dm/export fp/calculate-params)
+(dm/export fp/layout-order)

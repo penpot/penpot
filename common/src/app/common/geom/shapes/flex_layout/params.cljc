@@ -11,7 +11,7 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
    [app.common.math :as mth]
-   [app.common.types.shape-tree :as ctt]))
+   [app.common.types.shape.layout :as ctl]))
 
 (defn- direction-from-vector
   "The direction closest to `vector`, the sum of the vectors from the
@@ -34,12 +34,18 @@
 ;; Covers the noise of 32-bit float coordinates, below the 0.01 minimum size of a flat shape.
 (def ^:private overlap-tolerance 0.005)
 
-(defn- overlaps?
-  "Whether the ranges [a1 a2] and [b1 b2] share more than a point, float
-  noise aside."
+;; Two overlaps closer than this proportion are the same one with float noise.
+(def ^:private same-overlap-ratio 0.99)
+
+(defn- overlap-ratio
+  "The part of the shorter of the ranges [a1 a2] and [b1 b2] that the
+  other one covers, from 0 to 1. Zero when they share no more than a
+  point, float noise aside."
   [[a1 a2] [b1 b2]]
-  (and (< (+ a1 overlap-tolerance) b2)
-       (< (+ b1 overlap-tolerance) a2)))
+  (let [length (- (min a2 b2) (max a1 b1))]
+    (if (> length overlap-tolerance)
+      (/ length (min (- a2 a1) (- b2 b1)))
+      0)))
 
 (defn- axis-range
   [selrect k1 k2]
@@ -48,16 +54,16 @@
 
 (defn- chain-along?
   "Whether `selrects`, ordered along the axis given by `m1` `m2`, follow
-  one another on it without overlapping while each one overlaps the next
-  on the cross axis given by `c1` `c2`. Stops at the first pair that does
-  not."
+  one another on it: each one overlaps the next less on it than on the
+  cross axis given by `c1` `c2`. Stops at the first pair that does not."
   [selrects m1 m2 c1 c2]
   (->> selrects
        (sort-by #(min (m1 %) (m2 %)))
        (partition 2 1)
        (every? (fn [[a b]]
-                 (and (not (overlaps? (axis-range a m1 m2) (axis-range b m1 m2)))
-                      (overlaps? (axis-range a c1 c2) (axis-range b c1 c2)))))))
+                 (< (overlap-ratio (axis-range a m1 m2) (axis-range b m1 m2))
+                    (* same-overlap-ratio
+                       (overlap-ratio (axis-range a c1 c2) (axis-range b c1 c2))))))))
 
 (defn- coordinate-range
   "The lowest and highest coordinate of `selrects` between `k1` and `k2`."
@@ -153,22 +159,20 @@
        (gco/transform-points (gco/shape->center parent) (:transform-inverse parent))))))
 
 (defn calculate-params
-  "Given the shapes calculate its flex parameters (horizontal vs vertical, gaps, etc)"
+  "Given the shapes, from the bottom layer up, calculate its flex parameters
+  (horizontal vs vertical, gaps, etc)"
   ([objects shapes]
    (calculate-params objects shapes nil))
 
-  ([objects shapes parent]
-   ;; hidden shapes take no part in the layout
-   (when-let [shapes (seq (remove :hidden shapes))]
+  ([_objects shapes parent]
+   ;; hidden and absolute shapes take no part in the layout
+   (when-let [shapes (seq (remove ctl/position-absolute? shapes))]
      (let [rects     (into {} (map (juxt :id #(layout-rect % parent))) shapes)
 
-           points
-           (->> shapes
-                (map :id)
-                (ctt/sort-z-index objects)
-                (map (comp grc/rect->center rects)))
+           points    (map (comp grc/rect->center rects :id) shapes)
 
-           start     (first points)
+           ;; the top layer goes first, also when the parent already has a layout
+           start     (last points)
            end       (reduce (fn [acc p] (gpt/add acc (gpt/to-vec start p))) points)
 
            selrects  (mapv (comp rects :id) shapes)
@@ -178,3 +182,22 @@
                 :layout-gap (layout-gap selrects direction)}
          (some? parent)
          (assoc :layout-padding (layout-padding selrects (:selrect parent))))))))
+
+(defn layout-order
+  "The ids of `shapes`, given from the bottom layer up, in the order that
+  keeps them where they are in a layout of `parent` along its direction.
+  Shapes that start at the same point keep their order. Nil when the
+  shapes are not laid out along that direction."
+  [shapes {:keys [layout-flex-dir] :as parent}]
+  (let [rects      (mapv #(layout-rect % parent) shapes)
+        column?    (contains? #{:column :column-reverse} layout-flex-dir)
+        ;; the top layer goes first, so only a reversed layout starts at the bottom one
+        ascending? (contains? #{:column-reverse :row-reverse} layout-flex-dir)
+        start      (if column? :y1 :x1)
+        position   (fn [[_ rect]]
+                     (cond-> (mth/precision (start rect) 2)
+                       (not ascending?) (-)))]
+    (when (= (selrects-axis rects) (if column? :column :row))
+      (->> (map vector shapes rects)
+           (sort-by position)
+           (mapv (comp :id first))))))
