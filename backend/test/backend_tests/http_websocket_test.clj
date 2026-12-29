@@ -16,6 +16,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.http.debug :as debug]
    [app.http.session :as-alias session]
    [app.http.websocket :as ws]
    [app.msgbus :as mbus]
@@ -31,6 +32,7 @@
    [clojure.string :as str]
    [clojure.test :as t]
    [promesa.exec.csp :as sp]
+   [yetti.response :as-alias yres]
    [yetti.websocket :as yws]))
 
 (defn- with-clean-registry
@@ -1262,6 +1264,377 @@
         (t/is (zero? (ws/revalidate-profile-subscriptions
                       th/*system* (:id editor))))))))
 
+(t/deftest blocked-profile-loses-subscriptions-on-revalidation
+  (let [{:keys [editor team file]} (editor-in-team! 1 2)
+        {other-editor :editor other-file :file} (editor-in-team! 3 4)
+        conn  (-> (open-registered-connection (:id editor))
+                  (subscribe :subscribe-file {:file-id (:id file)})
+                  (subscribe :subscribe-team {:team-id (:id team)}))
+        other (-> (open-registered-connection (:id other-editor))
+                  (subscribe :subscribe-file {:file-id (:id other-file)}))]
+    (try
+      (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+
+      (t/testing "the subscriptions are still open before revalidation"
+        (t/is (= (:id file) (subscribed-file conn)))
+        (t/is (= (:id team) (subscribed-team conn))))
+
+      (t/testing "revalidation closes the blocked profile's subscriptions"
+        (t/is (= 2 (ws/revalidate-profile-subscriptions th/*system* (:id editor)))))
+
+      (t/testing "nothing is left subscribed to relay content"
+        (t/is (nil? (subscribed-file conn)))
+        (t/is (nil? (subscribed-team conn))))
+
+      (t/testing "revalidating again is a no-op"
+        (t/is (zero? (ws/revalidate-profile-subscriptions th/*system* (:id editor)))))
+
+      (t/testing "another valid profile keeps its subscription"
+        (t/is (= (:id other-file) (subscribed-file other))))
+
+      (finally
+        (close-save-subscriptions conn)
+        (close-save-subscriptions other)))))
+
+(t/deftest interval-recheck-drops-blocked-profile-subscriptions
+  (let [{:keys [editor team file]} (editor-in-team! 1 2)]
+    (with-redefs [cf/get (fn [k default]
+                           (if (= :subscription-revalidation-interval k)
+                             (ct/duration {:millis 150})
+                             default))]
+      (let [conn (-> (open-registered-connection (:id editor))
+                     (subscribe :subscribe-file {:file-id (:id file)})
+                     (subscribe :subscribe-team {:team-id (:id team)}))
+            out  (:output conn)]
+        (try
+          (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+
+          (t/testing "the interval closes both subscriptions without an announcement"
+            (t/is (wait-until #(and (nil? (subscribed-file conn))
+                                    (nil? (subscribed-team conn)))
+                              3000)))
+
+          (t/testing "no file or team traffic reaches the client afterwards"
+            (mbus/pub! (::mbus/msgbus th/*system*)
+                       :topic (:id file)
+                       :message {:type :file-change :file-id (:id file) :revn 9})
+            (mbus/pub! (::mbus/msgbus th/*system*)
+                       :topic (:id team)
+                       :message {:type :library-change :team-id (:id team)
+                                 :file-id (uuid/next) :revn 9 :changes []})
+            (let [received (collect-messages out #{:file-change :library-change}
+                                             revocation-timeout-ms)
+                  leaked   (filter #(contains? #{:file-change :library-change}
+                                               (:type %))
+                                   received)]
+              (t/is (empty? leaked))))
+
+          (finally
+            (close-save-subscriptions conn)))))))
+
+(t/deftest blocked-profile-does-not-confirm-a-pending-file-subscription
+  (let [{:keys [editor file]} (editor-in-team! 1 2)
+        profile-id (:id editor)
+        file-id    (:id file)
+        conn       (open-registered-connection profile-id)]
+    (try
+      (with-held-redis-subscribe
+        file-id
+        (fn [entered release]
+          (subscribe conn :subscribe-file {:file-id file-id :subscription-id (uuid/next)})
+          (t/is (true? (deref entered 2000 nil)))
+          (th/db-update! :profile {:is-blocked true} {:id profile-id})
+          (deliver release true)
+          (t/is (wait-until #(nil? (subscribed-file conn)) 2000))
+          (t/is (nil? (poll-msg! (:output conn) :file-subscription-ready
+                                 revocation-timeout-ms)))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest soft-deleted-profile-loses-subscriptions-on-revalidation
+  (let [{:keys [editor file]} (editor-in-team! 1 2)
+        conn (-> (open-registered-connection (:id editor))
+                 (subscribe :subscribe-file {:file-id (:id file)}))]
+    (try
+      (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id editor)})
+
+      (t/testing "revalidation closes the soft-deleted profile's subscription"
+        (t/is (= 1 (ws/revalidate-profile-subscriptions th/*system* (:id editor))))
+        (t/is (nil? (subscribed-file conn))))
+
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest blocked-profile-cannot-open-a-file-subscription
+  (let [{:keys [owner editor file]} (editor-in-team! 1 2)
+        blocked (open-registered-connection (:id editor))
+        valid   (open-registered-connection (:id owner))]
+    (try
+      (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+
+      (t/testing "the blocked profile cannot subscribe to a file"
+        (t/is (thrown-with-msg?
+               clojure.lang.ExceptionInfo
+               #"not found"
+               (subscribe blocked :subscribe-file {:file-id (:id file)
+                                                   :subscription-id (uuid/next)})))
+        (t/is (nil? (subscribed-file blocked)))
+        (t/is (nil? (poll-msg! (:output blocked) :file-subscription-ready
+                               revocation-timeout-ms))))
+
+      (t/testing "a valid profile can still subscribe"
+        (subscribe valid :subscribe-file {:file-id (:id file)})
+        (t/is (= (:id file) (subscribed-file valid))))
+
+      (finally
+        (close-save-subscriptions blocked)
+        (close-save-subscriptions valid)))))
+
+(t/deftest blocked-profile-cannot-open-a-team-subscription
+  (let [{:keys [owner editor team]} (editor-in-team! 1 2)
+        blocked (open-registered-connection (:id editor))
+        valid   (open-registered-connection (:id owner))]
+    (try
+      (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+
+      (t/testing "the blocked profile cannot subscribe to a team"
+        (t/is (thrown-with-msg?
+               clojure.lang.ExceptionInfo
+               #"not found"
+               (subscribe blocked :subscribe-team {:team-id (:id team)})))
+        (t/is (nil? (subscribed-team blocked))))
+
+      (t/testing "a valid profile can still subscribe"
+        (subscribe valid :subscribe-team {:team-id (:id team)})
+        (t/is (= (:id team) (subscribed-team valid))))
+
+      (finally
+        (close-save-subscriptions blocked)
+        (close-save-subscriptions valid)))))
+
+(t/deftest blocked-profile-cannot-open-a-file-subscription-during-race
+  (let [{:keys [editor file]} (editor-in-team! 1 2)
+        conn        (open-registered-connection (:id editor))
+        revalidated (atom nil)
+        out         (:output conn)]
+    (try
+      (with-redefs [files/check-read-permissions!
+                    (fn [& _]
+                      (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+                      (reset! revalidated (ws/revalidate-profile-subscriptions
+                                           th/*system* (:id editor)))
+                      nil)]
+        (t/is (thrown-with-msg?
+               clojure.lang.ExceptionInfo
+               #"not found"
+               (subscribe conn :subscribe-file {:file-id (:id file)})))
+        (t/is (zero? @revalidated))
+        (t/is (nil? (subscribed-file conn)))
+        ((publisher!) (:id file) {:type :file-change :file-id (:id file)
+                                  :revn 1 :changes []})
+        (t/is (nil? (poll-msg! out :file-change revocation-timeout-ms))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest blocked-profile-cannot-open-a-team-subscription-during-race
+  (let [{:keys [editor team]} (editor-in-team! 1 2)
+        conn        (open-registered-connection (:id editor))
+        revalidated (atom nil)
+        out         (:output conn)]
+    (try
+      (with-redefs [teams/check-read-permissions!
+                    (fn [& _]
+                      (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+                      (reset! revalidated (ws/revalidate-profile-subscriptions
+                                           th/*system* (:id editor)))
+                      nil)]
+        (t/is (thrown-with-msg?
+               clojure.lang.ExceptionInfo
+               #"not found"
+               (subscribe conn :subscribe-team {:team-id (:id team)})))
+        (t/is (zero? @revalidated))
+        (t/is (nil? (subscribed-team conn)))
+        ((publisher!) (:id team) {:type :library-change :team-id (:id team)
+                                  :file-id (uuid/next) :revn 1 :changes []})
+        (t/is (nil? (poll-msg! out :library-change revocation-timeout-ms))))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest interleaved-team-close-keeps-new-subscription-and-later-block-closes-it
+  (let [{:keys [owner editor team]} (editor-in-team! 1 2)
+        team-b    (th/create-team* 3 {:profile-id (:id owner)})
+        _         (th/create-team-role* {:team-id (:id team-b)
+                                         :profile-id (:id editor)
+                                         :role :editor})
+        conn      (-> (open-registered-connection (:id editor))
+                      (subscribe :subscribe-team {:team-id (:id team)}))
+        a-channel (get-in @(:state conn) [::ws/team-subscription :channel])
+        entered   (promise)
+        release   (promise)
+        held?     (atom false)
+        real-purge mbus/purge!]
+    (try
+      (with-redefs [mbus/purge! (fn [msgbus chans]
+                                  (when (compare-and-set! held? false true)
+                                    (deliver entered true)
+                                    (deref release 5000 false))
+                                  (real-purge msgbus chans))]
+        (let [close-future (future (ws/close-team-subscription
+                                    th/*system* (:wsp conn) (:id team)))]
+          (t/is (true? (deref entered 2000 nil)))
+          (let [sub-future (future (subscribe conn :subscribe-team
+                                              {:team-id (:id team-b)}))]
+            (t/is (nil? (deref sub-future 1000 nil)))
+            (deliver release true)
+            (t/is (= conn (deref sub-future 5000 ::timeout)))
+            (t/is (nil? (deref close-future 2000 ::timeout)))
+
+            (t/is (= (:id team-b) (subscribed-team conn)))
+            (let [b-channel (get-in @(:state conn) [::ws/team-subscription :channel])]
+              (th/db-update! :profile {:is-blocked true} {:id (:id editor)})
+              (t/is (= 1 (ws/revalidate-profile-subscriptions
+                          th/*system* (:id editor))))
+              (t/is (nil? (subscribed-team conn)))
+              (t/is (true? (sp/closed? b-channel)))
+              ((publisher!) (:id team-b)
+                            {:type :library-change :team-id (:id team-b)
+                             :file-id (uuid/next) :revn 1 :changes []})
+              (let [received (collect-messages (:output conn)
+                                               #{:library-change}
+                                               revocation-timeout-ms)]
+                (t/is (not-any? #(= :library-change (:type %)) received)))))))
+      (finally
+        (deliver release true)
+        (close-save-subscriptions conn)))))
+
+(t/deftest deferred-team-close-keeps-a-replacement-channel
+  (let [{:keys [editor team]} (editor-in-team! 1 2)
+        conn        (-> (open-registered-connection (:id editor))
+                        (subscribe :subscribe-team {:team-id (:id team)}))
+        old-channel (get-in @(:state conn) [::ws/team-subscription :channel])
+        _           (subscribe conn :subscribe-team {:team-id (:id team)})
+        new-channel (get-in @(:state conn) [::ws/team-subscription :channel])
+        out         (:output conn)]
+    (try
+      (t/is (not (identical? old-channel new-channel)))
+      (t/is (nil? (ws/close-team-subscription th/*system* (:wsp conn)
+                                              (:id team) old-channel)))
+      (t/is (= (:id team) (subscribed-team conn)))
+      (t/is (identical? new-channel
+                        (get-in @(:state conn) [::ws/team-subscription :channel])))
+      (t/is (not (sp/closed? new-channel)))
+      (t/is (some? (poll-published!
+                    out
+                    #((publisher!) (:id team)
+                                   {:type :library-change :team-id (:id team)
+                                    :file-id (uuid/next) :revn 1 :changes []})
+                    :library-change
+                    revocation-timeout-ms)))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest revalidation-does-not-count-team-close-for-replaced-channel
+  (let [{:keys [editor team]} (editor-in-team! 1 2)
+        conn                (-> (open-registered-connection (:id editor))
+                                (subscribe :subscribe-team
+                                           {:team-id (:id team)}))
+        old-channel         (get-in @(:state conn)
+                                    [::ws/team-subscription :channel])
+        new-channel         (atom nil)
+        real-team-readable? (deref #'ws/team-readable?)
+        replaced?           (atom false)]
+    (try
+      (with-redefs-fn {#'ws/team-readable?
+                       (fn [cfg profile-id team-id]
+                         (if (compare-and-set! replaced? false true)
+                           (do
+                             (subscribe conn :subscribe-team
+                                        {:team-id (:id team)})
+                             (reset! new-channel
+                                     (get-in @(:state conn)
+                                             [::ws/team-subscription :channel]))
+                             false)
+                           (real-team-readable? cfg profile-id team-id)))}
+        (fn []
+          (t/is (zero? (ws/revalidate-profile-subscriptions
+                        th/*system* (:id editor))))))
+      (t/is (some? @new-channel))
+      (t/is (not (identical? old-channel @new-channel)))
+      (t/is (= (:id team) (subscribed-team conn)))
+      (t/is (identical? @new-channel
+                        (get-in @(:state conn) [::ws/team-subscription :channel])))
+      (t/is (not (sp/closed? @new-channel)))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest profile-lookup-error-on-file-replacement-closes-subscriptions
+  (let [{:keys [editor file]} (editor-in-team! 1 2)
+        conn        (-> (open-registered-connection (:id editor))
+                        (subscribe :subscribe-file {:file-id (:id file)}))
+        old-channel (get-in @(:state conn) [::ws/file-subscription :channel])
+        real-profile-active? (deref #'ws/profile-active?)
+        failure     (ex-info "profile lookup failed" {})
+        calls       (atom 0)
+        thrown      (atom nil)]
+    (try
+      (with-redefs-fn {#'ws/profile-active?
+                       (fn [cfg profile-id]
+                         (if (= 1 (swap! calls inc))
+                           (real-profile-active? cfg profile-id)
+                           (throw failure)))}
+        (fn []
+          (try
+            (subscribe conn :subscribe-file {:file-id (:id file)})
+            (catch Throwable cause
+              (reset! thrown cause)))))
+      (t/is (identical? failure @thrown))
+      (t/is (nil? (subscribed-file conn)))
+      (t/is (true? (sp/closed? old-channel)))
+      ((publisher!) (:id file) {:type :file-change :file-id (:id file)
+                                :revn 2 :changes []})
+      (let [received (collect-messages (:output conn) #{:file-change}
+                                       revocation-timeout-ms)]
+        (t/is (not-any? #(= :file-change (:type %)) received)))
+      (finally
+        (close-save-subscriptions conn)))))
+
+(t/deftest profile-lookup-error-on-team-replacement-closes-subscriptions
+  (let [{:keys [owner editor team]} (editor-in-team! 1 2)
+        team-b      (th/create-team* 3 {:profile-id (:id owner)})
+        _           (th/create-team-role* {:team-id (:id team-b)
+                                           :profile-id (:id editor)
+                                           :role :editor})
+        conn        (-> (open-registered-connection (:id editor))
+                        (subscribe :subscribe-team {:team-id (:id team)}))
+        old-channel (get-in @(:state conn) [::ws/team-subscription :channel])
+        real-profile-active? (deref #'ws/profile-active?)
+        failure     (ex-info "profile lookup failed" {})
+        calls       (atom 0)
+        thrown      (atom nil)]
+    (try
+      (with-redefs-fn {#'ws/profile-active?
+                       (fn [cfg profile-id]
+                         (if (= 1 (swap! calls inc))
+                           (real-profile-active? cfg profile-id)
+                           (throw failure)))}
+        (fn []
+          (try
+            (subscribe conn :subscribe-team {:team-id (:id team-b)})
+            (catch Throwable cause
+              (reset! thrown cause)))))
+      (t/is (identical? failure @thrown))
+      (t/is (nil? (subscribed-team conn)))
+      (t/is (true? (sp/closed? old-channel)))
+      ((publisher!) (:id team) {:type :library-change :team-id (:id team)
+                                :file-id (uuid/next) :revn 2 :changes []})
+      ((publisher!) (:id team-b) {:type :library-change :team-id (:id team-b)
+                                  :file-id (uuid/next) :revn 2 :changes []})
+      (let [received (collect-messages (:output conn) #{:library-change}
+                                       revocation-timeout-ms)]
+        (t/is (not-any? #(= :library-change (:type %)) received)))
+      (finally
+        (close-save-subscriptions conn)))))
+
 (t/deftest revocation-keeps-subscriptions-that-are-still-authorized
   (let [{:keys [owner editor team file]} (editor-in-team! 1 2)]
 
@@ -1388,6 +1761,66 @@
 (defn- event-for
   [events profile-id]
   (first (filter #(= profile-id (:profile-id %)) events)))
+
+(t/deftest blocking-a-profile-announces-revocation-and-closes-subscriptions
+  (let [{:keys [editor team file]} (editor-in-team! 1 2)
+        {other-editor :editor other-file :file} (editor-in-team! 3 4)
+        conn   (-> (open-registered-connection (:id editor))
+                   (subscribe :subscribe-file {:file-id (:id file)})
+                   (subscribe :subscribe-team {:team-id (:id team)}))
+        other  (-> (open-registered-connection (:id other-editor))
+                   (subscribe :subscribe-file {:file-id (:id other-file)}))
+        out    (:output conn)
+        handler (deref #'debug/resend-email-notification)
+        reply   (volatile! nil)
+        events  (captured-events
+                 #(vreset! reply
+                           (handler th/*system*
+                                    {:params {:email (:email editor)
+                                              :force "on"
+                                              :block "Block"}})))]
+    (try
+      (t/testing "the block action keeps its response and state"
+        (t/is (= 200 (::yres/status @reply)))
+        (t/is (str/includes? (::yres/body @reply) "PROFILE '"))
+        (t/is (true? (:is-blocked (th/db-get :profile {:id (:id editor)})))))
+
+      (t/testing "the block action announces the revocation"
+        (t/is (= {:type :profile-permissions-changed
+                  :profile-id (:id editor)}
+                 (event-for events (:id editor)))))
+
+      (t/testing "the watcher closes the blocked profile's subscriptions"
+        (t/is (wait-until #(and (nil? (subscribed-file conn))
+                                (nil? (subscribed-team conn)))
+                          3000)))
+
+      (t/testing "no file change reaches the blocked profile afterwards"
+        ((publisher!) (:id file) {:type :file-change :file-id (:id file)
+                                  :revn 9 :changes []})
+        (t/is (nil? (poll-msg! out :file-change revocation-timeout-ms))))
+
+      (t/testing "another valid profile keeps its subscription"
+        (t/is (= (:id other-file) (subscribed-file other))))
+
+      (finally
+        (close-save-subscriptions conn)
+        (close-save-subscriptions other)))))
+
+(t/deftest unblocking-a-profile-announces-nothing
+  (let [profile (th/create-profile* 1 {:is-active true})
+        _       (th/db-update! :profile {:is-blocked true} {:id (:id profile)})
+        handler (deref #'debug/resend-email-notification)
+        reply   (volatile! nil)
+        events  (captured-events
+                 #(vreset! reply
+                           (handler th/*system*
+                                    {:params {:email (:email profile)
+                                              :force "on"
+                                              :unblock "Unblock"}})))]
+    (t/is (= 200 (::yres/status @reply)))
+    (t/is (false? (:is-blocked (th/db-get :profile {:id (:id profile)}))))
+    (t/is (empty? events))))
 
 (t/deftest removing-a-member-announces-the-revocation
   (let [owner  (th/create-profile* 1 {:is-active true})

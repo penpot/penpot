@@ -184,24 +184,39 @@
                :cause cause)
       true)))
 
+(defn- profile-active?
+  "True when the profile still exists (not soft-deleted) and is not
+  blocked. `sql:file-permissions` and the team permissions do not look
+  at the profile row, so the WebSocket gate checks it explicitly.
+  `db/get*` filters soft-deleted rows through the `deleted_at` column,
+  so it must be in the projection."
+  [cfg profile-id]
+  (let [profile (db/get* cfg :profile {:id profile-id}
+                         {::sql/columns [:id :deleted-at :is-blocked]})]
+    (and (some? profile)
+         (not (:is-blocked profile)))))
+
 (defn- file-readable?
-  "Checks the same gates as `:subscribe-file`: the file must still exist
-   and the profile must be able to read it. A missing file returns false;
-   lookup errors propagate so callers can choose how to handle them."
+  "Checks the same gates as `:subscribe-file`: the profile must be live
+  and not blocked, the file must still exist and the profile must be
+  able to read it. A missing profile or file returns false; lookup
+  errors propagate so callers can choose how to handle them."
   [cfg profile-id file-id]
-  (and (some? (bfc/get-minimal-file cfg file-id
+  (and (profile-active? cfg profile-id)
+       (some? (bfc/get-minimal-file cfg file-id
                                     {::db/throw-if-not-exists false}))
        (files/has-read-permissions? cfg profile-id file-id)))
 
 (defn- team-readable?
-  "Same shape for teams: the team must still exist (a soft-deleted row
-  grants nothing) and the profile must read it. `:subscribe-team` has
-  no existence gate of its own; the re-check adds one, matching the
-  file side. Selects only `:id` and `:deleted-at` — `db/get*` filters
-  soft-deleted rows through the `deleted_at` column, so it must be
-  in the projection."
+  "Same shape for teams: the profile must be live and not blocked, the
+  team must still exist (a soft-deleted row grants nothing) and the
+  profile must read it. `:subscribe-team` has no existence gate of its
+  own; the re-check adds one, matching the file side. Selects only
+  `:id` and `:deleted-at` — `db/get*` filters soft-deleted rows through
+  the `deleted_at` column, so it must be in the projection."
   [cfg profile-id team-id]
-  (and (some? (db/get* cfg :team {:id team-id}
+  (and (profile-active? cfg profile-id)
+       (some? (db/get* cfg :team {:id team-id}
                        {::sql/columns [:id :deleted-at]}))
        (teams/has-read-permissions? cfg profile-id team-id)))
 
@@ -211,6 +226,31 @@
     (sp/close! confirmation))
   (sp/close! channel)
   (mbus/purge! msgbus [channel]))
+
+(defn- discard-file-subscription
+  "Removes `::file-subscription` when its channel is `channel`, dropping
+  the relay without announcing presence. Returns true when it removed
+  the subscription."
+  [msgbus state channel]
+  (locking state
+    (let [subs (::file-subscription @state)]
+      (when (identical? (:channel subs) channel)
+        (swap! state dissoc ::file-subscription)
+        (stop-file-relay msgbus subs)
+        true))))
+
+(defn- discard-team-subscription
+  "Removes `::team-subscription` when its channel is `channel`, closing
+  the relay channel and purging it from the bus. Returns true when it
+  removed the subscription."
+  [msgbus state channel]
+  (locking state
+    (let [subs (::team-subscription @state)]
+      (when (identical? (:channel subs) channel)
+        (swap! state dissoc ::team-subscription)
+        (sp/close! channel)
+        (mbus/purge! msgbus [channel])
+        true))))
 
 (defn- close-file-subscription*
   "Closes the file subscription held by `wsp` when it matches `file-id`
@@ -285,23 +325,42 @@
             (publish-file-presence cfg wsp :presence (assoc subs :can-edit can-edit))
             true))))))
 
+(defn- close-team-subscription*
+  "Closes the team subscription held by `wsp` when it matches `team-id`
+  and `expected-channel`. Returns true when it closed a subscription."
+  [{:keys [::mbus/msgbus]} {:keys [::ws/state]} team-id expected-channel]
+  (locking state
+    (let [subs (::team-subscription @state)]
+      (when (and (= (:team-id subs) team-id)
+                 (or (nil? expected-channel)
+                     (identical? (:channel subs) expected-channel)))
+        (let [ch (:channel subs)]
+          (sp/close! ch)
+          (mbus/purge! msgbus [ch])
+          (swap! state dissoc ::team-subscription)
+          true)))))
+
 (defn close-team-subscription
   "Tears down the team subscription held by the connection `wsp`, if it
-  is subscribed to `team-id`.
+  is subscribed to `team-id` and, when supplied, `expected-channel` is
+  still its channel.
 
   Closing the channel is what stops the relay, so no further team or
   organization traffic reaches this connection.
 
-  Does nothing when the connection is subscribed to a different team,
-  so it is safe to call for a subscription that is already gone."
-  [{:keys [::mbus/msgbus]} {:keys [::ws/state]} team-id]
-  (let [subs (::team-subscription @state)]
-    (when (= (:team-id subs) team-id)
-      (let [ch (:channel subs)]
-        (sp/close! ch)
-        (mbus/purge! msgbus [ch])
-        (swap! state dissoc ::team-subscription)
-        nil))))
+  Does nothing when the connection is subscribed to a different team or
+  to a replacement channel of the same team, so it is safe to call for a
+  subscription that is already gone. A deferred check passes the channel
+  it observed so it cannot close a replacement subscription.
+
+  Always returns nil so message handlers do not reply with connection
+  state."
+  ([cfg wsp team-id]
+   (close-team-subscription* cfg wsp team-id nil)
+   nil)
+  ([cfg wsp team-id expected-channel]
+   (close-team-subscription* cfg wsp team-id expected-channel)
+   nil))
 
 
 (defn- start-relay
@@ -482,36 +541,50 @@
 (defmethod handle-message :subscribe-team
   [cfg {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp} {:keys [team-id] :as params}]
   (l/trace :fn "handle-message" :event "subscribe-team" :team-id team-id :conn-id id)
+  (when-not (profile-active? cfg profile-id)
+    (ex/raise :type :not-found
+              :code :object-not-found
+              :hint "not found"))
   (teams/check-read-permissions! cfg profile-id team-id)
-  (let [prev-subs       (::team-subscription @state)
-        organization-id (get-team-organization-id cfg team-id)
+  (let [organization-id (get-team-organization-id cfg team-id)
         ;; Resolved server-side so a client only hears its readable team's org
         topics          (cond-> [team-id]
                           (some? organization-id)
                           (conj organization-id))
         channel         (sp/chan :buf (sp/dropping-buffer 64)
-                                 :xf  (remove #(= (:session-id %) session-id)))]
+                                 :xf  (remove #(= (:session-id %) session-id)))
+        msgbus          (::mbus/msgbus cfg)]
 
     ;; The team topic also carries library change diffs, so a
     ;; subscription that outlives access to the team leaks content, not
     ;; just presence.
-    (let [subs {:team-id team-id
-                :organization-id organization-id
-                :channel channel
-                :topic team-id}]
-      (swap! state assoc ::team-subscription subs))
+    (locking state
+      (let [subs  {:team-id team-id
+                   :organization-id organization-id
+                   :channel channel
+                   :topic team-id}
+            [previous] (swap-vals! state assoc ::team-subscription subs)]
+        (when-let [ch (:channel (::team-subscription previous))]
+          (sp/close! ch)
+          (mbus/purge! msgbus [ch]))))
+
+    (let [active? (try
+                    (profile-active? cfg profile-id)
+                    (catch Throwable cause
+                      (discard-team-subscription msgbus state channel)
+                      (throw cause)))]
+      (when-not active?
+        (discard-team-subscription msgbus state channel)
+        (ex/raise :type :not-found
+                  :code :object-not-found
+                  :hint "not found")))
 
     (start-relay wsp channel
                  #(team-readable? cfg profile-id team-id)
-                 #(close-team-subscription cfg wsp team-id)
+                 #(close-team-subscription cfg wsp team-id channel)
                  nil)
 
-    (mbus/sub! (::mbus/msgbus cfg) :topics topics :chan channel)
-
-    ;; Close previous subscription if exists
-    (when-let [ch (:channel prev-subs)]
-      (sp/close! ch)
-      (mbus/purge! (::mbus/msgbus cfg) [ch]))))
+    (mbus/sub! msgbus :topics topics :chan channel)))
 
 (defn- start-file-relay
   [cfg {:keys [::profile-id ::ws/state] :as wsp} file-id channel]
@@ -568,6 +641,10 @@
     (ex/raise :type :validation
               :code :invalid-subscription-id
               :hint "subscription-id must be a UUID"))
+  (when-not (profile-active? cfg profile-id)
+    (ex/raise :type :not-found
+              :code :object-not-found
+              :hint "not found"))
   (bfc/check-file-exists cfg file-id)
   (files/check-read-permissions! cfg profile-id file-id)
   (let [channel      (sp/chan :buf (sp/dropping-buffer 64)
@@ -585,7 +662,16 @@
           (mbus/subscribe-confirmed msgbus file-id channel confirmation)
           (confirm-file-subscription cfg wsp subs subscription-id)
           nil)
-        (do
+        (let [active? (try
+                        (profile-active? cfg profile-id)
+                        (catch Throwable cause
+                          (discard-file-subscription msgbus state channel)
+                          (throw cause)))]
+          (when-not active?
+            (discard-file-subscription msgbus state channel)
+            (ex/raise :type :not-found
+                      :code :object-not-found
+                      :hint "not found"))
           (start-file-relay cfg wsp file-id channel)
           (mbus/sub! msgbus :topic file-id :chan channel)
           (publish-file-presence cfg wsp :join-file subs))))))
@@ -654,11 +740,11 @@
 
   The event is the trigger, the fresh check is the decision.
   `file-readable?` and `team-readable?` mirror the gates of
-  `:subscribe-file` and extend them to teams: resource exists
-  (a soft-deleted row grants nothing) and the profile reads it.
-  The organization-owner fallback keeps a downgrade to viewer and a
-  non-member owner from being mistaken for revocations — but not a
-  soft-deleted resource.
+  `:subscribe-file` and extend them to teams: the profile must be live
+  and not blocked, the resource exists (a soft-deleted row grants
+  nothing) and the profile reads it. The organization-owner fallback
+  keeps a downgrade to viewer and a non-member owner from being
+  mistaken for revocations — but not a soft-deleted resource.
 
   A file subscription that stays readable gets its edit permission
   recomputed, and a change is announced to the other sessions.
@@ -679,8 +765,9 @@
           (when (and tsub
                      (not (team-readable? cfg profile-id
                                           (:team-id tsub))))
-            (close-team-subscription cfg wsp (:team-id tsub))
-            (vswap! closed inc)))))
+            (when (close-team-subscription* cfg wsp (:team-id tsub)
+                                            (:channel tsub))
+              (vswap! closed inc))))))
     @closed))
 
 (defn- watch-revocations

@@ -33,6 +33,7 @@
    [app.rpc.commands.files-create :refer [create-file]]
    [app.rpc.commands.profile :as profile]
    [app.rpc.commands.teams :as teams]
+   [app.rpc.notifications :as notifications]
    [app.setup :as-alias setup]
    [app.setup.clock :as clock]
    [app.srepl.helpers :as h]
@@ -680,6 +681,7 @@
                         (do
                           (db/update! conn :profile {:is-blocked true} {:id (:id profile)})
                           (session/invalidate-all cfg (:id profile))
+                          (notifications/notify-permissions-changed cfg (:id profile))
 
                           {::yres/status  200
                            ::yres/headers {"content-type" "text/plain"}
