@@ -71,3 +71,41 @@ impl From<u8> for Browser {
         }
     }
 }
+
+/// Runs `test` on a 1 MB stack, so recursion over a deep tree overflows it.
+#[cfg(test)]
+pub(crate) fn run_with_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(test)
+        .expect("thread")
+        .join()
+        .expect("test");
+}
+
+/// Adds `depth` containers, each inside the previous one, with a filled
+/// 100x100 rect in the last one. Returns the ids of the first container and
+/// of the rect.
+#[cfg(test)]
+pub(crate) fn add_nested_shapes(
+    pool: &mut crate::state::ShapesPool,
+    depth: usize,
+    container: impl Fn() -> crate::shapes::Type,
+) -> (Uuid, Uuid) {
+    use crate::shapes::{Fill, Rect, SolidColor, Type};
+
+    let ids: Vec<Uuid> = (0..=depth).map(|_| Uuid::new_v4()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        let shape = pool.add_shape(*id);
+        shape.set_parent(if i == 0 { Uuid::nil() } else { ids[i - 1] });
+        shape.set_selrect(0.0, 0.0, 100.0, 100.0);
+        if let Some(child) = ids.get(i + 1) {
+            shape.set_shape_type(container());
+            shape.add_child(*child);
+        } else {
+            shape.set_shape_type(Type::Rect(Rect::default()));
+            shape.set_fills(vec![Fill::Solid(SolidColor(skia_safe::Color::RED))]);
+        }
+    }
+    (ids[0], ids[depth])
+}

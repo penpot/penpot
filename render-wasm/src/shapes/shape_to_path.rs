@@ -224,59 +224,114 @@ fn transform_segments(segments: Vec<Segment>, shape: &Shape) -> Vec<Segment> {
     }
 }
 
+/// Path of a container before its children are joined, `None` for a leaf.
+fn container_base_path(shape: &Shape) -> Option<Path> {
+    match &shape.shape_type {
+        Type::Frame(frame) => Some(Path::new(rect_segments(shape, frame.corners))),
+        Type::Group(_) => Some(Path::default()),
+        _ => None,
+    }
+}
+
+/// Path of a container once all its children are joined.
+fn close_container_path(shape: &Shape, path: Path) -> Path {
+    if !matches!(shape.shape_type, Type::Group(_)) {
+        return path;
+    }
+    // Force closure of the group path
+    let is_even_odd = path.is_even_odd();
+    let mut segments = path.segments().clone();
+    segments.push(Segment::Close);
+    Path::new(segments).with_even_odd(is_even_odd)
+}
+
+fn leaf_path(shape: &Shape) -> Path {
+    match &shape.shape_type {
+        Type::Bool(bool_data) => bool_data.path.clone(),
+
+        Type::Rect(rect) => Path::new(rect_segments(shape, rect.corners)),
+
+        Type::Path(path_data) => path_data.clone(),
+
+        Type::Circle => Path::new(circle_segments(shape)),
+
+        Type::Text(text) => {
+            let text_paths = TextPaths::new(text.new_bounds(shape.selrect()));
+            let mut result = Path::default();
+            for path in text_paths.get_paths(shape.vertical_align()) {
+                result = join_paths(result, Path::from_skia_path(path));
+            }
+
+            // Preserve even-odd fill through the transform step so that
+            // Path::contains works correctly in subsequent boolean operations
+            // (letters with interior holes need even-odd fill).
+            let is_even_odd = result.is_even_odd();
+            Path::new(transform_segments(result.segments().clone(), shape))
+                .with_even_odd(is_even_odd)
+        }
+
+        // Containers never reach here; listed so a new Type must be handled.
+        Type::SVGRaw(_) | Type::Frame(_) | Type::Group(_) => Path::default(),
+    }
+}
+
 impl ToPath for Shape {
     fn to_path(&self, shapes: ShapesPoolRef) -> Path {
-        match &self.shape_type {
-            Type::Frame(ref frame) => {
-                let mut result = Path::new(rect_segments(self, frame.corners));
-                for id in self.children_ids_iter(true) {
-                    let Some(shape) = shapes.get(id) else {
-                        continue;
-                    };
-                    result = join_paths(result, shape.to_path(shapes));
+        let Some(base) = container_base_path(self) else {
+            return leaf_path(self);
+        };
+
+        // Containers still open, outermost first. A loop, because recursion
+        // would use stack for every nesting level.
+        let mut open = Vec::new();
+        let mut shape = self;
+        let mut path = base;
+        let mut children = self.children_ids_iter(true);
+        loop {
+            if let Some(id) = children.next() {
+                let Some(child) = shapes.get(id) else {
+                    continue;
+                };
+                if let Some(child_base) = container_base_path(child) {
+                    open.push((shape, path, children));
+                    shape = child;
+                    path = child_base;
+                    children = child.children_ids_iter(true);
+                } else {
+                    path = join_paths(path, leaf_path(child));
                 }
-                result
+                continue;
             }
 
-            Type::Group(_) => {
-                let mut result = Path::default();
-                for id in self.children_ids_iter(true) {
-                    let Some(shape) = shapes.get(id) else {
-                        continue;
-                    };
-                    result = join_paths(result, shape.to_path(shapes));
-                }
-                // Force closure of the group path
-                let is_even_odd = result.is_even_odd();
-                let mut segments = result.segments().clone();
-                segments.push(Segment::Close);
-                Path::new(segments).with_even_odd(is_even_odd)
-            }
-
-            Type::Bool(bool_data) => bool_data.path.clone(),
-
-            Type::Rect(ref rect) => Path::new(rect_segments(self, rect.corners)),
-
-            Type::Path(path_data) => path_data.clone(),
-
-            Type::Circle => Path::new(circle_segments(self)),
-
-            Type::SVGRaw(_) => Path::default(),
-
-            Type::Text(ref text) => {
-                let text_paths = TextPaths::new(text.new_bounds(self.selrect()));
-                let mut result = Path::default();
-                for path in text_paths.get_paths(self.vertical_align()) {
-                    result = join_paths(result, Path::from_skia_path(path));
-                }
-
-                // Preserve even-odd fill through the transform step so that
-                // Path::contains works correctly in subsequent boolean operations
-                // (letters with interior holes need even-odd fill).
-                let is_even_odd = result.is_even_odd();
-                Path::new(transform_segments(result.segments().clone(), self))
-                    .with_even_odd(is_even_odd)
-            }
+            let closed = close_container_path(shape, path);
+            let Some((parent, parent_path, siblings)) = open.pop() else {
+                return closed;
+            };
+            shape = parent;
+            path = join_paths(parent_path, closed);
+            children = siblings;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shapes::Group;
+    use crate::state::ShapesPool;
+    use crate::utils::{add_nested_shapes, run_with_small_stack};
+
+    #[test]
+    fn deeply_nested_groups_each_close_their_path() {
+        run_with_small_stack(|| {
+            let mut pool = ShapesPool::new();
+            let (outer, inner) =
+                add_nested_shapes(&mut pool, 1000, || Type::Group(Group::default()));
+
+            let rect = pool.get(&inner).expect("rect").to_path(&pool);
+            let path = pool.get(&outer).expect("group").to_path(&pool);
+
+            assert_eq!(path.segments().len(), rect.segments().len() + 1000);
+        });
     }
 }
