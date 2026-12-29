@@ -72,6 +72,59 @@
    (rt/nav :auth-login)
    (ntf/warn (tr "errors.unexpected-token"))))
 
+(defn- handle-verify-error
+  [cause bad-token-reason]
+  (let [{:keys [type code team-id reason]} (ex-data cause)]
+    (cond
+      (= :invalid-token-already-member code)
+      (st/emit!
+       (rt/nav :dashboard-recent {:team-id team-id}))
+
+      (= :organization-not-found code)
+      (st/emit!
+       (rt/nav :dashboard-recent {:team-id team-id})
+       (ntf/error (tr "errors.organization-not-found")))
+
+      (= :canceled-invitation code)
+      (let [profile (:profile @st/state)
+            authenticated? (da/is-authenticated? profile)]
+        (if authenticated?
+          (st/emit!
+           (dcm/go-to-dashboard-recent :team-id :default)
+           (ntf/warn (tr "notifications.invitation-canceled")))
+          (st/emit!
+           (rt/nav :auth-login)
+           (ntf/warn (tr "notifications.invitation-canceled")))))
+
+      (or (= :validation type)
+          (= :invalid-token code)
+          (= :token-expired reason))
+      (reset! bad-token-reason
+              (cond
+                (= :token-expired reason)  :token-expired
+                (= :email-mismatch reason) :email-mismatch
+                :else                      :invalid-token))
+
+      (= :email-already-exists code)
+      (let [msg (tr "errors.email-already-exists")]
+        (ts/schedule 100 #(st/emit! (ntf/error msg)))
+        (st/emit! (rt/nav :auth-login)))
+
+      (= :email-already-validated code)
+      (let [msg (tr "errors.email-already-validated")]
+        (ts/schedule 100 #(st/emit! (ntf/warn msg)))
+        (st/emit! (rt/nav :auth-login)))
+
+      (= :email-domain-is-not-allowed code)
+      (let [msg (tr "errors.email-domain-not-allowed")]
+        (ts/schedule 100 #(st/emit! (ntf/error msg)))
+        (st/emit! (rt/nav :auth-login)))
+
+      :else
+      (let [msg (tr "errors.generic")]
+        (ts/schedule 100 #(st/emit! (ntf/error msg)))
+        (st/emit! (rt/nav :auth-login))))))
+
 (mf/defc verify-token*
   [{:keys [route]}]
   (let [token            (get-in route [:query-params :token])
@@ -91,51 +144,7 @@
             (fn [tdata]
               (handle-token tdata))
             (fn [cause]
-              (let [{:keys [type code team-id reason] :as error} (ex-data cause)]
-                (cond
-                  (= :invalid-token-already-member code)
-                  (st/emit!
-                   (rt/nav :dashboard-recent {:team-id team-id}))
-
-                  (= :organization-not-found code)
-                  (st/emit!
-                   (rt/nav :dashboard-recent {:team-id team-id})
-                   (ntf/error (tr "errors.organization-not-found")))
-
-                  (= :canceled-invitation code)
-                  (let [profile (:profile @st/state)
-                        authenticated? (da/is-authenticated? profile)]
-                    (if authenticated?
-                      (st/emit!
-                       (dcm/go-to-dashboard-recent :team-id :default)
-                       (ntf/warn (tr "notifications.invitation-canceled")))
-                      (st/emit!
-                       (rt/nav :auth-login)
-                       (ntf/warn (tr "notifications.invitation-canceled")))))
-
-                  (or (= :validation type)
-                      (= :invalid-token code)
-                      (= :token-expired reason))
-                  (reset! bad-token-reason
-                          (cond
-                            (= :token-expired reason)  :token-expired
-                            (= :email-mismatch reason) :email-mismatch
-                            :else                      :invalid-token))
-
-                  (= :email-already-exists code)
-                  (let [msg (tr "errors.email-already-exists")]
-                    (ts/schedule 100 #(st/emit! (ntf/error msg)))
-                    (st/emit! (rt/nav :auth-login)))
-
-                  (= :email-already-validated code)
-                  (let [msg (tr "errors.email-already-validated")]
-                    (ts/schedule 100 #(st/emit! (ntf/warn msg)))
-                    (st/emit! (rt/nav :auth-login)))
-
-                  :else
-                  (let [msg (tr "errors.generic")]
-                    (ts/schedule 100 #(st/emit! (ntf/error msg)))
-                    (st/emit! (rt/nav :auth-login)))))))))
+              (handle-verify-error cause bad-token-reason)))))
 
     (if @bad-token-reason
       [:> static/invalid-token {:reason @bad-token-reason}]

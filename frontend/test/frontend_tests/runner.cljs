@@ -297,6 +297,7 @@
    [frontend-tests.ui.paste-without-formatting-menu-test]
    [frontend-tests.ui.routes-test]
    [frontend-tests.ui.scale-sidebar-test]
+   [frontend-tests.ui.settings-change-email-test]
    [frontend-tests.ui.settings-password-schema-test]
    [frontend-tests.ui.settings-shortcuts-test]
    [frontend-tests.ui.shape-filters-test]
@@ -664,6 +665,7 @@
    'frontend-tests.render-dimensions-test
    'frontend-tests.render-export-images-test
    'frontend-tests.text-editor-paste-guard-test
+   'frontend-tests.ui.settings-change-email-test
    'frontend-tests.ui.settings-password-schema-test
    'frontend-tests.ui.settings-shortcuts-test
    'frontend-tests.ui.flow-order-test

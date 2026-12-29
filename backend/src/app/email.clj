@@ -17,6 +17,8 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.email.blacklist :as email.blacklist]
+   [app.email.whitelist :as email.whitelist]
    [app.jobs :as jobs]
    [app.util.template :as tmpl]
    [clojure.java.io :as io]
@@ -50,6 +52,22 @@
   (let [email      (clean email)
         [_ domain] (str/split email "@" 2)]
     domain))
+
+(defn assert-email-domain-allowed
+  "Raises a restriction when the email domain is blacklisted or is not in
+  the configured whitelist."
+  [cfg email]
+  (when (and (email.blacklist/enabled? cfg)
+             (email.blacklist/contains? cfg email))
+    (ex/raise :type :restriction
+              :code :email-domain-is-not-allowed
+              :hint "email domain is in the blacklist"))
+
+  (when (and (email.whitelist/enabled? cfg)
+             (not (email.whitelist/contains? cfg email)))
+    (ex/raise :type :restriction
+              :code :email-domain-is-not-allowed
+              :hint "email domain is not in the whitelist")))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; EMAIL IMPL

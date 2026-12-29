@@ -254,6 +254,21 @@
            (:id @%))
         events))
 
+(defn- verify-token-error-events
+  [cause bad-token-reason]
+  (let [emitted (atom [])]
+    (with-redefs [st/emit!    (fn
+                                ([event]
+                                 (swap! emitted conj event))
+                                ([event & events]
+                                 (swap! emitted into (cons event events))))
+                  ts/schedule (fn
+                                ([callback] (callback))
+                                ([_ callback] (callback)))
+                  i18n/tr     i18n-helpers/tr-stub]
+      (@#'verify-token/handle-verify-error cause bad-token-reason)
+      @emitted)))
+
 (t/deftest change-email-confirm-old-shows-info-notice
   (let [events  (verify-token-events {:iss :change-email
                                       :step :confirm-old
@@ -289,3 +304,18 @@
              (:content (first notices))))
     (t/is (= [:settings-profile] (navigate-ids events)))
     (t/is (some #(= :app.main.data.profile/refresh-profile (ptk/type %)) events))))
+
+(t/deftest change-email-domain-error-shows-specific-notice
+  (let [reason (atom nil)
+        events (verify-token-error-events
+                (ex-info "email domain is not allowed"
+                         {:type :restriction
+                          :code :email-domain-is-not-allowed})
+                reason)
+        notices (show-notices events)]
+    (t/is (= 1 (count notices)))
+    (t/is (= :error (:level (first notices))))
+    (t/is (= "errors.email-domain-not-allowed"
+             (:content (first notices))))
+    (t/is (= [:auth-login] (navigate-ids events)))
+    (t/is (nil? @reason))))

@@ -53,6 +53,7 @@
               :hint "email change token has an invalid step"))
 
   (let [email (profile/clean-email email)]
+    (eml/assert-email-domain-allowed cfg email)
     (case step
       :confirm-old
       (let [profile (profile/get-profile conn profile-id)

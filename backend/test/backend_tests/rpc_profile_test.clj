@@ -2281,6 +2281,111 @@
       (t/is (= (:email profile)
                (:email (th/db-get :profile {:id (:id profile)})))))))
 
+(t/deftest email-change-request-rejects-blacklisted-domain
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (with-redefs [email.blacklist/enabled?  (constantly true)
+                  email.blacklist/contains? (constantly true)]
+      (let [profile (th/create-profile* 1)
+            out     (th/command! {::th/type :request-email-change
+                                  ::rpc/profile-id (:id profile)
+                                  :email "user1@blocked.com"})]
+        (t/is (th/ex-info? (:error out)))
+        (t/is (th/ex-of-type? (:error out) :restriction))
+        (t/is (th/ex-of-code? (:error out) :email-domain-is-not-allowed))
+        (t/is (false? (:called? @mock)))
+        (t/is (= (:email profile)
+                 (:email (th/db-get :profile {:id (:id profile)}))))))))
+
+(t/deftest email-change-request-rejects-domain-not-in-whitelist
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (with-redefs [email.whitelist/enabled?  (constantly true)
+                  email.whitelist/contains? (constantly false)]
+      (let [profile (th/create-profile* 1)
+            out     (th/command! {::th/type :request-email-change
+                                  ::rpc/profile-id (:id profile)
+                                  :email "user1@notallowed.com"})]
+        (t/is (th/ex-info? (:error out)))
+        (t/is (th/ex-of-type? (:error out) :restriction))
+        (t/is (th/ex-of-code? (:error out) :email-domain-is-not-allowed))
+        (t/is (false? (:called? @mock)))
+        (t/is (= (:email profile)
+                 (:email (th/db-get :profile {:id (:id profile)}))))))))
+
+(t/deftest email-change-request-allows-whitelisted-domain
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (with-redefs [email.whitelist/enabled?  (constantly true)
+                  email.whitelist/contains? (constantly true)]
+      (let [profile (th/create-profile* 1)
+            out     (th/command! {::th/type :request-email-change
+                                  ::rpc/profile-id (:id profile)
+                                  :email "user1@allowed.com"})]
+        (t/is (th/success? out))
+        (t/is (nil? (:result out)))
+        (t/is (= 1 (:call-count @mock)))))))
+
+(t/deftest email-change-request-without-smtp-rejects-domain-not-allowed
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (with-redefs [app.config/flags          #{}
+                  email.blacklist/enabled?  (constantly true)
+                  email.blacklist/contains? (constantly true)]
+      (let [profile (th/create-profile* 1)
+            out     (th/command! {::th/type :request-email-change
+                                  ::rpc/profile-id (:id profile)
+                                  :email "user1@blocked.com"})]
+        (t/is (th/ex-info? (:error out)))
+        (t/is (th/ex-of-type? (:error out) :restriction))
+        (t/is (th/ex-of-code? (:error out) :email-domain-is-not-allowed))
+        (t/is (false? (:called? @mock)))
+        (t/is (= (:email profile)
+                 (:email (th/db-get :profile {:id (:id profile)}))))))))
+
+(t/deftest email-change-confirm-old-rejects-disallowed-domain
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile   (th/create-profile* 1)
+          new-email "user1@blocked.com"
+          _request  (th/command! {::th/type :request-email-change
+                                  ::rpc/profile-id (:id profile)
+                                  :email new-email})
+          token     (-> @mock :call-args second :token)]
+      (with-redefs [email.blacklist/enabled?  (constantly true)
+                    email.blacklist/contains? (constantly true)]
+        (let [out (th/command! {::th/type :verify-token
+                                :token token})]
+          (t/is (th/ex-info? (:error out)))
+          (t/is (th/ex-of-type? (:error out) :restriction))
+          (t/is (th/ex-of-code? (:error out) :email-domain-is-not-allowed))
+          (t/is (= 1 (:call-count @mock)))
+          (t/is (= (:email profile)
+                   (:email (th/db-get :profile {:id (:id profile)})))))))))
+
+(t/deftest email-change-confirm-new-rejects-disallowed-domain
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile   (th/create-profile* 1)
+          new-email "user1@notallowed.com"
+          token     (request-confirm-new-token mock profile new-email)]
+      (with-redefs [email.whitelist/enabled?  (constantly true)
+                    email.whitelist/contains? (constantly false)]
+        (let [out (th/command! {::th/type :verify-token
+                                :token token})]
+          (t/is (th/ex-info? (:error out)))
+          (t/is (th/ex-of-type? (:error out) :restriction))
+          (t/is (th/ex-of-code? (:error out) :email-domain-is-not-allowed))
+          (t/is (= (:email profile)
+                   (:email (th/db-get :profile {:id (:id profile)})))))))))
+
+(t/deftest email-change-confirm-new-allows-whitelisted-domain
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (with-redefs [email.whitelist/enabled?  (constantly true)
+                  email.whitelist/contains? (constantly true)]
+      (let [profile   (th/create-profile* 1)
+            new-email "user1@allowed.com"
+            token     (request-confirm-new-token mock profile new-email)
+            out       (th/command! {::th/type :verify-token
+                                    :token token})]
+        (t/is (th/success? out))
+        (t/is (= new-email
+                 (:email (th/db-get :profile {:id (:id profile)}))))))))
+
 
 (t/deftest request-profile-recovery
   (with-mocks [mock {:target 'app.email/send-template :return nil}]

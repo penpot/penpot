@@ -60,7 +60,8 @@ sends a <code class="language-clojure">:change-email</code> token with <code cla
 mailbox. Opening that link does not modify the profile: it sends a second
 <code class="language-clojure">:change-email</code> token with <code class="language-clojure">:step :confirm-new</code> to the new mailbox, and only
 the second link updates the profile email. Tokens without a valid step are rejected
-with <code class="language-clojure">:invalid-token</code>. Without SMTP the change is applied immediately.
+with <code class="language-clojure">:invalid-token</code>. Without SMTP the change is applied immediately. Both the request and the
+confirmation steps enforce the configured email domain whitelist and blacklist, as registration does.
 
 To login with the penpot backend, the user simply types the email and password
 and they are sent to <code class="language-clojure">:login</code> method to check and open session.

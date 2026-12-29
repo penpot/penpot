@@ -401,9 +401,11 @@
   (db/tx-run! cfg
               (fn [cfg]
                 (let [profile (db/get-by-id cfg :profile profile-id)
+                      email   (clean-email email)
                       params  (assoc params
                                      :profile profile
-                                     :email (clean-email email))]
+                                     :email email)]
+                  (eml/assert-email-domain-allowed cfg email)
                   (if (contains? cf/flags :smtp)
                     (request-email-change! cfg params)
                     (change-email-immediately! cfg params))))))
