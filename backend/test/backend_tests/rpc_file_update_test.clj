@@ -707,3 +707,30 @@
         (t/is (nil? (:error out)))
         (t/is (nil? (-> out :result :rejected)))
         (t/is (= 1 (count (th/db-query :file-media-object {:file-id file-id}))))))))
+
+(t/deftest update-file-does-not-clone-media-from-another-team
+  (let [{:keys [profile-id file-id]} (create-file)
+        victim-mobj      (upload-image profile-id file-id)
+        attacker         (th/create-profile* 2)
+        attacker-file    (th/create-file* 2 {:profile-id (:id attacker)
+                                             :project-id (:default-project-id attacker)
+                                             :is-shared false})
+        attacker-page-id (-> attacker-file :data :pages first)
+        attacker-ctx     {:profile-id (:id attacker)
+                          :file-id (:id attacker-file)
+                          :page-id attacker-page-id}
+        shape-id         (uuid/next)
+        out              (update-file attacker-ctx
+                                      {:changes-with-metadata
+                                       [(commit (add-image-rect attacker-page-id shape-id victim-mobj))]})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (-> out :result :rejected)))
+
+    (t/testing "no media object is cloned into the attacker's file"
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:id attacker-file)}))))
+
+    (t/testing "the shape keeps the foreign media reference"
+      (t/is (= (:id victim-mobj)
+               (get-in (get-file-data attacker-ctx)
+                       [:pages-index attacker-page-id :objects shape-id
+                        :fills 0 :fill-image :id]))))))
