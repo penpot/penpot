@@ -143,47 +143,47 @@
   "select revn, changes, data from file_change where file_id=? and revn = ?")
 
 (defn- download-file-data
-  [cfg {:keys [params ::session/profile-id] :as request}]
+  [cfg {:keys [params]}]
   (let [file-id  (some-> params :file-id parse-uuid)
         filename (str file-id)]
-
     (when-not file-id
       (ex/raise :type :validation
                 :code :missing-arguments))
 
     (if-let [file (get-resolved-file cfg file-id)]
-      (cond
-        (contains? params :download)
-        (prepare-download file filename)
+      (prepare-download file filename)
+      (ex/raise :type :not-found
+                :code :empty-data
+                :hint "empty response"))))
 
-        (contains? params :clone)
-        (db/tx-run! cfg
-                    (fn [{:keys [::db/conn] :as cfg}]
-                      (let [profile    (profile/get-profile conn profile-id)
-                            project-id (:default-project-id profile)
-                            file       (-> (create-file cfg {:id (uuid/next)
-                                                             :name (str "Cloned: " (:name file))
-                                                             :features (:features file)
-                                                             :project-id project-id
-                                                             :profile-id profile-id})
-                                           (assoc :data (:data file))
-                                           (assoc :migrations (:migrations file)))]
+(defn- clone-file-data
+  [cfg {:keys [params ::session/profile-id]}]
+  (let [file-id (some-> params :file-id parse-uuid)]
+    (when-not file-id
+      (ex/raise :type :validation
+                :code :missing-arguments))
 
-                        (feat.fmig/reset-migrations! conn file)
-                        (db/update! conn :file
-                                    {:data (:data file)}
-                                    {:id (:id file)}
-                                    {::db/return-keys false})
+    (if-let [file (get-resolved-file cfg file-id)]
+      (db/tx-run! cfg
+                  (fn [{:keys [::db/conn] :as cfg}]
+                    (let [profile    (profile/get-profile conn profile-id)
+                          project-id (:default-project-id profile)
+                          file       (-> (create-file cfg {:id (uuid/next)
+                                                           :name (str "Cloned: " (:name file))
+                                                           :features (:features file)
+                                                           :project-id project-id
+                                                           :profile-id profile-id})
+                                         (assoc :data (:data file))
+                                         (assoc :migrations (:migrations file)))]
 
+                      (feat.fmig/reset-migrations! conn file)
+                      (db/update! conn :file
+                                  {:data (:data file)}
+                                  {:id (:id file)}
+                                  {::db/return-keys false})
 
-                        {::yres/status 201
-                         ::yres/body "OK CLONED"})))
-
-        :else
-        (ex/raise :type :validation
-                  :code :invalid-params
-                  :hint "invalid button"))
-
+                      {::yres/status 201
+                       ::yres/body "OK CLONED"})))
       (ex/raise :type :not-found
                 :code :empty-data
                 :hint "empty response"))))
@@ -242,12 +242,16 @@
                 :hint "invalid file uploaded"))))
 
 (defn raw-export-import-handler
-  [cfg request]
-  (case (yreq/method request)
-    :get (download-file-data cfg request)
-    :post (upload-file-data cfg request)
-    (ex/raise :type :http
-              :code :method-not-found)))
+  [cfg {:keys [params] :as request}]
+  (cond
+    (contains? params :download)
+    (download-file-data cfg request)
+
+    (contains? params :clone)
+    (clone-file-data cfg request)
+
+    :else
+    (upload-file-data cfg request)))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; ERROR BROWSER
@@ -938,6 +942,20 @@
                   ::yres/headers {"content-type" "text/plain"}
                   ::yres/body body}))))))}))
 
+(def ^:private same-origin
+  {:name ::same-origin
+   :compile
+   (fn [& _]
+     (fn [handler]
+       (fn [request]
+         (let [site   (yreq/get-header request "sec-fetch-site")
+               method (yreq/method request)]
+           (if (or (nil? site)
+                   (= site "same-origin")
+                   (and (= method :get) (= site "none")))
+             (handler request)
+             {::yres/status 403})))))})
+
 (defmethod ig/assert-key ::routes
   [_ params]
   (assert (db/pool? (::db/pool params)) "expected a valid database pool")
@@ -945,14 +963,22 @@
 
 (defn- graph-action-routes
   [cfg]
-  [["/graph-export" {:handler (partial graph-export-handler cfg)}]
-   ["/graph-load" {:handler (partial graph-load-handler cfg)}]
-   ["/graph-query" {:handler (partial graph-query-handler cfg)}]
-   ["/graph-unload" {:handler (partial graph-unload-handler cfg)}]
-   ["/graph-reload" {:handler (partial graph-reload-handler cfg)}]
-   ["/graph-sync-status" {:handler (partial graph-sync-status-handler cfg)}]
-   ["/graph-data" {:handler (partial graph-data-handler cfg)}]
-   ["/graph-files" {:handler (partial graph-files-handler cfg)}]])
+  [["/graph-export" {:handler (partial graph-export-handler cfg)
+                     :allowed-methods #{:post}}]
+   ["/graph-load" {:handler (partial graph-load-handler cfg)
+                   :allowed-methods #{:post}}]
+   ["/graph-query" {:handler (partial graph-query-handler cfg)
+                    :allowed-methods #{:post}}]
+   ["/graph-unload" {:handler (partial graph-unload-handler cfg)
+                     :allowed-methods #{:post}}]
+   ["/graph-reload" {:handler (partial graph-reload-handler cfg)
+                     :allowed-methods #{:post}}]
+   ["/graph-sync-status" {:handler (partial graph-sync-status-handler cfg)
+                          :allowed-methods #{:get}}]
+   ["/graph-data" {:handler (partial graph-data-handler cfg)
+                   :allowed-methods #{:get}}]
+   ["/graph-files" {:handler (partial graph-files-handler cfg)
+                    :allowed-methods #{:get}}]])
 
 (defmethod ig/init-key ::routes
   [_ {:keys [::db/pool] :as cfg}]
@@ -960,18 +986,26 @@
   ;; unregistered they 404, and nothing ever resolves `app.graph.*`. The `/dbg`
   ;; admin gate is unchanged: it covers the graph routes exactly as before.
   (let [graph?  (contains? cf/flags :graph)
-        actions (cond-> ["/actions" {:middleware [[errors]]}
+        actions (cond-> ["/actions" {:middleware [[errors] [same-origin]]}
                          ["/set-virtual-clock"
-                          {:handler (partial set-virtual-clock cfg)}]
+                          {:handler (partial set-virtual-clock cfg)
+                           :allowed-methods #{:post}}]
                          ["/resend-email-verification"
-                          {:handler (partial resend-email-notification cfg)}]
+                          {:handler (partial resend-email-notification cfg)
+                           :allowed-methods #{:post}}]
                          ["/handle-team-features"
-                          {:handler (partial handle-team-features cfg)}]
-                         ["/file-export" {:handler (partial export-handler cfg)}]
-                         ["/file-import" {:handler (partial import-handler cfg)}]
-                         ["/file-raw-export-import" {:handler (partial raw-export-import-handler cfg)}]
-                         ["/file-validate" {:handler (partial validate-file cfg)}]
-                         ["/file-repair" {:handler (partial repair-file cfg)}]]
+                          {:handler (partial handle-team-features cfg)
+                           :allowed-methods #{:post}}]
+                         ["/file-export" {:handler (partial export-handler cfg)
+                                          :allowed-methods #{:post}}]
+                         ["/file-import" {:handler (partial import-handler cfg)
+                                          :allowed-methods #{:post}}]
+                         ["/file-raw-export-import" {:handler (partial raw-export-import-handler cfg)
+                                                     :allowed-methods #{:post}}]
+                         ["/file-validate" {:handler (partial validate-file cfg)
+                                            :allowed-methods #{:get}}]
+                         ["/file-repair" {:handler (partial repair-file cfg)
+                                          :allowed-methods #{:post}}]]
                   graph? (into (graph-action-routes cfg)))
         dbg     (cond-> ["/dbg" {:middleware [[session/authz cfg]
                                               [with-authorization pool]]}

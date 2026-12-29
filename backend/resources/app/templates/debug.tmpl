@@ -158,7 +158,7 @@ Debug Main Page
         <br/>
         <b>WARNING: this operation does not performs any checks</b>
       </desc>
-      <form method="get" action="/dbg/actions/file-raw-export-import">
+      <form method="post" action="/dbg/actions/file-raw-export-import">
         <div class="row">
           <input type="text" style="width:300px" name="file-id" placeholder="file-id" />
         </div>
@@ -212,7 +212,7 @@ Debug Main Page
       the related libraries in a single custom formatted binary
       file.</desc>
 
-      <form method="get" action="/dbg/actions/file-export">
+      <form method="post" action="/dbg/actions/file-export">
         <div class="row set-of-inputs">
           <input type="text" style="width:300px" name="file-ids" placeholder="file-id" />
           <input type="text" style="width:300px" name="file-ids" placeholder="file-id" />
@@ -242,7 +242,7 @@ Debug Main Page
       <desc>Given a FILE-ID, builds the graph projection and downloads
       the `.lbug` database file.</desc>
 
-      <form method="get" action="/dbg/actions/graph-export">
+      <form method="post" action="/dbg/actions/graph-export">
         <div class="row">
           <input type="text" style="width:300px" name="file-id" placeholder="file-id" />
         </div>
@@ -278,7 +278,7 @@ Debug Main Page
         <br/>
         You may need to give several repair rounds until all errors are cleared.
       </desc>
-      <form method="get" action="/dbg/actions/file-repair">
+      <form method="post" action="/dbg/actions/file-repair">
         <div class="row">
           <input type="text" style="width:300px" name="file-id" placeholder="file-id" />
         </div>
