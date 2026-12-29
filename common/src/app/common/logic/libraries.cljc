@@ -2719,19 +2719,25 @@
   the child of `src` it pairs with (`src-child`); a child with none is left
   as it is. With `omit-touched?`, an attribute whose group is touched is
   left as it is. A grid `dest` assigns its cells again when that takes a
-  child in or out of its flow."
+  child in or out of its flow. A child whose pair left `src` leaves `dest`
+  too, so it takes its new values after that, and never a cell."
   [changes container dest src src-child omit-touched?]
   (let [objects    (:objects container)
         propagated #(if-let [src-child (src-child %)]
                       (propagate-attrs % src-child layout-child-attrs omit-touched?)
                       %)
+        leaving?   (fn [id]
+                     (when-let [src-child (some-> (get objects id) (src-child))]
+                       (not= (:parent-id src-child) (:id src))))
+        leaving    (filterv leaving? (:shapes dest))
+        staying    (filterv (complement (set leaving)) (:shapes dest))
         ;; whether a child enters or leaves the flow of a grid
         reflow?    (and (ctsl/grid-layout? dest)
                         (some #(let [child (get objects %)]
                                  (and child
                                       (not= (ctsl/position-absolute? child)
                                             (ctsl/position-absolute? (propagated child)))))
-                              (:shapes dest)))]
+                              staying))]
     (pcb/concat-changes
      changes
      (cond-> (-> (pcb/empty-changes)
@@ -2747,9 +2753,12 @@
                       (contains? #{:auto :fix} (:layout-item-v-sizing src))
                       (propagate-attrs src #{:layout-item-v-sizing} omit-touched?)))
                   {:ignore-touched true})
-                 (pcb/update-shapes (:shapes dest) propagated {:ignore-touched true}))
+                 (pcb/update-shapes staying propagated {:ignore-touched true}))
        reflow?
        (pcb/update-shapes [(:id dest)] ctsl/assign-cells {:with-objects? true :ignore-touched true})
+
+       (seq leaving)
+       (pcb/update-shapes leaving propagated {:ignore-touched true})
 
        (and reflow? (= :page (:type container)))
        (pcb/reorder-grid-children [(:id dest)])))))

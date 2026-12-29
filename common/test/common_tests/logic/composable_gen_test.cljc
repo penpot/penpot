@@ -4705,3 +4705,9 @@
   ;; keeps, pasted on the page, the flip that board gave it as its own
   (t/is (map? (cg/run {:world [2 2 {:text true :text-styles true :layout :flex :layout-children true :layout-item-margins false :grid-square false :grid-empty false :pages false}]
                        :ops [[:transform 2 4 0 0] [:add-child 0 0 0 0] [:duplicate 0 0 0 0] [:resize 2 0 0 0] [:delete 9] [:restore 9] [:paste 8 0 0 0]]}))))
+
+(t/deftest ^:generative generated-an-absolute-child-moved-out-of-a-main-grid-takes-no-cell-in-its-copy
+  ;; an absolute child moved out of a main grid goes from a copy with its own
+  ;; cells, without taking an empty one of them on its way
+  (t/is (map? (cg/run {:world [3 0 {:text true :text-styles true :layout :grid :layout-children true :layout-item-margins false :grid-square true :grid-empty false :pages false}]
+                       :ops [[:style 1 35 1] [:grid-direction 0 0 1 1] [:grid-cell 0 0 0 1] [:remove-child 0 0 0 0] [:move 4 0 0 0]]}))))

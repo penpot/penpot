@@ -19,6 +19,8 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
    [app.common.types.modifiers :as ctm]
+   [app.common.types.shape.layout :as ctsl]
+   [app.common.uuid :as uuid]
    [clojure.set :as set]
    [clojure.test :as t]))
 
@@ -289,3 +291,31 @@
                             (corners settled :swapped :swapped-b) 0.01))
     (t/is (gsh/close-attrs? :points (corners settled :swapped :swapped-b)
                             (corners resynced :swapped :swapped-b) 0.01))))
+
+(t/deftest an-absolute-child-moved-out-of-a-main-grid-leaves-the-cells-of-its-copy
+  ;; Item B takes no cell in the main, which leaves its manual one empty; the
+  ;; copy authors its own cells. Moved to the page, Item B takes a place in
+  ;; no grid, and the child it removes from the copy must take no cell there
+  (let [manual    (fn [cells] (update-vals cells #(cond-> % (= 2 (:column %)) (assoc :position :manual))))
+        file      (-> (thf/sample-file :file1)
+                      (tho/add-grid-frame :main-root)
+                      (tho/add-rect :main-a :parent-label :main-root)
+                      (tho/add-rect :main-b :parent-label :main-root)
+                      (tho/place-in-grid-columns :main-root 2 {1 :main-a 2 :main-b}))
+        file      (-> file
+                      (ths/update-shape :main-root :layout-grid-cells
+                                        (manual (:layout-grid-cells (ths/get-shape file :main-root))))
+                      (thc/make-component :grid :main-root)
+                      (thc/instantiate-component :grid :copy :children-labels [:copy-a :copy-b]))
+        cell      (fn [situation column]
+                    (select-keys (ctsl/cell-by-row-column (tm/resolve-shape situation :copy) 1 column)
+                                 [:position :align-self :shapes]))
+        before    (-> (tm/make-situation file)
+                      (r/step (n/change-property :main-b :layout-item-absolute true)) r/settle
+                      (r/step (n/edit-grid :copy :cell {:row 1 :column 1 :props {:align-self :end}})) r/settle)
+        after     (-> before (r/step (n/nest-copy :main-b (constantly uuid/zero))) r/settle)]
+    (t/is (= #{:layout-grid-cells} (:touched (tm/resolve-shape before :copy))))
+    (t/is (= {:position :manual :align-self :auto :shapes []} (cell before 2)))
+    (t/is (= [(thi/id :copy-a)] (:shapes (tm/resolve-shape after :copy))))
+    (t/is (= (cell before 1) (cell after 1)))
+    (t/is (= (cell before 2) (cell after 2)))))
