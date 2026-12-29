@@ -530,15 +530,17 @@
       (t/is (th/success? thread-b)))
 
     (t/testing "share-link holder only gets the profiles of the shared page commenters"
-      (let [out    (th/command! {::th/type :get-profiles-for-file-comments
-                                 ::rpc/profile-id (:id outsider)
-                                 :file-id (:id file)
-                                 :share-id share-id})
-            emails (set (map :email (:result out)))]
+      (let [out      (th/command! {::th/type :get-profiles-for-file-comments
+                                   ::rpc/profile-id (:id outsider)
+                                   :file-id (:id file)
+                                   :share-id share-id})
+            profiles (:result out)
+            ids      (set (map :id profiles))]
         (t/is (th/success? out))
-        (t/is (contains? emails (:email owner)))
-        (t/is (contains? emails (:email outsider)))
-        (t/is (not (contains? emails (:email member))))))
+        (t/is (= #{(:id owner) (:id outsider)} ids))
+        (t/is (= #{(:fullname owner) (:fullname outsider)}
+                 (set (map :fullname profiles))))
+        (t/is (every? #(not (contains? % :email)) profiles))))
 
     (t/testing "share-link holder cannot update the status of a thread of an unshared page"
       (let [out (th/command! {::th/type :update-comment-thread-status
@@ -699,13 +701,15 @@
             (t/is (th/success? out))))))
 
     (t/testing "share-link without pages does not leak the commenter profiles"
-      (let [out    (th/command! {::th/type :get-profiles-for-file-comments
-                                 ::rpc/profile-id (:id outsider)
-                                 :file-id (:id file)
-                                 :share-id empty-share-id})
-            emails (set (map :email (:result out)))]
+      (let [out      (th/command! {::th/type :get-profiles-for-file-comments
+                                   ::rpc/profile-id (:id outsider)
+                                   :file-id (:id file)
+                                   :share-id empty-share-id})
+            profiles (:result out)]
         (t/is (th/success? out))
-        (t/is (= #{(:email outsider)} emails))))
+        (t/is (= #{(:id outsider)} (set (map :id profiles))))
+        (t/is (= #{(:fullname outsider)} (set (map :fullname profiles))))
+        (t/is (every? #(not (contains? % :email)) profiles))))
 
     (t/testing "share-link without pages cannot create a thread"
       (let [out (th/command! {::th/type :create-comment-thread
@@ -743,6 +747,160 @@
                               :share-id empty-share-id})]
         (t/is (not (th/success? out)))
         (t/is (= :not-found (th/ex-type (:error out))))))))
+
+(t/deftest share-link-comment-rpcs-omit-author-email
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        outsider (th/create-profile* 2 {:is-active true})
+        member   (th/create-profile* 3 {:is-active true})
+
+        team     (th/create-team* 1 {:profile-id (:id owner)})
+        _        (th/create-team-role* {:team-id (:id team)
+                                        :profile-id (:id member)
+                                        :role :editor})
+        project  (th/create-project* 1 {:team-id (:id team)
+                                        :profile-id (:id owner)})
+        file     (th/create-file* 1 {:profile-id (:id owner)
+                                     :project-id (:id project)})
+        page-id  (get-in file [:data :pages 0])
+
+        thread    (th/command! {::th/type :create-comment-thread
+                                ::rpc/profile-id (:id owner)
+                                :file-id (:id file)
+                                :page-id page-id
+                                :position (gpt/point 0)
+                                :content "owner thread"
+                                :frame-id uuid/zero})
+        thread-id (get-in thread [:result :id])
+
+        reply    (th/command! {::th/type :create-comment
+                               ::rpc/profile-id (:id member)
+                               :thread-id thread-id
+                               :content "member reply"})
+
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id (:id owner)
+                               :file-id (:id file)
+                               :pages #{page-id}
+                               :who-comment "all"
+                               :who-inspect "all"})
+        share-id (get-in share [:result :id])
+
+        member-queries
+        (fn [share-param]
+          (let [with-share #(cond-> % (some? share-param) (assoc :share-id share-param))]
+            {:threads  (th/command! (with-share {::th/type :get-comment-threads
+                                                 ::rpc/profile-id (:id member)
+                                                 :file-id (:id file)}))
+             :thread   (th/command! (with-share {::th/type :get-comment-thread
+                                                 ::rpc/profile-id (:id member)
+                                                 :file-id (:id file)
+                                                 :id thread-id}))
+             :comments (th/command! (with-share {::th/type :get-comments
+                                                 ::rpc/profile-id (:id member)
+                                                 :thread-id thread-id}))
+             :profiles (th/command! (with-share {::th/type :get-profiles-for-file-comments
+                                                 ::rpc/profile-id (:id member)
+                                                 :file-id (:id file)}))}))]
+
+    (t/testing "the thread, the reply and the share link are created"
+      (t/is (th/success? thread))
+      (t/is (th/success? reply))
+      (t/is (th/success? share)))
+
+    (t/testing "share-link holder gets the threads without the author email"
+      (let [out    (th/command! {::th/type :get-comment-threads
+                                 ::rpc/profile-id (:id outsider)
+                                 :file-id (:id file)
+                                 :share-id share-id})
+            result (:result out)
+            thread (first result)]
+        (t/is (th/success? out))
+        (t/is (= 1 (count result)))
+        (t/is (= thread-id (:id thread)))
+        (t/is (= (:id owner) (:owner-id thread)))
+        (t/is (= (:fullname owner) (:owner-fullname thread)))
+        (t/is (= "owner thread" (:content thread)))
+        (t/is (not (contains? thread :owner-email)))))
+
+    (t/testing "share-link holder gets a single thread without the author email"
+      (let [out    (th/command! {::th/type :get-comment-thread
+                                 ::rpc/profile-id (:id outsider)
+                                 :file-id (:id file)
+                                 :id thread-id
+                                 :share-id share-id})
+            thread (:result out)]
+        (t/is (th/success? out))
+        (t/is (= thread-id (:id thread)))
+        (t/is (= (:id owner) (:owner-id thread)))
+        (t/is (= (:fullname owner) (:owner-fullname thread)))
+        (t/is (not (contains? thread :owner-email)))))
+
+    (t/testing "share-link holder gets the comments without the author email"
+      (let [out      (th/command! {::th/type :get-comments
+                                   ::rpc/profile-id (:id outsider)
+                                   :thread-id thread-id
+                                   :share-id share-id})
+            comments (:result out)]
+        (t/is (th/success? out))
+        (t/is (= 2 (count comments)))
+        (t/is (= #{"owner thread" "member reply"} (set (map :content comments))))
+        (t/is (= #{(:id owner) (:id member)} (set (map :owner-id comments))))
+        (t/is (= #{(:fullname owner) (:fullname member)}
+                 (set (map :owner-fullname comments))))
+        (t/is (every? #(not (contains? % :owner-email)) comments))))
+
+    (t/testing "share-link holder gets the commenter profiles without email"
+      (let [out      (th/command! {::th/type :get-profiles-for-file-comments
+                                   ::rpc/profile-id (:id outsider)
+                                   :file-id (:id file)
+                                   :share-id share-id})
+            profiles (:result out)]
+        (t/is (th/success? out))
+        (t/is (= #{(:id owner) (:id member) (:id outsider)}
+                 (set (map :id profiles))))
+        (t/is (= #{(:fullname owner) (:fullname member) (:fullname outsider)}
+                 (set (map :fullname profiles))))
+        (t/is (every? #(not (contains? % :email)) profiles))))
+
+    (t/testing "team member keeps author emails without share-id"
+      (let [{:keys [threads thread comments profiles]} (member-queries nil)]
+        (t/is (th/success? threads))
+        (t/is (= [(:email owner)] (mapv :owner-email (:result threads))))
+        (t/is (th/success? thread))
+        (t/is (= (:email owner) (:owner-email (:result thread))))
+        (t/is (th/success? comments))
+        (t/is (= #{[(:id owner) (:email owner)] [(:id member) (:email member)]}
+                 (set (map (juxt :owner-id :owner-email) (:result comments)))))
+        (t/is (th/success? profiles))
+        (t/is (= #{(:email owner) (:email member)}
+                 (set (map :email (:result profiles)))))))
+
+    (t/testing "team member keeps author emails with share-id"
+      (let [{:keys [threads thread comments profiles]} (member-queries share-id)]
+        (t/is (th/success? threads))
+        (t/is (= [(:email owner)] (mapv :owner-email (:result threads))))
+        (t/is (th/success? thread))
+        (t/is (= (:email owner) (:owner-email (:result thread))))
+        (t/is (th/success? comments))
+        (t/is (= #{[(:id owner) (:email owner)] [(:id member) (:email member)]}
+                 (set (map (juxt :owner-id :owner-email) (:result comments)))))
+        (t/is (th/success? profiles))
+        (t/is (= #{(:email owner) (:email member)}
+                 (set (map :email (:result profiles)))))))
+
+    (t/testing "team member unread threads keep the author email"
+      (th/db-update! :comment-thread-status
+                     {:modified-at (ct/minus (ct/now) (ct/duration {:minutes 5}))}
+                     {:thread-id thread-id
+                      :profile-id (:id owner)})
+      (let [out     (th/command! {::th/type :get-unread-comment-threads
+                                  ::rpc/profile-id (:id owner)
+                                  :team-id (:id team)})
+            threads (:result out)]
+        (t/is (th/success? out))
+        (t/is (some #(and (= thread-id (:id %))
+                          (= (:email owner) (:owner-email %)))
+                    threads))))))
 
 (t/deftest membership-can-still-comment
   (let [owner   (th/create-profile* 1 {:is-active true})
