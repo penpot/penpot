@@ -55,6 +55,20 @@
         (t/is (str/includes? html (str "href=\"" link "\"")))
         (t/is (str/includes? html (str "src=\"" expected-base "/images/email/logo-penpot.svg\"")))))))
 
+(t/deftest confirm-new-email-renders-verification-link
+  (let [result (emails/render-template "confirm-new-email"
+                                       {:to "member@example.com"
+                                        :public-uri "https://canonical.example.com/penpot"
+                                        :name "Member"
+                                        :token "test-token"})
+        html   (get-in result [:body "text/html"])
+        text   (email-text-body result)
+        link   "https://canonical.example.com/penpot/?screen=auth-verify-token&token=test-token"]
+    (t/is (not (str/blank? text)))
+    (t/is (not (str/blank? html)))
+    (t/is (str/includes? text link))
+    (t/is (str/includes? html (str "href=\"" link "\"")))))
+
 (defn- invite-email-params
   [organization]
   {:to "invitee@example.com"
@@ -204,9 +218,10 @@
 
 (t/deftest templated-registry-covers-all-factories
   (t/is (= #{"feedback" "register" "password-recovery" "password-changed"
-             "change-email" "invite-to-team" "invite-to-organization"
-             "organization-setup-sso" "renewal-notice" "join-team"
-             "request-file-access" "request-file-access-yourpenpot"
+             "change-email" "confirm-new-email" "invite-to-team"
+             "invite-to-organization" "organization-setup-sso"
+             "renewal-notice" "join-team" "request-file-access"
+             "request-file-access-yourpenpot"
              "request-file-access-yourpenpot-view" "request-team-access"
              "comment-mention" "comment-thread" "comment-notification"}
            (set (keys emails/templates)))))
@@ -403,6 +418,8 @@
    "password-changed"                    {:name "User"}
    "change-email"                        {:name "User"
                                           :pending-email "new@example.com"
+                                          :token "token"}
+   "confirm-new-email"                   {:name "User"
                                           :token "token"}
    "invite-to-team"                      {:invited-by "Owner"
                                           :team "Design Team"

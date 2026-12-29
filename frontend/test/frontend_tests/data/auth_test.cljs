@@ -12,7 +12,10 @@
    [app.main.data.notifications :as ntf]
    [app.main.data.team :as dtm]
    [app.main.repo :as rp]
+   [app.main.store :as st]
+   [app.main.ui.auth.verify-token :as verify-token]
    [app.util.i18n :as i18n]
+   [app.util.timers :as ts]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
@@ -219,3 +222,70 @@
     (when (some? stream)
       (await (async/observe stream :on-next #(swap! events conj %))))
     (t/is (not-any? (ptk/type? ::ntf/show) @events))))
+
+;; --- verify-token: change-email confirmation steps
+
+(defn- verify-token-events
+  "Runs `handle-token` with deterministic side-effect stubs and returns the
+  emitted events."
+  [data]
+  (let [emitted (atom [])]
+    (with-redefs [st/emit!    (fn
+                                ([event]
+                                 (swap! emitted conj event))
+                                ([event & events]
+                                 (swap! emitted into (cons event events))))
+                  ts/schedule (fn
+                                ([callback] (callback))
+                                ([_ callback] (callback)))
+                  i18n/tr     i18n-helpers/tr-stub]
+      (verify-token/handle-token data)
+      @emitted)))
+
+(defn- show-notices
+  [events]
+  (keep #(when (= ::ntf/show (ptk/type %))
+           (:notification (ptk/update % {})))
+        events))
+
+(defn- navigate-ids
+  [events]
+  (keep #(when (= :app.main.router/navigate (ptk/type %))
+           (:id @%))
+        events))
+
+(t/deftest change-email-confirm-old-shows-info-notice
+  (let [events  (verify-token-events {:iss :change-email
+                                      :step :confirm-old
+                                      :email "new@example.com"})
+        notices (show-notices events)]
+    (t/is (= 1 (count notices)))
+    (t/is (= :info (:level (first notices))))
+    (t/is (= "dashboard.notifications.email-change-confirmation-sent(new@example.com)"
+             (:content (first notices))))
+    (t/is (not-any? #(= :success (:level %)) notices))
+    (t/is (= [:settings-profile] (navigate-ids events)))
+    (t/is (not-any? #(= :app.main.data.profile/refresh-profile (ptk/type %)) events))))
+
+(t/deftest change-email-confirm-new-shows-success-and-refreshes-profile
+  (let [events  (verify-token-events {:iss :change-email
+                                      :step :confirm-new
+                                      :email "new@example.com"})
+        notices (show-notices events)]
+    (t/is (= 1 (count notices)))
+    (t/is (= :success (:level (first notices))))
+    (t/is (= "dashboard.notifications.email-changed-successfully"
+             (:content (first notices))))
+    (t/is (= [:settings-profile] (navigate-ids events)))
+    (t/is (some #(= :app.main.data.profile/refresh-profile (ptk/type %)) events))))
+
+(t/deftest change-email-without-step-shows-success-and-refreshes-profile
+  (let [events  (verify-token-events {:iss :change-email
+                                      :email "new@example.com"})
+        notices (show-notices events)]
+    (t/is (= 1 (count notices)))
+    (t/is (= :success (:level (first notices))))
+    (t/is (= "dashboard.notifications.email-changed-successfully"
+             (:content (first notices))))
+    (t/is (= [:settings-profile] (navigate-ids events)))
+    (t/is (some #(= :app.main.data.profile/refresh-profile (ptk/type %)) events))))

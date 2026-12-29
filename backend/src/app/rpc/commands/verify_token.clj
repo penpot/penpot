@@ -13,6 +13,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.email :as eml]
    [app.http.session :as session]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
@@ -45,20 +46,55 @@
     (db/tx-run! cfg process-token params claims)))
 
 (defmethod process-token :change-email
-  [{:keys [::db/conn] :as cfg} _params {:keys [profile-id email] :as claims}]
+  [{:keys [::db/conn] :as cfg} _params {:keys [profile-id email step] :as claims}]
+  (when-not (contains? #{:confirm-old :confirm-new} step)
+    (ex/raise :type :validation
+              :code :invalid-token
+              :hint "email change token has an invalid step"))
+
   (let [email (profile/clean-email email)]
-    (when (profile/get-profile-by-email conn email)
-      (ex/raise :type :validation
-                :code :email-already-exists))
+    (case step
+      :confirm-old
+      (let [profile (profile/get-profile conn profile-id)
+            token   (tokens/generate cfg
+                                     {:iss :change-email
+                                      :exp (ct/in-future "15m")
+                                      :profile-id profile-id
+                                      :email email
+                                      :step :confirm-new})
+            ptoken  (tokens/generate cfg
+                                     {:iss :profile-identity
+                                      :profile-id profile-id
+                                      :exp (ct/in-future {:days 30})})]
+        (when (and (not= email (:email profile))
+                   (profile/get-profile-by-email conn email))
+          (ex/raise :type :validation
+                    :code :email-already-exists))
 
-    (db/update! conn :profile
-                {:email email}
-                {:id profile-id})
+        (eml/send-template cfg {::eml/reuse-conn true
+                                ::eml/template "confirm-new-email"
+                                :public-uri (cf/get :public-uri)
+                                :to email
+                                :name (:fullname profile)
+                                :token token
+                                :extra-data ptoken})
 
-    (rph/with-meta claims
-      {::audit/name "update-profile-email"
-       ::audit/props {:email email}
-       ::audit/profile-id profile-id})))
+        (rph/with-meta claims {::audit/profile-id profile-id}))
+
+      :confirm-new
+      (do
+        (when (profile/get-profile-by-email conn email)
+          (ex/raise :type :validation
+                    :code :email-already-exists))
+
+        (db/update! conn :profile
+                    {:email email}
+                    {:id profile-id})
+
+        (rph/with-meta claims
+          {::audit/name "update-profile-email"
+           ::audit/props {:email email}
+           ::audit/profile-id profile-id})))))
 
 (defmethod process-token :verify-email
   [{:keys [::db/conn] :as cfg} _ {:keys [profile-id] :as claims}]

@@ -1067,7 +1067,11 @@ msgstr "Los proyectos fijados aparecerán aquí"
 msgid "dashboard.notifications"
 msgstr "Notificaciones"
 
-#: src/app/main/ui/auth/verify_token.cljs:36
+#: src/app/main/ui/auth/verify_token.cljs:37
+msgid "dashboard.notifications.email-change-confirmation-sent"
+msgstr "Hemos enviado un enlace de confirmación a %s para verificar tu nueva dirección de correo"
+
+#: src/app/main/ui/auth/verify_token.cljs:41
 msgid "dashboard.notifications.email-changed-successfully"
 msgstr "Tu dirección de correo ha sido actualizada"
 

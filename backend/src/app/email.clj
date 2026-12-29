@@ -456,6 +456,17 @@
    :id ::change-email
    :schema schema:change-email))
 
+(def ^:private schema:confirm-new-email
+  [:map
+   [:name ::sm/text]
+   [:token ::sm/text]])
+
+(def confirm-new-email
+  "Confirmation email sent to the pending new address."
+  (template-factory
+   :id ::confirm-new-email
+   :schema schema:confirm-new-email))
+
 (def ^:private schema:organization-data
   [:map
    [:name ::sm/text]
@@ -634,6 +645,7 @@
    "password-recovery"                   (template-entry password-recovery schema:password-recovery)
    "password-changed"                    (template-entry password-changed schema:password-changed)
    "change-email"                        (template-entry change-email schema:change-email)
+   "confirm-new-email"                   (template-entry confirm-new-email schema:confirm-new-email)
    "invite-to-team"                      (template-entry invite-to-team schema:invite-to-team)
    "invite-to-organization"              (template-entry invite-to-organization schema:invite-to-organization)
    "organization-setup-sso"              (template-entry organization-setup-sso schema:organization-setup-sso)

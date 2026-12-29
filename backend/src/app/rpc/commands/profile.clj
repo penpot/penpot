@@ -425,7 +425,8 @@
                                  {:iss :change-email
                                   :exp (ct/in-future "15m")
                                   :profile-id (:id profile)
-                                  :email email})
+                                  :email email
+                                  :step :confirm-old})
         ptoken  (tokens/generate cfg
                                  {:iss :profile-identity
                                   :profile-id (:id profile)

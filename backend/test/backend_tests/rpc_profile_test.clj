@@ -13,6 +13,7 @@
    [app.email :as eml]
    [app.email.blacklist :as email.blacklist]
    [app.email.whitelist :as email.whitelist]
+   [app.loggers.audit :as audit]
    [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.profile :as profile]
@@ -2129,6 +2130,137 @@
         (t/is (false? (:called? @mock)))
         (let [res (:result out)]
           (t/is (= {:changed true} res)))))))
+
+
+(defn- request-confirm-new-token
+  "Requests an email change for `profile` and redeems the confirmation sent to
+  its current address. Returns the confirm-new token sent to the new address."
+  [mock profile new-email]
+  (th/command! {::th/type :request-email-change
+                ::rpc/profile-id (:id profile)
+                :email new-email})
+  (let [token (-> @mock :call-args second :token)]
+    (th/command! {::th/type :verify-token
+                  :token token}))
+  (-> @mock :call-args second :token))
+
+(t/deftest email-change-request-emits-confirm-old-token
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile      (th/create-profile* 1)
+          new-email    "user1@example.com"
+          out          (th/command! {::th/type :request-email-change
+                                     ::rpc/profile-id (:id profile)
+                                     :email new-email})
+          request-mail (second (first (:call-args-list @mock)))
+          claims       (tokens/decode th/*system* (:token request-mail))]
+      (t/is (th/success? out))
+      (t/is (= "change-email" (::eml/template request-mail)))
+      (t/is (= (:email profile) (:to request-mail)))
+      (t/is (= new-email (:pending-email request-mail)))
+      (t/is (= :change-email (:iss claims)))
+      (t/is (= :confirm-old (:step claims)))
+      (t/is (= (:id profile) (:profile-id claims)))
+      (t/is (= new-email (:email claims)))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
+
+(t/deftest email-change-confirm-old-sends-confirm-new-email
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile       (th/create-profile* 1)
+          new-email     "user1@example.com"
+          _             (th/command! {::th/type :request-email-change
+                                      ::rpc/profile-id (:id profile)
+                                      :email new-email})
+          request-mail  (second (first (:call-args-list @mock)))
+          out           (th/command! {::th/type :verify-token
+                                      :token (:token request-mail)})
+          result        (:result out)
+          confirm-mail  (second (last (:call-args-list @mock)))
+          claims        (tokens/decode th/*system* (:token confirm-mail))
+          ptoken        (tokens/decode th/*system* (:extra-data confirm-mail))]
+      (t/is (th/success? out))
+      (t/is (= :change-email (:iss result)))
+      (t/is (= :confirm-old (:step result)))
+      (t/is (= new-email (:email result)))
+      (t/is (= (:id profile) (::audit/profile-id (meta result))))
+      (t/is (nil? (::audit/name (meta result))))
+      (t/is (= 2 (:call-count @mock)))
+      (t/is (= "confirm-new-email" (::eml/template confirm-mail)))
+      (t/is (= new-email (:to confirm-mail)))
+      (t/is (= :change-email (:iss claims)))
+      (t/is (= :confirm-new (:step claims)))
+      (t/is (= (:id profile) (:profile-id claims)))
+      (t/is (= new-email (:email claims)))
+      (t/is (= :profile-identity (:iss ptoken)))
+      (t/is (= (:id profile) (:profile-id ptoken)))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
+
+(t/deftest email-change-confirm-new-updates-profile
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile   (th/create-profile* 1)
+          new-email "user1@example.com"
+          token     (request-confirm-new-token mock profile new-email)
+          out       (th/command! {::th/type :verify-token
+                                  :token token})
+          result    (:result out)]
+      (t/is (th/success? out))
+      (t/is (= :change-email (:iss result)))
+      (t/is (= :confirm-new (:step result)))
+      (t/is (= new-email (:email result)))
+      (t/is (= new-email (:email (th/db-get :profile {:id (:id profile)}))))
+      (t/is (= "update-profile-email" (::audit/name (meta result))))
+      (t/is (= {:email new-email} (::audit/props (meta result))))
+      (t/is (= (:id profile) (::audit/profile-id (meta result)))))))
+
+(t/deftest email-change-token-without-step-is-rejected
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile (th/create-profile* 1)
+          token   (tokens/generate th/*system*
+                                   {:iss :change-email
+                                    :exp (ct/in-future "15m")
+                                    :profile-id (:id profile)
+                                    :email "user1@example.com"})
+          out     (th/command! {::th/type :verify-token
+                                :token token})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (th/ex-of-code? (:error out) :invalid-token))
+      (t/is (false? (:called? @mock)))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
+
+(t/deftest email-change-token-with-unknown-step-is-rejected
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile (th/create-profile* 1)
+          token   (tokens/generate th/*system*
+                                   {:iss :change-email
+                                    :exp (ct/in-future "15m")
+                                    :profile-id (:id profile)
+                                    :email "user1@example.com"
+                                    :step :unknown})
+          out     (th/command! {::th/type :verify-token
+                                :token token})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (th/ex-of-code? (:error out) :invalid-token))
+      (t/is (false? (:called? @mock)))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
+
+(t/deftest email-change-confirm-new-rejects-email-taken-between-steps
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile   (th/create-profile* 1)
+          new-email "user1@example.com"
+          token     (request-confirm-new-token mock profile new-email)
+          _other    (th/create-profile* 2 {:email new-email})
+          out       (th/command! {::th/type :verify-token
+                                  :token token})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (th/ex-of-code? (:error out) :email-already-exists))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
 
 
 (t/deftest request-profile-recovery

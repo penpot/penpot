@@ -32,11 +32,16 @@
     (st/emit! (da/login-from-token data))))
 
 (defmethod handle-token :change-email
-  [_data]
-  (let [msg (tr "dashboard.notifications.email-changed-successfully")]
-    (ts/schedule 100 #(st/emit! (ntf/success msg)))
-    (st/emit! (rt/nav :settings-profile)
-              (du/refresh-profile))))
+  [data]
+  (if (= :confirm-old (:step data))
+    (let [msg (tr "dashboard.notifications.email-change-confirmation-sent"
+                  (:email data))]
+      (ts/schedule 100 #(st/emit! (ntf/info msg)))
+      (st/emit! (rt/nav :settings-profile)))
+    (let [msg (tr "dashboard.notifications.email-changed-successfully")]
+      (ts/schedule 100 #(st/emit! (ntf/success msg)))
+      (st/emit! (rt/nav :settings-profile)
+                (du/refresh-profile)))))
 
 (defmethod handle-token :auth
   [tdata]
