@@ -847,6 +847,9 @@
 }
 
 .modal-select-organization-body {
+  --dropdown-start: auto;
+  --dropdown-end: #{$sz-36};
+
   display: flex;
   flex-direction: column;
   gap: var(--sp-s);

@@ -1047,71 +1047,51 @@
          (mf/deps on-confirm form)
          (fn []
            (on-confirm (dm/get-in @form [:clean-data :selected-id]))))]
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-select-organization-container :modal-container)}
-      [:div {:class (stl/css :modal-select-organization-header)}
-       [:h2 {:class (stl/css :modal-select-organization-title)}
-        title]
-
-       [:> icon-button* {:variant "ghost"
-                         :tooltip-class (stl/css :modal-close-btn)
-                         :aria-label (tr "labels.close")
-                         :icon i/close
-                         :on-click modal/hide!}]]
-
+    [:> dialog* {:size "medium"}
+     [:> modal-header* {:title title}]
+     [:> modal-content* {:class (stl/css :modal-select-organization-body)}
       (when text
         [:div {:class (stl/css :modal-content :modal-select-organization-text)} text])
+      (when (or description info-message)
+        [:div {:class (stl/css :modal-select-organization-info)}
+         (when description
+           [:div description])
+         (when info-message
+           [:div info-message])])
+      [:div {:class (stl/css :modal-select-organization-content)}
+       choose]
+      [:> combobox* {:id "selected-id"
+                     :class (stl/css :team-member)
+                     :options options
+                     :select-only true
+                     :placeholder placeholder
+                     :on-change on-change
+                     :default-selected (if has-current-org?
+                                         (str current-organization-id)
+                                         "")}]
 
-      [:div {:class (stl/css :modal-select-organization-body)}
-       (when (or description info-message)
-         [:div {:class (stl/css :modal-select-organization-info)}
-          (when description
-            [:div
-             description])
-          (when info-message
-            [:div
-             info-message])])
-       [:div {:class (stl/css :modal-select-organization-content)}
-        choose]
-       [:> combobox* {:id "selected-id"
-                      :class (stl/css :team-member)
-                      :options options
-                      :select-only true
-                      :placeholder placeholder
-                      :on-change on-change
-                      :default-selected (if has-current-org?
-                                          (str current-organization-id)
-                                          "")}]
-
-       ;; Warning for external invitations
-       (when (and warning-info
-                  (:has-external-invitations warning-info)
-                  (not (:allows-anybody warning-info))
-                  selected-organization)
-         [:div {:class (stl/css :modal-select-organization-warning)}
-          [:& context-notification
-           {:content (tr "dashboard.select-organization-modal.external-invitations-will-be-canceled")
-            :class (stl/css :external-invitations-warning)
-            :level :warning}]
-          [:div {:class (stl/css :modal-select-organization-content)}
-           (tr "dashboard.select-organization-modal.external-invitations-warning" (:name selected-organization))]])]
-
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons :modal-invitation-action-buttons)}
-
-        [:> button*
-         {:class (stl/css :cancel-button)
-          :variant "secondary"
-          :type "button"
-          :on-click modal/hide!}
-         cancel]
-        [:> button*
-         {:class (stl/css :accept-btn)
-          :variant "primary"
-          :type "button"
-          :disabled disabled?
-          :on-click on-confirm'}
-         accept]]]]]))
+      ;; Warning for external invitations
+      (when (and warning-info
+                 (:has-external-invitations warning-info)
+                 (not (:allows-anybody warning-info))
+                 selected-organization)
+        [:div {:class (stl/css :modal-select-organization-warning)}
+         [:& context-notification
+          {:content (tr "dashboard.select-organization-modal.external-invitations-will-be-canceled")
+           :class (stl/css :external-invitations-warning)
+           :level :warning}]
+         [:div {:class (stl/css :modal-select-organization-content)}
+          (tr "dashboard.select-organization-modal.external-invitations-warning" (:name selected-organization))]])]
+     [:> modal-footer* {}
+      [:> button* {:variant "secondary"
+                   :type "button"
+                   :on-click modal/hide!}
+       cancel]
+      [:> button* {:variant "primary"
+                   :type "button"
+                   :disabled disabled?
+                   :on-click on-confirm'}
+       accept]]]))
 
 (defn invitations-section-content
   "What the invitations section shows: the list of the pending invitations
