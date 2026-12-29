@@ -156,6 +156,22 @@ described above.
 All tokens have an expiration date, and when they are put in a permanent
 storage, a garbage colector task visits it periodically to cleand old items.
 
+When a registration repeats the email of an inactive profile,
+`:register-profile` compares the submitted credentials with those stored on the
+profile. Matching credentials (the same password, or the same SSO provider
+subject and provider ID) are kept. When the credentials differ, the profile's
+password, `auth-backend` and SSO provider props are cleared. When the
+verification threshold has elapsed, the server resends the verification
+message and updates `modified_at`; before it, the repeated registration is
+ignored without sending a message or moving `modified_at`, so the owner can
+still use the message sent by the first registration. After activation, the
+person who verifies the address can set a password in settings (the form still
+asks for an old password, but the backend ignores it when none is stored) or
+use password recovery or a verified provider. A repeated registration never
+changes or clears the credentials of an active profile, although it keeps
+updating `modified_at` and resending the verification message when the
+threshold has elapsed.
+
 Also our email sever registers email bounces and spam complaint reportings
 (see <code class="language-text">backend/src/app/emails.clj</code>). When the email of one profile receives too
 many notifications, it becames blocked. From this on, the user cannot login or

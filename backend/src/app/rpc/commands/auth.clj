@@ -553,6 +553,47 @@
 (def ^:private valid-prepared-register-claims?
   (sm/lazy-validator schema:prepared-register-claims))
 
+(defn- strip-sso-props
+  "Remove props written by SSO providers from a profile props map."
+  [props]
+  (into {}
+        (remove (fn [[k _]]
+                  (and (keyword? k)
+                       (contains? oidc/oidc-provider-types (namespace k)))))
+        props))
+
+(defn- same-registrant?
+  "True when a repeated registration brings the credentials the existing
+  profile already holds: the same password, or the same subject of the
+  same SSO provider."
+  [profile backend claims]
+  (cond
+    (= backend penpot-backend)
+    (let [password (:password profile)]
+      (and (= penpot-backend (:auth-backend profile))
+           (string? password)
+           (not= password "!")
+           (string? (:password claims))
+           (true? (:valid (auth/verify-password (:password claims) password)))))
+
+    (contains? oidc/oidc-provider-types backend)
+    (let [subject-key  (keyword backend (if (= "github" backend) "id" "sub"))
+          provider-key (keyword backend "provider-id")
+          stored-sub   (get-in profile [:props subject-key])
+          claims-sub   (get-in claims [:props subject-key])
+          stored-pid   (get-in profile [:props provider-key])
+          claims-pid   (get-in claims [:props provider-key])]
+      (and (= backend (:auth-backend profile))
+           (some? stored-sub)
+           (some? claims-sub)
+           (some? stored-pid)
+           (some? claims-pid)
+           (= (str stored-sub) (str claims-sub))
+           (= (str stored-pid) (str claims-pid))))
+
+    :else
+    false))
+
 (defn register-profile
   [{:keys [::db/conn] :as cfg} {:keys [token] :as params}]
   (let [claims     (tokens/verify cfg {:token token :iss :prepared-register})
@@ -666,23 +707,50 @@
                 :code :email-already-exists)
 
       :else
-      (let [elapsed? (elapsed-verify-threshold? profile)
-            reports? (eml/has-reports? conn (:email profile))
-            action   (if reports?
-                       "ignore-because-complaints"
-                       (if elapsed?
-                         "resend-email-verification"
-                         "ignore"))]
+      (let [elapsed?           (elapsed-verify-threshold? profile)
+            reports?           (eml/has-reports? conn (:email profile))
+            action             (if reports?
+                                 "ignore-because-complaints"
+                                 (if elapsed?
+                                   "resend-email-verification"
+                                   "ignore"))
+            now                (ct/now)
+            resend?            (= action "resend-email-verification")
+            clear-credentials? (and (or resend? (= action "ignore"))
+                                    (not (:is-active profile))
+                                    (not (same-registrant? profile backend claims)))
+            [profile cleared?] (if clear-credentials?
+                                 (let [cleared-props (strip-sso-props (:props profile))
+                                       params        (cond-> {:password "!"
+                                                              :auth-backend penpot-backend
+                                                              :props (db/tjson cleared-props)}
+                                                       resend?
+                                                       (assoc :modified-at now))
+                                       result        (db/update! conn :profile
+                                                                 params
+                                                                 {:id (:id profile)
+                                                                  :is-active false})]
+                                   (if (pos? (db/get-update-count result))
+                                     [(cond-> (assoc profile
+                                                     :password "!"
+                                                     :auth-backend penpot-backend
+                                                     :props cleared-props)
+                                        resend?
+                                        (assoc :modified-at now))
+                                      true]
+                                     [profile false]))
+                                 [profile false])]
 
         (l/wrn :hint "repeated registry detected"
                :profile-id (str (:id profile))
                :profile-email (:email profile)
                :context-action action)
 
-        (when (= action "resend-email-verification")
-          (db/update! conn :profile
-                      {:modified-at (ct/now)}
-                      {:id (:id profile)})
+        (when resend?
+          (when-not cleared?
+            (db/update! conn :profile
+                        {:modified-at now}
+                        {:id (:id profile)}))
           (send-email-verification! cfg profile))
 
         (rph/with-meta {:email (:email profile)
