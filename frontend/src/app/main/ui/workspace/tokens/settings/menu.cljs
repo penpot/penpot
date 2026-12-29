@@ -13,12 +13,10 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
    [app.main.ui.ds.controls.input :refer [input*]]
-   [app.main.ui.ds.foundations.assets.icon  :as i]
    [app.main.ui.ds.foundations.typography :as t]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-content* modal-footer*]]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [app.util.keyboard :as k]
@@ -67,43 +65,29 @@
            (when (and (k/enter? e) is-valid)
              (on-set-font))))]
 
-    [:div {:class (stl/css :setting-modal-overlay)
-           :data-testid "token-font-settings-modal"}
-     [:div {:class (stl/css :setting-modal)}
-      [:> icon-button* {:on-click modal/hide!
-                        :class (stl/css :close-btn)
-                        :icon i/close
-                        :variant "action"
-                        :aria-label (tr "labels.close")}]
+    [:*
+     [:> modal-content* {:class (stl/css :settings-modal-content)}
+      [:div {:class (stl/css :settings-modal-subtitle-wrapper)}
+       [:> text* {:as "span" :typography t/body-large :class (stl/css :settings-subtitle)}
+        (tr "workspace.tokens.base-font-size")]]
+      [:> text* {:as "span" :typography t/body-medium :class (stl/css :settings-modal-description)}
+       (tr "workspace.tokens.setting-description")]
 
-      [:div {:class (stl/css :settings-modal-layout)}
-       [:> heading* {:level 2
-                     :typography t/headline-medium
-                     :class (stl/css :settings-modal-title)}
-        (tr "workspace.tokens.settings")]
+      [:> input* {:type "text"
+                  :placeholder "16"
+                  :default-value base-font-size
+                  :hint-message hint-message
+                  :hint-type (if is-valid "hint" "error")
+                  :on-key-down handle-key-down
+                  :on-change on-change-base-font-size}]]
 
-       [:div {:class (stl/css :settings-modal-content)}
-        [:div {:class (stl/css :settings-modal-subtitle-wrapper)}
-         [:> text* {:as "span" :typography t/body-large :class (stl/css :settings-subtitle)}
-          (tr "workspace.tokens.base-font-size")]]
-        [:> text* {:as "span" :typography t/body-medium :class (stl/css :settings-modal-description)}
-         (tr "workspace.tokens.setting-description")]
-
-        [:> input* {:type "text"
-                    :placeholder "16"
-                    :default-value base-font-size
-                    :hint-message hint-message
-                    :hint-type (if is-valid "hint" "error")
-                    :on-key-down handle-key-down
-                    :on-change on-change-base-font-size}]
-
-        [:div {:class (stl/css :settings-modal-actions)}
-         [:> button* {:on-click modal/hide!
-                      :type "button"
-                      :variant "secondary"}
-          (tr "labels.cancel")]
-         [:> button* {:on-click on-set-font
-                      :type "button"
-                      :disabled (not is-valid)
-                      :variant "primary"}
-          (tr "labels.save")]]]]]]))
+     [:> modal-footer* {}
+      [:> button* {:on-click modal/hide!
+                   :type "button"
+                   :variant "secondary"}
+       (tr "labels.cancel")]
+      [:> button* {:on-click on-set-font
+                   :type "button"
+                   :disabled (not is-valid)
+                   :variant "primary"}
+       (tr "labels.save")]]]))
