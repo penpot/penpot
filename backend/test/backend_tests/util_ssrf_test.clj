@@ -20,6 +20,26 @@
     (catch Exception cause
       cause)))
 
+(defn- mapped-ipv6-address
+  "Build an IPv4-mapped IPv6 address (::ffff:a.b.c.d) like the ones returned by
+   DNS AAAA resolution, without Java converting it to an Inet4Address."
+  [a b c d]
+  (let [bs (byte-array 16)]
+    (aset-byte bs 10 (unchecked-byte 0xFF))
+    (aset-byte bs 11 (unchecked-byte 0xFF))
+    (aset-byte bs 12 (unchecked-byte a))
+    (aset-byte bs 13 (unchecked-byte b))
+    (aset-byte bs 14 (unchecked-byte c))
+    (aset-byte bs 15 (unchecked-byte d))
+    (java.net.Inet6Address/getByAddress nil bs -1)))
+
+(defn- with-resolved-address
+  [address f]
+  (with-redefs [ssrf/resolve-host
+                (fn [_]
+                  (into-array java.net.InetAddress [address]))]
+    (f)))
+
 (t/deftest validate-url-allows-public-https
   (let [original ssrf/resolve-host]
     (with-redefs [ssrf/resolve-host
@@ -115,6 +135,47 @@
 
 (t/deftest validate-url-blocks-ipv4-mapped-loopback
   (t/is (false? (ssrf/safe-url? "http://[::ffff:127.0.0.1]/foo"))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-private-address
+  (with-resolved-address
+    (mapped-ipv6-address 10 99 91 5)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-link-local-address
+  (with-resolved-address
+    (mapped-ipv6-address 169 254 169 254)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-cgnat-address
+  (with-resolved-address
+    (mapped-ipv6-address 100 64 99 5)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-allows-public-ipv4-mapped-address
+  (with-resolved-address
+    (mapped-ipv6-address 93 184 216 34)
+    (fn []
+      (t/is (true? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest resolve-allowed-addresses-blocks-ipv4-mapped-loopback
+  (with-resolved-address
+    (mapped-ipv6-address 127 0 0 1)
+    (fn []
+      (let [error (catch-error #(ssrf/resolve-allowed-addresses "mapped.example"))
+            data  (ex-data error)]
+        (t/is (some? error))
+        (t/is (= :validation (:type data)))
+        (t/is (= :ssrf-blocked-target (:code data)))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-extra-cidr
+  (with-resolved-address
+    (mapped-ipv6-address 93 184 216 34)
+    (fn []
+      (binding [ssrf/extra-blocked-cidrs #{(ssrf/parse-cidr "93.184.216.0/24")}]
+        (t/is (false? (ssrf/safe-url? "http://mapped.example/foo")))))))
 
 (t/deftest validate-url-blocks-multicast
   (t/is (false? (ssrf/safe-url? "http://224.0.0.1/foo"))))

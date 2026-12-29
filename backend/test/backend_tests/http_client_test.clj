@@ -41,6 +41,19 @@
     (catch Exception cause
       cause)))
 
+(defn- mapped-ipv6-address
+  "Build an IPv4-mapped IPv6 address (::ffff:a.b.c.d) like the ones returned by
+   DNS AAAA resolution, without Java converting it to an Inet4Address."
+  [a b c d]
+  (let [bs (byte-array 16)]
+    (aset-byte bs 10 (unchecked-byte 0xFF))
+    (aset-byte bs 11 (unchecked-byte 0xFF))
+    (aset-byte bs 12 (unchecked-byte a))
+    (aset-byte bs 13 (unchecked-byte b))
+    (aset-byte bs 14 (unchecked-byte c))
+    (aset-byte bs 15 (unchecked-byte d))
+    (java.net.Inet6Address/getByAddress nil bs -1)))
+
 (defn- with-client
   [f]
   (let [client (ig/init-key ::http/client {})]
@@ -784,6 +797,34 @@
                 (t/is (= :ssrf-blocked-target (:code (ex-data v4-error))))
                 (t/is (= :ssrf-blocked-target (:code (ex-data v6-error))))
                 (t/is (empty? @requests))))))))))
+
+(t/deftest validating-dns-resolver-rejects-mapped-ipv4-address
+  (let [addresses (into-array InetAddress [(mapped-ipv6-address 10 99 91 5)])]
+    (with-redefs [ssrf/resolve-host (constantly addresses)]
+      (let [resolver (#'http/validating-dns-resolver)
+            error    (catch-error #(.resolve ^DnsResolver resolver "mapped.example"))]
+        (t/is (= :ssrf-blocked-target (:code (ex-data error))))))))
+
+(t/deftest ipv4-mapped-dns-resolution-is-blocked-before-connect
+  (let [requests  (atom [])
+        addresses (into-array InetAddress [(mapped-ipv6-address 10 99 91 5)])]
+    (with-server
+      (fn [exchange]
+        (capture-request requests exchange)
+        (respond exchange {:status 200 :headers {} :body "secret"}))
+      (fn [base]
+        (let [port (.getPort (URI/create base))]
+          (with-redefs [ssrf/resolve-host (constantly addresses)]
+            (with-client
+              (fn [client]
+                (let [error (catch-error
+                             #(http/send! client
+                                          {:method :get
+                                           :uri (str "http://mapped.invalid:" port "/secret")
+                                           :timeout 100}))]
+                  (t/is (= :validation (:type (ex-data error))))
+                  (t/is (= :ssrf-blocked-target (:code (ex-data error))))
+                  (t/is (empty? @requests)))))))))))
 
 (t/deftest validating-dns-resolver-delegates-once-and-returns-array
   (let [addresses (into-array InetAddress [(InetAddress/getByName "93.184.216.34")])

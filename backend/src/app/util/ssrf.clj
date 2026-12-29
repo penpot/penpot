@@ -8,7 +8,7 @@
   "URL/host validation to prevent Server-Side Request Forgery.
 
    The blocklist covers the standard JVM InetAddress classifications plus
-   explicit ranges: IPv6 ULA, IPv4-mapped loopback, cloud metadata,
+   explicit ranges: IPv6 ULA, IPv4-mapped IPv6 addresses, cloud metadata,
    operator-supplied CIDRs and the IPv6 transition mechanisms NAT64, 6to4
    and Teredo."
   (:require
@@ -116,16 +116,18 @@
     (and (>= (alength bs) 16)
          (= (bit-and (aget bs 0) 0xFE) 0xFC))))
 
-(defn- ipv4-mapped-loopback?
-  "Check if an IPv4-mapped IPv6 address maps to loopback (::ffff:127.x.x.x)."
+(defn- ipv4-mapped-address
+  "Return the IPv4 address embedded in an IPv4-mapped IPv6 address
+   (::ffff:0:0/96), or nil for any other address."
   [^InetAddress addr]
   (let [bs (.getAddress addr)]
-    (and (= (alength bs) 16)
-         ;; Check it's an IPv4-mapped address: ::ffff:x.x.x.x
-         (= (aget bs 10) (byte -1)) ;; 0xFF
-         (= (aget bs 11) (byte -1)) ;; 0xFF
-         ;; Check the embedded IPv4 is loopback (127.x.x.x)
-         (= (bit-and (aget bs 12) 0xFF) 127))))
+    (when (and (= (alength bs) 16)
+               (every? #(zero? (aget bs %)) (range 10))
+               (= (aget bs 10) (byte -1)) ;; 0xFF
+               (= (aget bs 11) (byte -1))) ;; 0xFF
+      (let [mapped (byte-array 4)]
+        (System/arraycopy bs 12 mapped 0 4)
+        (InetAddress/getByAddress mapped)))))
 
 (defn- transition-prefix
   "Classify a 16-byte IPv6 address into its transition mechanism:
@@ -142,7 +144,8 @@
       :else nil)))
 
 (defn- blocked-address?
-  "Check if an InetAddress should be blocked. Returns true if blocked."
+  "Check if an InetAddress should be blocked. Returns true if blocked.
+   IPv4-mapped IPv6 addresses are checked as their embedded IPv4 address."
   [^InetAddress addr]
   (or
    (.isAnyLocalAddress addr)    ;; 0.0.0.0 or ::
@@ -154,8 +157,9 @@
    ;; IPv6 ULA (fc00::/7)
    (ipv6-ula? addr)
 
-   ;; IPv4-mapped loopback
-   (ipv4-mapped-loopback? addr)
+   ;; IPv4-mapped IPv6 addresses follow the IPv4 policy
+   (when-let [mapped (ipv4-mapped-address addr)]
+     (blocked-address? mapped))
 
    ;; Cloud metadata IPs (exact match)
    (contains? cloud-metadata-ips (.getHostAddress addr))
