@@ -11,7 +11,6 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
    [app.common.math :as mth]
-   [app.common.types.shape-tree :as ctt]
    [app.common.types.shape.layout :as ctl]))
 
 (defn- direction-from-vector
@@ -160,22 +159,20 @@
        (gco/transform-points (gco/shape->center parent) (:transform-inverse parent))))))
 
 (defn calculate-params
-  "Given the shapes calculate its flex parameters (horizontal vs vertical, gaps, etc)"
+  "Given the shapes, from the bottom layer up, calculate its flex parameters
+  (horizontal vs vertical, gaps, etc)"
   ([objects shapes]
    (calculate-params objects shapes nil))
 
-  ([objects shapes parent]
+  ([_objects shapes parent]
    ;; hidden and absolute shapes take no part in the layout
    (when-let [shapes (seq (remove ctl/position-absolute? shapes))]
      (let [rects     (into {} (map (juxt :id #(layout-rect % parent))) shapes)
 
-           points
-           (->> shapes
-                (map :id)
-                (ctt/sort-z-index objects)
-                (map (comp grc/rect->center rects)))
+           points    (map (comp grc/rect->center rects :id) shapes)
 
-           start     (first points)
+           ;; the top layer goes first, also when the parent already has a layout
+           start     (last points)
            end       (reduce (fn [acc p] (gpt/add acc (gpt/to-vec start p))) points)
 
            selrects  (mapv (comp rects :id) shapes)

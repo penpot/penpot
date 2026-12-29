@@ -533,6 +533,38 @@
                                             ["bottom"   [0 120 100 40]]
                                             ["top"      [0 0 300 40]]])))))
 
+(defn- with-layout
+  "The board and objects of `world` once the board has a layout of `type`."
+  [{:keys [board objects]} type]
+  (let [board ((cls/layout-initializer type true true) board objects)]
+    {:board board
+     :objects (assoc objects (:id board) board)}))
+
+(t/deftest flex-layout-over-a-grid-keeps-the-order-of-children-already-in-order
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40]]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :grid)
+               (add-flex-layout)))))
+
+(t/deftest flex-layout-over-a-flex-layout-keeps-its-direction-and-order
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40]]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :flex)
+               (add-flex-layout)))))
+
+(t/deftest flex-layout-over-a-grid-ignores-the-z-index-of-its-children
+  ;; the z-index changes what is painted on top, not the order in the layout
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40] {:layout-item-z-index 5}]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :grid)
+               (add-flex-layout)))))
+
 (t/deftest flex-layout-keeps-the-order-of-children-without-a-clear-axis
   (t/is (= [:row-reverse ["c" "a" "d" "b"]]
            (add-flex-layout (board-with {} [["c" [120 60 100 40]]
