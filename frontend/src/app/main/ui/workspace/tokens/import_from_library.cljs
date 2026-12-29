@@ -12,12 +12,11 @@
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
-   [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-   [app.main.ui.ds.foundations.assets.icon :as i]
    [app.main.ui.ds.foundations.typography :as t]
-   [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
    [app.main.ui.ds.foundations.typography.text :refer [text*]]
+   [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
    [app.main.ui.ds.notifications.context-notification :refer [context-notification*]]
+   [app.main.ui.modal :refer [dialog*]]
    [app.util.i18n :refer [tr]]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
@@ -56,37 +55,26 @@
              (st/emit! (dwtl/import-tokens-lib tokens-lib)))
            (show-libraries-dialog)))]
 
-    [:div {:class (stl/css :modal-overlay)}
-     [:div {:class (stl/css :modal-dialog)}
-      [:> icon-button* {:class (stl/css :close-btn)
-                        :on-click cancel
-                        :aria-label (tr "labels.close")
-                        :variant "ghost"
-                        :icon i/close}]
+    [:> dialog* {:size "medium"
+                 :on-close cancel
+                 :on-enter import}
+     [:> modal-header* {:title (tr "modals.import-library-tokens.title")}]
 
-      [:div {:class (stl/css :modal-header)}
-       [:> heading* {:level 2
-                     :id "modal-title"
-                     :typography "headline-large"
-                     :class (stl/css :modal-title)}
-        (tr "modals.import-library-tokens.title")]]
-
-      [:div {:class (stl/css :modal-content)}
-       [:> text* {:as "p" :typography t/body-medium} (tr "modals.import-library-tokens.description")]]
-
+     [:> modal-content* {:class (stl/css :modal-content)}
+      [:> text* {:as "p" :typography t/body-medium}
+       (tr "modals.import-library-tokens.description")]
       [:> context-notification* {:type :context
                                  :appearance "neutral"
                                  :level "default"
                                  :is-html true}
-       (tr "workspace.tokens.import-warning")]
+       (tr "workspace.tokens.import-warning")]]
 
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:on-click cancel
-                     :type "button"
-                     :variant "secondary"}
-         (tr "labels.cancel")]
-        [:> button* {:on-click import
-                     :type "button"
-                     :variant "primary"}
-         (tr "modals.import-library-tokens.import")]]]]]))
+     [:> modal-footer* {}
+      [:> button* {:on-click cancel
+                   :type "button"
+                   :variant "secondary"}
+       (tr "labels.cancel")]
+      [:> button* {:on-click import
+                   :type "button"
+                   :variant "primary"}
+       (tr "modals.import-library-tokens.import")]]]))
