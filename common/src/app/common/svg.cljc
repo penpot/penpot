@@ -118,6 +118,90 @@
     :view
     :vkern})
 
+(def safe-svg-tags
+  "SVG element tags that may be stored and rendered from shape data.
+  Active elements and `:style` elements are excluded even when they are
+  valid SVG."
+  (disj svg-tags
+        :style
+        :foreignObject
+        :set
+        :animate
+        :animateColor
+        :animateMotion
+        :animateTransform))
+
+(defn safe-svg-tag?
+  [tag]
+  (and (keyword? tag)
+       (contains? safe-svg-tags tag)))
+
+(def ^:private url-ignored-chars
+  #"[\u0000-\u0020\u007f]")
+
+(defn- attr-local-name
+  [k]
+  (when (or (keyword? k) (string? k))
+    (-> (name k)
+        str/lower
+        (str/replace #"^.*[:/]" ""))))
+
+(defn- safe-attr-name?
+  [k]
+  (when-let [local (attr-local-name k)]
+    (let [compact (str/replace local #"[-_]" "")]
+      (not (str/starts-with? compact "on")))))
+
+(defn- url-attr?
+  [k]
+  (when-let [local (attr-local-name k)]
+    (str/ends-with? (str/replace local #"[-_]" "") "href")))
+
+(defn- safe-url-value?
+  [v]
+  (and (string? v)
+       (let [v (-> v
+                   (str/replace url-ignored-chars "")
+                   str/lower)]
+         (if (re-find #"^[a-z][a-z0-9+.-]*:" v)
+           (or (str/starts-with? v "http:")
+               (str/starts-with? v "https:")
+               (str/starts-with? v "data:image/"))
+           true))))
+
+(defn- safe-svg-attr-entry?
+  [[k v]]
+  (and (safe-attr-name? k)
+       (or (not (url-attr? k))
+           (safe-url-value? v))))
+
+(defn safe-svg-attrs?
+  [attrs]
+  (and (map? attrs)
+       (every? safe-svg-attr-entry? attrs)))
+
+(defn filter-safe-svg-attrs
+  "Return only the safe entries of an svg attribute map."
+  [attrs]
+  (if (map? attrs)
+    (into {} (filter safe-svg-attr-entry?) attrs)
+    {}))
+
+(defn- prohibited-svg-attr-entry?
+  [[k v]]
+  (let [local   (attr-local-name k)
+        compact (some-> local (str/replace #"[-_]" ""))]
+    (or (and (some? compact) (str/starts-with? compact "on"))
+        (and (url-attr? k)
+             (string? v)
+             (not (safe-url-value? v))))))
+
+(defn- sanitize-svg-attrs
+  [attrs]
+  (if (map? attrs)
+    (into {} (remove prohibited-svg-attr-entry?) attrs)
+    attrs))
+
 ;; https://www.w3.org/TR/SVG11/attindex.html
 (def svg-attrs
   #{:accent-height
@@ -802,6 +886,121 @@
         (cond->
          (and raw? (some? content))  (assoc :content content)
          (and raw? (nil? content))   (dissoc :content)))))
+
+(defn- safe-svg-node?
+  [node]
+  (cond
+    (string? node) true
+    (not (map? node)) true
+    :else
+    (let [tag     (get-node-tag node)
+          attrs   (:attrs node)
+          content (:content node)]
+      (and (or (nil? tag) (safe-svg-tag? tag))
+           (or (not (contains? node :attrs))
+               (nil? attrs)
+               (and (map? attrs) (safe-svg-attrs? attrs)))
+           (or (not (contains? node :content))
+               (nil? content)
+               (if (sequential? content)
+                 (every? safe-svg-node? content)
+                 (safe-svg-node? content)))))))
+
+(defn safe-shape-svg-data?
+  "Return true when a shape's optional SVG fields pass the safety policy.
+  Tolerant of legacy node forms that `normalize-shape` repairs."
+  [shape]
+  (and (map? shape)
+       (let [attrs (:svg-attrs shape)
+             defs  (:svg-defs shape)]
+         (and (or (not (contains? shape :svg-attrs))
+                  (and (map? attrs) (safe-svg-attrs? attrs)))
+              (or (not (contains? shape :svg-defs))
+                  (and (map? defs)
+                       (every? (fn [[_ node]]
+                                 (safe-svg-node? node))
+                               defs)))
+              (or (not= :svg-raw (:type shape))
+                  (not (contains? shape :content))
+                  (nil? (:content shape))
+                  (safe-svg-node? (:content shape)))))))
+
+(def ^:private dropped-svg-node
+  #?(:clj (Object.) :cljs (js-obj)))
+
+(defn- sanitize-svg-node*
+  [node]
+  (cond
+    (string? node)
+    node
+
+    (map? node)
+    (let [tag (get-node-tag node)]
+      (cond
+        (nil? tag)
+        node
+
+        (not (safe-svg-tag? tag))
+        dropped-svg-node
+
+        :else
+        (let [content (:content node)
+              node    (cond-> (assoc node :tag tag)
+                        (contains? node :attrs)
+                        (assoc :attrs (sanitize-svg-attrs (:attrs node))))]
+          (cond-> node
+            (and (contains? node :content)
+                 (vector? content))
+            (assoc :content
+                   (->> content
+                        (map sanitize-svg-node*)
+                        (remove #(identical? % dropped-svg-node))
+                        vec))))))
+
+    :else
+    node))
+
+(defn sanitize-svg-node
+  "Return the node without unsafe SVG data, dropping unsafe nodes and
+  their subtrees. Safe strings and malformed values pass through
+  unchanged."
+  [node]
+  (let [result (sanitize-svg-node* node)]
+    (when-not (identical? result dropped-svg-node)
+      result)))
+
+(defn- sanitize-svg-defs
+  [defs]
+  (if (map? defs)
+    (reduce-kv (fn [result id node]
+                 (let [node' (sanitize-svg-node* node)]
+                   (if (identical? node' dropped-svg-node)
+                     result
+                     (assoc result id node'))))
+               {}
+               defs)
+    defs))
+
+(defn- sanitize-raw-content
+  [shape]
+  (if (and (= :svg-raw (:type shape))
+           (contains? shape :content))
+    (let [content (sanitize-svg-node* (:content shape))]
+      (if (identical? content dropped-svg-node)
+        (dissoc shape :content)
+        (assoc shape :content content)))
+    shape))
+
+(defn sanitize-shape-svg-data
+  "Remove unsafe SVG tags and attributes from a shape's SVG fields.
+  Other shape data and malformed SVG fields are left untouched."
+  [shape]
+  (if-not (map? shape)
+    shape
+    (-> shape
+        (d/update-when :svg-attrs sanitize-svg-attrs)
+        (d/update-when :svg-defs sanitize-svg-defs)
+        (sanitize-raw-content))))
 
 (defn update-attr-ids
   "Replaces the ids inside a property"

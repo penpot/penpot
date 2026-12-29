@@ -1013,6 +1013,7 @@
                               (update :media relink-media)
                               (update :colors relink-colors)
                               (d/without-nils))))
+          (update :data ctf/sanitize-file-svg-data)
           (fmg/migrate-file libs)
 
           ;; NOTE: this is necessary because when we just creating a new

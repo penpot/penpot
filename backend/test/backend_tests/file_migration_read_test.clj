@@ -521,3 +521,43 @@
                                               (assoc-in [:data :id] new-id))))))
     (t/is (seq (migration-names new-id)))
     (t/is (not (contains? (migration-names new-id) newer-overrides-migration)))))
+
+(def ^:private svg-migration "0045-clean-unsafe-svg-shape-data")
+
+(t/deftest unsafe-svg-migration-cleans-and-persists-on-read
+  (let [{:keys [file-id page-id]} (create-file!)
+        shape-id  (uuid/next)
+        file      (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+        shape     (cts/setup-shape
+                   {:id shape-id
+                    :type :svg-raw
+                    :name "unsafe"
+                    :x 0 :y 0 :width 10 :height 10
+                    :parent-id uuid/zero :frame-id uuid/zero
+                    :svg-attrs {:href "javascript:alert(1)"
+                                :style {:fill "red"}}
+                    :svg-defs {"evil" {:tag :script :attrs {} :content []}
+                               "style" {:tag :style
+                                        :attrs {}
+                                        :content ["} body { color: red }"]}}
+                    :content {:tag :g
+                              :attrs {:on-click "alert(1)"}
+                              :content [{:tag :script :attrs {} :content []}
+                                        {:tag :style
+                                         :attrs {}
+                                         :content ["} .evil { display: none }"]}]}})
+        file      (-> file
+                      (assoc-in [:data :pages-index page-id :objects shape-id] shape)
+                      (update-in [:data :pages-index page-id :objects uuid/zero :shapes]
+                                 (fnil conj []) shape-id))
+        _         (db/tx-run! th/*system* #(bfc/update-file! % file))
+        _         (th/db-delete! :file-migration {:file-id file-id :name svg-migration})
+        loaded    (bfc/get-file th/*system* file-id :realize? true)
+        shape'    (get-in loaded [:data :pages-index page-id :objects shape-id])
+        persisted (bfc/get-file th/*system* file-id :migrate? false :realize? true)
+        shape''   (get-in persisted [:data :pages-index page-id :objects shape-id])]
+    (t/is (contains? (:migrations loaded) svg-migration))
+    (t/is (= {} (:svg-defs shape')))
+    (t/is (= {:style {:fill "red"}} (:svg-attrs shape')))
+    (t/is (= {:tag :g :attrs {} :content []} (:content shape')))
+    (t/is (= shape' shape''))))

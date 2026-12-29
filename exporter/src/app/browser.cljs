@@ -28,6 +28,76 @@
   (str "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/99.0.3729.169 Safari/537.36"))
 
+(defn normalize-origins
+  "Return the normalized HTTP(S) origins of the configured URIs."
+  [uris]
+  (into #{}
+        (keep (fn [uri]
+                (when (some? uri)
+                  (try
+                    (let [url    (js/URL. (str uri))
+                          scheme (.-protocol url)
+                          origin (.-origin url)]
+                      (when (and (or (= scheme "http:")
+                                     (= scheme "https:"))
+                                 (not= origin "null"))
+                        origin))
+                    (catch :default _ nil)))))
+        uris))
+
+(defn allowed-request-url?
+  "True when `url` is a non-network data/blob URL or belongs to one of
+  the allowed HTTP(S) origins."
+  [url allowed-origins]
+  (and (string? url)
+       (try
+         (let [uri (js/URL. url)]
+           (case (.-protocol uri)
+             ("http:" "https:") (contains? allowed-origins (.-origin uri))
+             ("data:" "blob:")  true
+             false))
+         (catch :default _ false))))
+
+(defn- fail-blocked-request
+  [^js session request-id]
+  (try
+    (p/catch (.send session "Fetch.failRequest"
+                    #js {:requestId request-id
+                         :errorReason "BlockedByClient"})
+             (fn [_] nil))
+    (catch :default _
+      nil)))
+
+(defn- handle-paused-request
+  [^js session allowed-origins event]
+  (if-let [request-id (some-> event (unchecked-get "requestId"))]
+    (try
+      (let [url (some-> event (unchecked-get "request") (unchecked-get "url"))]
+        (if (allowed-request-url? url allowed-origins)
+          (p/catch (.send session "Fetch.continueRequest"
+                          #js {:requestId request-id})
+                   (fn [_]
+                     (fail-blocked-request session request-id)))
+          (fail-blocked-request session request-id)))
+      (catch :default _
+        (fail-blocked-request session request-id)))
+    (p/resolved nil)))
+
+(defn install-network-policy
+  "Install a CDP Fetch allowlist filter on `page` before navigation.
+  The returned promise resolves with the CDP session after Fetch
+  interception is enabled."
+  [^js context ^js page allowed-origins]
+  (p/let [session (.newCDPSession context page)
+          _       (do
+                    (.on ^js session "Fetch.requestPaused"
+                         (fn [event]
+                           (handle-paused-request session allowed-origins event)))
+                    (.send ^js session "Fetch.enable"
+                           #js {:patterns #js [#js {:urlPattern "*"
+                                                    :requestStage "Request"}]}))]
+    session))
+
 (defn create-cookies
   [uri {:keys [name token] :or {name "auth-token"}}]
   (let [domain (str (:host uri)
@@ -193,10 +263,15 @@
   [config handle]
   (letfn [(handle-browser [browser]
             (p/let [id      (unchecked-get browser "__id")
-                    context (.newContext ^js browser config)]
+                    context (.newContext ^js browser config)
+                    page    (.newPage ^js context)
+                    _       (install-network-policy
+                             context
+                             page
+                             (normalize-origins [(cf/get-internal-uri)
+                                                 (cf/get :public-uri)]))]
               (l/trace :hint "exec:handle:start" :browser-id id)
-              (p/let [page   (.newPage ^js context)
-                      result (handle page)]
+              (p/let [result (handle page)]
                 (.close ^js context)
                 (l/trace :hint "exec:handle:end" :browser-id id)
                 result)))

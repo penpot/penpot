@@ -144,7 +144,7 @@
    :content [{:tag "text"
               :attrs {:fontSize "12"}
               :content ["Hi"]}
-             {:tag "style"
+             {:tag "a"
               :attrs nil
               :content [".a{fill:red}"]}]})
 

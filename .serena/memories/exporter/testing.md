@@ -12,5 +12,6 @@
 - Focus a test var with `node target/tests/test.js --focus exporter-tests.renderer-svg-test/creates-the-correct-gradient-element`.
 - Set app log level by appending `--log-level warn` (or `trace|debug|info|warn|error`).
 - `test:quiet` accepts forwarded options but rebuilds the bundle; prefer the direct runner after `build:test` for focused runs.
+- `exporter-tests.browser-test` includes Chromium integration tests requiring the Playwright Chromium binary (`pnpm exec playwright install chromium` in `exporter/`, as `exporter/scripts/setup` and `.github/workflows/tests-exporter.yml` do). Direct `node target/tests/test.js` runs need `PENPOT_SECRET_KEY` (the pnpm test scripts default it to `test-secret-key`).
 - From `exporter/`: `pnpm run check-fmt:clj` checks ClojureScript formatting.
 - From `exporter/`: `pnpm run lint:clj` runs ClojureScript linting.

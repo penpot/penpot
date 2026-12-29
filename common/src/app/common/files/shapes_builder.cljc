@@ -220,6 +220,8 @@
 
          [def-nodes svg-data]
          (-> svg-data
+             (d/update-when :attrs csvg/filter-safe-svg-attrs)
+             (d/update-when :content #(into [] (keep csvg/sanitize-svg-node) %))
              (csvg/fix-default-values)
              (csvg/fix-percents)
              (csvg/extract-defs))

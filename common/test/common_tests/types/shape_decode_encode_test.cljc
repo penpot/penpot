@@ -134,6 +134,18 @@
          (= data data-3)))
      {:num 500})))
 
+(t/deftest svg-def-node-json-roundtrip-keeps-camel-tag
+  (let [node    {:tag :linearGradient
+                 :attrs {:id "g1"}
+                 :content [{:tag :stop
+                            :attrs {:offset "0"}
+                            :content []}]}
+        encode  (sm/encoder tsh/schema:svg-def-node (sm/json-transformer))
+        decode  (sm/decoder tsh/schema:svg-def-node (sm/json-transformer))
+        encoded (encode node)
+        decoded (decode (json-roundtrip encoded))]
+    (t/is (= node decoded))))
+
 (t/deftest shape-json-roundtrip
   (let [encode (sm/encoder schema:shape (sm/json-transformer))
         decode (sm/decoder schema:shape (sm/json-transformer))]

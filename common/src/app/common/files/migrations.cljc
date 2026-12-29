@@ -2614,6 +2614,10 @@
   [data _]
   (normalize-file-page-flows data ctp/recover-page-flows))
 
+(defmethod migrate-data "0045-clean-unsafe-svg-shape-data"
+  [data _]
+  (ctf/sanitize-file-svg-data data))
+
 (def available-migrations
   (into (d/ordered-set)
         ["legacy-2"
@@ -2712,4 +2716,5 @@
          "0040-repair-collapsed-layout-children"
          "0042-deprecate-image-type"
          normalize-page-flows-id
-         "0044-repair-stored-page-flows"]))
+         "0044-repair-stored-page-flows"
+         "0045-clean-unsafe-svg-shape-data"]))

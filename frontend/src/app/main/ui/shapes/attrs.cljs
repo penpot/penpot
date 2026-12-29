@@ -155,7 +155,7 @@
 
 (defn get-svg-props
   [shape render-id]
-  (let [attrs (get shape :svg-attrs {})
+  (let [attrs (csvg/filter-safe-svg-attrs (get shape :svg-attrs {}))
         defs  (get shape :svg-defs {})]
 
     (if (and (empty? defs)
