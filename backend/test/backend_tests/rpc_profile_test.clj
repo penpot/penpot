@@ -2051,6 +2051,101 @@
     (let [reloaded (th/db-get :profile {:id (:id profile)})]
       (t/is (true? (:is-active reloaded))))))
 
+(t/deftest verify-email-token-strips-private-profile-attrs
+  (let [profile  (th/create-profile* 1 {:is-active false})
+        token    (tokens/generate th/*system*
+                                  {:iss :verify-email
+                                   :exp (ct/in-future "72h")
+                                   :profile-id (:id profile)
+                                   :email (:email profile)})
+        out      (th/command! {::th/type :verify-token
+                               :token token})
+        result   (:result out)
+        reloaded (th/db-get :profile {:id (:id profile)})]
+
+    (t/is (th/success? out))
+    (t/is (= (:id profile) (:id (:profile result))))
+    (t/is (not (contains? (:profile result) :password)))
+    (t/is (not (contains? (:profile result) :deleted-at)))
+    (t/is (true? (:is-active reloaded)))
+    (t/is (seq (:app.rpc/response-transform-fns (meta result))))))
+
+(t/deftest verify-email-token-is-single-use
+  (let [profile    (th/create-profile* 1 {:is-active false})
+        token      (tokens/generate th/*system*
+                                    {:iss :verify-email
+                                     :exp (ct/in-future "72h")
+                                     :profile-id (:id profile)
+                                     :email (:email profile)})
+        first-out  (th/command! {::th/type :verify-token
+                                 :token token})
+        second-out (th/command! {::th/type :verify-token
+                                 :token token})
+        error      (:error second-out)]
+
+    (t/is (th/success? first-out))
+    (t/is (th/ex-info? error))
+    (t/is (th/ex-of-type? error :validation))
+    (t/is (th/ex-of-code? error :email-already-validated))
+    (t/is (nil? (:result second-out)))))
+
+(t/deftest verify-email-token-rejects-blocked-profile
+  (let [profile  (th/create-profile* 1 {:is-active false})
+        token    (tokens/generate th/*system*
+                                  {:iss :verify-email
+                                   :exp (ct/in-future "72h")
+                                   :profile-id (:id profile)
+                                   :email (:email profile)})
+        _        (th/db-update! :profile {:is-blocked true} {:id (:id profile)})
+        out      (th/command! {::th/type :verify-token
+                               :token token})
+        error    (:error out)
+        reloaded (th/db-get :profile {:id (:id profile)})]
+
+    (t/is (th/ex-info? error))
+    (t/is (th/ex-of-type? error :restriction))
+    (t/is (th/ex-of-code? error :profile-blocked))
+    (t/is (nil? (:result out)))
+    (t/is (false? (:is-active reloaded)))))
+
+(t/deftest verify-email-token-rejects-active-blocked-profile
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        token    (tokens/generate th/*system*
+                                  {:iss :verify-email
+                                   :exp (ct/in-future "72h")
+                                   :profile-id (:id profile)
+                                   :email (:email profile)})
+        _        (th/db-update! :profile {:is-blocked true} {:id (:id profile)})
+        out      (th/command! {::th/type :verify-token
+                               :token token})
+        error    (:error out)
+        reloaded (th/db-get :profile {:id (:id profile)})]
+
+    (t/is (th/ex-info? error))
+    (t/is (th/ex-of-type? error :restriction))
+    (t/is (th/ex-of-code? error :profile-blocked))
+    (t/is (nil? (:result out)))
+    (t/is (true? (:is-active reloaded)))
+    (t/is (true? (:is-blocked reloaded)))))
+
+(t/deftest verify-email-token-rejects-email-mismatch
+  (let [profile  (th/create-profile* 1 {:is-active false})
+        token    (tokens/generate th/*system*
+                                  {:iss :verify-email
+                                   :exp (ct/in-future "72h")
+                                   :profile-id (:id profile)
+                                   :email "other@example.com"})
+        out      (th/command! {::th/type :verify-token
+                               :token token})
+        error    (:error out)
+        reloaded (th/db-get :profile {:id (:id profile)})]
+
+    (t/is (th/ex-info? error))
+    (t/is (th/ex-of-type? error :validation))
+    (t/is (th/ex-of-code? error :invalid-token))
+    (t/is (nil? (:result out)))
+    (t/is (false? (:is-active reloaded)))))
+
 (t/deftest email-change-request
   (with-mocks [mock {:target 'app.email/send-template :return nil}]
     (let [profile (th/create-profile* 1)
