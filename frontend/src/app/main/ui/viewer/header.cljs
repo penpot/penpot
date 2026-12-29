@@ -208,7 +208,7 @@
                        :icon i/expand
                        :on-click toggle-fullscreen}]
 
-     (when (:in-team permissions)
+     (when (and (:in-team permissions) (:can-edit permissions))
        [:> button* {:variant "primary"
                     :class (stl/css :share-btn)
                     :on-click open-share-dialog}
