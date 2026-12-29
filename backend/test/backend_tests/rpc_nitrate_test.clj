@@ -1135,6 +1135,58 @@
                               :is-admin true}]}]
                  (:transferable-teams result)))))))
 
+(t/deftest get-leave-organization-summary-error-non-personal-default-team-id
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id personal-team)]
+                              :organization-teams [(:id victim-team)])]
+
+    (with-redefs [nitrate/call (nitrate-organization-summary-only-mock organization-summary)]
+      (let [out (th/command! {::th/type :get-leave-organization-summary
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :default-team-id (:id victim-team)})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :not-valid-teams (th/ex-code (:error out))))))))
+
+(t/deftest get-leave-organization-summary-error-non-owned-personal-default-team-id
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id victim-team) (:id personal-team)]
+                              :organization-teams [])]
+
+    (with-redefs [nitrate/call (nitrate-organization-summary-only-mock organization-summary)]
+      (let [out (th/command! {::th/type :get-leave-organization-summary
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :default-team-id (:id victim-team)})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :not-valid-teams (th/ex-code (:error out))))))))
+
 (t/deftest leave-organization-error-organization-owner-cannot-leave
   (let [profile-owner  (th/create-profile* 1 {:is-active true})
         organization-default-team (th/create-team* 99 {:profile-id (:id profile-owner)})
@@ -1192,6 +1244,279 @@
         (t/is (= :validation (th/ex-type (:error out))))
         (t/is (= :not-valid-teams (th/ex-code (:error out))))))))
 
+(t/deftest leave-organization-error-non-personal-default-team-id
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        project              (th/create-project* 3 {:profile-id (:id profile-victim)
+                                                    :team-id (:id victim-team)})
+        _                    (th/create-file* 3 {:profile-id (:id profile-victim)
+                                                 :project-id (:id project)})
+        _                    (th/db-update! :team {:is-default true} {:id (:id victim-team)})
+        victim-name          (:name (th/db-get :team {:id (:id victim-team)}))
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id personal-team)]
+                              :organization-teams [(:id victim-team)])
+        calls                (atom [])]
+
+    (with-redefs [nitrate/call (fn [_ method params]
+                                 (case method
+                                   :get-organization-summary organization-summary
+                                   :get-organization-membership {:is-member true
+                                                                 :organization-id organization-id}
+                                   (do (swap! calls conj [method params])
+                                       nil)))]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :name "Test Org"
+                              :default-team-id (:id victim-team)
+                              :teams-to-delete [(:id personal-team)]
+                              :teams-to-leave []})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :not-valid-teams (th/ex-code (:error out))))
+
+        (let [team (th/db-get :team {:id (:id victim-team)})]
+          (t/is (= victim-name (:name team)))
+          (t/is (true? (:is-default team)))
+          (t/is (nil? (:deleted-at team))))
+
+        (let [team (th/db-get :team {:id (:id personal-team)} {::db/remove-deleted false})]
+          (t/is (some? team))
+          (t/is (nil? (:deleted-at team))))
+
+        (t/is (empty? @calls))))))
+
+(t/deftest leave-organization-error-non-owned-personal-default-team-id
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        project              (th/create-project* 3 {:profile-id (:id profile-victim)
+                                                    :team-id (:id victim-team)})
+        _                    (th/create-file* 3 {:profile-id (:id profile-victim)
+                                                 :project-id (:id project)})
+        _                    (th/db-update! :team {:is-default true} {:id (:id victim-team)})
+        victim-name          (:name (th/db-get :team {:id (:id victim-team)}))
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id victim-team) (:id personal-team)]
+                              :organization-teams [])
+        calls                (atom [])]
+
+    (with-redefs [nitrate/call (fn [_ method params]
+                                 (case method
+                                   :get-organization-summary organization-summary
+                                   :get-organization-membership {:is-member true
+                                                                 :organization-id organization-id}
+                                   (do (swap! calls conj [method params])
+                                       nil)))]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :name "Test Org"
+                              :default-team-id (:id victim-team)
+                              :teams-to-delete []
+                              :teams-to-leave []})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :not-valid-teams (th/ex-code (:error out))))
+
+        (let [team (th/db-get :team {:id (:id victim-team)})]
+          (t/is (= victim-name (:name team)))
+          (t/is (true? (:is-default team)))
+          (t/is (nil? (:deleted-at team))))
+
+        (let [rel (th/db-get :team-profile-rel {:team-id (:id victim-team)
+                                                :profile-id (:id profile-attacker)})]
+          (t/is (some? rel)))
+
+        (let [team (th/db-get :team {:id (:id personal-team)} {::db/remove-deleted false})]
+          (t/is (some? team))
+          (t/is (nil? (:deleted-at team))))
+
+        (t/is (empty? @calls))))))
+
+(t/deftest leave-organization-error-foreign-personal-team-not-listed
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id victim-team) (:id personal-team)]
+                              :organization-teams [])
+        victim-name          (:name (th/db-get :team {:id (:id victim-team)}))
+        calls                (atom [])]
+
+    (with-redefs [nitrate/call (fn [_ method params]
+                                 (case method
+                                   :get-organization-summary organization-summary
+                                   :get-organization-membership {:is-member true
+                                                                 :organization-id organization-id}
+                                   (do (swap! calls conj [method params])
+                                       nil)))]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :name "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave []})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :not-valid-teams (th/ex-code (:error out))))
+
+        (let [rel (th/db-get :team-profile-rel {:team-id (:id victim-team)
+                                                :profile-id (:id profile-attacker)})]
+          (t/is (some? rel)))
+
+        (let [team (th/db-get :team {:id (:id victim-team)})]
+          (t/is (= victim-name (:name team))))
+
+        (t/is (empty? @calls))))))
+
+(t/deftest leave-organization-leaves-foreign-personal-team
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        _                    (th/create-team-role* {:team-id    (:id victim-team)
+                                                    :profile-id (:id profile-attacker)
+                                                    :role       :editor})
+        personal-team        (th/create-team* 4 {:profile-id (:id profile-attacker)})
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id victim-team) (:id personal-team)]
+                              :organization-teams [])]
+
+    (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+      (let [out (th/command! {::th/type :leave-organization
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id organization-id
+                              :name "Test Org"
+                              :default-team-id (:id personal-team)
+                              :teams-to-delete []
+                              :teams-to-leave [{:id (:id victim-team)}]})]
+        (t/is (th/success? out))
+
+        (let [rel (th/db-get :team-profile-rel {:team-id (:id victim-team)
+                                                :profile-id (:id profile-attacker)})]
+          (t/is (nil? rel)))
+
+        (let [team (th/db-get :team {:id (:id victim-team)})]
+          (t/is (some? team))
+          (t/is (nil? (:deleted-at team))))
+
+        (let [rel (th/db-get :team-profile-rel {:team-id (:id victim-team)
+                                                :profile-id (:id profile-victim)})]
+          (t/is (true? (:is-owner rel))))))))
+
+(t/deftest leave-organization-rejects-injected-skip-validation
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-attacker     (th/create-profile* 2 {:is-active true})
+        profile-victim       (th/create-profile* 3 {:is-active true})
+        victim-team          (th/create-team* 3 {:profile-id (:id profile-victim)})
+        project              (th/create-project* 3 {:profile-id (:id profile-victim)
+                                                    :team-id (:id victim-team)})
+        _                    (th/create-file* 3 {:profile-id (:id profile-victim)
+                                                 :project-id (:id project)})
+        _                    (th/db-update! :team {:is-default true} {:id (:id victim-team)})
+        victim-name          (:name (th/db-get :team {:id (:id victim-team)}))
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams []
+                              :organization-teams [(:id victim-team)])
+        calls                (atom [])]
+
+    (with-redefs [nitrate/call (fn [_ method params]
+                                 (case method
+                                   :get-organization-summary organization-summary
+                                   :get-organization-membership {:is-member true
+                                                                 :organization-id organization-id}
+                                   (do (swap! calls conj [method params])
+                                       nil)))]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-attacker)
+                              :id          organization-id
+                              :name        "Test Org"
+                              :default-team-id (:id victim-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []
+                              :skip-validation true})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :params-validation (th/ex-code (:error out))))
+
+        (let [team (th/db-get :team {:id (:id victim-team)})]
+          (t/is (= victim-name (:name team)))
+          (t/is (true? (:is-default team)))
+          (t/is (nil? (:deleted-at team))))
+
+        (t/is (empty? @calls))))))
+
+(t/deftest leave-organization-rejects-injected-keep-default-team-requested
+  (let [profile-owner        (th/create-profile* 1 {:is-active true})
+        profile-user         (th/create-profile* 2 {:is-active true})
+        organization-team    (th/create-team* 4 {:profile-id (:id profile-user)})
+        _                    (th/db-update! :team {:is-default true} {:id (:id organization-team)})
+        team-name            (:name (th/db-get :team {:id (:id organization-team)}))
+        organization-id      (uuid/random)
+        organization-summary (make-organization-summary
+                              :organization-id organization-id
+                              :organization-name "Test Org"
+                              :owner-id (:id profile-owner)
+                              :your-penpot-teams [(:id organization-team)]
+                              :organization-teams [])]
+
+    (with-redefs [nitrate/call (nitrate-call-mock organization-summary)]
+      (let [out (th/command! {::th/type        :leave-organization
+                              ::rpc/profile-id (:id profile-user)
+                              :id          organization-id
+                              :name        "Test Org"
+                              :default-team-id (:id organization-team)
+                              :teams-to-delete []
+                              :teams-to-leave  []
+                              :keep-default-team-requested? true})]
+        (t/is (not (th/success? out)))
+        (t/is (= :validation (th/ex-type (:error out))))
+        (t/is (= :params-validation (th/ex-code (:error out))))
+
+        (let [team (th/db-get :team {:id (:id organization-team)})]
+          (t/is (= team-name (:name team)))
+          (t/is (true? (:is-default team)))
+          (t/is (nil? (:deleted-at team))))))))
+
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Unit Tests for calculate-valid-teams
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1202,13 +1527,13 @@
                       {:ns 'app.rpc.commands.nitrate
                        :symbol 'calculate-valid-teams}))))
 
-(defn- make-team [id & {:keys [is-owner num-members member-ids]
-                        :or   {is-owner false num-members 1 member-ids []}}]
-  {:id id :is-owner is-owner :num-members num-members :member-ids member-ids})
+(defn- make-team [id & {:keys [is-owner is-your-penpot num-members member-ids]
+                        :or   {is-owner false is-your-penpot false num-members 1 member-ids []}}]
+  {:id id :is-owner is-owner :is-your-penpot is-your-penpot :num-members num-members :member-ids member-ids})
 
 (t/deftest calculate-valid-teams-no-organization-teams
   (let [default-id (uuid/random)
-        default-team (make-team default-id)
+        default-team (make-team default-id :is-owner true :is-your-penpot true)
         result (calculate-valid-teams [default-team] default-id)]
     (t/is (= default-team (:valid-default-team result)))
     (t/is (empty? (:valid-teams-to-delete-ids result)))
@@ -1226,7 +1551,7 @@
 (t/deftest calculate-valid-teams-sole-owner-team
   (let [default-id (uuid/random)
         team-id    (uuid/random)
-        default    (make-team default-id)
+        default    (make-team default-id :is-owner true :is-your-penpot true)
         solo-team  (make-team team-id :is-owner true :num-members 1)
         result     (calculate-valid-teams [default solo-team] default-id)]
     (t/is (contains? (:valid-teams-to-delete-ids result) team-id))
@@ -1236,7 +1561,7 @@
 (t/deftest calculate-valid-teams-owned-multi-member-team
   (let [default-id (uuid/random)
         team-id    (uuid/random)
-        default    (make-team default-id)
+        default    (make-team default-id :is-owner true :is-your-penpot true)
         ;; owner of a team with 3 members — must be transferred
         multi-team (make-team team-id :is-owner true :num-members 3)
         result     (calculate-valid-teams [default multi-team] default-id)]
@@ -1247,7 +1572,7 @@
 (t/deftest calculate-valid-teams-non-owner-multi-member-team
   (let [default-id (uuid/random)
         team-id    (uuid/random)
-        default    (make-team default-id)
+        default    (make-team default-id :is-owner true :is-your-penpot true)
         ;; non-owner member of a team with 2 members — can just exit
         exit-team  (make-team team-id :is-owner false :num-members 2)
         result     (calculate-valid-teams [default exit-team] default-id)]
@@ -1260,7 +1585,7 @@
         solo-id      (uuid/random)
         transfer-id  (uuid/random)
         exit-id      (uuid/random)
-        default      (make-team default-id)
+        default      (make-team default-id :is-owner true :is-your-penpot true)
         solo-team    (make-team solo-id     :is-owner true  :num-members 1)
         transfer-team (make-team transfer-id :is-owner true  :num-members 2)
         exit-team    (make-team exit-id     :is-owner false :num-members 3)
@@ -1269,6 +1594,39 @@
     (t/is (= [transfer-id] (map :id (:valid-teams-to-transfer result))))
     (t/is (= [exit-id] (map :id (:valid-teams-to-exit result))))
     (t/is (= default-id (:id (:valid-default-team result))))))
+
+(t/deftest calculate-valid-teams-rejects-non-personal-default-team
+  (let [default-id  (uuid/random)
+        team-id     (uuid/random)
+        default     (make-team default-id :is-owner true :is-your-penpot true :num-members 1)
+        normal-team (make-team team-id :is-owner false :is-your-penpot false :num-members 2)
+        result      (calculate-valid-teams [default normal-team] team-id)]
+    (t/is (nil? (:valid-default-team result)))
+    (t/is (contains? (:valid-teams-to-delete-ids result) default-id))
+    (t/is (empty? (:valid-teams-to-transfer result)))
+    (t/is (= [team-id] (map :id (:valid-teams-to-exit result))))))
+
+(t/deftest calculate-valid-teams-rejects-non-owned-personal-default-team
+  (let [own-id       (uuid/random)
+        foreign-id   (uuid/random)
+        own-team     (make-team own-id :is-owner true :is-your-penpot true :num-members 1)
+        foreign-team (make-team foreign-id :is-owner false :is-your-penpot true :num-members 2)
+        result       (calculate-valid-teams [own-team foreign-team] foreign-id)]
+    (t/is (nil? (:valid-default-team result)))
+    (t/is (contains? (:valid-teams-to-delete-ids result) own-id))
+    (t/is (empty? (:valid-teams-to-transfer result)))
+    (t/is (= [foreign-id] (map :id (:valid-teams-to-exit result))))))
+
+(t/deftest calculate-valid-teams-accepts-owned-personal-default-team
+  (let [own-id       (uuid/random)
+        foreign-id   (uuid/random)
+        own-team     (make-team own-id :is-owner true :is-your-penpot true :num-members 1)
+        foreign-team (make-team foreign-id :is-owner false :is-your-penpot true :num-members 2)
+        result       (calculate-valid-teams [own-team foreign-team] own-id)]
+    (t/is (= own-team (:valid-default-team result)))
+    (t/is (empty? (:valid-teams-to-delete-ids result)))
+    (t/is (empty? (:valid-teams-to-transfer result)))
+    (t/is (= [foreign-id] (map :id (:valid-teams-to-exit result))))))
 
   ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Integration: combined delete + leave
