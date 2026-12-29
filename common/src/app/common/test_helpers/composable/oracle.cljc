@@ -542,14 +542,16 @@
                        main-parent (get main-objects (:parent-id main))
                        ;; a group or bool takes its bounds and turn from its children,
                        ;; so they take their place from the board around it, or from
-                       ;; the nearest group or bool on the way that authors its geometry
+                       ;; the nearest group or bool on the way that authors its
+                       ;; geometry or its flip, which mirrors them with it
                        [parent main-parent]
                        (if (ctl/any-layout? (get objects (:frame-id shape)))
                          [parent main-parent]
                          (loop [parent parent main-parent main-parent]
                            (if (and (#{:group :bool} (:type parent))
                                     (#{:group :bool} (:type main-parent))
-                                    (not (contains? (:touched parent) :geometry-group)))
+                                    (not (contains? (:touched parent) :geometry-group))
+                                    (not (contains? (:touched parent) :flip-group)))
                              (recur (get objects (:parent-id parent)) (get main-objects (:parent-id main-parent)))
                              [parent main-parent])))
                        ;; a reset refreshes its subtree from the loaded library while
@@ -593,10 +595,11 @@
                        placed (if content
                                 ;; Content supplies size about the first corner,
                                 ;; which a turned or flipped head keeps; an
-                                ;; unturned one keeps its untransformed top-left.
+                                ;; unturned one keeps its untransformed top-left,
+                                ;; as does one anchored at its own corner.
                                 (cond-> (gsh/transform-shape
                                          placed (ctm/change-size placed (:width content) (:height content)))
-                                  (gmt/unit? (or (:transform placed) (gmt/matrix)))
+                                  (or pending-turn? (gmt/unit? (or (:transform placed) (gmt/matrix))))
                                   (gsh/absolute-move (gpt/point (get-in placed [:selrect :x])
                                                                 (get-in placed [:selrect :y]))))
                                 placed)
@@ -604,7 +607,11 @@
                        placed (cond-> placed
                                 (and (some? main) (contains? (:touched shape) :flip-group)
                                      (not (#{:group :bool} (:type shape))))
-                                (geom/mirrored-like shape))]
+                                (geom/mirrored-like shape)
+
+                                (and (some? main) (contains? (:touched shape) :flip-group)
+                                     (#{:group :bool} (:type shape)))
+                                (geom/group-mirrored-like shape))]
                    (with-derived-geometry objects shape placed centred?))))]
        (expected shape #{})))))
 

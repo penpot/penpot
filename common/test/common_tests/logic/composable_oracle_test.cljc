@@ -599,3 +599,34 @@
     (t/is (some? child))
     (t/is (thrown? #?(:clj Exception :cljs js/Error)
                    (oracle/check (tm/with-file situation changed) (:model result))))))
+
+(t/deftest oracle-places-the-shapes-of-a-copy-group-that-owns-only-its-flip
+  ;; the group mirrors its shapes with it: a text one keeps the order of its
+  ;; corners, so one that does not follow is seen in place of its mirror
+  (let [situation (tm/make-situation
+                   (-> (thf/sample-file :file)
+                       (tho/add-frame :main-root)
+                       (ths/add-sample-shape :main-text :type :text :grow-type :auto-height
+                                             :parent-label :main-root :x 0 :y 0 :width 70 :height 25)
+                       (tho/add-rect :main-rect :parent-label :main-root :x 80 :y 0 :width 20 :height 25)
+                       (thc/make-component :component :main-root)
+                       (thc/instantiate-component :component :copy-root)))
+        grouped   (-> situation (r/step (n/edit-structure :group [:main-text :main-rect])) r/settle)
+        group-id  (first (:shapes (tm/resolve-shape grouped :copy-root)))
+        flipped   (-> grouped (r/step (n/transform-shape (constantly group-id) :flip-x nil)) r/settle)
+        group     (tm/shape-by-id flipped group-id)
+        text      (some #(let [shape (tm/shape-by-id flipped %)] (when (= :text (:type shape)) shape)) (:shapes group))
+        model     {(:id group) {:flip-group {:flip-x true :flip-y false}}}
+        ;; the text where the mirror takes it, but not mirrored itself
+        broken    (tm/with-file flipped
+                    (let [file (tm/file flipped)]
+                      (update-in file [:data :pages-index (:id (thf/current-page file)) :objects (:id text) :points]
+                                 (fn [[a b c d]] [b a d c]))))
+        invariant (fn [situation]
+                    (try (oracle/check situation model)
+                         (catch #?(:clj Exception :cljs :default) error
+                           (select-keys (ex-data error) [:invariant :shape :group]))))]
+    (t/is (= #{:flip-group} (:touched group)))
+    (t/is (nil? (invariant flipped)))
+    (t/is (= {:invariant :I4 :group :geometry-group :shape (:name text)}
+             (invariant broken)))))

@@ -4655,3 +4655,47 @@
   ;; the copy around it: the nested copy mirrors with it and keeps its override
   (t/is (map? (cg/run {:world [3 2 {:variants true :text-styles true :layout nil :variant-diff false :layout-item-margins false :grid-square false :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:transform 20 4 0 4] [:transform 21 16 0 18] [:switch 3 0 0 0] [:edit 26 0 1 1] [:update-main 26]]}))))
+
+(t/deftest ^:generative generated-a-swapped-head-left-by-a-detach-keeps-the-flip-of-its-slot
+  ;; the main of its slot shows a flip, which its own main lacks: once the
+  ;; detach takes the slot away, the head keeps that flip as its own
+  (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true :layout-children false}]
+                       :ops [[:transform 1 4 0 0] [:switch 3 0 0 0] [:duplicate 0 0 0 0] [:detach 2 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-copy-grid-that-shrinks-makes-room-before-it-fits-its-own-cells
+  ;; a main grid that loses a row leaves a copy with its own columns too few
+  ;; cells: it adds a column, and the cell the copy aligned takes it
+  (t/is (map? (cg/run {:world [2 1 {:variants true :layout :grid :layout-item-margins false :grid-square true :rich-variants true :layout-children true :grid-empty false :layout-copies true :text true}]
+                       :ops [[:grid-track 9 23 0 0] [:grid-cell 2 2 0 0] [:grid-track 0 2 0 0]]}))))
+
+(t/deftest ^:generative generated-a-swap-under-a-pending-library-turn-keeps-its-mirrored-corner
+  ;; the library turned the parent, which the copy has not taken yet: the
+  ;; small head swapped in sits at the mirrored corner of the place it takes
+  (t/is (map? (cg/run {:world [2 0 {:library true :stale-libraries true :library-dependency true :library-text true}]
+                       :ops [[:swap 3 0 0 0] [:library-transform 13 4 4 0] [:library-delete 1] [:library-sync] [:library-restore 1]
+                             [:library-sync] [:library-transform 5 3 4 0] [:swap 8 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-switch-out-of-a-mirrored-variant-carries-the-flip-of-a-child
+  ;; an update mirrored the whole old main: within their boards both mains
+  ;; show the icon alike, so the flip the copy authors on it carries
+  (t/is (map? (cg/run {:world [2 0 {:variants true :text-styles true :layout :flex :layout-item-margins false :grid-square false :library true :rich-variants true :layout-children true :grid-empty false :layout-copies true :text true}]
+                       :ops [[:swap 23 0 0 0] [:transform 0 22 0 19] [:transform 2 4 0 17] [:edit 0 0 1 1] [:update-main 0]
+                             [:nest 4 0 0 0] [:switch 12 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-swapped-head-pasted-out-keeps-the-constraints-of-its-slot
+  ;; a swapped head shows the fixed scroll that the replaced head authors;
+  ;; pasted out of its copy it keeps it as its own, as a detach does
+  (t/is (map? (cg/run {:world [2 1 {:variants true :layout :grid :layout-item-margins false :grid-square false :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:switch 3 0 0 0] [:style 12 7 1] [:paste 11 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-text-in-a-copy-group-follows-the-flip-of-the-group
+  ;; a flip in place is all the group overrides, and its text follows the
+  ;; mirror of the group, though it authors none
+  (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true :layout-children false}]
+                       :ops [[:move 0 0 0 0] [:add-child 1] [:structure 1 0 0] [:transform 4 4 0 7]]}))))
+
+(t/deftest ^:generative generated-a-copy-of-a-flipped-main-left-in-a-flipped-turned-board-authors-no-turn
+  ;; detaching the copy around it leaves the head pointing as its flipped main
+  ;; does in that board, so its turn is no override
+  (t/is (map? (cg/run {:world [2 2 {:tokens true :variants true :rich-variants true :text true :layout nil :layout-copies true}]
+                       :ops [[:transform 7 4 0 4] [:transform 9 4 0 0] [:rotate 7 0 0 0] [:detach 7 0 0 0]]}))))

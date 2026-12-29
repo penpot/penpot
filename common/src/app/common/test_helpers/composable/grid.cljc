@@ -246,6 +246,18 @@
                        (<= 1 (:column %) (+ (:column %) (:column-span %) -1) columns)) cells))
     true))
 
+(defn- with-room
+  "The grid `context` with the tracks it adds along its flow until each of
+   its `children` has a cell."
+  [{:keys [direction] :as context} children]
+  (if (zero? children)
+    context
+    (let [{:keys [rows columns] :as context} (-> context (update :rows max 1) (update :columns max 1))
+          needed (fn [tracks] (quot (+ children tracks -1) tracks))]
+      (if (= :column direction)
+        (assoc context :rows (max rows (needed columns)))
+        (assoc context :columns (max columns (needed rows)))))))
+
 (defn settle-cells
   "Predict inherited and automatic track growth from prior cells, reference
    context and child identities. Result cell values never supply expectations.
@@ -271,6 +283,8 @@
          ;; inherited tracks that shrink move or shorten the cells
          shrunk?       (and prior context
                             (or (< (:rows context) (:rows prior)) (< (:columns context) (:columns prior))))
+         ;; the tracks its children need come before the cells are fitted
+         context       (cond-> context shrunk? (with-room (count participating)))
          ;; a default cell past the shrunk tracks gives its children back, to
          ;; take a free cell or a grown track; the others are fitted
          beyond?       (fn [cell]

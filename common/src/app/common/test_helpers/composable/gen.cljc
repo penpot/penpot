@@ -1315,9 +1315,13 @@
                     (inherit-skipped-groups objects id after-objects new-head levels next-ref)
 
                     ;; out of every copy level, a swapped head is a plain copy of the
-                    ;; component it shows
+                    ;; component it shows, as is a copy of one
                     (and new-head (pos? levels))
-                    (update new-head dissoc :swap-group))
+                    (update new-head dissoc :swap-group)
+
+                    ;; and the placement its slot gave it is its own
+                    (and new-head (pos? levels) (ctk/swapped? shape))
+                    (update new-head shadow/rehead-swapped shape main))
             ;; a copy pasted on the page keeps the geometry it showed: what it
             ;; authored, now where it lands, and the orientation and size another
             ;; parent gave it, which its main's need not be
@@ -1400,9 +1404,16 @@
                (let [modifiers (case kind
                                  :resize (ctm/change-size shape nil (:value op))
                                  :rotate (n/geometry-modifiers shape :rotate (:angle op))
-                                 (n/geometry-modifiers shape (:action op) (:value op)))]
-                 (not (gsh/close-attrs? :points (:points shape)
-                                        (:points (gsh/transform-shape shape modifiers)) 1e-10))))
+                                 (n/geometry-modifiers shape (:action op) (:value op)))
+                     moves?    (fn [shape]
+                                 (let [corners (:points (gsh/transform-shape shape modifiers))]
+                                   (not (every? (fn [point] (some #(gpt/close? point %) corners)) (:points shape)))))]
+                 ;; a flip in place only goes around the same corners the other
+                 ;; way, but one of a group moves the shapes it holds
+                 (->> (cfh/get-children-ids-with-self objects id)
+                      (map #(get objects %))
+                      (remove #(#{:group :bool} (:type %)))
+                      (some moves?))))
           (reduce (fn [model child-id]
                     (let [child (get after-objects child-id)]
                       (if (and (:shape-ref child) (not (#{:group :bool} (:type child)))

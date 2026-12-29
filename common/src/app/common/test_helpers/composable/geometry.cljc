@@ -51,6 +51,24 @@
                :flip-x (:flip-x shape) :flip-y (:flip-y shape)
                :rotation (:rotation placed))))))
 
+(defn group-mirrored-like
+  "The group `placed` mirrored around its center on its own axes to point them
+   as the group `shape` does: a group keeps its mirror in the transform,
+   whatever its flags say. As it is when no mirror takes one to the other."
+  [placed shape]
+  (let [axes     (orientation-matrix placed)
+        target   (orientation-matrix shape)
+        center   (gsh/shape->center placed)
+        reflects (map (fn [[x y]]
+                        (gmt/multiply axes (gmt/scale-matrix (gpt/point x y)) (gmt/inverse axes)))
+                      [[-1 1] [1 -1] [-1 -1]])
+        reflect  (when-not (gmt/close? axes target)
+                   (first (filter #(gmt/close? (gmt/multiply % axes) target) reflects)))]
+    (if (nil? reflect)
+      placed
+      (-> (gsh/apply-transform placed (gmt/transform-in center reflect))
+          (assoc :flip-x (:flip-x shape) :flip-y (:flip-y shape) :rotation (:rotation shape))))))
+
 (defn same-placed-axes?
   "Whether `a`, moved from its parent `a-parent` into `a-target`, points its
    axes as `b` does moved from `b-parent` into `b-target`. A mirror stores
