@@ -35,7 +35,8 @@
         and exists (select 1
                       from team_profile_rel as tpr
                      where tpr.team_id = p.team_id
-                       and tpr.profile_id = ppr.profile_id)
+                       and tpr.profile_id = ppr.profile_id
+                       and tpr.can_edit is true)
         and (ppr.is_admin = true or
              ppr.is_owner = true or
              ppr.can_edit = true)
