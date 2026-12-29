@@ -377,7 +377,7 @@
   (t/is (= {:direction :row :row-gap 0 :column-gap 0}
            (stack-params [[0 0 100 100]]))))
 
-;; ---- calculate-params with rotated and hidden shapes ----
+;; ---- calculate-params with rotated, hidden and absolute shapes ----
 
 (defn- rotate
   "`shape` rotated `angle` degrees around `center`."
@@ -387,12 +387,13 @@
 (defn- rect-shape
   "A rectangle at [x y width height] in `parent`, rotated around its own
   centre by `rotation` degrees."
-  [parent [x y width height] & {:keys [rotation hidden]}]
+  [parent [x y width height] & {:keys [rotation hidden absolute]}]
   (let [shape (cts/setup-shape {:type :rect :parent-id (:id parent) :frame-id (:id parent)
                                 :x x :y y :width width :height height})]
     (cond-> shape
       rotation (rotate (gco/shape->center shape) rotation)
-      hidden   (assoc :hidden true))))
+      hidden   (assoc :hidden true)
+      absolute (assoc :layout-item-absolute true))))
 
 (defn- params-of
   "What `calculate-params` returns for `shapes` in `parent`, bottom layer
@@ -453,6 +454,23 @@
     (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :hidden true)
                                    (rect-shape parent [0 60 100 40] :hidden true)])))))
 
+(t/deftest calculate-params-leaves-absolute-shapes-out
+  ;; The absolute one is far to the right and above the column, so it
+  ;; would change the direction, the gap and the padding
+  (let [parent (board 0 0 2000 1000)
+        column [(rect-shape parent [20 150 100 40])
+                (rect-shape parent [20 90 200 40])
+                (rect-shape parent [20 30 300 40])]
+        params (params-of parent (conj column (rect-shape parent [1000 0 10 10] :absolute true)))]
+    (t/is (= :column (:layout-flex-dir params)))
+    (t/is (= {:row-gap 20 :column-gap 0} (:layout-gap params)))
+    (t/is (= {:p1 30 :p2 20 :p3 30 :p4 20} (:layout-padding params)))))
+
+(t/deftest calculate-params-only-absolute-shapes-gives-nothing
+  (let [parent (board 0 0 1000 1000)]
+    (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :absolute true)
+                                   (rect-shape parent [0 60 100 40] :absolute true)])))))
+
 ;; ---- layout-initializer, order of the children ----
 
 (defn- board-with
@@ -507,6 +525,13 @@
                                             ["hidden" [0 500 10 10] {:hidden true}]
                                             ["bottom" [0 120 100 40]]
                                             ["top"    [0 0 300 40]]])))))
+
+(t/deftest flex-layout-keeps-absolute-children-at-their-index
+  (t/is (= [:column ["bottom" "absolute" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle"   [0 60 200 40]]
+                                            ["absolute" [1000 0 10 10] {:layout-item-absolute true}]
+                                            ["bottom"   [0 120 100 40]]
+                                            ["top"      [0 0 300 40]]])))))
 
 (t/deftest flex-layout-keeps-the-order-of-children-without-a-clear-axis
   (t/is (= [:row-reverse ["c" "a" "d" "b"]]

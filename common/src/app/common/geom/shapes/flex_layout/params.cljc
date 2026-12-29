@@ -11,7 +11,8 @@
    [app.common.geom.rect :as grc]
    [app.common.geom.shapes.common :as gco]
    [app.common.math :as mth]
-   [app.common.types.shape-tree :as ctt]))
+   [app.common.types.shape-tree :as ctt]
+   [app.common.types.shape.layout :as ctl]))
 
 (defn- direction-from-vector
   "The direction closest to `vector`, the sum of the vectors from the
@@ -164,8 +165,8 @@
    (calculate-params objects shapes nil))
 
   ([objects shapes parent]
-   ;; hidden shapes take no part in the layout
-   (when-let [shapes (seq (remove :hidden shapes))]
+   ;; hidden and absolute shapes take no part in the layout
+   (when-let [shapes (seq (remove ctl/position-absolute? shapes))]
      (let [rects     (into {} (map (juxt :id #(layout-rect % parent))) shapes)
 
            points
