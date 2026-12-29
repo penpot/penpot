@@ -1309,7 +1309,8 @@
    shape, in the groups it does not override, other than its placement:
    the copy only shows those, maybe from an older version of the main. A
    text keeps from its content the styles it overrides, and the tokens
-   follow their attributes."
+   follow their attributes: those of the radius name the corners as the copy
+   shows them, which mirrors the main's when their flips differ."
   [shape-inst shape-main]
   (let [touched (or (:touched shape-inst) #{})
         type    (:type shape-inst)
@@ -1323,7 +1324,9 @@
     (cond-> (reduce #(assoc %1 %2 (get shape-main %2)) shape-inst attrs)
       (seq tokens)
       (assoc :applied-tokens (merge (apply dissoc (:applied-tokens shape-inst) tokens)
-                                    (select-keys (:applied-tokens shape-main) tokens)))
+                                    (-> (:applied-tokens shape-main)
+                                        (ctsr/tokens-in-orientation shape-main shape-inst)
+                                        (select-keys tokens))))
 
       (and (cfh/text-shape? shape-inst) (contains? touched :content-group))
       (assoc :content (txt/merge-overrides (:content shape-inst) (:content shape-main)

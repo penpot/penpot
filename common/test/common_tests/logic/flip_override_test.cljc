@@ -322,3 +322,25 @@
                   (add-flip-overrides old {}))]
     (t/is (= #{:geometry-group} (:touched (ths/get-shape file :copy-star))))
     (t/is (cfcp/deferred? (:data file)))))
+
+(t/deftest update-main-from-a-mirrored-copy-keeps-the-radius-tokens-on-their-corners
+  ;; the board around the copy mirrors it, so it shows the corner of the token
+  ;; on its other side: updating the main leaves the token on its corner
+  (let [file  (-> (thf/sample-file :file1)
+                  (tho/add-frame :main-root :width 100 :height 100
+                                 :r1 0 :r2 8 :r3 0 :r4 0 :applied-tokens {:r2 "radius.s"})
+                  (thc/make-component :component1 :main-root)
+                  (tho/add-frame :board :x 500 :y 0 :width 300 :height 300)
+                  (thc/instantiate-component :component1 :copy-root :parent-label :board)
+                  (transform :board :flip-x))
+        shown (ths/get-shape file :copy-root)
+        main  (-> file
+                  (ths/update-shape :copy-root :opacity 0.5)
+                  (update-main :copy-root)
+                  (ths/get-shape :main-root))]
+    (t/is (true? (:flip-x shown)))
+    (t/is (= {:r1 "radius.s"} (:applied-tokens shown)))
+    (t/is (= 0.5 (:opacity main)))
+    (t/is (not (:flip-x main)))
+    (t/is (= [0 8 0 0] (mapv #(get main %) [:r1 :r2 :r3 :r4])))
+    (t/is (= {:r2 "radius.s"} (:applied-tokens main)))))

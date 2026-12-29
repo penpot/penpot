@@ -4711,3 +4711,12 @@
   ;; cells, without taking an empty one of them on its way
   (t/is (map? (cg/run {:world [3 0 {:text true :text-styles true :layout :grid :layout-children true :layout-item-margins false :grid-square true :grid-empty false :pages false}]
                        :ops [[:style 1 35 1] [:grid-direction 0 0 1 1] [:grid-cell 0 0 0 1] [:remove-child 0 0 0 0] [:move 4 0 0 0]]}))))
+
+(t/deftest ^:generative generated-update-main-from-a-mirrored-copy-keeps-the-radius-tokens-of-the-main
+  ;; a copy its board mirrors shows the radius tokens of its main on the other
+  ;; corners, and updating the main leaves them where the main has them
+  (t/is (map? (cg/run {:world [3 2 {:tokens true :variants true :rich-variants true :text true :layout nil :layout-copies true}]
+                       :ops [[:apply-token 17 0] [:token-value 0 0 0] [:text-style 14 0 1] [:nest 8 0 0 0]
+                             [:transform 6 0 0 7] [:move 17 0 0 0] [:transform 12 4 0 0] [:delete 1 0 0 0]
+                             [:apply-token 8 0] [:token-value 0 0 0] [:apply-token 17 0] [:style 17 3 0 1]
+                             [:edit 3 0 1 1] [:update-main 3]]}))))
