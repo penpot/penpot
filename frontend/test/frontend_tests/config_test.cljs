@@ -10,6 +10,8 @@
    [app.common.uri :as u]
    [app.config :as cf]
    [app.main.worker :as main-worker]
+   [app.util.globals :refer [global]]
+   [app.util.object :as obj]
    [app.util.worker :as uw]
    [app.worker.impl :as worker]
    [cljs.test :as t :include-macros true]))
@@ -151,3 +153,20 @@
   (t/testing "outside devenv, no default is injected and the flags defaults apply"
     (t/is (contains? (flags/parse flags/default (apply-devenv-defaults false []))
                      :admin-console))))
+
+(defn- with-cookie-banner-hook
+  [hook f]
+  (let [previous (obj/get global "showCookieSettingsPanel")]
+    (try
+      (obj/set! global "showCookieSettingsPanel" hook)
+      (f)
+      (finally
+        (obj/set! global "showCookieSettingsPanel" previous)))))
+
+(t/deftest cookie-settings-open-through-the-host-hook
+  (let [calls (atom 0)]
+    (with-cookie-banner-hook #(swap! calls inc) cf/show-cookie-settings)
+    (t/is (= 1 @calls))))
+
+(t/deftest cookie-settings-do-nothing-without-the-cookie-banner
+  (t/is (nil? (with-cookie-banner-hook js/undefined cf/show-cookie-settings))))

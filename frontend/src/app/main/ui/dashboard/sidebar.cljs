@@ -623,6 +623,13 @@
         (mf/use-fn
          #(on-click :settings-profile %))
 
+        handle-cookie-settings
+        (mf/use-fn
+         (fn [event]
+           (dom/stop-propagation event)
+           (reset! show-profile-menu* false)
+           (cf/show-cookie-settings)))
+
         on-menu-click
         (mf/use-fn
          (fn [event]
@@ -737,6 +744,12 @@
          [:span {:class (stl/css :item-name)} (tr "labels.about-penpot")]
          [:span {:class (stl/css :menu-version) :title version} version]]
         [:> icon* {:icon-id i/arrow :class (stl/css :open-arrow)}]]
+
+       (when cf/saas?
+         [:> dropdown-menu-item* {:class (stl/css :profile-dropdown-item)
+                                  :on-click handle-cookie-settings
+                                  :data-testid "cookie-settings-opt"}
+          (tr "labels.cookie-settings")])
 
        [:li {:class (stl/css :profile-separator)}]
 

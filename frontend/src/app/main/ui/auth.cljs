@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.config :as cf]
    [app.main.data.auth :as da]
    [app.main.store :as st]
    [app.main.ui.auth.login :refer [login-page*]]
@@ -74,7 +75,13 @@
         [:> recovery-page* {:params params}])
 
       (when (= section :auth-register)
-        [:> terms-service-privacy-policy*])]]))
+        [:> terms-service-privacy-policy*])
+
+      (when cf/saas?
+        [:button {:type "button"
+                  :class (stl/css :cookie-settings)
+                  :on-click cf/show-cookie-settings}
+         (tr "labels.cookie-settings")])]]))
 
 
 (mf/defc auth-page*

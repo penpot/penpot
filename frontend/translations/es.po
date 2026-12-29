@@ -3212,6 +3212,10 @@ msgstr "Continuar"
 msgid "labels.continue-with-penpot"
 msgstr "Puedes continuar con una cuenta de Penpot"
 
+#: src/app/main/ui/auth.cljs, src/app/main/ui/dashboard/sidebar.cljs, src/app/main/ui/viewer/header.cljs
+msgid "labels.cookie-settings"
+msgstr "Configuración de cookies"
+
 #: src/app/main/ui/components/copy_button.cljs:48
 msgid "labels.copy"
 msgstr "Copiar"
