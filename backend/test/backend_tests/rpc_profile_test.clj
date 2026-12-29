@@ -2248,6 +2248,25 @@
       (t/is (= (:email profile)
                (:email (th/db-get :profile {:id (:id profile)})))))))
 
+(t/deftest email-change-confirm-old-rejects-email-taken-before-confirmation
+  (with-mocks [mock {:target 'app.email/send-template :return nil}]
+    (let [profile      (th/create-profile* 1)
+          new-email    "user1@example.com"
+          _request     (th/command! {::th/type :request-email-change
+                                     ::rpc/profile-id (:id profile)
+                                     :email new-email})
+          request-mail (second (first (:call-args-list @mock)))
+          _other       (th/create-profile* 2 {:email new-email})
+          out          (th/command! {::th/type :verify-token
+                                     :token (:token request-mail)})]
+      (t/is (th/ex-info? (:error out)))
+      (t/is (th/ex-of-type? (:error out) :validation))
+      (t/is (th/ex-of-code? (:error out) :email-already-exists))
+      (t/is (= 1 (:call-count @mock)))
+      (t/is (= "change-email" (::eml/template request-mail)))
+      (t/is (= (:email profile)
+               (:email (th/db-get :profile {:id (:id profile)})))))))
+
 (t/deftest email-change-confirm-new-rejects-email-taken-between-steps
   (with-mocks [mock {:target 'app.email/send-template :return nil}]
     (let [profile   (th/create-profile* 1)
