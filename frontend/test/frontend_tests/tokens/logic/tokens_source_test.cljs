@@ -432,6 +432,33 @@
        (ptk/emit! store (dwtc/finalize))
        (rx/dispose! store)))))
 
+(t/deftest ^:async an-interrupted-propagation-of-the-tokens-source-is-not-recorded
+  (reset! sync-status-calls [])
+  (await
+   (mock/with-mocks*
+     {rp/cmd!  rpc-stub
+      rx/timer mock/timer-mock}
+     (let [{:keys [library file]} (setup-closed-file 3000)
+           library (update-in library [:data :tokens-lib]
+                              #(-> %
+                                   (ctob/add-set (ctob/make-token-set :id (cthi/new-id! :other-set)
+                                                                      :name "other-set"))
+                                   (ctob/add-token (cthi/id :other-set)
+                                                   (ctob/make-token :id (cthi/new-id! :other-blue)
+                                                                    :name "blue"
+                                                                    :type :color
+                                                                    :value "#0000ff"))))
+           store   (ths/setup-store file {:libraries [library]})
+           total   (count-propagations store)]
+       (open-file store file)
+       ;; The user activates another set while the tokens resolve
+       (ptk/emit! store (dwtl/toggle-token-set (cthi/id :other-set)))
+       (await (wait-propagated store total))
+       (await (async/settle))
+       (t/is (empty? @sync-status-calls) "the next opening tries again")
+       (ptk/emit! store (dwtc/finalize))
+       (rx/dispose! store)))))
+
 (t/deftest ^:async the-tokens-source-waits-for-the-page-opened-meanwhile
   (reset! sync-status-calls [])
   (await

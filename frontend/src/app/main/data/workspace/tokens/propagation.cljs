@@ -239,8 +239,9 @@
   (ptk/data-event ::page-done {:scope-id scope-id}))
 
 (defn- propagation-failed
-  "Event emitted when a propagation, or one of its pages, fails: some
-  shapes may keep an older value."
+  "Event emitted when a propagation, or one of its pages, fails or is
+  skipped because the run is out of date: some shapes may keep an older
+  value."
   []
   (ptk/data-event ::propagation-failed))
 
@@ -272,7 +273,8 @@
             (fn []
               (if-not (and (run-current? state (:guard scope))
                            (dsh/lookup-page state (:page-id scope)))
-                (rx/of (dwtpr/work-done (:units scope 0))
+                (rx/of (propagation-failed)
+                       (dwtpr/work-done (:units scope 0))
                        (page-done scope-id))
                 (let [whole?  (and (nil? (:targets scope))
                                    (not (:thumbnails-only? scope))
@@ -578,7 +580,7 @@
                     (if (or (nil? changed) (seq changed))
                       (propagate state stream resolved changed opts)
                       finish))
-                   finish)))
+                   (rx/concat (rx/of (propagation-failed)) finish))))
               (rx/catch #(rx/concat (rx/of (propagation-failed)) finish done (rx/throw %))))
          done)))))
 
