@@ -4727,3 +4727,9 @@
   (t/is (map? (cg/run {:world [3 3 {:variants true :text-styles true :scale true :layout nil :variant-diff false :grid-square false :copies 3 :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
                        :ops [[:swap 0 0 0 0] [:rotate 1 0 2 0] [:make-variant 1 0 0 0] [:update-main 0 0 0 0]
                              [:transform 1 5 0 3] [:variant-property 0 0 0 0] [:switch 4]]}))))
+
+(t/deftest ^:generative generated-a-flip-in-place-in-a-laid-out-copy-group-authors-only-the-flip
+  ;; nothing moves in the bool a flex layout places, so the shapes of the copy
+  ;; author no geometry
+  (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout :flex :layout-copies true :layout-children true}]
+                       :ops [[:structure 2 4 3 0] [:transform 5 16 0 12]]}))))

@@ -344,3 +344,46 @@
     (t/is (not (:flip-x main)))
     (t/is (= [0 8 0 0] (mapv #(get main %) [:r1 :r2 :r3 :r4])))
     (t/is (= {:r2 "radius.s"} (:applied-tokens main)))))
+
+(t/deftest a-flip-in-place-in-a-laid-out-copy-group-marks-only-the-flip
+  ;; a flex layout places the group; a flip in place moves none of its
+  ;; shapes, so the arrangement of the copy stays that of its main
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-frame :main-root :width 200 :height 100
+                                   :layout :flex :layout-flex-dir :row)
+                    (tho/add-group :main-group :parent-label :main-root)
+                    (tho/add-rect :main-a :parent-label :main-group :x 0 :y 0 :width 50 :height 50)
+                    (tho/add-rect :main-b :parent-label :main-group :x 60 :y 0 :width 60 :height 30)
+                    (thc/make-component :component1 :main-root)
+                    (thc/instantiate-component :component1 :copy-root
+                                               :children-labels [:copy-group :copy-a :copy-b]))
+        flipped (transform file :copy-a :flip-x)
+        moved   (transform file :copy-a :move [10 0])
+        touched (fn [file label] (:touched (ths/get-shape file label)))]
+    (t/is (true? (:flip-x (ths/get-shape flipped :copy-a))))
+    (t/is (= #{:flip-group} (touched flipped :copy-a)))
+    (t/is (empty? (touched flipped :copy-b)))
+    ;; a move changes the arrangement, which every shape then keeps
+    (t/is (= #{:geometry-group} (touched moved :copy-a)))
+    (t/is (= #{:geometry-group} (touched moved :copy-b)))))
+
+(t/deftest a-flip-of-a-copy-carries-the-shape-in-the-middle-of-its-laid-out-group
+  ;; :main-b sits in the middle of its group, so a flip of the copy leaves its
+  ;; corners where they are and moves the others: the arrangement is the same
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-frame :main-root :width 200 :height 100
+                                   :layout :flex :layout-flex-dir :row)
+                    (tho/add-group :main-group :parent-label :main-root)
+                    (tho/add-rect :main-a :parent-label :main-group :x 0 :y 0 :width 40 :height 50)
+                    (tho/add-rect :main-b :parent-label :main-group :x 80 :y 0 :width 40 :height 50)
+                    (tho/add-rect :main-c :parent-label :main-group :x 160 :y 0 :width 40 :height 50)
+                    (thc/make-component :component1 :main-root)
+                    (thc/instantiate-component :component1 :copy-root
+                                               :children-labels [:copy-group :copy-a :copy-b :copy-c]))
+        flipped (transform file :copy-root :flip-x)
+        corners (fn [file label] (set (map (juxt :x :y) (:points (ths/get-shape file label)))))]
+    (t/is (= (corners file :copy-b) (corners flipped :copy-b)))
+    (t/is (= (corners file :copy-a) (corners flipped :copy-c)))
+    (t/is (= #{:flip-group} (:touched (ths/get-shape flipped :copy-root))))
+    (doseq [label [:copy-a :copy-b :copy-c]]
+      (t/is (empty? (:touched (ths/get-shape flipped label)))))))

@@ -500,15 +500,21 @@
   #{:x :y :width :height :selrect :points :transform :transform-inverse
     :rotation :flip-x :flip-y :content-scale})
 
+(defn- same-corners?
+  "Whether two shapes cover the same corners, in any order: a flip in place
+   goes around them the other way."
+  [shape other]
+  (let [corners (:points other)]
+    (and (= (count (:points shape)) (count corners))
+         (every? (fn [point] (some #(gpt/close? point %) corners)) (:points shape)))))
+
 (defn- same-placement?
   "Whether two shapes cover the same corners with the same transform, so
    they differ at most in how rotation and flips decompose it."
   [shape other]
-  (let [corners   (:points other)
-        transform (or (:transform shape) (gmt/matrix))
+  (let [transform (or (:transform shape) (gmt/matrix))
         other-tf  (or (:transform other) (gmt/matrix))]
-    (and (= (count (:points shape)) (count corners))
-         (every? (fn [point] (some #(gpt/close? point %) corners)) (:points shape))
+    (and (same-corners? shape other)
          (every? #(mth/close? (get transform %) (get other-tf %)) [:a :b :c :d]))))
 
 (defn- laid-group
@@ -529,25 +535,26 @@
    places, when a transform changes one of them: the transform changes the
    group's bounds and the layout moves the group back, moving every shape in
    it, so the arrangement only survives sync as their own geometry. The
-   groups and bools take their bounds from them."
+   groups and bools take their bounds from them. A flip in place moves
+   nothing, and leaves the arrangement as it is."
   [changes before ids]
   (let [objects (pcb/get-objects changes)
+        changed? (fn [id]
+                   (not (gsh/close-attrs? :points (:points (get before id)) (:points (get objects id)))))
+        moved?   (fn [id]
+                   (not (same-corners? (get before id) (get objects id))))
         groups  (into #{}
                       (keep (fn [id]
-                              (let [shape (get objects id)
-                                    old   (get before id)]
-                                (when (and (:shape-ref shape) old
-                                           (not (gsh/close-attrs? :points (:points old) (:points shape))))
+                              (let [shape (get objects id)]
+                                (when (and (:shape-ref shape) (get before id) (changed? id))
                                   (when-let [group (laid-group objects shape)]
                                     ;; the arrangement changes when some of its shapes move and
                                     ;; others stay; a transform of the whole group, or of the
-                                    ;; board that holds it, carries them all
-                                    (let [moved? (fn [id]
-                                                   (not (gsh/close-attrs? :points (:points (get before id))
-                                                                          (:points (get objects id)))))
-                                          shapes (remove #(#{:group :bool} (:type (get objects %)))
+                                    ;; board that holds it, carries them all, even one that a
+                                    ;; flip mirrors in place
+                                    (let [shapes (remove #(#{:group :bool} (:type (get objects %)))
                                                          (cfh/get-children-ids objects (:id group)))]
-                                      (when (and (some moved? shapes) (not-every? moved? shapes))
+                                      (when (and (some moved? shapes) (not-every? changed? shapes))
                                         (:id group))))))))
                       ids)
         authored (into []
