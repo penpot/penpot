@@ -167,6 +167,17 @@
   }
 }
 
+.right-sidebar-resize-area {
+  position: absolute;
+  inset-block-start: 0;
+  inline-size: var(--sp-s);
+  block-size: 100%;
+  cursor: ew-resize;
+
+  // The content of the sidebar comes later, and would cover it
+  z-index: var(--z-index-panels);
+}
+
 .right-sidebar-content {
   display: grid;
   grid-template-columns: 100%;

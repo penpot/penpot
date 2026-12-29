@@ -397,7 +397,7 @@
                                          :else (dm/str right-sidebar-default-width "px"))}}
 
        (when can-be-expanded?
-         [:div {:class (stl/css :resize-area)
+         [:div {:class (stl/css :right-sidebar-resize-area)
                 :on-pointer-down on-pointer-down
                 :on-lost-pointer-capture on-lost-pointer-capture
                 :on-pointer-move on-pointer-move}])
