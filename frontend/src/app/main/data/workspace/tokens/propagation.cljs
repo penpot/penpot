@@ -238,6 +238,13 @@
   [scope-id]
   (ptk/data-event ::page-done {:scope-id scope-id}))
 
+(defn- propagation-failed
+  "Event emitted when a propagation, or one of its pages, fails or is
+  skipped because the run is out of date: some shapes may keep an older
+  value."
+  []
+  (ptk/data-event ::propagation-failed))
+
 (defn- page-done?
   [scope-id event]
   (and (ptk/type? ::page-done event)
@@ -266,7 +273,8 @@
             (fn []
               (if-not (and (run-current? state (:guard scope))
                            (dsh/lookup-page state (:page-id scope)))
-                (rx/of (dwtpr/work-done (:units scope 0))
+                (rx/of (propagation-failed)
+                       (dwtpr/work-done (:units scope 0))
                        (page-done scope-id))
                 (let [whole?  (and (nil? (:targets scope))
                                    (not (:thumbnails-only? scope))
@@ -298,7 +306,8 @@
                                      tags)
                      (rx/of (dwtpr/work-done (:units scope 0))
                             (page-done scope-id))))))))
-           (rx/catch #(rx/concat (rx/of (dwtpr/work-done (:units scope 0))
+           (rx/catch #(rx/concat (rx/of (propagation-failed)
+                                        (dwtpr/work-done (:units scope 0))
                                         (page-done scope-id))
                                  (rx/throw %)))))))
 
@@ -571,8 +580,8 @@
                     (if (or (nil? changed) (seq changed))
                       (propagate state stream resolved changed opts)
                       finish))
-                   finish)))
-              (rx/catch #(rx/concat finish done (rx/throw %))))
+                   (rx/concat (rx/of (propagation-failed)) finish))))
+              (rx/catch #(rx/concat (rx/of (propagation-failed)) finish done (rx/throw %))))
          done)))))
 
 (defn- run-propagation
@@ -615,7 +624,8 @@
                    finish)))
               (rx/catch #(rx/concat
                           finish
-                          (rx/of (propagation-finished run-id))
+                          (rx/of (propagation-failed)
+                                 (propagation-finished run-id))
                           (rx/throw %))))
          (rx/of (propagation-finished run-id)))))))
 
@@ -705,6 +715,7 @@
   - `:recovery`: resolve a recovery read without waiting for older work.
     Requires `:context`; a new persistence proof with the same token input
     does not invalidate this run.
+  - `:run-id`: id of this run in `::propagation-finished`, to follow it.
 
   With the `token-values/v1` feature the pages other than the current
   one only clear their thumbnails left out of date (see `dwta/lazy?`).
@@ -713,7 +724,7 @@
   ([]
    (propagate-workspace-tokens nil))
   ([{:keys [recovery] :as opts}]
-   (let [run-id        (uuid/next)
+   (let [run-id        (d/nilv (:run-id opts) (uuid/next))
          base*         (volatile! nil)
          previous-run* (volatile! nil)]
      (ptk/reify ::propagate-workspace-tokens

@@ -18,15 +18,21 @@
   stops the drain of the other pages; editors start it again
   (`app.main.data.workspace.tokens.drain`). Editors also drain the other
   pages when the file opens, as a drain that didn't end leaves them out of
-  date."
+  date.
+
+  Without the `token-values/v1` feature the pages are not checked, and only
+  the tokens source is: when it changed while the file was closed, editors
+  set every page again when the file opens."
   (:require
    [app.common.files.changes-builder :as pcb]
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
+   [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as-alias dps]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.libraries :as-alias dwl]
    [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
@@ -378,7 +384,8 @@
     the values it left out of date are undone with it.
 
   Without the `token-values/v1` feature every page is set when the tokens
-  change, so the page is ready as it is."
+  change, or when the file opens after a change of its tokens source (see
+  `propagate-changed-source`), so the page is ready as it is."
   [{:keys [scope libraries-loaded?] :as opts}]
   (ptk/reify ::check-page
     ptk/WatchEvent
@@ -421,6 +428,58 @@
                (rx/catch (fn [cause]
                            (l/err :hint "unable to check the token values" :cause cause)
                            (rx/of (tokens-ready current cause))))))))))
+
+;; --- Tokens source
+
+(defn- tokens-source-changed?
+  "True when the library the file takes its tokens from is loaded and
+  changed after the last sync of the file with it."
+  [state]
+  (let [source-id (:tokens-source (dsh/lookup-file-data state))
+        library   (when source-id (dsh/lookup-file state source-id))]
+    (and (some? (:data library))
+         (> (:modified-at library) (or (:synced-at library) 0)))))
+
+(defn- propagate-changed-source
+  "Set every page to the tokens of the tokens source when it changed while
+  the file was closed. The values are saved, but are not an undo step. With
+  the `token-values/v1` feature the check of the page and the drain do it.
+
+  It waits until the renderer holds the current page, and goes on waiting
+  when the user opens another one meanwhile: unlike the check of a page,
+  opening a page doesn't start it again."
+  []
+  (ptk/reify ::propagate-changed-source
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (cond
+        (or (dwta/lazy? state)
+            (not (editor? state))
+            (not (tokens-source-changed? state)))
+        (rx/empty)
+
+        (or (nil? (:current-page-id state))
+            (loading-shapes? state (get-page-scope state)))
+        (->> stream
+             (rx/filter #(contains? #{::page-opened ::shapes-loaded} (ptk/type %)))
+             (rx/take 1)
+             (rx/map (fn [_] (propagate-changed-source)))
+             (rx/take-until (rx/filter #(contains? #{::finalize ::initialize} (ptk/type %))
+                                       stream)))
+
+        :else
+        (let [context   {:file-id (:current-file-id state)
+                         :load-id (:workspace-load-id state)
+                         :vern    (:vern (dsh/lookup-file state))}
+              source-id (:tokens-source (dsh/lookup-file-data state))
+              run-id    (uuid/next)]
+          ;; The first event follows the run of the second one
+          (rx/of (ptk/event ::dwl/tokens-source-propagation
+                            {:run-id run-id
+                             :context context
+                             :library-id source-id
+                             :modified-at (:modified-at (dsh/lookup-file state source-id))})
+                 (dwtp/propagate-workspace-tokens {:run-id run-id :context context :recovery true})))))))
 
 ;; --- Drain
 
@@ -610,7 +669,9 @@
                (rx/filter (ptk/type? ::dw/all-libraries-resolved))
                (rx/filter #(= file-id (:file-id (deref %))))
                (rx/tap (fn [_] (vreset! libraries?* true)))
-               (rx/map (fn [_] (check-page {:opening? true :libraries-loaded? true}))))
+               (rx/mapcat (fn [_]
+                            (rx/of (check-page {:opening? true :libraries-loaded? true})
+                                   (propagate-changed-source)))))
 
           ;; A drain that didn't end (the tab closed, the drain was off) left
           ;; pages out of date, the main components among them, and nothing
