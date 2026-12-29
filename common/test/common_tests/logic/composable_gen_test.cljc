@@ -4699,3 +4699,9 @@
   ;; does in that board, so its turn is no override
   (t/is (map? (cg/run {:world [2 2 {:tokens true :variants true :rich-variants true :text true :layout nil :layout-copies true}]
                        :ops [[:transform 7 4 0 4] [:transform 9 4 0 0] [:rotate 7 0 0 0] [:detach 7 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-resized-copy-pasted-out-of-a-flipped-main-keeps-its-flip
+  ;; a nested copy whose near main resized it and sits in a flipped board
+  ;; keeps, pasted on the page, the flip that board gave it as its own
+  (t/is (map? (cg/run {:world [2 2 {:text true :text-styles true :layout :flex :layout-children true :layout-item-margins false :grid-square false :grid-empty false :pages false}]
+                       :ops [[:transform 2 4 0 0] [:add-child 0 0 0 0] [:duplicate 0 0 0 0] [:resize 2 0 0 0] [:delete 9] [:restore 9] [:paste 8 0 0 0]]}))))

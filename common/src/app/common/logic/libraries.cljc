@@ -2595,7 +2595,9 @@
    advanced, when their next sync would place them elsewhere: their copy
    parent keeps overrides that the new main lacks. Under a plain parent a
    copy is placed freely, and only its orientation and size follow its
-   main, turned like that parent, as does one a layout places. Parents come before their children,
+   main, turned like that parent, as does one a layout places. A shape that
+   authors its geometry but not its flips would still take those of its new
+   main, so it keeps the flips it shows. Parents come before their children,
    so each child is checked in its parent's settled frame."
   [changes container libraries ids]
   (reduce
@@ -2617,8 +2619,12 @@
            ;; a layout places the shape, so only its size and orientation can be its own
            layout-placed? (and (ctsl/any-layout-immediate-child? objects shape)
                                (not (ctsl/position-absolute? shape)))
+           ;; the geometry it authors stays, and only its flips can change
+           kept-groups (fn [flips like?]
+                         (if (ctk/touched-group? shape :geometry-group)
+                           (when (some true? flips) #{:flip-group})
+                           (kept-orientation-groups shape flips like?)))
            groups (when (and (some? main)
-                             (not (ctk/touched-group? shape :geometry-group))
                              ;; the bounds of a group or bool follow its children's places
                              (not (#{:group :bool} (:type shape))))
                     (if (and (some? (:shape-ref parent)) (not layout-placed?))
@@ -2627,15 +2633,14 @@
                                                          (authored-constraints objects [id]))
                                             (:id main))]
                           ;; a place a hundredth of a pixel away is float noise
-                          (kept-orientation-groups shape (flip-difference shape expected)
-                                                   #(close-geometry? % expected 0.01))))
+                          (kept-groups (flip-difference shape expected)
+                                       #(close-geometry? % expected 0.01))))
                       (let [main-parent' (when-not (cfh/root? main-parent) main-parent)
                             flip?        (fn [key] (odd? (count (filter key [main main-parent' parent]))))
                             sized        (if layout-placed? (layout-sized objects shape) #{})]
-                        (kept-orientation-groups shape
-                                                 [(not= (boolean (:flip-x shape)) (flip? :flip-x))
-                                                  (not= (boolean (:flip-y shape)) (flip? :flip-y))]
-                                                 #(turned-like-parent? % main main-parent parent sized)))))
+                        (kept-groups [(not= (boolean (:flip-x shape)) (flip? :flip-x))
+                                      (not= (boolean (:flip-y shape)) (flip? :flip-y))]
+                                     #(turned-like-parent? % main main-parent parent sized)))))
            groups (set/difference (set groups) (set (:touched shape)))]
        (if (seq groups)
          (pcb/update-shapes changes [id]

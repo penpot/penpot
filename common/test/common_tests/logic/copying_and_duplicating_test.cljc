@@ -12,6 +12,7 @@
    [app.common.logic.duplicate :as cld]
    [app.common.logic.libraries :as cll]
    [app.common.logic.shapes :as cls]
+   [app.common.math :as mth]
    [app.common.pprint :as pp]
    [app.common.test-helpers.components :as thc]
    [app.common.test-helpers.composable.comp.nodes :as n]
@@ -324,3 +325,27 @@
         pasted    (paste-moved-copy situation)]
     (t/is (= [:right :top] ((juxt :constraints-h :constraints-v) pasted)))
     (t/is (= #{:constraints-group} (:touched pasted)))))
+
+(t/deftest a-resized-copy-pasted-out-of-a-flipped-main-keeps-the-flip-it-showed
+  ;; :copy authors its size in the main of :card, and shows the flip of that
+  ;; main; pasted on the page nothing around it gives that flip, so it
+  ;; becomes its own, and a sync of :star keeps it
+  (let [node      (n/paste-to-root :copy)
+        situation (-> (setup-moved-copy {})
+                      (r/step (n/transform-shape :copy :width 50))
+                      (r/settle)
+                      (r/step (n/transform-shape :card-main :flip-x nil))
+                      (r/settle))
+        nested    (tm/resolve-shape situation :copy)
+        pasted    (r/step situation node)
+        new-head  (:new-head (n/applied-result node (tm/file situation) (tm/file pasted)))
+        synced    (-> pasted
+                      (r/step (n/change-property :star-main :opacity 0.5))
+                      (r/settle)
+                      (tm/shape-by-id new-head))]
+    (t/is (true? (:flip-x nested)))
+    (t/is (= #{:geometry-group} (:touched nested)))
+    (t/is (= #{:geometry-group :flip-group} (:touched (tm/shape-by-id pasted new-head))))
+    (t/is (= 0.5 (:opacity synced)))
+    (t/is (true? (:flip-x synced)))
+    (t/is (mth/close? 50 (:width synced)))))
