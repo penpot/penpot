@@ -198,7 +198,7 @@
      :teams-to-detach   (count detach-from-organization-team-ids)}))
 
 (def ^:private schema:leave-organization
-  [:map
+  [:map {:closed true}
    [:id ::sm/uuid]
    [:name ::sm/text]
    [:default-team-id ::sm/uuid]
@@ -240,18 +240,26 @@
 
 (defn- get-organization-teams-for-user
   [{:keys [::db/conn] :as cfg} organization-summary profile-id]
-  (let [organization-team-ids (->> (:teams organization-summary)
-                                   (map :id))
-        ids-array    (db/create-array conn "uuid" organization-team-ids)]
-    (db/exec! conn [sql:get-member-teams-info profile-id ids-array])))
+  (let [teams-by-id           (d/index-by :id (:teams organization-summary))
+        organization-team-ids (map :id (:teams organization-summary))
+        ids-array             (db/create-array conn "uuid" organization-team-ids)]
+    (->> (db/exec! conn [sql:get-member-teams-info profile-id ids-array])
+         (mapv (fn [{:keys [id] :as team}]
+                 (assoc team :is-your-penpot
+                        (true? (:is-your-penpot (get teams-by-id id)))))))))
 
 (defn- calculate-valid-teams
   ([organization-teams default-team-id]
-   (let [;; valid default team is the one which id is default-team-id
-         valid-default-team          (d/seek #(= default-team-id (:id %)) organization-teams)
+   (let [;; valid default team is the user's owned personal projects team
+         valid-default-team          (d/seek #(and (= default-team-id (:id %))
+                                                   (:is-your-penpot %)
+                                                   (:is-owner %))
+                                             organization-teams)
 
-         ;; Remove your-penpot for the rest of validations
-         organization-teams                   (remove #(= default-team-id (:id %)) organization-teams)
+         ;; Exclude only the valid default team from the rest of validations
+         organization-teams          (if valid-default-team
+                                       (remove #(= (:id valid-default-team) (:id %)) organization-teams)
+                                       organization-teams)
 
          ;; valid teams to delete are those that the user is owner, and only have one member
          valid-teams-to-delete-ids   (->> organization-teams
@@ -385,10 +393,12 @@
    ::sm/params schema:leave-organization
    ::db/transaction true}
   [cfg {:keys [::rpc/profile-id] :as params}]
-  (leave-organization cfg (assoc params
-                                 :profile-id profile-id
-                                 :user-who-delete-member profile-id
-                                 :deleted-by-role "organization-member")))
+  (let [params (select-keys params [:id :name :default-team-id :teams-to-delete :teams-to-leave])]
+    (leave-organization cfg (assoc params
+                                   :profile-id profile-id
+                                   :skip-validation false
+                                   :user-who-delete-member profile-id
+                                   :deleted-by-role "organization-member"))))
 
 
 (defn- get-transferable-teams
