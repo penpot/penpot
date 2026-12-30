@@ -28,14 +28,8 @@ No command routes to Copilot CLI. The `run-copilot.sh` script remains in `.githu
 
 Start the comment or review body with `/review`. Text after `/review` becomes the request; omit it for a general review. The `/oc` command is disabled.
 
-| Request | OpenCode behavior |
-| --- | --- |
-| Same-repository PR conversation | The native GitHub agent gathers the PR history, handles comment attachments, and posts its summary in the conversation. It can attach changed-line findings. |
-| Inline thread | Plain `opencode run` gets the file, line, diff hunk, and discussion. The workflow replies in that thread. |
-| Submitted review body or external PR | Plain `opencode run` reads the diff and discussion. The workflow publishes a review with the summary and any inline findings. |
+Every review runs `opencode run` with the diff, discussion and triggering thread collected by the workflow. Comment attachments are not read. An inline request replies in the original thread; any other request publishes a review with the summary and any inline findings.
 
-Both paths use the Go provider and a checksum-pinned V1 CLI because V2 lacks `github run`. The plain CLI handles text and diff context where the native agent posts inline answers at the top level, rejects review-body events, or would check out an external contributor’s branch.
-
-Both OpenCode paths apply `.agents/skills/code-review-criteria/SKILL.md` and use `mem:common/feature-flags` from the trusted workflow base, including for mixed-version and feature-flag compatibility checks even when the reviewed revision predates the memory. Workflow rules for permissions, checks and publishing take precedence; the reviewed PR cannot change these instructions for its own review.
+The review uses the Go provider and a checksum-pinned CLI, and applies `.agents/skills/code-review-criteria/SKILL.md` and `mem:common/feature-flags` from the trusted workflow base, including for mixed-version and feature-flag compatibility checks even when the reviewed revision predates the memory. Workflow rules for permissions, tool use and publishing take precedence; the reviewed PR cannot change these instructions for its own review.
 
 Run `python3 scripts/test_review_opencode.py` to check the trusted instructions setup and command routing locally without downloading the CLI or calling GitHub.

@@ -1,8 +1,8 @@
 name: PR review
 
 # Route maintainer /review requests before starting a paid CLI in the official dev
-# image. Only /review is accepted and it runs OpenCode, which uses its own GitHub
-# agent and thread workaround in review-opencode.yml. See README.md for examples.
+# image. Only /review is accepted and it runs OpenCode on supplied review context
+# in review-opencode.yml. See README.md for examples.
 # The Claude and Copilot job and scripts stay in the repository but no command
 # reaches them.
 on:
@@ -37,8 +37,6 @@ jobs:
       pr: ${{ steps.parse.outputs.pr }}
       head: ${{ steps.parse.outputs.head }}
       checkout: ${{ steps.parse.outputs.checkout }}
-      mention: ${{ steps.parse.outputs.mention }}
-      native: ${{ steps.parse.outputs.native }}
     steps:
       - name: Check out review scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,8 +67,6 @@ jobs:
       checkout: ${{ needs.request.outputs.checkout }}
       model: ${{ needs.request.outputs.model }}
       effort: ${{ needs.request.outputs.effort }}
-      mention: ${{ needs.request.outputs.mention }}
-      native: ${{ needs.request.outputs.native == 'true' }}
     secrets:
       OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
 

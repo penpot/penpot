@@ -4,8 +4,6 @@ set -euo pipefail
 command=$(jq -r '(.comment.body // .review.body // "") |
   if test("^/review(?=\\s|$)") then "/review" else empty end' "$GITHUB_EVENT_PATH")
 [[ -n $command ]] || exit 0
-# The OpenCode GitHub agent looks for /review in the PR conversation.
-mention=$command
 user=$(jq -r '.comment.user.login // .review.user.login' "$GITHUB_EVENT_PATH")
 access=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$user/permission" --jq .permission)
 case "$access" in admin|maintain|write) ;; *) echo "Write access required."; exit 1 ;; esac
@@ -23,9 +21,5 @@ head=$(jq -r .head.sha <<< "$data")
 # A fork can supply a diff, but never the checkout that loads plugins or runs checks.
 checkout=$(jq -r --arg repo "$GITHUB_REPOSITORY" 'if .head.repo.full_name == $repo
   then .head.sha else .base.sha end' <<< "$data")
-native=false
-if [[ $GITHUB_EVENT_NAME == issue_comment ]]; then
-  native=$(jq -r --arg repo "$GITHUB_REPOSITORY" '.head.repo.full_name == $repo' <<< "$data")
-fi
 printf '%s\n' "provider=$provider" "model=$model" "effort=$effort" "pr=$pr" \
-  "head=$head" "checkout=$checkout" "native=$native" "mention=$mention" >> "$GITHUB_OUTPUT"
+  "head=$head" "checkout=$checkout" >> "$GITHUB_OUTPUT"

@@ -103,11 +103,11 @@ class ReviewRequestCommandTests(unittest.TestCase):
         self.assertEqual(outputs["provider"], "opencode")
         self.assertEqual(outputs["model"], "opencode-go/deepseek-v4.1-flash")
         self.assertEqual(outputs["effort"], "high")
-        self.assertEqual(outputs["mention"], "/review")
         self.assertEqual(outputs["pr"], "123")
         self.assertEqual(outputs["head"], "headsha")
         self.assertEqual(outputs["checkout"], "headsha")
-        self.assertEqual(outputs["native"], "true")
+        self.assertNotIn("native", outputs)
+        self.assertNotIn("mention", outputs)
 
     def test_lone_review_command_is_accepted(self):
         result = self.run_parse("/review")
@@ -134,7 +134,7 @@ class ReviewRequestCommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         outputs = self.read_outputs()
         self.assertEqual(outputs["provider"], "opencode")
-        self.assertEqual(outputs["native"], "false")
+        self.assertNotIn("native", outputs)
 
     def test_claude_command_is_ignored(self):
         self.assert_ignored("/claude Review the changed tests.")
@@ -340,7 +340,17 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
         self.assertNotIn("playwright-cli open", context)
         self.assertNotIn("Run relevant Penpot checks", context)
 
-    def test_both_review_modes_share_instructions_config(self):
+    def test_review_uses_supplied_context_without_native_agent(self):
+        workflow = (ROOT / ".github/workflows/review-opencode.yml").read_text()
+        self.assertNotIn("inputs.native", workflow)
+        self.assertNotIn("run-opencode-native.sh", workflow)
+        self.assertNotIn("opencode github run", workflow)
+        self.assertFalse((ROOT / REVIEW / "run-opencode-native.sh").exists())
+        caller = (ROOT / ".github/workflows/pr-review.yml").read_text()
+        self.assertNotIn("native:", caller)
+        self.assertNotIn("mention:", caller)
+
+    def test_review_runner_uses_shared_instructions_config(self):
         config = json.loads((ROOT / REVIEW / "config/opencode-go.json").read_text())
         self.assertIn(
             "{env:RUNNER_TEMP}/review/instructions.md", config["instructions"]
@@ -351,11 +361,10 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
         self.assertIn('> "$review/mcp.json"', tools_setup)
         renderer = (ROOT / REVIEW / "render-mcp-config.py").read_text()
         self.assertIn("opencode-go.json", renderer)
-        for runner in ("run-opencode.sh", "run-opencode-native.sh"):
-            with self.subTest(runner=runner):
-                self.assertRegex(
-                    (ROOT / REVIEW / runner).read_text(), r"opencode (?:github )?run --pure"
-                )
+        self.assertRegex(
+            (ROOT / REVIEW / "run-opencode.sh").read_text(),
+            r"opencode run --pure",
+        )
 
 
 if __name__ == "__main__":
