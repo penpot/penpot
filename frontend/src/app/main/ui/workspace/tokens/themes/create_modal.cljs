@@ -341,7 +341,8 @@
                                  (tr "workspace.tokens.edit-theme-title")
                                  (tr "workspace.tokens.add-new-theme"))}]
      [:> modal-content* {:class (stl/css :themes-modal-wrapper)}
-      [:form {:on-submit on-save-form
+      [:form {:id "token-theme-form"
+              :on-submit on-save-form
               :class (stl/css :edit-theme-form)}
        [:div {:class (stl/css :edit-theme-wrapper)}
         (when has-prev-view
