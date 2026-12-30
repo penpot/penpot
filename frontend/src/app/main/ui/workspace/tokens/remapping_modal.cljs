@@ -13,14 +13,12 @@
     [app.main.refs :as refs]
     [app.main.store :as st]
     [app.main.ui.ds.buttons.button :refer [button*]]
-    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
-    [app.main.ui.ds.foundations.assets.icon :as i]
     [app.main.ui.ds.foundations.typography :as t]
-    [app.main.ui.ds.foundations.typography.heading :refer [heading*]]
     [app.main.ui.ds.foundations.typography.text :refer [text*]]
+    [app.main.ui.ds.layout.modal :refer [modal-header* modal-content* modal-footer*]]
+    [app.main.ui.modal :refer [dialog*]]
     [app.main.ui.workspace.tokens.rename-scope :refer [rename-scope*]]
     [app.util.i18n :refer [tr]]
-    [app.util.keyboard :as kbd]
     [rumext.v2 :as mf]))
 
 (defn- hide-remapping-modal
@@ -91,54 +89,30 @@
         cancel-action
         (mf/use-fn
          (fn []
-           (hide-remapping-modal)))
+           (hide-remapping-modal)))]
 
-        ;; Close modal on Escape key if not in progress
-        on-key-down
-        (mf/use-fn
-         (mf/deps cancel-action)
-         (fn [event]
-           (when (kbd/enter? event)
-             (cancel-action))))]
-
-    [:div {:class (stl/css :modal-overlay)
-           :on-key-down on-key-down
-           :role "alertdialog"
-           :aria-modal "true"
-           :aria-labelledby "modal-title"}
-
-     [:div {:class (stl/css :modal-dialog)
-            :data-testid "token-remapping-modal"}
-      [:> icon-button* {:on-click cancel-action
-                        :class (stl/css :close-btn)
-                        :icon i/close
-                        :variant "action"
-                        :aria-label (tr "labels.close")}]
-
-      [:div {:class (stl/css :modal-header)}
-       [:> heading* {:level 2
-                     :id "modal-title"
-                     :typography "headline-large"
-                     :class (stl/css :modal-title)}
-        (if (= (:type remap-data) "token")
-          (tr "workspace.tokens.remap-token-references-title" old-name new-name)
-          (tr "workspace.tokens.remap-node-references-title" old-name new-name))]]
-      [:div {:class (stl/css :modal-content)}
-       (if (= (:type remap-data) "token")
-         [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-token-warning-effects")]
-         [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-node-warning-effects")])
-       [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-warning-time")]
-       (when has-scope-choice
-         [:div {:class (stl/css :modal-scope)}
-          [:> rename-scope* {:scope scope
-                             :on-change on-scope-change}]])]
-      [:div {:class (stl/css :modal-footer)}
-       [:div {:class (stl/css :action-buttons)}
-        [:> button* {:on-click rename-token
-                     :type "button"
-                     :variant "secondary"}
-         (tr "workspace.tokens.not-remap")]
-        [:> button* {:on-click confirm-remap
-                     :type "button"
-                     :variant "primary"}
-         (tr "workspace.tokens.remap")]]]]]))
+    [:> dialog* {:size "medium"
+                 :data-testid "token-remapping-modal"
+                 :on-close cancel-action
+                 :on-enter confirm-remap}
+     [:> modal-header* {:title (if (= (:type remap-data) "token")
+                                 (tr "workspace.tokens.remap-token-references-title" old-name new-name)
+                                 (tr "workspace.tokens.remap-node-references-title" old-name new-name))}]
+     [:> modal-content* {:class (stl/css :modal-content)}
+      (if (= (:type remap-data) "token")
+        [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-token-warning-effects")]
+        [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-node-warning-effects")])
+      [:> text* {:as "p" :typography t/body-medium} (tr "workspace.tokens.remap-warning-time")]
+      (when has-scope-choice
+        [:div {:class (stl/css :modal-scope)}
+         [:> rename-scope* {:scope scope
+                            :on-change on-scope-change}]])]
+     [:> modal-footer* {}
+      [:> button* {:on-click rename-token
+                   :type "button"
+                   :variant "secondary"}
+       (tr "workspace.tokens.not-remap")]
+      [:> button* {:on-click confirm-remap
+                   :type "button"
+                   :variant "primary"}
+       (tr "workspace.tokens.remap")]]]))

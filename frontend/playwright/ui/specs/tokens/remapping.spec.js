@@ -121,16 +121,14 @@ test.describe("Remapping a single token", () => {
 
       const remappingModal = page.getByTestId("token-remapping-modal");
 
-      await test.step("Remap the references", async () => {
+      await test.step("Remap the references with Enter on the dialog", async () => {
         await renameToken(page, "base-shadow", "foundation-shadow");
 
         await expect(remappingModal).toBeVisible({ timeout: 5000 });
         await expect(remappingModal).toContainText("base-shadow");
         await expect(remappingModal).toContainText("foundation-shadow");
 
-        await remappingModal
-          .getByRole("button", { name: "remap tokens" })
-          .click();
+        await page.getByRole("dialog").press("Enter");
 
         await expect(
           tokensSidebar.getByRole("button", { name: "foundation-shadow" }),
@@ -144,7 +142,7 @@ test.describe("Remapping a single token", () => {
         await renameToken(page, "foundation-shadow", "shadow-base");
 
         await expect(remappingModal).toBeVisible({ timeout: 5000 });
-        await remappingModal.getByRole("button", { name: "close" }).click();
+        await page.getByRole("button", { name: "close" }).click();
 
         await expect(
           tokensSidebar.getByRole("button", { name: "foundation-shadow" }),
