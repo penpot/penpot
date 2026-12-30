@@ -35,6 +35,14 @@
     :else
     (u/parse o)))
 
+(defn redact-userinfo
+  "Return the URI as a string without its user and password parts, for
+   logging. Accepts a URI record or a string."
+  [value]
+  (-> (uri value)
+      (assoc :user nil :password nil)
+      str))
+
 (defn query-string->map
   [s]
   (u/query-string->map s))

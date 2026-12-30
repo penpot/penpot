@@ -14,6 +14,7 @@
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.uri :as u]
    [app.metrics :as mtx]
    [app.redis.script :as-alias rscript]
    [app.worker :as wrk]
@@ -602,7 +603,7 @@
 (defmethod ig/init-key ::client
   [_ {:keys [::uri ::wrk/netty-io-executor] :as params}]
 
-  (l/inf :hint "initialize redis client" :uri (str uri))
+  (l/inf :hint "initialize redis client" :uri (u/redact-userinfo uri))
 
   (let [timer     (HashedWheelTimer.)
         cache     (atom {})

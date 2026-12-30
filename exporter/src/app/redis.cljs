@@ -11,6 +11,7 @@
    [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.transit :as t]
+   [app.common.uri :as u]
    [app.config :as cf]
    [promesa.core :as p]))
 
@@ -28,7 +29,7 @@
   [uri role]
   (let [^js client (new redis/default uri)]
     (.on client "connect"
-         (fn [] (l/info :hint "redis connection established" :uri uri :role role)))
+         (fn [] (l/info :hint "redis connection established" :uri (u/redact-userinfo uri) :role role)))
     (.on client "error"
          (fn [cause] (l/error :hint "error on redis connection" :role role :cause cause)))
     (.on client "close"

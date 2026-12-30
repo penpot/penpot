@@ -98,3 +98,25 @@
      (t/is (nil? (u/raw-query "https://design penpot.app/?screen=workspace")))
      (t/is (nil? (u/raw-query nil)))
      (t/is (nil? (u/raw-query :not-a-string)))))
+
+(t/deftest redact-userinfo-removes-password-only-credentials
+  (t/is (= "redis://redis:6379/0"
+           (u/redact-userinfo "redis://:secret@redis:6379/0"))))
+
+(t/deftest redact-userinfo-removes-user-and-password
+  (t/is (= "rediss://cache.example.test:6380/2"
+           (u/redact-userinfo "rediss://user:secret@cache.example.test:6380/2"))))
+
+(t/deftest redact-userinfo-keeps-uri-without-credentials
+  (t/is (= "redis://redis/0"
+           (u/redact-userinfo "redis://redis/0")))
+  (t/is (= "redis://[::1]:6379/0"
+           (u/redact-userinfo "redis://[::1]:6379/0"))))
+
+(t/deftest redact-userinfo-accepts-uri-record
+  (t/is (= "redis://redis:6379/0"
+           (u/redact-userinfo (u/uri "redis://user:secret@redis:6379/0")))))
+
+(t/deftest redact-userinfo-preserves-path-query-and-fragment
+  (t/is (= "redis://redis:6379/0?timeout=5#frag"
+           (u/redact-userinfo "redis://user:secret@redis:6379/0?timeout=5#frag"))))
