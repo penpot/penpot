@@ -4,7 +4,6 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/typography.scss" as t;
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
@@ -320,26 +319,6 @@ $font-preview-box-height: 28px;
   display: flex;
   align-items: center;
   gap: var(--sp-xs);
-}
-
-// TODO: Kept on the deprecated %input-element and %button-icon-small
-// placeholders, which style the icon svg and the input elements. They go
-// away when these controls move to the DS numeric-input*.
-.line-height,
-.letter-spacing {
-  @extend %input-element;
-  @include t.use-typography("body-small");
-
-  .icon {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    inline-size: $sz-28;
-
-    svg {
-      @extend %button-icon-small;
-    }
-  }
 }
 
 .font-size-select {
