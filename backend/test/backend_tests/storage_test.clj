@@ -63,6 +63,12 @@
   [storage]
   (assoc storage ::sto/backend :fs))
 
+(defn- pgobject
+  [^String value]
+  (doto (PGobject.)
+    (.setType "jsonb")
+    (.setValue value)))
+
 (defn- poison-counter-value
   "Read the process-wide gc-poison counter from the test system metrics."
   []
@@ -107,6 +113,133 @@
         (t/is (= "tempfile" (:bucket (meta loaded))))
         (t/is (= "application/zip" (:content-type (meta loaded))))
         (t/is (= profile (:profile-id (meta loaded))))))))
+
+(t/deftest put-object-writes-bucket-and-hash-columns
+  (let [storage    (-> (:app.storage/storage th/*system*)
+                       (configure-storage-backend))
+        profile-id (uuid/next)
+        org-id     (uuid/next)
+        file-id    (uuid/next)
+        data-id    (uuid/next)]
+    (doseq [flag [nil true]]
+      (binding [cf/config (assoc cf/config :storage-metadata-as-json flag)]
+        (let [plain  (sto/put-object! storage {::sto/content (sto/content "plain")
+                                               :bucket "file-media-object"
+                                               :content-type "text/plain"})
+              hashed (sto/put-object! storage {::sto/content (-> (sto/content "hashed")
+                                                                 (sto/wrap-with-hash "blake2b:abc"))
+                                               :bucket "file-media-object"
+                                               :content-type "text/plain"})
+              photo  (sto/put-object! storage {::sto/content (sto/content "photo")
+                                               :bucket "profile"
+                                               :content-type "image/png"
+                                               :profile-id profile-id})
+              org    (sto/put-object! storage {::sto/content (sto/content "logo")
+                                               :bucket "organization"
+                                               :content-type "image/svg+xml"
+                                               :organization-id org-id})
+              fdata  (sto/put-object! storage {::sto/content (sto/content "payload")
+                                               :bucket "file-data"
+                                               :content-type "application/octet-stream"
+                                               :file-id file-id
+                                               :id data-id})]
+          (doseq [object [plain hashed photo org fdata]]
+            (let [row     (th/db-exec-one! ["select bucket, hash, metadata
+                                               from storage_object
+                                              where id = ?"
+                                            (:id object)])
+                  decoded (stsch/decode-metadata (:metadata row))]
+              (t/is (= (:bucket row) (:bucket (meta object)) (:bucket decoded)))
+              (t/is (= (:hash row) (:hash (meta object)) (:hash decoded)))
+              (t/is (string? (:bucket row)))
+              (when (:hash row)
+                (t/is (string? (:hash row))))))
+          (t/is (= "text/plain" (:content-type (meta plain))))
+          (t/is (not (contains? (meta plain) :hash)))
+          (t/is (nil? (:hash plain)))
+          (t/is (= "blake2b:abc" (:hash (meta hashed))))
+          (t/is (= profile-id (:profile-id (meta photo))))
+          (t/is (uuid? (:profile-id (meta photo))))
+          (t/is (= org-id (:organization-id (meta org))))
+          (t/is (uuid? (:organization-id (meta org))))
+          (t/is (= file-id (:file-id (meta fdata))))
+          (t/is (= data-id (:id (meta fdata))))
+          (t/is (uuid? (:file-id (meta fdata))))
+          (t/is (uuid? (:id (meta fdata)))))))))
+
+(t/deftest put-object-writes-columns-without-compatibility-trigger
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))]
+    (try
+      (th/db-exec! ["ALTER TABLE storage_object
+                       DISABLE TRIGGER storage_object__fill_bucket_hash__tgr"])
+      (let [plain  (sto/put-object! storage {::sto/content (sto/content "plain")
+                                             :bucket "file-media-object"
+                                             :content-type "text/plain"})
+            hashed (sto/put-object! storage {::sto/content (-> (sto/content "hashed")
+                                                               (sto/wrap-with-hash "blake2b:xyz"))
+                                             :bucket "file-media-object"
+                                             :content-type "text/plain"})]
+        (t/is (= ["file-media-object" nil]
+                 ((juxt :bucket :hash)
+                  (th/db-exec-one! ["select bucket, hash from storage_object where id = ?"
+                                    (:id plain)]))))
+        (t/is (= ["file-media-object" "blake2b:xyz"]
+                 ((juxt :bucket :hash)
+                  (th/db-exec-one! ["select bucket, hash from storage_object where id = ?"
+                                    (:id hashed)])))))
+      (finally
+        (th/db-exec! ["ALTER TABLE storage_object
+                         ENABLE TRIGGER storage_object__fill_bucket_hash__tgr"])))))
+
+(t/deftest get-object-and-get-objects-read-column-values-over-mirror
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id1     (uuid/next)
+        id2     (uuid/next)]
+    (th/insert-storage-row id1
+                           {:bucket "file-media-object"
+                            :hash "blake2b:column"
+                            :metadata "{\"~:bucket\":\"tempfile\",\"~:hash\":\"blake2b:mirror\",\"~:content-type\":\"text/plain\"}"})
+    (th/insert-storage-row id2
+                           {:bucket "profile"
+                            :hash nil
+                            :metadata "{\"bucket\":\"file-media-object\",\"content-type\":\"image/png\"}"})
+    (let [one  (sto/get-object storage id1)
+          many (sto/get-objects storage [id1 id2])]
+      (t/is (= ["file-media-object" "blake2b:column" "text/plain"]
+               ((juxt :bucket :hash :content-type) (meta one))))
+      (t/is (= ["file-media-object" "blake2b:column" "text/plain"]
+               ((juxt :bucket :hash :content-type) (meta (get many id1)))))
+      (t/is (= ["profile" nil "image/png"]
+               ((juxt :bucket :hash :content-type) (meta (get many id2))))))))
+
+(t/deftest row->storage-object-column-precedence-and-fallback
+  (let [now  (ct/now)
+        id   (uuid/next)
+        raw  "{\"~:bucket\":\"tempfile\",\"~:hash\":\"blake2b:mirror\",\"~:content-type\":\"text/plain\"}"
+        base {:id id :size 10 :created-at now :deleted-at nil :touched-at nil
+              :backend "fs" :metadata (pgobject raw)}]
+    (t/is (= ["file-media-object" "blake2b:column" "text/plain"]
+             ((juxt :bucket :hash :content-type)
+              (meta (sto/row->storage-object (assoc base
+                                                    :bucket "file-media-object"
+                                                    :hash "blake2b:column"))))))
+    (t/is (= ["tempfile" "blake2b:mirror" "text/plain"]
+             ((juxt :bucket :hash :content-type)
+              (meta (sto/row->storage-object (assoc base :bucket nil :hash nil))))))
+    (t/is (= ["profile" "blake2b:mirror" "text/plain"]
+             ((juxt :bucket :hash :content-type)
+              (meta (sto/row->storage-object (assoc base :bucket "profile" :hash nil))))))
+    (t/is (= {}
+             (meta (sto/row->storage-object (assoc base
+                                                   :metadata nil
+                                                   :bucket "file-media-object"
+                                                   :hash "blake2b:column")))))
+    (t/is (thrown? Exception
+                   (sto/row->storage-object (assoc base
+                                                   :metadata (pgobject "[]")
+                                                   :bucket "file-media-object"))))))
 
 (t/deftest tempfile-objects-are-not-deduplicated
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -233,6 +366,94 @@
     (th/db-update! :storage-object {:status "valid"} {:id (:id object)})
     (t/is (true? (sto/del-object! storage (:id object))))
     (t/is (nil? (sto/get-object-by-hash storage params)))))
+
+(t/deftest get-object-by-hash-uses-columns-not-metadata-mirror
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/insert-storage-row id
+                           {:bucket "file-media-object"
+                            :hash "blake2b:column"
+                            :metadata "{\"~:bucket\":\"tempfile\",\"~:hash\":\"blake2b:mirror\",\"~:content-type\":\"text/plain\"}"})
+    (let [found (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:column"})]
+      (t/is (= id (:id found)))
+      (t/is (= ["file-media-object" "blake2b:column"]
+               ((juxt :bucket :hash) (meta found)))))
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "tempfile"
+                                                 :hash "blake2b:mirror"})))
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:mirror"})))
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "tempfile"
+                                                 :hash "blake2b:column"})))))
+
+(t/deftest dedup-reuses-column-match-and-ignores-metadata-mirror
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/insert-storage-row id
+                           {:bucket "file-media-object"
+                            :hash "blake2b:column"
+                            :metadata "{\"~:bucket\":\"tempfile\",\"~:hash\":\"blake2b:mirror\",\"~:content-type\":\"text/plain\"}"})
+    (let [object (sto/put-object! storage {::sto/content (-> (sto/content "content")
+                                                             (sto/wrap-with-hash "blake2b:column"))
+                                           ::sto/deduplicate? true
+                                           :bucket "file-media-object"
+                                           :content-type "text/plain"})]
+      (t/is (= id (:id object)))
+      (t/is (= 1 (:count (th/db-exec-one! ["select count(*) from storage_object"])))))
+    (let [object (sto/put-object! storage {::sto/content (-> (sto/content "content")
+                                                             (sto/wrap-with-hash "blake2b:mirror"))
+                                           ::sto/deduplicate? true
+                                           :bucket "file-media-object"
+                                           :content-type "text/plain"})]
+      (t/is (not= id (:id object)))
+      (t/is (= 2 (:count (th/db-exec-one! ["select count(*) from storage_object"])))))))
+
+(t/deftest get-object-by-hash-excludes-null-metadata-row
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/insert-storage-row id {:bucket "file-media-object"
+                               :hash "blake2b:null-doc"
+                               :metadata nil})
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:null-doc"})))))
+
+(t/deftest get-object-by-hash-excludes-non-object-metadata-row
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/insert-storage-row id {:bucket "file-media-object"
+                               :hash "blake2b:array-doc"
+                               :metadata "[]"})
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:array-doc"})))))
+
+(t/deftest get-object-by-hash-excludes-other-backend-row
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/db-exec! ["insert into storage_object
+                         (id, backend, size, metadata, bucket, hash, status)
+                   values (?, 's3', 0, ?::jsonb, 'file-media-object', 'blake2b:backend', 'valid')"
+                  id "{\"~:bucket\":\"file-media-object\",\"~:hash\":\"blake2b:backend\",\"~:content-type\":\"text/plain\"}"])
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:backend"})))
+    (t/is (some? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                  :hash "blake2b:backend"
+                                                  :backend :s3})))))
+
+(t/deftest get-object-by-hash-excludes-deleted-row-with-column-match
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        id      (uuid/next)]
+    (th/db-exec! ["insert into storage_object
+                         (id, backend, size, metadata, bucket, hash, status, deleted_at)
+                   values (?, 'fs', 0, ?::jsonb, 'file-media-object', 'blake2b:deleted', 'valid', now())"
+                  id "{\"~:bucket\":\"file-media-object\",\"~:hash\":\"blake2b:deleted\",\"~:content-type\":\"text/plain\"}"])
+    (t/is (nil? (sto/get-object-by-hash storage {:bucket "file-media-object"
+                                                 :hash "blake2b:deleted"})))))
 
 (t/deftest put-and-delete-object
   (let [storage (-> (:app.storage/storage th/*system*)
@@ -609,6 +830,69 @@
     (let [res (th/run-task! :storage-gc-touched {:skip-delay true})]
       (t/is (= 0 (:freeze res)))
       (t/is (= 1 (:delete res))))))
+
+(t/deftest storage-gc-touched-column-bucket-freezes-referenced-object
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        prof    (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id prof)
+                                    :project-id (:default-project-id prof)
+                                    :is-shared false})
+        id      (uuid/next)]
+    ;; Column says file-media-object (referenced below); the mirror says
+    ;; tempfile, which has no references and would be marked for deletion.
+    (th/insert-storage-row id {:bucket "file-media-object"
+                               :metadata "{\"~:bucket\":\"tempfile\",\"~:content-type\":\"text/plain\"}"})
+    (th/db-update! :storage-object {:touched-at (ct/in-past {:hours 3})} {:id id})
+    (th/create-file-media-object* {:file-id (:id file) :media-id id})
+    (let [res (th/run-task! :storage-gc-touched {:skip-delay true})]
+      (t/is (= 1 (:freeze res)))
+      (t/is (= 0 (:delete res))))
+    (let [row (th/db-exec-one! ["select touched_at, deleted_at from storage_object where id = ?" id])]
+      (t/is (nil? (:touched-at row)))
+      (t/is (nil? (:deleted-at row))))))
+
+(t/deftest storage-gc-touched-column-bucket-deletes-unreferenced-object
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        prof    (th/create-profile* 1)
+        id      (uuid/next)]
+    ;; Column says file-object-thumbnail (no thumbnail references); the
+    ;; mirror says profile, whose photo_id points at this object.
+    (th/insert-storage-row id {:bucket "file-object-thumbnail"
+                               :metadata "{\"~:bucket\":\"profile\",\"~:content-type\":\"image/png\"}"})
+    (th/db-update! :profile {:photo-id id} {:id (:id prof)})
+    (th/db-update! :storage-object {:touched-at (ct/in-past {:hours 3})} {:id id})
+    (let [res (th/run-task! :storage-gc-touched {:skip-delay true})]
+      (t/is (= 0 (:freeze res)))
+      (t/is (= 1 (:delete res))))
+    (t/is (some? (:deleted-at (th/db-exec-one! ["select deleted_at from storage_object where id = ?" id]))))))
+
+(t/deftest storage-gc-touched-null-metadata-honors-explicit-column-bucket
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        prof    (th/create-profile* 1)
+        id      (uuid/next)]
+    ;; No metadata document, but the column carries a bucket with a live
+    ;; reference: the GC must use the column, not the default fallback.
+    (th/insert-storage-row id {:bucket "profile" :metadata nil})
+    (th/db-update! :profile {:photo-id id} {:id (:id prof)})
+    (th/db-update! :storage-object {:touched-at (ct/in-past {:hours 3})} {:id id})
+    (let [res (th/run-task! :storage-gc-touched {:skip-delay true})]
+      (t/is (= 1 (:freeze res)))
+      (t/is (= 0 (:delete res))))
+    (let [row (th/db-exec-one! ["select touched_at, deleted_at from storage_object where id = ?" id])]
+      (t/is (nil? (:touched-at row)))
+      (t/is (nil? (:deleted-at row))))))
+
+(t/deftest lookup-bucket-prefers-column-then-metadata-then-default
+  (let [lookup @#'gc-touched/lookup-bucket]
+    (t/is (= "profile" (lookup {:id (uuid/next)
+                                :bucket "profile"
+                                :metadata {:bucket "tempfile"}})))
+    (t/is (= "tempfile" (lookup {:id (uuid/next)
+                                 :metadata {:bucket "tempfile"}})))
+    (t/is (= sto/default-bucket (lookup {:id (uuid/next) :metadata nil})))))
 
 (t/deftest storage-gc-touched-defers-corrupt-metadata
   ;; A non-map metadata row neither blocks the chunk nor gets

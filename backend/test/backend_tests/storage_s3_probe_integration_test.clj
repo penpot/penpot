@@ -9,6 +9,7 @@
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as v3]
    [app.common.uuid :as uuid]
+   [app.db :as db]
    [app.jobs :as jobs]
    [app.storage :as sto]
    [app.storage.impl :as impl]
@@ -145,7 +146,12 @@
         path    (str "/test-bucket/" (impl/id->path (:id source)))]
     (th/db-update! :storage-object {:backend "s3"} {:id (:id source)})
     (th/db-update! :storage-object {:backend "s3"} {:id (:id twin)})
-    (th/db-update! :file-media-object {:thumbnail-id (:id source)} {:id (:id row)})
+    (th/with-legacy-media-reference
+      :file-media-object
+      (fn [cfg]
+        (db/update! cfg :file-media-object
+                    {:thumbnail-id (:id source)}
+                    {:id (:id row)})))
     (with-s3 #(if (= path (:path %)) {:status 200 :body bytes} twin-response)
       (fn [backend requests]
         (let [cfg (-> th/*system*

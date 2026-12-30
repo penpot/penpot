@@ -208,8 +208,18 @@
         object  (sto/put-object! storage {::sto/content content
                                           :content-type "image/jpeg"
                                           :bucket "file-object-thumbnail"})
-        row     (th/create-file-media-object* {:file-id file-id :is-local true
-                                               :media-id (:id object)})
+        row     (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/insert! cfg :file-media-object
+                                {:id (uuid/next)
+                                 :file-id file-id
+                                 :is-local true
+                                 :name "sample"
+                                 :media-id (:id object)
+                                 :width 100
+                                 :height 100
+                                 :mtype "image/jpeg"})))
         out     (create-export-binfile-job profile #{file-id})
         job-id  (get-in out [:result :id])
         before  (count (th/db-exec! ["SELECT id FROM storage_object"]))]

@@ -116,28 +116,20 @@
              params
              params))
 
-;; Matches both metadata encodings while Transit rows still exist. The
-;; UNION ALL keeps each branch indexable: migration 0068 covers the legacy
-;; "~:" keys and 0156 covers the plain JSON keys. Phase 3 drops the legacy
-;; branch once no "~:" rows remain.
+;; The columns are the source of truth. `jsonb_typeof` excludes a row
+;; without an object document (SQL NULL or a corrupt non-object): reusing
+;; it would return `{}` metadata or fail to decode. It inspects the
+;; document type, never the bucket/hash keys.
 (def ^:private sql:get-database-object-by-hash
-  "(
-     select * from storage_object
-      where (metadata->>'~:hash') = ?
-        and (metadata->>'~:bucket') = ?
-        and backend = ?
-        and deleted_at is null
-        and status = 'valid'
-      limit 1
-   ) union all (
-     select * from storage_object
-      where (metadata->>'hash') = ?
-        and (metadata->>'bucket') = ?
-        and backend = ?
-        and deleted_at is null
-        and status = 'valid'
-      limit 1
-   ) limit 1")
+  "select *
+     from storage_object
+    where hash = ?
+      and bucket = ?
+      and backend = ?
+      and jsonb_typeof(metadata) = 'object'
+      and deleted_at is null
+      and status = 'valid'
+    limit 1")
 
 ;; NOTE: metadata is left encoded; row->storage-object is responsible for
 ;; decoding it.
@@ -145,7 +137,6 @@
   [connectable backend bucket hash]
   (let [backend (name backend)]
     (db/exec-one! connectable [sql:get-database-object-by-hash
-                               hash bucket backend
                                hash bucket backend])))
 
 (defn- promote-object!
@@ -164,7 +155,16 @@
     res))
 
 (defn row->storage-object [res]
-  (let [mdata (or (some-> (:metadata res) (stsch/decode-metadata)) {})]
+  (let [raw   (:metadata res)
+        mdata (or (some-> raw (stsch/decode-metadata)) {})
+        ;; A SQL NULL metadata document stays `{}`: the derived default
+        ;; bucket is public and overlaying it would open anonymous access
+        ;; in `app.http.assets/objects-handler`. GC reads the row column.
+        mdata (if (some? raw)
+                (cond-> mdata
+                  (some? (:bucket res)) (assoc :bucket (:bucket res))
+                  (some? (:hash res))   (assoc :hash (:hash res)))
+                mdata)]
     (impl/storage-object
      (:id res)
      (:size res)
@@ -376,15 +376,18 @@
       ;; inserted in 'pending' state so it is not visible to the normal
       ;; lifecycle (dedup, gc, reads) until the blob has been written
       ;; and the object promoted to 'valid'.
-      (let [row    (db/insert! pool :storage-object
-                               {:id id
-                                :size (impl/get-size content)
-                                :backend (name backend)
-                                :metadata (stsch/encode-metadata mdata)
-                                :deleted-at expired-at
-                                :touched-at touched-at
-                                :status "pending"})
-            object (row->storage-object row)]
+      (let [prepared (stsch/prepare-metadata mdata)
+            row      (db/insert! pool :storage-object
+                                 {:id id
+                                  :size (impl/get-size content)
+                                  :backend (name backend)
+                                  :bucket (:bucket prepared)
+                                  :hash (:hash prepared)
+                                  :metadata (:metadata prepared)
+                                  :deleted-at expired-at
+                                  :touched-at touched-at
+                                  :status "pending"})
+            object   (row->storage-object row)]
         (impl/put-object backend' object content)
         (emit-op! storage "put" bucket)
         (emit-dedup! storage (if dedupable? :miss :skip) bucket)
@@ -400,7 +403,7 @@
         res (db/update! ds :storage-object
                         {:touched-at (ct/now)}
                         {:id id}
-                        {::db/return-keys [:id :backend :metadata]})]
+                        {::db/return-keys [:id :backend :metadata :bucket :hash]})]
     (when-some [object (some-> res row->storage-object)]
       (emit-op! storage "touch" (-> object meta :bucket) object))
     (some? res)))
@@ -467,7 +470,7 @@
         res (db/update! ds :storage-object
                         {:deleted-at (ct/now)}
                         ["id = ? AND deleted_at IS NULL" id]
-                        {::db/return-keys [:id :backend :metadata]})]
+                        {::db/return-keys [:id :backend :metadata :bucket :hash]})]
     (when-some [object (some-> res row->storage-object)]
       (emit-op! storage "del" (-> object meta :bucket) object))
     (some? res)))

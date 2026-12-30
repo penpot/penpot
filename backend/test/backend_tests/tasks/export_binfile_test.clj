@@ -11,6 +11,8 @@
    [app.binfile.common :as bfc]
    [app.binfile.v3 :as v3]
    [app.common.exceptions :as ex]
+   [app.common.uuid :as uuid]
+   [app.db :as db]
    [app.jobs :as jobs]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -76,9 +78,21 @@
         content (sto/wrap-with-hash (sto/content source) (sto/calculate-hash source))
         object  (sto/put-object! storage {::sto/content content
                                           :content-type "image/jpeg"
-                                          :bucket bucket})]
+                                          :bucket bucket})
+        insert  (fn [cfg]
+                  (db/insert! cfg :file-media-object
+                              {:id (uuid/next)
+                               :file-id file-id
+                               :is-local true
+                               :name "sample"
+                               :media-id (:id object)
+                               :width 100
+                               :height 100
+                               :mtype "image/svg+xml"}))]
     {:object object
-     :row (th/create-file-media-object* {:file-id file-id :is-local true :media-id (:id object)})}))
+     :row (if (= bucket "file-media-object")
+            (th/create-file-media-object* {:file-id file-id :is-local true :media-id (:id object)})
+            (th/with-legacy-media-reference :file-media-object insert))}))
 
 (t/deftest export-handler-propagates-probe-io-errors-and-cleans-up
   (let [profile (th/create-profile* 1)

@@ -147,11 +147,9 @@
   (let [ids (db/create-array conn "uuid" ids)]
     (db/exec-one! conn [sql:defer-in-bulk timestamp ids])))
 
-;; NOTE: A getter that retrieves the key which will be used for group
-;; ids; previously we have no value, then we introduced the
-;; `:reference` prop, and then it is renamed to `:bucket` and now is
-;; string instead. This is implemented in this way for backward
-;; comaptibilty.
+;; NOTE: The row column `bucket` is the source of truth. A row that
+;; predates the column (or was written before the compatibility trigger)
+;; is still read from the decoded metadata document.
 
 ;; NOTE: we use the "file-media-object" as default value for
 ;; backward compatibility because when we deploy it we can
@@ -161,13 +159,13 @@
 ;; have value, it means :file-media-object.
 
 (defn- lookup-bucket
-  [{:keys [id metadata]}]
-  (or (some-> metadata :bucket)
+  [{:keys [id bucket metadata]}]
+  (or bucket
+      (some-> metadata :bucket)
       (do
-        ;; Only reachable when the metadata column is NULL: the decode
-        ;; always sets :bucket on non-nil metadata (0155 also backfills
-        ;; NULL columns). Keep working, but make it visible.
-        (l/wrn :hint "storage object without bucket metadata, using fallback"
+        ;; Only reachable for a row with neither the column nor a
+        ;; decoded metadata bucket. Keep working, but make it visible.
+        (l/wrn :hint "storage object without bucket, using fallback"
                :id (str id))
         sto/default-bucket)))
 

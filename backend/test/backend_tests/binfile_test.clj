@@ -4741,14 +4741,17 @@
 
     ;; a thumbnail row backed by the same storage object as the media
     ;; object, so the export produces a thumbnails/ zip entry
-    (db/insert! th/*system* :file-tagged-object-thumbnail
-                {:file-id (:id file)
-                 :tag thumb-tag
-                 :object-id (thc/fmt-object-id {:file-id (:id file)
-                                                :page-id thumb-page-id
-                                                :frame-id thumb-frame-id
-                                                :tag thumb-tag})
-                 :media-id (:media-id mobj)})
+    (th/with-legacy-media-reference
+      :file-tagged-object-thumbnail
+      (fn [cfg]
+        (db/insert! cfg :file-tagged-object-thumbnail
+                    {:file-id (:id file)
+                     :tag thumb-tag
+                     :object-id (thc/fmt-object-id {:file-id (:id file)
+                                                    :page-id thumb-page-id
+                                                    :frame-id thumb-frame-id
+                                                    :tag thumb-tag})
+                     :media-id (:media-id mobj)})))
 
     (v3/export-files!
      (-> th/*system*
@@ -6202,7 +6205,12 @@
         twin    (put-image-object storage "file-media-object"
                                   "backend_tests/test_files/sample2.jpg")
         _       (fs/delete (sto/get-object-path storage twin))
-        _       (th/db-update! :file-media-object {:thumbnail-id (:id source)} {:id (:id row)})
+        _       (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/update! cfg :file-media-object
+                                {:thumbnail-id (:id source)}
+                                {:id (:id row)})))
         zip     (export-to-zip (:id file))
         entries (read-zip-entries zip)
         media   (->> entries
@@ -6232,7 +6240,12 @@
         source (put-image-object storage "file-object-thumbnail"
                                  "backend_tests/test_files/sample2.jpg")]
     (fs/delete (sto/get-object-path storage source))
-    (th/db-update! :file-media-object {:thumbnail-id (:id source)} {:id (:id row)})
+    (th/with-legacy-media-reference
+      :file-media-object
+      (fn [cfg]
+        (db/update! cfg :file-media-object
+                    {:thumbnail-id (:id source)}
+                    {:id (:id row)})))
     (let [error (try (export-to-zip (:id file))
                      nil
                      (catch clojure.lang.ExceptionInfo e (ex-data e)))]
@@ -6292,7 +6305,12 @@
         foreign (put-image-object storage "file-object-thumbnail"
                                   "backend_tests/test_files/sample.jpg")
 
-        _       (th/db-update! :file-media-object {:thumbnail-id (:id foreign)} {:id (:id row)})
+        _       (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/update! cfg :file-media-object
+                                {:thumbnail-id (:id foreign)}
+                                {:id (:id row)})))
         entries (read-zip-entries (export-to-zip (:id file)))
         media   (->> entries
                      (keep (fn [[name data]]
@@ -6315,7 +6333,12 @@
         foreign (put-image-object storage "file-object-thumbnail"
                                   "backend_tests/test_files/sample2.jpg")
 
-        _       (th/db-update! :file-media-object {:thumbnail-id (:id foreign)} {:id (:id row)})
+        _       (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/update! cfg :file-media-object
+                                {:thumbnail-id (:id foreign)}
+                                {:id (:id row)})))
         entries (read-zip-entries (export-to-zip (:id file)))
         media   (->> entries
                      (keep (fn [[name data]]
@@ -6341,10 +6364,13 @@
         foreign (put-image-object storage "file-object-thumbnail"
                                   "backend_tests/test_files/sample2.jpg")
 
-        _       (th/db-update! :file-media-object
-                               {:media-id (:id foreign)
-                                :thumbnail-id (:id foreign)}
-                               {:id (:id row)})
+        _       (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/update! cfg :file-media-object
+                                {:media-id (:id foreign)
+                                 :thumbnail-id (:id foreign)}
+                                {:id (:id row)})))
         entries (read-zip-entries (export-to-zip (:id file)))
         media   (->> entries
                      (keep (fn [[name data]]
@@ -6371,7 +6397,12 @@
                                   "backend_tests/test_files/sample2.jpg")
 
         _       (sto/del-object! storage (:id foreign))
-        _       (th/db-update! :file-media-object {:thumbnail-id (:id foreign)} {:id (:id row)})
+        _       (th/with-legacy-media-reference
+                  :file-media-object
+                  (fn [cfg]
+                    (db/update! cfg :file-media-object
+                                {:thumbnail-id (:id foreign)}
+                                {:id (:id row)})))
         result  (import-zip profile (export-to-zip (:id file)))
         new-id  (first (:file-ids result))
         media   (first (th/db-query :file-media-object {:file-id new-id :deleted-at nil}))
@@ -6456,13 +6487,16 @@
                               {:thumbnail-id (:id sobject)}
                               {:id (:id row)})
 
-        _      (th/db-insert! :file-tagged-object-thumbnail
-                              {:file-id (:id file)
-                               :object-id (thc/fmt-object-id {:file-id (:id file)
-                                                              :page-id (uuid/random)
-                                                              :frame-id (uuid/random)})
-                               :tag "frame"
-                               :media-id (:id sobject)})
+        _      (th/with-legacy-media-reference
+                 :file-tagged-object-thumbnail
+                 (fn [cfg]
+                   (db/insert! cfg :file-tagged-object-thumbnail
+                               {:file-id (:id file)
+                                :object-id (thc/fmt-object-id {:file-id (:id file)
+                                                               :page-id (uuid/random)
+                                                               :frame-id (uuid/random)})
+                                :tag "frame"
+                                :media-id (:id sobject)})))
 
         output (tmp/tempfile :suffix ".penpot")]
 
@@ -8456,15 +8490,18 @@
                     :letter-spacing "0"
                     :text-transform "none"}}])
 
-    (doseq [[page-id frame-id media-id] (map vector pages frames media-ids)]
-      (db/insert! th/*system* :file-tagged-object-thumbnail
-                  {:file-id (:id file)
-                   :tag tag
-                   :object-id (thc/fmt-object-id {:file-id (:id file)
-                                                  :page-id page-id
-                                                  :frame-id frame-id
-                                                  :tag tag})
-                   :media-id media-id}))
+    (th/with-legacy-media-reference
+      :file-tagged-object-thumbnail
+      (fn [cfg]
+        (doseq [[page-id frame-id media-id] (map vector pages frames media-ids)]
+          (db/insert! cfg :file-tagged-object-thumbnail
+                      {:file-id (:id file)
+                       :tag tag
+                       :object-id (thc/fmt-object-id {:file-id (:id file)
+                                                      :page-id page-id
+                                                      :frame-id frame-id
+                                                      :tag tag})
+                       :media-id media-id}))))
 
     file))
 
@@ -8502,7 +8539,7 @@
         sobject (sto/put-object! storage
                                  {::sto/content (sto/content "<svg xmlns=\"http://www.w3.org/2000/svg\"/>")
                                   :content-type "image/svg+xml"
-                                  :bucket "file-media-object"})]
+                                  :bucket "file-object-thumbnail"})]
 
     ;; A media nobody else references: a package that carried the broken row
     ;; would also carry an orphan binary for it.

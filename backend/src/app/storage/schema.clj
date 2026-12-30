@@ -144,13 +144,22 @@
                :type :validation
                :code :invalid-storage-metadata))
 
+(defn prepare-metadata
+  "Validate and normalize storage metadata once for a database write.
+  Returns the canonical `bucket` and `hash` values for their columns and
+  the encoded `metadata` value for the compatibility mirror."
+  [mdata]
+  (let [mdata (check-metadata (normalize-metadata mdata))]
+    {:bucket   (:bucket mdata)
+     :hash     (:hash mdata)
+     :metadata (if (cf/get :storage-metadata-as-json)
+                 (db/json (encode-metadata-fn mdata))
+                 (db/tjson mdata))}))
+
 (defn encode-metadata
   "Validate, normalize and encode storage metadata into a PGobject
   ready for the `metadata` column. Serializes as Transit while the
   `:storage-metadata-as-json` config flag is unset, as plain JSON
   when it is set."
   [mdata]
-  (let [mdata (check-metadata (normalize-metadata mdata))]
-    (if (cf/get :storage-metadata-as-json)
-      (db/json (encode-metadata-fn mdata))
-      (db/tjson mdata))))
+  (:metadata (prepare-metadata mdata)))
