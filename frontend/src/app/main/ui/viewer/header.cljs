@@ -270,7 +270,7 @@
                          :icon (if chrome-hidden? i/shown i/hide)
                          :on-click toggle-chrome-hidden}])
 
-     (when (:in-team permissions)
+     (when (and (:in-team permissions) (:can-edit permissions))
        [:> button* {:variant "primary"
                     :class (stl/css :share-btn)
                     :on-ref set-share-btn-ref

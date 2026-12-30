@@ -284,7 +284,10 @@
                                    (let [ref-id  (ref-at source-id level)
                                          ;; the children of the reference, as the pasted shape's
                                          mapping (into {} (map (fn [[child pasted]] [(ref-at child level) pasted])) pairs)
-                                         groups  (grid/remap-groups (get model ref-id) mapping)]
+                                         groups  (cond-> (grid/remap-groups (get model ref-id) mapping)
+                                                   ;; a reference's default constraint may be unset in the source
+                                                   (contains? (get model ref-id) :constraints-group)
+                                                   (assoc :constraints-group (shadow/values source :constraints-group)))]
                                      (cond-> model
                                        (seq groups) (update copy-id #(merge groups %)))))
                                  model
@@ -1244,10 +1247,15 @@
       :detach (shadow/detach model objects (all-objects after) id)
       ;; a move resets the shape's constraints to its new parent's defaults,
       ;; which an override of them now holds; a move keeps where the shape
-      ;; shows, so the geometry it authored is now that, in its new parent
+      ;; shows, so the geometry it authored is now that, in its new parent;
+      ;; and a shape that leaves a layout loses its layout item values
       :move (let [moved (get (all-objects after) id)
-                  parent (get objects (tm/target-shape-id before (:into op)))]
+                  parent (get objects (tm/target-shape-id before (:into op)))
+                  layout-items (filter #(.startsWith (name %) "layout-item-") (keys (get model id)))]
               (cond-> model
+                (and (seq layout-items) (not (ctl/any-layout-immediate-child? (all-objects after) moved)))
+                (update id merge (into {} (map (juxt identity #(shadow/values moved %))) layout-items))
+
                 ;; as a nest: a shape moved into a blocked parent is blocked
                 (:blocked parent)
                 (shadow/edit shape :blocked true)

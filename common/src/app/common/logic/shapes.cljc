@@ -850,11 +850,24 @@
    :layout-grid-rows       []
    :layout-grid-columns    []})
 
+(defn- reorder-flex-children
+  "`shape` with its laid out children in the order that keeps them where
+  they are. A copy keeps the order of its main."
+  [shape objects]
+  (let [children (->> (cfh/get-immediate-children objects (:id shape))
+                      (remove ctl/position-absolute?))
+        ids      (when-not (ctk/in-component-copy? shape)
+                   (flex/layout-order children shape))]
+    (cond-> shape
+      (some? ids) (ctl/reorder-children ids))))
+
 (defn layout-initializer
   "A function of a shape and the objects that gives the shape a layout of
   `type` (`:flex` or `:grid`), with its parameters calculated from its
-  children when `calculate-params?`. A shape that was not a board
-  (`from-frame?` false) also shows its content and hides in the viewer."
+  children when `calculate-params?`. The children of a flex layout with
+  calculated parameters are reordered to stay where they are. A shape that
+  was not a board (`from-frame?` false) also shows its content and hides in
+  the viewer."
   [type from-frame? calculate-params?]
   (let [[initial-layout-data calculate-params]
         (case type
@@ -873,6 +886,9 @@
             params (when calculate-params?
                      (calculate-params objects (cfh/get-immediate-children objects (:id shape)) shape))]
         (cond-> (merge shape params)
+          (and (= type :flex) calculate-params?)
+          (reorder-flex-children objects)
+
           (= type :grid)
           (-> (ctl/assign-cells objects) ctl/reorder-grid-children))))))
 

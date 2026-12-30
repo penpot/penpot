@@ -156,7 +156,16 @@
 
 (t/deftest share-link-token-disclosure
   (let [owner  (th/create-profile* 1 {:is-active true})
+        viewer (th/create-profile* 2 {:is-active true})
+        editor (th/create-profile* 3 {:is-active true})
         proj-id (:default-project-id owner)
+
+        _      (th/create-team-role* {:team-id (:default-team-id owner)
+                                      :profile-id (:id viewer)
+                                      :role :viewer})
+        _      (th/create-team-role* {:team-id (:default-team-id owner)
+                                      :profile-id (:id editor)
+                                      :role :editor})
 
         file   (th/create-file* 1 {:profile-id (:id owner)
                                    :project-id proj-id
@@ -223,6 +232,31 @@
         (t/is (nil? err))
 
         ;; Team member should see both share-links
+        (t/is (= 2 (count share-links)))
+        (t/is (some #(= link-a-id (:id %)) share-links))
+        (t/is (some #(= link-b-id (:id %)) share-links))))
+
+    (t/testing "read-only team member gets no share-link tokens"
+      (let [out    (th/command! {::th/type :get-view-only-bundle
+                                 ::rpc/profile-id (:id viewer)
+                                 :file-id (:id file)})
+            err    (:error out)
+            result (:result out)]
+        (t/is (nil? err))
+        (t/is (vector? (:share-links result)))
+        (t/is (empty? (:share-links result)))
+        (t/is (= false (get-in result [:permissions :can-edit])))
+        (t/is (= :membership (get-in result [:permissions :type])))))
+
+    (t/testing "editor team member still sees all share-links"
+      (let [out         (th/command! {::th/type :get-view-only-bundle
+                                      ::rpc/profile-id (:id editor)
+                                      :file-id (:id file)})
+            err         (:error out)
+            result      (:result out)
+            share-links (:share-links result)]
+        (t/is (nil? err))
+        (t/is (= true (get-in result [:permissions :can-edit])))
         (t/is (= 2 (count share-links)))
         (t/is (some #(= link-a-id (:id %)) share-links))
         (t/is (some #(= link-b-id (:id %)) share-links))))
@@ -1301,9 +1335,13 @@
     (update-file! :profile-id (:id prof)
                   :file-id (:id library)
                   :changes (concat
-                            [{:type :set-tokens-source :file-id (:id library) :library-id (:id foreign)}
-                             {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
+                            [{:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]
                             (main-component-changes (:id library) page-id (uuid/next) {:r1 "radius"})))
+    ;; Model a reference persisted before update-file-v2 enforced team scope.
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [file (bfc/get-file cfg (:id library))]
+                    (bfc/update-file! cfg (assoc-in file [:data :tokens-source] (:id foreign))))))
     {:library library :page-id page-id}))
 
 (t/deftest get-page-carries-no-tokens-of-an-unlinked-tokens-source

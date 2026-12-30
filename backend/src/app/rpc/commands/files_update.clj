@@ -305,6 +305,23 @@
            :redo-changes (flatten-redo-changes groups)
            :commits groups)))
 
+(defn- check-tokens-source-changes
+  [cfg file changes]
+  (doseq [{:keys [type library-id]} changes
+          :when (and (= :set-tokens-source type)
+                     (some? library-id)
+                     (not= library-id (:id file)))]
+    (let [source (bfc/get-file cfg library-id
+                               :include-deleted? false
+                               :load-data? false
+                               :load-migrations? false
+                               :migrate? false
+                               :throw-if-not-exists? false)]
+      (when-not (and source (= (:team-id file) (:team-id source)))
+        (ex/raise :type :not-found
+                  :code :object-not-found
+                  :hint "tokens source not found")))))
+
 (defn- update-file
   "Save the normalized forward changes and commit groups of `update-file-v2`."
   [{:keys [::mtx/metrics ::db/conn] :as cfg}
@@ -355,6 +372,8 @@
       (ex/raise :type :validation
                 :code :base-revn-conflict
                 :hint "A commit base revision is ahead of the stored revision."))
+
+    (check-tokens-source-changes cfg file redo-changes)
 
     (when (< (::incoming-revn cfg) (::stored-revn cfg))
       (record-metric cfg {:id :update-file-lagged :inc 1}))

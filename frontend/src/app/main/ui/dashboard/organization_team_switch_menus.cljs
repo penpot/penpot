@@ -187,7 +187,8 @@
                                    :data-testid "team-invitations"}
            (tr "labels.invitations")])
 
-        (when (contains? cf/flags :webhooks)
+        (when (and (contains? cf/flags :webhooks)
+                   (dtm/can-manage-webhooks? permissions))
           [:> dropdown-menu-item* {:on-click on-webhooks-click
                                    :class (stl/css :options-item)}
            (tr "labels.webhooks")])

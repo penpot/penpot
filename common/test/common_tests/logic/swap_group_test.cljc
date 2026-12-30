@@ -364,6 +364,18 @@
                            (propagate :heart)
                            (tho/bottom-fill-color :copy-star))))))
 
+(t/deftest detach-authors-no-constraints-for-a-swapped-head-that-shows-the-default-ones
+  ;; the main of :heart names the constraints that a shape in a board has by
+  ;; default; the swapped head names none, which means the same
+  (let [detached (-> (setup)
+                     (ths/update-shape :heart-main :constraints-h :left)
+                     (ths/update-shape :heart-main :constraints-v :top)
+                     (detach :copy)
+                     (thf/validate-file!))
+        head     (ths/get-shape detached :copy-star)]
+    (t/is (= (thi/id :heart-main) (:shape-ref head)))
+    (t/is (empty? (:touched head)))))
+
 (t/deftest detach-keeps-a-swapped-heads-inherited-placement-as-overrides
   (let [initial  (-> (setup)
                      (ths/update-shape :card-star :constraints-h :right)
@@ -633,6 +645,16 @@
     ;; the other copy follows the main
     (t/is (= (:id (thc/get-component file :heart)) (:component-id other)))
     (t/is (= "#222222" (tho/bottom-fill-color file :copy2)))))
+
+(t/deftest update-main-of-a-swap-reads-a-missing-fixed-scroll-as-false
+  ;; the pushed head shows the constraints of its new main, which says that it
+  ;; does not scroll; the head says nothing, which means the same
+  (let [file (-> (setup)
+                 (ths/update-shape :heart-main :fixed-scroll false)
+                 (update-main :copy :card))
+        main (first-child file :card-main)]
+    (t/is (= (thi/id :heart-main) (:shape-ref main)))
+    (t/is (not (ctk/touched-group? main :constraints-group)) (pr-str (:touched main)))))
 
 (t/deftest undoing-an-update-main-that-replaces-two-children-keeps-their-order
   ;; {:row-main} [:name Frame1]            # [Component :row]
@@ -921,6 +943,28 @@
         file' (tho/swap-component-in-shape file :copy-star :heart)]
     (t/is (:flip-x (orientation file :copy-star)))
     (t/is (= (orientation file :copy-star) (orientation file' :copy-star)))))
+
+(t/deftest swap-keeps-the-place-of-a-copy-that-authors-its-flip
+  ;; :copy-star, mirrored in place, shows its first corner on the right; the
+  ;; wider :wide takes its place from the left, where a sync would put it
+  (let [file  (-> (setup-sized)
+                  (tho/add-simple-component :wide :wide-main :wide-rect
+                                            :root-params {:width 60 :height 40}
+                                            :child-params {:width 30 :height 30}))
+        page  (thf/current-page file)
+        flip  (n/transform-changes page
+                                   (ths/get-shape file :copy-star)
+                                   (n/geometry-modifiers (ths/get-shape file :copy-star) :flip-x nil)
+                                   {:file file :libraries {(:id file) file}})
+        file  (thf/apply-changes file flip)
+        file' (-> (tm/make-situation file) (r/step (n/swap-shape :copy-star :wide)) (tm/file))
+        head  (ths/get-shape file' :copy-star)]
+    (t/is (= #{:flip-group} (:touched (ths/get-shape file :copy-star))))
+    (t/is (= #{:flip-group :swap-group} (:touched head)))
+    (t/is (true? (:flip-x head)))
+    (t/is (== 60 (:width head)))
+    (t/is (= (position file :copy-star) (position file' :copy-star)))
+    (t/is (= (position file' :copy-star) (position (propagate file' :card) :copy-star)))))
 
 (t/deftest switch-keeps-the-rotation-of-a-rotated-copy
   (let [file  (-> (thf/sample-file :file1)

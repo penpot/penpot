@@ -24,6 +24,33 @@
         vertical (gpt/unit (gpt/point c d))]
     (gmt/matrix (:x horizontal) (:y horizontal) (:x vertical) (:y vertical) 0 0)))
 
+(defn shown-flips
+  "The flips `shape` shows, [x? y?]."
+  [shape]
+  [(boolean (:flip-x shape)) (boolean (:flip-y shape))])
+
+(defn- axes-of
+  [shape]
+  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))]
+    (gmt/matrix a b c d 0 0)))
+
+(defn mirrored-like
+  "`placed` mirrored around its center on its own axes to show the flips of
+   `shape`; as it is when its axes already point as the shape's, whatever
+   flags each stores for them."
+  [placed shape]
+  (let [[x? y?] (map not= (shown-flips placed) (shown-flips shape))]
+    (if (or (not (or x? y?)) (gmt/close? (axes-of placed) (axes-of shape)))
+      placed
+      (let [axes      (axes-of placed)
+            reflect   (gmt/multiply axes
+                                    (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))
+                                    (gmt/inverse axes))
+            mirrored  (gsh/apply-transform placed (gmt/transform-in (gsh/shape->center placed) reflect))]
+        (assoc mirrored
+               :flip-x (:flip-x shape) :flip-y (:flip-y shape)
+               :rotation (:rotation placed))))))
+
 (defn same-placed-axes?
   "Whether `a`, moved from its parent `a-parent` into `a-target`, points its
    axes as `b` does moved from `b-parent` into `b-target`. A mirror stores
@@ -49,6 +76,18 @@
       (let [turn (mth/degrees (mth/atan2 (* sign b) (* sign a)))]
         (if (and (not (same? rotation turn)) (same? rotation (- turn))) -1 1))
       1)))
+
+(declare rigid?)
+
+(defn shown-rotation
+  "The rotation `shape` shows. A skewed transform, as a layout gives a turned
+   board that fills it, shows the turn of its horizontal axis, whatever
+   rotation the shape stores."
+  [shape]
+  (let [{:keys [a b]} (:transform shape)]
+    (if (or (nil? a) (:flip-x shape) (:flip-y shape) (rigid? shape))
+      (:rotation shape)
+      (mod (mth/degrees (mth/atan2 b a)) 360))))
 
 (defn- same-turn?
   [a b]

@@ -1644,6 +1644,52 @@
        (get-restored-sync-candidates file-data library)))
     (assets-need-sync library file-data ignore-until)))
 
+(defn- mark-tokens-source-synced
+  "Record that the file is in sync with its tokens source, as it was at
+  `modified-at`, so opening the file again doesn't propagate its tokens
+  again. The sync date also tells which assets of the library have updates
+  to accept, so it stays when the file uses any of them."
+  [{:keys [context library-id modified-at]}]
+  (ptk/reify ::mark-tokens-source-synced
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [file-id   (:file-id context)
+            file-data (dsh/lookup-file-data state file-id)
+            library   (dsh/lookup-file state library-id)]
+        (when (and (dwtp/reconciliation-context-current? state context)
+                   (= library-id (:tokens-source file-data))
+                   (= modified-at (:modified-at library))
+                   (empty? (get-library-sync-assets (dsh/lookup-libraries state) file-data library nil)))
+          (rx/concat
+           (rx/of #(d/update-in-when % [:files library-id] assoc :synced-at modified-at))
+           (mark-library-synced file-id library-id)))))))
+
+(defmethod ptk/resolve ::tokens-source-propagation
+  [_ {:keys [run-id context] :as params}]
+  ;; Follows the propagation `run-id` of a tokens source that changed while
+  ;; the file was closed (see `app.main.data.workspace.tokens.correction`).
+  ;; Without a failure, the sync is recorded once its values are saved.
+  (ptk/reify ::tokens-source-propagation
+    ptk/WatchEvent
+    (watch [_ _ stream]
+      (let [file-id   (:file-id context)
+            stopper-s (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                      (ptk/type? ::dw/initialize-workspace %)
+                                      (ptk/type? ::dwtp/propagation-failed %)
+                                      (and (or (ptk/type? ::dps/save-rejected %)
+                                               (ptk/type? ::dps/rolled-back %))
+                                           (contains? (:file-ids @%) file-id)))
+                                 stream)]
+        (->> stream
+             (rx/filter (ptk/type? ::dwtp/propagation-finished))
+             (rx/filter #(= run-id (deref %)))
+             (rx/take 1)
+             ;; As `sync-file`: the pause that groups the edits, and the save
+             (rx/mapcat (fn [_] (rx/timer 3000)))
+             (rx/mapcat (fn [_] (dps/wait-persisted)))
+             (rx/map (fn [_] (mark-tokens-source-synced params)))
+             (rx/take-until stopper-s))))))
+
 (defn update-libraries
   "Sync the file `file-id` from each library of `library-ids`, then
   propagate the file's tokens, so that its copies take the token values

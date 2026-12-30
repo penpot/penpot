@@ -589,6 +589,8 @@ A referenced object must be included in the package; the importer rejects a miss
 
 File media references are stored at `files/{file-id}/media/{media-id}.json`.
 
+The exporter only includes media from the exported file's team. It skips a media reference if the media row, its source file, or its source project has been marked for deletion.
+
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `id` | UUID | Yes | Media identifier |

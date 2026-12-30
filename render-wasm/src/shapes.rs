@@ -455,6 +455,7 @@ impl Shape {
 
     pub fn set_transform(&mut self, a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) {
         self.transform = Matrix::new_all(a, c, e, b, d, f, 0.0, 0.0, 1.0);
+        self.invalidate_bounds();
         self.invalidate_extrect();
     }
 
@@ -2971,5 +2972,18 @@ mod tests {
 
         let frame = pool.get(&frame_id).expect("frame");
         assert!(frame.uses_direct_container_drop_shadow(&pool));
+    }
+
+    #[test]
+    fn set_transform_updates_the_bounds_already_read() {
+        let mut shape = Shape::new(Uuid::new_v4());
+        shape.set_selrect(0.0, 0.0, 400.0, 200.0);
+        assert_eq!(shape.bounds().nw, Point::new(0.0, 0.0));
+
+        // A horizontal flip leaves the selrect as it is.
+        shape.set_transform(-1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+
+        assert_eq!(shape.bounds().nw, Point::new(400.0, 0.0));
+        assert_eq!(shape.bounds().ne, Point::new(0.0, 0.0));
     }
 }

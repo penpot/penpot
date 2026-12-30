@@ -524,23 +524,25 @@
         embed?  (= export-type :merge-libraries)]
     (db/tx-run! cfg (fn [cfg]
                       (bfc/set-transaction-idle-timeout cfg)
-                      (cond-> (bfc/get-file cfg file-id
-                                            {:realize? true
-                                             :include-deleted? true
-                                             :lock-for-update? true})
-                        detach?
-                        (-> (ctf/detach-external-references file-id)
-                            (dissoc :libraries))
+                      (let [file    (bfc/get-file cfg file-id
+                                                  {:realize? true
+                                                   :include-deleted? true
+                                                   :lock-for-update? true})
+                            team-id (:team-id file)]
+                        (cond-> file
+                          detach?
+                          (-> (ctf/detach-external-references file-id)
+                              (dissoc :libraries))
 
-                        embed?
-                        (update :data #(bfc/embed-assets cfg % file-id))
+                          embed?
+                          (update :data #(bfc/embed-assets cfg team-id % file-id))
 
-                        (not (or detach? embed?))
-                        (update :data #(bfc/absorb-unlinked-tokens-source
-                                        cfg % (bfc/get-libraries cfg [file-id])))
+                          (not (or detach? embed?))
+                          (update :data #(bfc/absorb-unlinked-tokens-source
+                                          cfg team-id % (bfc/get-libraries cfg [file-id])))
 
-                        :always
-                        (bfc/clean-file-features))))))
+                          :always
+                          (bfc/clean-file-features)))))))
 
 (defn- storage-object-data
   "The metadata entry of one storage object, the object itself and the
@@ -1642,15 +1644,7 @@
 
 (defn- read-file-components
   [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
-  (let [clean-component-post-decode
-        (fn [component]
-          (d/update-when component :objects
-                         (fn [objects]
-                           (reduce-kv (fn [objects id shape]
-                                        (assoc objects id (bfl/clean-v3-shape-post-decode shape)))
-                                      objects
-                                      objects))))
-        clean-component-pre-decode
+  (let [clean-component-pre-decode
         (fn [component]
           (d/update-when component :objects
                          (fn [objects]
@@ -1663,7 +1657,7 @@
                       (bfl/remove-container-plugin-data)
                       (clean-component-pre-decode)
                       (decode-component)
-                      (clean-component-post-decode)
+                      (bfl/clean-v3-component-post-decode)
                       (validate-component)))
         packed  (get-in entries-index [:components-packed (str file-id)])
         chunks  (get-in entries-index [:components-chunks (str file-id)])
@@ -2136,12 +2130,17 @@
           (distinct (map :id (:files manifest)))))
 
 (defn- import-file
-  [{:keys [::db/conn ::bfc/project-id ::manifest] :as cfg}
+  [{:keys [::db/conn ::bfc/project-id ::manifest ::tokens-sources] :as cfg}
    {file-id :id file-name :name}
    position]
   (let [cfg             (with-outer-counter cfg :files position)
         file-id'        (bfc/lookup-index file-id)
         file            (update (read-file cfg file-id) :features disj cfeat/binfile-compact-feature)
+        tokens-source   (:tokens-source file)
+        source-id       (when (and (some? tokens-source)
+                                   (not= tokens-source file-id)
+                                   (contains? tokens-sources tokens-source))
+                          tokens-source)
         recover-legacy? (fmg/legacy-page-flows-pending? file)
         media           (read-file-media cfg file-id)
         thumbnails      (read-file-thumbnails cfg file-id)]
@@ -2196,13 +2195,13 @@
         (db/insert! conn :file-tagged-object-thumbnail params
                     ::db/on-conflict-do-nothing? true)))
 
-    (let [data (-> (read-file-data cfg file-id (:tokens-source file) recover-legacy?)
+    (let [data (-> (read-file-data cfg file-id source-id recover-legacy?)
                    (d/without-nils)
                    (assoc :id file-id')
                    (cond-> (:options file)
                      (assoc :options (:options file)))
-                   (cond-> (:tokens-source file)
-                     (assoc :tokens-source (bfc/lookup-index (:tokens-source file)))))
+                   (bfc/normalize-imported-tokens-source
+                    file-id tokens-source tokens-sources))
 
           file (-> (select-keys file bfc/file-attrs)
                    (dissoc :deleted-at)
@@ -2427,12 +2426,12 @@
    Auto-links single matches (creating DB rows) and builds a file-grouped
    resolution map keyed by imported file-id (new UUID)."
 
-  [{:keys [::db/conn ::manifest ::bfc/team-id ::bfc/timestamp] :as cfg} files-info]
+  [{:keys [::db/conn ::manifest ::bfc/team-id ::bfc/timestamp] :as cfg}
+   decisions
+   files-info]
   (assert (uuid? team-id) "team-id should be provided")
 
-  (let [file-ids (keys files-info)
-        decisions (compute-link-decisions cfg)]
-
+  (let [file-ids (keys files-info)]
     (reduce
      (fn [acc ext-lib]
        (assert (contains? ext-lib :id) "expected `:id` on ext-lib")
@@ -2498,38 +2497,40 @@
   ;; BEFORE importing files. This allows relink-refs (inside process-file)
   ;; to correctly remap :component-file references to the destination library.
   ;; Only remap when a link will actually be created (single match + can-edit).
-  (let [decisions (compute-link-decisions cfg)]
+  (let [decisions      (compute-link-decisions cfg)
+        tokens-sources (into (set (map :id (:files manifest)))
+                             (keys decisions))]
     (doseq [[old-lib-id {:keys [library-id]}] decisions]
       (l/trc :hint "pre-resolving external library"
              :old-id (str old-lib-id)
              :new-id (str library-id))
-      (vswap! bfc/*state* update :index assoc old-lib-id library-id)))
+      (vswap! bfc/*state* update :index assoc old-lib-id library-id))
 
-  (let [files    (get manifest :files)
-        total    (count files)
-        file-ids (reduce (fn [result [index file]]
-                           (let [name' (get file :name)
-                                 file  (assoc file :name name')]
-                             (conj result (import-file cfg file
-                                                       {:current (inc index)
-                                                        :total total}))))
-                         []
-                         (d/enumerate files))
-        ;; Build map of file-id to file-name for resolution
-        files-info (into {} (map (fn [file-id manifest-file]
-                                   [file-id (:name manifest-file)])
-                                 file-ids
-                                 files))]
+    (let [cfg        (assoc cfg ::tokens-sources tokens-sources)
+          files      (get manifest :files)
+          total      (count files)
+          file-ids   (reduce (fn [result [index file]]
+                               (let [name' (get file :name)
+                                     file  (assoc file :name name')]
+                                 (conj result (import-file cfg file
+                                                           {:current (inc index)
+                                                            :total total}))))
+                             []
+                             (d/enumerate files))
+          ;; Build map of file-id to file-name for resolution
+          files-info (into {} (map (fn [file-id manifest-file]
+                                     [file-id (:name manifest-file)])
+                                   file-ids
+                                   files))]
 
-    (import-file-relations cfg)
+      (import-file-relations cfg)
 
-    (let [resolution (resolve-and-link-libraries cfg files-info)]
-
-      (bfc/convert-deferred-files cfg)
-      (bfm/apply-pending-migrations! cfg)
-      (run! #(fsnap/record-current-base cfg % nil) file-ids)
-      {:file-ids   file-ids
-       :resolution resolution})))
+      (let [resolution (resolve-and-link-libraries cfg decisions files-info)]
+        (bfc/convert-deferred-files cfg)
+        (bfm/apply-pending-migrations! cfg)
+        (run! #(fsnap/record-current-base cfg % nil) file-ids)
+        {:file-ids   file-ids
+         :resolution resolution}))))
 
 (defn- import-files
   [{:keys [::bfc/timestamp ::bfc/input] :or {timestamp (ct/now)} :as cfg}]

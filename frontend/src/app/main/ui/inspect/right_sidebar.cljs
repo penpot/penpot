@@ -117,6 +117,12 @@
               :data-testid "code"
               :id "code"}]))]
 
+    ;; Each time the panel opens it starts over, so the sidebar around it
+    ;; must forget the section of the last time before the first paint
+    (mf/with-layout-effect [on-change-section]
+      (when on-change-section
+        (on-change-section @section)))
+
     (mf/use-effect
      (mf/deps shapes handle-change-tab)
      (fn []

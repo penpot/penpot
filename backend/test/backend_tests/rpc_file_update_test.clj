@@ -624,6 +624,15 @@
             [{:fill-opacity 1
               :fill-image {:id (:id mobj) :width 100 :height 100 :mtype "image/jpeg"}}]))
 
+(defn- prepare-same-team-file
+  "Creates a second file in `project-id` and uploads an image to it."
+  [profile-id project-id]
+  (let [file (th/create-file* 2 {:profile-id profile-id
+                                 :project-id project-id
+                                 :is-shared false})
+        mobj (upload-image profile-id (:id file))]
+    {:file file :mobj mobj}))
+
 (t/deftest a-rejected-commit-adds-no-media-references
   (let [{:keys [profile-id page-id file-id] :as ctx} (create-file)
         other   (th/create-file* 2 {:profile-id profile-id
@@ -722,3 +731,90 @@
     (t/is (nil? (:error out)))
     (t/is (nil? (-> out :result :rejected)))
     (t/is (= frame-id (get-in objects [rect-id :parent-id])))))
+
+(t/deftest update-file-does-not-clone-media-from-another-team
+  (let [{:keys [profile-id file-id]} (create-file)
+        victim-mobj      (upload-image profile-id file-id)
+        attacker         (th/create-profile* 2)
+        attacker-file    (th/create-file* 2 {:profile-id (:id attacker)
+                                             :project-id (:default-project-id attacker)
+                                             :is-shared false})
+        attacker-page-id (-> attacker-file :data :pages first)
+        attacker-ctx     {:profile-id (:id attacker)
+                          :file-id (:id attacker-file)
+                          :page-id attacker-page-id}
+        shape-id         (uuid/next)
+        out              (update-file attacker-ctx
+                                      {:commits [(commit (add-image-rect attacker-page-id shape-id victim-mobj))]})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (-> out :result :rejected)))
+
+    (t/testing "no media object is cloned into the attacker's file"
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:id attacker-file)}))))
+
+    (t/testing "the shape keeps the foreign media reference"
+      (t/is (= (:id victim-mobj)
+               (get-in (get-file-data attacker-ctx)
+                       [:pages-index attacker-page-id :objects shape-id
+                        :fills 0 :fill-image :id]))))))
+
+(t/deftest update-file-does-not-clone-soft-deleted-media
+  (let [{:keys [profile-id page-id] :as ctx} (create-file)
+        profile    (th/db-get :profile {:id profile-id})
+        {:keys [mobj]} (prepare-same-team-file profile-id (:default-project-id profile))
+        _          (th/db-update! :file-media-object
+                                  {:deleted-at (ct/now)}
+                                  {:id (:id mobj)})
+        shape-id   (uuid/next)
+        out        (update-file ctx {:commits [(commit (add-image-rect page-id shape-id mobj))]})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (-> out :result :rejected)))
+
+    (t/testing "the deleted media object is not cloned into the file"
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:file-id ctx)}))))
+
+    (t/testing "the shape keeps the original media reference"
+      (t/is (= (:id mobj)
+               (get-in (get-file-data ctx)
+                       [:pages-index page-id :objects shape-id
+                        :fills 0 :fill-image :id]))))))
+
+(t/deftest update-file-does-not-clone-media-from-deleted-file
+  (let [{:keys [profile-id page-id] :as ctx} (create-file)
+        profile    (th/db-get :profile {:id profile-id})
+        {:keys [file mobj]} (prepare-same-team-file profile-id (:default-project-id profile))
+        _          (th/db-update! :file {:deleted-at (ct/now)} {:id (:id file)})
+        shape-id   (uuid/next)
+        out        (update-file ctx {:commits [(commit (add-image-rect page-id shape-id mobj))]})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (-> out :result :rejected)))
+
+    (t/testing "the deleted file's media object is not cloned into the file"
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:file-id ctx)}))))
+
+    (t/testing "the shape keeps the original media reference"
+      (t/is (= (:id mobj)
+               (get-in (get-file-data ctx)
+                       [:pages-index page-id :objects shape-id
+                        :fills 0 :fill-image :id]))))))
+
+(t/deftest update-file-does-not-clone-media-from-deleted-project
+  (let [{:keys [profile-id page-id] :as ctx} (create-file)
+        profile    (th/db-get :profile {:id profile-id})
+        project    (th/create-project* 2 {:profile-id profile-id
+                                          :team-id (:default-team-id profile)})
+        {:keys [mobj]} (prepare-same-team-file profile-id (:id project))
+        _          (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+        shape-id   (uuid/next)
+        out        (update-file ctx {:commits [(commit (add-image-rect page-id shape-id mobj))]})]
+    (t/is (nil? (:error out)))
+    (t/is (nil? (-> out :result :rejected)))
+
+    (t/testing "the deleted project's media object is not cloned into the file"
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:file-id ctx)}))))
+
+    (t/testing "the shape keeps the original media reference"
+      (t/is (= (:id mobj)
+               (get-in (get-file-data ctx)
+                       [:pages-index page-id :objects shape-id
+                        :fills 0 :fill-image :id]))))))

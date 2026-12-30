@@ -1571,6 +1571,10 @@ msgstr "Press the button \"Add webhook\" to add one."
 msgid "dashboard.webhooks.empty.no-webhooks"
 msgstr "No webhooks created so far."
 
+#: src/app/main/ui/dashboard/team.cljs:1643
+msgid "dashboard.webhooks.no-permission"
+msgstr "You don’t have permission to view or manage this team’s webhooks."
+
 #: src/app/main/ui/settings.cljs:42
 msgid "dashboard.your-account-title"
 msgstr "Your account"

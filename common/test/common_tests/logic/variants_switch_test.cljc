@@ -75,6 +75,31 @@
       (t/is (= (:data (tm/file before))
                (:data (tm/file (r/step switched (n/undo)))))))))
 
+(t/deftest switch-authors-no-flip-that-the-main-around-the-copy-gives
+  ;; :near, mirrored in :outer, gives its flip to its copy, :copy-near: a
+  ;; switch of the copy shows that flip and overrides none
+  (let [file     (-> (thf/sample-file :file)
+                     (thv/add-variant :variants :a :main-a :b :main-b
+                                      :variant1-params {:width 100 :height 100}
+                                      :variant2-params {:width 140 :height 100})
+                     (tho/add-frame :outer {:width 200 :height 200})
+                     (thc/instantiate-component :a :near :parent-label :outer)
+                     (thc/make-component :outer-component :outer)
+                     (thc/instantiate-component :outer-component :copy
+                                                :children-labels [:copy-near]))
+        before   (-> (tm/make-situation file)
+                     (r/step (n/transform-shape :near :flip-x nil)) r/settle)
+        switched (-> before (r/step (n/switch-variant :copy-near "Value2")) r/settle)
+        head     (tm/resolve-shape switched :copy-near)
+        undone   (-> switched
+                     (r/step (n/transform-shape :near :flip-x nil)) r/settle)]
+    (t/is (= #{:flip-group} (:touched (tm/resolve-shape before :near))))
+    (t/is (empty? (:touched (tm/resolve-shape before :copy-near))))
+    (t/is (true? (:flip-x head)))
+    (t/is (= #{:swap-group} (:touched head)))
+    ;; it follows the main when that is mirrored back
+    (t/is (not (:flip-x (tm/resolve-shape undone :copy-near))))))
+
 (t/deftest switch-places-the-child-of-a-turned-nested-copy-by-its-parent
   ;; the variants hold a copy whose child a main of its chain resized, and the
   ;; switched copy turns that copy: the child follows its turned parent

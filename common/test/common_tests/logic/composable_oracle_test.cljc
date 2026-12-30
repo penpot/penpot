@@ -28,6 +28,7 @@
    [app.common.test-helpers.shapes :as ths]
    [app.common.types.component :as ctk]
    [app.common.types.modifiers :as ctm]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 (t/use-fixtures :each thi/test-fixture)
@@ -71,6 +72,24 @@
     (t/is (nil? (oracle/check disabled {})))
     (t/is (= :I4 (try (oracle/check enabled {}) nil
                       (catch #?(:clj Exception :cljs js/Error) error (:invariant (ex-data error))))))))
+
+(t/deftest the-model-reads-a-missing-fixed-scroll-as-false
+  (let [shape {:type :rect :constraints-h :left}]
+    (t/is (shadow/same-value? shape :constraints-group
+                              (shadow/values (assoc shape :fixed-scroll false) :constraints-group)))
+    (t/is (shadow/same-value? (assoc shape :fixed-scroll false) :constraints-group
+                              (shadow/values shape :constraints-group)))
+    (t/is (not (shadow/same-value? shape :constraints-group
+                                   (shadow/values (assoc shape :fixed-scroll true) :constraints-group))))))
+
+(t/deftest the-model-reads-an-unset-constraint-as-the-default-where-the-shape-sits
+  (let [board  (uuid/next)
+        shape  {:type :rect :parent-id board :frame-id board}
+        in-top (assoc shape :parent-id uuid/zero :frame-id uuid/zero)
+        named  (shadow/values {:constraints-h :left :constraints-v :top} :constraints-group)]
+    (t/is (shadow/same-value? shape :constraints-group named))
+    (t/is (not (shadow/same-value? in-top :constraints-group named)))
+    (t/is (not (shadow/same-value? shape :constraints-group (assoc named :constraints-h :right))))))
 
 (t/deftest backend-parity-follows-a-free-head-without-hiding-copy-drift
   (let [initial (setup/nested-component-with-copy)

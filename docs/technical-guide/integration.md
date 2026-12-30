@@ -20,6 +20,8 @@ updated, a comment has been added, etc.).
 #### Webhooks managament
 In Penpot, webhooks are configured at Team level-
 
+Only team members with edit permission (editors, admins and owners) can view and manage webhooks; viewers do not see this section.
+
 ![Webhooks area](/img/tech-guide/webhooks.webp)
 
 #### Add webhooks

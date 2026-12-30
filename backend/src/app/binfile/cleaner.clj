@@ -10,6 +10,7 @@
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.files.migrations :as fmg]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
    [app.common.geom.rect :as grc]
@@ -343,6 +344,7 @@
   [shape]
   (-> shape
       (clean-shape-post-decode)
+      (fmg/normalize-constrained-shape)
       (fix-v3-shadows)
       (fix-v3-fills)
       (fix-text-position-data)
@@ -369,6 +371,19 @@
                                    (= :butt (:stroke-cap-end stroke))
                                    (dissoc :stroke-cap-end))))
                              strokes)))))
+
+(defn clean-v3-component-post-decode
+  "Apply v3 import compatibility repairs to a decoded component before
+  validation."
+  [component]
+  (-> component
+      (d/update-when :objects
+                     (fn [objects]
+                       (reduce-kv (fn [result id shape]
+                                    (assoc result id (clean-v3-shape-post-decode shape)))
+                                  objects
+                                  objects)))
+      (fmg/normalize-constrained-variant-properties)))
 
 (defn- fix-container
   [container]

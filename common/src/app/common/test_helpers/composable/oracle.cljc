@@ -496,11 +496,6 @@
                :flip-x (flip :flip-x)
                :flip-y (flip :flip-y)))))
 
-(defn- shown-flips
-  "The flips `shape` shows, [x? y?]."
-  [shape]
-  [(boolean (:flip-x shape)) (boolean (:flip-y shape))])
-
 (defn same-flips?
   "Whether `shape` and `other` show the same flips; flipping both axes is a
    half turn, which either may store instead."
@@ -510,30 +505,8 @@
     (let [mirror? (fn [{:keys [a b c d]}] (neg? (- (* a d) (* b c))))]
       (= (mirror? (or (:transform shape) (gmt/matrix)))
          (mirror? (or (:transform other) (gmt/matrix)))))
-    (let [[x? y?] (map not= (shown-flips shape) (shown-flips other))]
+    (let [[x? y?] (map not= (geom/shown-flips shape) (geom/shown-flips other))]
       (= x? y?))))
-
-(defn- axes-of
-  [shape]
-  (let [{:keys [a b c d]} (or (:transform shape) (gmt/matrix))]
-    (gmt/matrix a b c d 0 0)))
-
-(defn- mirrored-like
-  "`placed` mirrored around its center on its own axes to show the flips of
-   `shape`; as it is when its axes already point as the shape's, whatever
-   flags each stores for them."
-  [placed shape]
-  (let [[x? y?] (map not= (shown-flips placed) (shown-flips shape))]
-    (if (or (not (or x? y?)) (gmt/close? (axes-of placed) (axes-of shape)))
-      placed
-      (let [axes      (axes-of placed)
-            reflect   (gmt/multiply axes
-                                    (gmt/scale-matrix (gpt/point (if x? -1 1) (if y? -1 1)))
-                                    (gmt/inverse axes))
-            mirrored  (gsh/apply-transform placed (gmt/transform-in (gsh/shape->center placed) reflect))]
-        (assoc mirrored
-               :flip-x (:flip-x shape) :flip-y (:flip-y shape)
-               :rotation (:rotation placed))))))
 
 (defn expected-geometry
   "The geometry the copy `shape` must show: its own when it authors it, else
@@ -631,7 +604,7 @@
                        placed (cond-> placed
                                 (and (some? main) (contains? (:touched shape) :flip-group)
                                      (not (#{:group :bool} (:type shape))))
-                                (mirrored-like shape))]
+                                (geom/mirrored-like shape))]
                    (with-derived-geometry objects shape placed centred?))))]
        (expected shape #{})))))
 

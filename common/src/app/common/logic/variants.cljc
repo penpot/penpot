@@ -708,8 +708,13 @@
                                   (same-orientation? orig-base-ref-shape new-main))
         ;; A switch keeps orientation even when the old main supplied it.
         ;; If no orientation was carried, placement from an enclosing copy is
-        ;; still inherited rather than authored by this switch.
-        position            (when (and (not carried-orientation?) (:shape-ref parent))
+        ;; still inherited rather than authored by this switch, as is a flip
+        ;; that only a main around the copy authors: its position shows it.
+        inherited-flip?     (and (not (ctk/touched-group? original-shape :flip-group))
+                                 (not-any? #(and (= (:id %) (:id original-shape))
+                                                 (ctk/touched-group? % :geometry-group))
+                                           orig-touched))
+        position            (when (and (or (not carried-orientation?) inherited-flip?) (:shape-ref parent))
                               (ctf/find-ref-shape nil page libraries original-shape
                                                   :include-deleted? true :with-context? true))
         changes             (keep-orientation-override changes original-shape new-shape page
@@ -825,6 +830,22 @@
       (pcb/update-shapes [(:id new-shape)] #(update % :touched (fnil into #{}) groups)
                          {:ignore-touched true}))))
 
+(defn- settle-flipped-placement
+  "Place the new head `shape-id` of a swap that authors its flip where sync
+   would: a mirror in place keeps the corner the head shows unmirrored, so
+   a component of another size leaves the first corner elsewhere. No sync
+   does it later when the main around it was deleted."
+  [changes page libraries shape-id]
+  (let [objects (pcb/get-objects changes)
+        shape   (get objects shape-id)
+        parent  (get objects (:parent-id shape))]
+    (cond-> changes
+      (and (some? (:shape-ref parent))
+           (ctk/touched-group? shape :flip-group)
+           (not (ctk/touched-group? shape :geometry-group)))
+      (cll/generate-sync-advanced-placement (ctn/make-container (assoc page :objects objects) :page)
+                                            libraries [shape-id]))))
+
 (defn- kept-swapped-ids
   "The swapped shapes in the subtree of the copy head `shape` that a switch
    to the component `component-id` of `ldata` keeps: those whose place in
@@ -902,6 +923,8 @@
         changes (cond-> (keep-moved-placement changes shape new-shape page libraries keep-touched?)
                   keep-touched?
                   (keep-placement-overrides shape new-shape))
+
+        changes (settle-flipped-placement changes page libraries (:id new-shape))
 
         ;; Replacement keeps the head id and its cell. Cleanup during the
         ;; temporary deletion must not change the parent's placement data.

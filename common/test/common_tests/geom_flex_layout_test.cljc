@@ -13,10 +13,12 @@
    [app.common.geom.shapes.flex-layout.layout-data :as fld]
    [app.common.geom.shapes.flex-layout.params :as flparams]
    [app.common.geom.shapes.flex-layout.positions :as flp]
+   [app.common.logic.shapes :as cls]
    [app.common.math :as mth]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as ctl]
+   [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
 ;; ---- helpers ----
@@ -293,6 +295,27 @@
                                       [50 80 200 40]
                                       [0 0 100 40.00000059604645]])))))
 
+(t/deftest calculate-params-stack-overlapping-by-a-pixel-is-a-column
+  (t/is (= (column :column-reverse 0)
+           (stack-params [[0 0 300 40] [0 39 50 40]]))))
+
+(t/deftest calculate-params-boxes-side-by-side-overlapping-by-a-pixel-are-a-row
+  (t/is (= (row :row-reverse 0)
+           (stack-params [[0 0 40 300] [39 0 40 50]]))))
+
+(t/deftest calculate-params-stack-overlapping-by-a-quarter-is-a-column
+  (t/is (= (column :column 0)
+           (stack-params [[0 60 200 40] [0 30 50 40] [0 0 300 40]]))))
+
+(t/deftest calculate-params-box-on-the-corner-of-another-follows-the-centres
+  ;; Both axes overlap by half the small box, one of them with float noise
+  (t/is (= {:direction :row-reverse :row-gap 0 :column-gap 0}
+           (stack-params [[0 0 300 100] [290 90 20 20.00000059604645]]))))
+
+(t/deftest calculate-params-box-inside-another-follows-the-centres
+  (t/is (= {:direction :row-reverse :row-gap 0 :column-gap 0}
+           (stack-params [[0 0 100 100] [70 50 20 20]]))))
+
 (t/deftest calculate-params-flat-lines-side-by-side-are-a-row
   (t/is (= (row :row-reverse 20)
            (stack-params [[0 0 100 0.01] [120 0 100 0.01]]))))
@@ -354,7 +377,7 @@
   (t/is (= {:direction :row :row-gap 0 :column-gap 0}
            (stack-params [[0 0 100 100]]))))
 
-;; ---- calculate-params with rotated and hidden shapes ----
+;; ---- calculate-params with rotated, hidden and absolute shapes ----
 
 (defn- rotate
   "`shape` rotated `angle` degrees around `center`."
@@ -364,12 +387,13 @@
 (defn- rect-shape
   "A rectangle at [x y width height] in `parent`, rotated around its own
   centre by `rotation` degrees."
-  [parent [x y width height] & {:keys [rotation hidden]}]
+  [parent [x y width height] & {:keys [rotation hidden absolute]}]
   (let [shape (cts/setup-shape {:type :rect :parent-id (:id parent) :frame-id (:id parent)
                                 :x x :y y :width width :height height})]
     (cond-> shape
       rotation (rotate (gco/shape->center shape) rotation)
-      hidden   (assoc :hidden true))))
+      hidden   (assoc :hidden true)
+      absolute (assoc :layout-item-absolute true))))
 
 (defn- params-of
   "What `calculate-params` returns for `shapes` in `parent`, bottom layer
@@ -429,3 +453,135 @@
   (let [parent (board 0 0 1000 1000)]
     (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :hidden true)
                                    (rect-shape parent [0 60 100 40] :hidden true)])))))
+
+(t/deftest calculate-params-leaves-absolute-shapes-out
+  ;; The absolute one is far to the right and above the column, so it
+  ;; would change the direction, the gap and the padding
+  (let [parent (board 0 0 2000 1000)
+        column [(rect-shape parent [20 150 100 40])
+                (rect-shape parent [20 90 200 40])
+                (rect-shape parent [20 30 300 40])]
+        params (params-of parent (conj column (rect-shape parent [1000 0 10 10] :absolute true)))]
+    (t/is (= :column (:layout-flex-dir params)))
+    (t/is (= {:row-gap 20 :column-gap 0} (:layout-gap params)))
+    (t/is (= {:p1 30 :p2 20 :p3 30 :p4 20} (:layout-padding params)))))
+
+(t/deftest calculate-params-only-absolute-shapes-gives-nothing
+  (let [parent (board 0 0 1000 1000)]
+    (t/is (nil? (params-of parent [(rect-shape parent [0 0 100 40] :absolute true)
+                                   (rect-shape parent [0 60 100 40] :absolute true)])))))
+
+;; ---- layout-initializer, order of the children ----
+
+(defn- board-with
+  "The objects of a board with a rectangle per entry of `rects`, bottom
+  layer first: its name, [x y width height] and optional attributes."
+  [board-attrs rects]
+  (let [board  (cts/setup-shape (merge {:type :frame :x 0 :y 0 :width 1000 :height 1000} board-attrs))
+        shapes (mapv (fn [[shape-name [x y width height] attrs]]
+                       (cts/setup-shape (merge {:type :rect :name shape-name
+                                                :parent-id (:id board) :frame-id (:id board)
+                                                :x x :y y :width width :height height}
+                                               attrs)))
+                     rects)
+        board  (assoc board :shapes (mapv :id shapes))]
+    {:board board
+     :objects (into {(:id board) board} (map (juxt :id identity)) shapes)}))
+
+(defn- add-flex-layout
+  "The direction of the board and the names of its children, bottom layer
+  first, once it gets a flex layout."
+  [{:keys [board objects]}]
+  (let [board ((cls/layout-initializer :flex true true) board objects)]
+    [(:layout-flex-dir board)
+     (mapv #(:name (get objects %)) (:shapes board))]))
+
+(t/deftest flex-layout-orders-a-shuffled-column-as-it-looks
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["bottom" [0 120 100 40]]
+                                            ["top"    [0 0 300 40]]])))))
+
+(t/deftest flex-layout-orders-a-shuffled-row-as-it-looks
+  (t/is (= [:row ["right" "centre" "left"]]
+           (add-flex-layout (board-with {} [["centre" [60 0 40 200]]
+                                            ["right"  [120 0 40 100]]
+                                            ["left"   [0 0 40 300]]])))))
+
+(t/deftest flex-layout-orders-a-shuffled-reversed-column-as-it-looks
+  (t/is (= [:column-reverse ["top" "middle" "bottom"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["top"    [0 0 300 40]]
+                                            ["bottom" [0 150 100 40]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-already-in-order
+  (t/is (= [:column-reverse ["top" "bottom"]]
+           (add-flex-layout (board-with {} [["top"    [0 0 300 40]]
+                                            ["bottom" [0 60 50 40]]])))))
+
+(t/deftest flex-layout-keeps-hidden-children-at-their-index
+  (t/is (= [:column ["bottom" "hidden" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle" [0 60 200 40]]
+                                            ["hidden" [0 500 10 10] {:hidden true}]
+                                            ["bottom" [0 120 100 40]]
+                                            ["top"    [0 0 300 40]]])))))
+
+(t/deftest flex-layout-keeps-absolute-children-at-their-index
+  (t/is (= [:column ["bottom" "absolute" "middle" "top"]]
+           (add-flex-layout (board-with {} [["middle"   [0 60 200 40]]
+                                            ["absolute" [1000 0 10 10] {:layout-item-absolute true}]
+                                            ["bottom"   [0 120 100 40]]
+                                            ["top"      [0 0 300 40]]])))))
+
+(defn- with-layout
+  "The board and objects of `world` once the board has a layout of `type`."
+  [{:keys [board objects]} type]
+  (let [board ((cls/layout-initializer type true true) board objects)]
+    {:board board
+     :objects (assoc objects (:id board) board)}))
+
+(t/deftest flex-layout-over-a-grid-keeps-the-order-of-children-already-in-order
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40]]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :grid)
+               (add-flex-layout)))))
+
+(t/deftest flex-layout-over-a-flex-layout-keeps-its-direction-and-order
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40]]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :flex)
+               (add-flex-layout)))))
+
+(t/deftest flex-layout-over-a-grid-ignores-the-z-index-of-its-children
+  ;; the z-index changes what is painted on top, not the order in the layout
+  (t/is (= [:column ["bottom" "middle" "top"]]
+           (-> (board-with {} [["bottom" [0 120 100 40] {:layout-item-z-index 5}]
+                               ["middle" [0 60 200 40]]
+                               ["top"    [0 0 300 40]]])
+               (with-layout :grid)
+               (add-flex-layout)))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-without-a-clear-axis
+  (t/is (= [:row-reverse ["c" "a" "d" "b"]]
+           (add-flex-layout (board-with {} [["c" [120 60 100 40]]
+                                            ["a" [0 0 100 40]]
+                                            ["d" [0 60 100 40]]
+                                            ["b" [120 0 100 40]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-children-side-by-side-in-a-column
+  ;; "left" and "right" start at the same height, one of them with float noise
+  (t/is (= [:column-reverse ["header" "left" "right"]]
+           (add-flex-layout (board-with {} [["header" [0 0 300 20]]
+                                            ["left"   [0 100.00000059604645 100 20]]
+                                            ["right"  [200 100 100 20]]])))))
+
+(t/deftest flex-layout-keeps-the-order-of-the-children-of-a-copy
+  (t/is (= [:column ["middle" "bottom" "top"]]
+           (add-flex-layout (board-with {:shape-ref (uuid/next)}
+                                        [["middle" [0 60 200 40]]
+                                         ["bottom" [0 120 100 40]]
+                                         ["top"    [0 0 300 40]]])))))
