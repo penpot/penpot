@@ -54,6 +54,8 @@
         document  (.-document window)
         node      (.getElementById document "root")
         root      (rdc/createRoot node)
+        rerender  (fn [next-props]
+                    (rd/flushSync #(.render root (mf/element component next-props))))
         old-win   (.-window js/globalThis)
         old-doc   (.-document js/globalThis)
         old-act   (.-IS_REACT_ACT_ENVIRONMENT js/globalThis)
@@ -72,8 +74,8 @@
        {globals/document document
         globals/window window}
        (try
-         (rd/flushSync #(.render root (mf/element component props)))
-         (await (f node window document))
+         (rerender props)
+         (await (f node window document rerender))
          (finally
            (try
              (rd/flushSync #(.unmount root))
@@ -116,17 +118,24 @@
   (await (th/wait-for #(= "false" (.getAttribute (.querySelector node "button") "aria-expanded"))
                       "viewer menu closes")))
 
+(defn- ^:async select-menu-item
+  [node window id expected-event-count events]
+  (await (open-menu node window))
+  (await (click (get-menu-item window id)))
+  (await (th/wait-for #(= expected-event-count (count @events))
+                      (str "viewer menu item " id " selection")))
+  (await (wait-menu-closed node))
+  (last @events))
+
 (defn- ^:async get-viewer-flow-names
   [flows]
-  (let [names (atom [])]
-    (await
-     (with-mounted
-       viewer/flows-menu*
-       #js {:page {:flows flows :frames [{:id board-id}]} :index 0}
-       (^:async fn [node window _document]
-         (await (open-menu node window))
-         (reset! names (mapv #(.-textContent %) (menu-items window))))))
-    @names))
+  (await
+   (with-mounted
+     viewer/flows-menu*
+     #js {:page {:flows flows :frames [{:id board-id}]} :index 0}
+     (^:async fn [node window _document _rerender]
+       (await (open-menu node window))
+       (mapv #(.-textContent %) (menu-items window))))))
 
 (t/deftest ^:async viewer-menu-renders-the-ordered-flows
   (let [flows (get-flows)]
@@ -201,7 +210,7 @@
         (with-mounted
           viewer/flows-menu*
           #js {:page {:flows flows :frames [{:id board-id}]} :index 0}
-          (^:async fn [node window _document]
+          (^:async fn [node window _document _rerender]
             (let [button (.querySelector node "button")]
               (t/is (= "Shared" (.-textContent button)))
               (await (open-menu node window))
@@ -209,29 +218,67 @@
                        (mapv #(.getAttribute % "data-testid") (menu-items window))))
               (t/is (some? (.querySelector (get-menu-item window (str third-id)) "svg")))
               (t/is (nil? (.querySelector (get-menu-item window (str first-id)) "svg")))
-              (await (click (get-menu-item window (str first-id))))
-              (await (th/wait-for #(= 1 (count @events)) "first viewer navigation"))
-              (await (wait-menu-closed node))
+              (let [event (await (select-menu-item node window (str first-id) 1 events))]
+                (t/is (= 1 (await (get-viewer-index event)))))
               (t/is (= "Duplicate" (.-textContent button)))
               (await (open-menu node window))
               (t/is (some? (.querySelector (get-menu-item window (str first-id)) "svg")))
               (t/is (nil? (.querySelector (get-menu-item window (str third-id)) "svg")))
-              (t/is (= 1 (await (get-viewer-index (last @events)))))
-              (await (click (get-menu-item window (str second-id))))
-              (await (th/wait-for #(= 2 (count @events)) "second viewer navigation"))
-              (await (wait-menu-closed node))
+              (let [event (await (select-menu-item node window (str second-id) 2 events))]
+                (t/is (= 2 (await (get-viewer-index event)))))
               (await (open-menu node window))
               (t/is (some? (.querySelector (get-menu-item window (str second-id)) "svg")))
               (t/is (nil? (.querySelector (get-menu-item window (str first-id)) "svg")))
-              (t/is (= 2 (await (get-viewer-index (last @events)))))
-              (await (click (get-menu-item window (str third-id))))
-              (await (th/wait-for #(= 3 (count @events)) "shared-board viewer navigation"))
-              (await (wait-menu-closed node))
+              (let [event (await (select-menu-item node window (str third-id) 3 events))]
+                (t/is (= 1 (await (get-viewer-index event)))))
               (t/is (= "Shared" (.-textContent button)))
               (await (open-menu node window))
               (t/is (some? (.querySelector (get-menu-item window (str third-id)) "svg")))
-              (t/is (nil? (.querySelector (get-menu-item window (str second-id)) "svg")))
-              (t/is (= 1 (await (get-viewer-index (last @events)))))))))))))
+              (t/is (nil? (.querySelector (get-menu-item window (str second-id)) "svg")))))))))))
+
+(t/deftest ^:async viewer-flow-selection-reactivates-current-flow
+  (let [events (atom [])
+        flows  (get-interaction-flows)
+        page   {:flows flows
+                :frames [{:id board-id} {:id other-board-id}]}]
+    (await
+     (mock/with-mocks*
+       {st/emit! (mock/stub #(swap! events conj %))}
+       (await
+        (with-mounted
+          viewer/flows-menu*
+          #js {:page page :index 0}
+          (^:async fn [node window _document rerender]
+            (await (open-menu node window))
+            (t/is (some? (.querySelector (get-menu-item window (str third-id)) "svg")))
+            (let [event (await (select-menu-item node window (str third-id) 1 events))]
+              (t/is (some? event))
+              (t/is (= 1 (await (get-viewer-index event)))))
+            (await (react/act #(rerender #js {:page page :index 1})))
+            (await (open-menu node window))
+            (t/is (some? (.querySelector (get-menu-item window (str third-id)) "svg")))
+            (let [event (await (select-menu-item node window (str third-id) 2 events))]
+              (await (th/settle))
+              (t/is (= 2 (count @events)))
+              (t/is (some? event))
+              (t/is (= 1 (await (get-viewer-index event))))))))))))
+
+(t/deftest ^:async viewer-flow-menu-has-fallback-accessible-label
+  (await
+   (with-mounted
+     viewer/flows-menu*
+     #js {:page {:flows (get-interaction-flows)
+                 :frames [{:id fallback-board-id}]}
+          :index 0}
+     (^:async fn [node window document _rerender]
+       (let [button (.querySelector node "button")]
+         (t/is (= "workspace.options.flows.flow-starts" (.-textContent button))))
+       (await (open-menu node window))
+       (let [menu       (.querySelector (get-menu-body window) "[role='menu']")
+             label-id   (.getAttribute menu "aria-labelledby")
+             label-node (.getElementById document label-id)]
+         (t/is (some? label-node))
+         (t/is (= "workspace.options.flows.flow-starts" (.-textContent label-node))))))))
 
 (t/deftest ^:async viewer-interactions-mode-selection-updates-mode-and-marks-tick
   (let [events (atom [])]
@@ -242,18 +289,41 @@
         (with-mounted
           viewer/interactions-menu*
           #js {:interactionsMode :show}
-          (^:async fn [node window _document]
+          (^:async fn [node window _document rerender]
             (await (open-menu node window))
             (t/is (some? (.querySelector (get-menu-item window "show") "svg")))
             (t/is (nil? (.querySelector (get-menu-item window "hide") "svg")))
-            (await (click (get-menu-item window "hide")))
-            (await (th/wait-for #(= 1 (count @events)) "interaction mode change"))
-            (await (wait-menu-closed node))
-            (let [event (last @events)
+            (t/is (= "true" (.getAttribute (get-menu-item window "show") "aria-checked")))
+            (t/is (= "false" (.getAttribute (get-menu-item window "hide") "aria-checked")))
+            (let [event (await (select-menu-item node window "hide" 1 events))
                   state (ptk/update event {:viewer-local {}})]
               (t/is (= :app.main.data.viewer/set-interactions-mode (ptk/type event)))
               (t/is (= :hide (get-in state [:viewer-local :interactions-mode])))
-              (t/is (false? (get-in state [:viewer-local :show-interactions])))))))))))
+              (t/is (false? (get-in state [:viewer-local :show-interactions]))))
+            (await (react/act #(rerender #js {:interactionsMode :hide})))
+            (await (open-menu node window))
+            (t/is (nil? (.querySelector (get-menu-item window "show") "svg")))
+            (t/is (some? (.querySelector (get-menu-item window "hide") "svg")))
+            (t/is (= "false" (.getAttribute (get-menu-item window "show") "aria-checked")))
+            (t/is (= "true" (.getAttribute (get-menu-item window "hide") "aria-checked"))))))))))
+
+(t/deftest ^:async viewer-interactions-mode-reactivates-current-selection
+  (let [events (atom [])]
+    (await
+     (mock/with-mocks*
+       {st/emit! (mock/stub #(swap! events conj %))}
+       (await
+        (with-mounted
+          viewer/interactions-menu*
+          #js {:interactionsMode :show}
+          (^:async fn [node window _document _rerender]
+            (let [event (await (select-menu-item node window "show" 1 events))]
+              (await (th/settle))
+              (t/is (= 1 (count @events)))
+              (t/is (some? event))
+              (t/is (= :app.main.data.viewer/set-interactions-mode (ptk/type event)))
+              (let [state (ptk/update event {:viewer-local {}})]
+                (t/is (= :show (get-in state [:viewer-local :interactions-mode]))))))))))))
 
 (t/deftest ^:async workspace-flow-start-controls-navigate-to-each-board
   (let [events (atom [])
@@ -264,7 +334,7 @@
        (await
         (with-mounted
           workspace/page-flows* #js {:flows flows}
-          (^:async fn [node _window _document]
+          (^:async fn [node _window _document _rerender]
             (let [inputs  (array-seq (.querySelectorAll node "input"))
                   buttons (mapv #(.querySelector (.-parentElement (.-parentElement %)) "button") inputs)]
               (t/is (= ["Duplicate" "Duplicate" "Shared"] (mapv #(.-value %) inputs)))

@@ -190,77 +190,13 @@
                          :delta delta
                          :is-fixed is-fixed}])))
 
-(mf/defc flows-menu*
-  {::mf/wrap [mf/memo]}
-  [{:keys [page index]}]
-  (let [flows            (not-empty (:flows page))
-        ordered-flows    (mf/with-memo [flows] (ctp/get-ordered-flows flows))
-        frames           (:frames page)
-
-        frame            (get frames index)
-        frame-id         (dm/get-prop frame :id)
-
-        current-flow*    (mf/use-state #(ctp/get-frame-flow flows frame-id))
-        current-flow     (deref current-flow*)
-
-        selected-flow-id
-        (mf/with-memo [current-flow]
-          (when current-flow
-            #js [(dm/str (:id current-flow))]))
-
-        show-dropdown?*  (mf/use-state false)
-        show-dropdown?   (deref show-dropdown?*)
-
-        set-dropdown
-        (mf/use-fn
-         (fn [open?]
-           (reset! show-dropdown?* open?)))
-
-        toggle-dropdown
-        (mf/use-fn
-         (fn [event]
-           (dom/prevent-default event)
-           (swap! show-dropdown?* not)))
-
-        select-flow
-        (mf/use-fn
-         (fn [selected-keys]
-           (when-let [flow-id (first selected-keys)]
-             (let [flow (get flows (uuid/parse flow-id))]
-               (reset! current-flow* flow)
-               (st/emit! (dv/go-to-frame (:starting-frame flow)))))))]
-
-    (when flows
-      [:div {:class (stl/css :view-options-wrapper)}
-       [:> menu* {:is-open show-dropdown?
-                  :on-open-change set-dropdown
-                  :selection-mode "single"
-                  :selected-keys selected-flow-id
-                  :on-selection-change select-flow
-                  :trigger
-                  (mf/html
-                   [:button {:type "button"
-                             :class (stl/css :view-options)
-                             :aria-expanded show-dropdown?
-                             :aria-haspopup "menu"
-                             :on-click toggle-dropdown}
-                    [:> icon* {:icon-id i/play :size "s" :class (stl/css :icon)}]
-                    [:span {:class (stl/css :dropdown-title)} (:name current-flow)]
-                    [:> icon* {:icon-id i/arrow-down
-                               :size "s"
-                               :class (stl/css :icon-dropdown)}]])}
-        (for [[flow-id flow] ordered-flows]
-          [:> menu-item* {:key (dm/str "flow-" flow-id)
-                          :id (dm/str flow-id)
-                          :text-value (dm/str (:name flow))}
-           (dm/str (:name flow))])]])))
-
-(mf/defc interactions-menu*
-  [{:keys [interactions-mode]}]
-  (let [selected-mode
-        (mf/with-memo [interactions-mode]
-          (when interactions-mode
-            #js [(name interactions-mode)]))
+(mf/defc view-options-menu*
+  {::mf/private true}
+  [{:keys [label icon selected-key on-action children]}]
+  (let [selected-keys
+        (mf/with-memo [selected-key]
+          (when selected-key
+            #js [selected-key]))
 
         show-dropdown?* (mf/use-state false)
         show-dropdown?  (deref show-dropdown?*)
@@ -274,20 +210,14 @@
         (mf/use-fn
          (fn [event]
            (dom/prevent-default event)
-           (swap! show-dropdown?* not)))
-
-        select-mode
-        (mf/use-fn
-         (fn [selected-keys]
-           (when-let [mode (first selected-keys)]
-             (st/emit! (dv/set-interactions-mode (keyword mode))))))]
+           (swap! show-dropdown?* not)))]
 
     [:div {:class (stl/css :view-options-wrapper)}
      [:> menu* {:is-open show-dropdown?
                 :on-open-change set-dropdown
                 :selection-mode "single"
-                :selected-keys selected-mode
-                :on-selection-change select-mode
+                :selected-keys selected-keys
+                :on-action on-action
                 :trigger
                 (mf/html
                  [:button {:type "button"
@@ -295,16 +225,75 @@
                            :aria-expanded show-dropdown?
                            :aria-haspopup "menu"
                            :on-click toggle-dropdown}
-                  [:span {:class (stl/css :dropdown-title)} (tr "viewer.header.interactions")]
+                  (when icon
+                    [:> icon* {:icon-id icon :size "s" :class (stl/css :icon)}])
+                  [:span {:class (stl/css :dropdown-title)} label]
                   [:> icon* {:icon-id i/arrow-down
                              :size "s"
                              :class (stl/css :icon-dropdown)}]])}
-      [:> menu-item* {:id "hide"}
-       (tr "viewer.header.dont-show-interactions")]
-      [:> menu-item* {:id "show"}
-       (tr "viewer.header.show-interactions")]
-      [:> menu-item* {:id "show-on-click"}
-       (tr "viewer.header.show-interactions-on-click")]]]))
+      children]]))
+
+(mf/defc flows-menu*
+  {::mf/wrap [mf/memo]}
+  [{:keys [page index]}]
+  (let [flows            (not-empty (:flows page))
+        ordered-flows    (mf/with-memo [flows] (ctp/get-ordered-flows flows))
+        frames           (:frames page)
+
+        frame            (get frames index)
+        frame-id         (dm/get-prop frame :id)
+
+        current-flow*    (mf/use-state #(ctp/get-frame-flow flows frame-id))
+        current-flow     (deref current-flow*)
+        current-flow-name
+        (or (:name current-flow)
+            (tr "workspace.options.flows.flow-starts"))
+
+        selected-flow-id
+        (mf/with-memo [current-flow]
+          (when current-flow
+            (dm/str (:id current-flow))))
+
+        select-flow
+        (mf/use-fn
+         (mf/deps flows)
+         (fn [flow-id]
+           (let [flow (get flows (uuid/parse flow-id))]
+             (reset! current-flow* flow)
+             (st/emit! (dv/go-to-frame (:starting-frame flow))))))]
+
+    (when flows
+      [:> view-options-menu* {:label current-flow-name
+                              :icon i/play
+                              :selected-key selected-flow-id
+                              :on-action select-flow}
+       (for [[flow-id flow] ordered-flows]
+         [:> menu-item* {:key (dm/str "flow-" flow-id)
+                         :id (dm/str flow-id)
+                         :text-value (dm/str (:name flow))}
+          (dm/str (:name flow))])])))
+
+(mf/defc interactions-menu*
+  [{:keys [interactions-mode]}]
+  (let [selected-mode
+        (mf/with-memo [interactions-mode]
+          (when interactions-mode
+            (name interactions-mode)))
+
+        select-mode
+        (mf/use-fn
+         (fn [mode]
+           (st/emit! (dv/set-interactions-mode (keyword mode)))))]
+
+    [:> view-options-menu* {:label (tr "viewer.header.interactions")
+                            :selected-key selected-mode
+                            :on-action select-mode}
+     [:> menu-item* {:id "hide"}
+      (tr "viewer.header.dont-show-interactions")]
+     [:> menu-item* {:id "show"}
+      (tr "viewer.header.show-interactions")]
+     [:> menu-item* {:id "show-on-click"}
+      (tr "viewer.header.show-interactions-on-click")]]))
 
 (defn animate-go-to-frame
   [animation current-viewport orig-viewport current-size orig-size wrapper-size]
