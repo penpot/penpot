@@ -10,6 +10,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.http :as http]
+   [app.nitrate :as nitrate]
    [app.rpc :as-alias rpc]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
@@ -400,3 +401,104 @@
                (get-in (meta (:result upd)) [:app.loggers.audit/props :team-id])))
       (t/is (= (:id team)
                (get-in (meta del) [:app.loggers.audit/props :team-id]))))))
+
+(t/deftest webhooks-get-allows-owners-admins-and-editors
+  (let [owner  (th/create-profile* 1 {:is-active true})
+        admin  (th/create-profile* 2 {:is-active true})
+        editor (th/create-profile* 3 {:is-active true})
+        team   (th/create-team* 1 {:profile-id (:id owner)})
+        uri    (u/uri "http://hookuser:hookpass@example.com/hook")]
+
+    (th/create-team-role* {:team-id (:id team)
+                           :profile-id (:id admin)
+                           :role :admin})
+    (th/create-team-role* {:team-id (:id team)
+                           :profile-id (:id editor)
+                           :role :editor})
+    (th/create-webhook* {:team-id (:id team)
+                         :uri "http://hookuser:hookpass@example.com/hook"})
+
+    (t/testing "owner reads the webhook with its full uri"
+      (let [out (th/command! {::th/type :get-webhooks
+                              ::rpc/profile-id (:id owner)
+                              :team-id (:id team)})]
+        (t/is (nil? (:error out)))
+        (t/is (vector? (:result out)))
+        (t/is (= 1 (count (:result out))))
+        (t/is (= uri (:uri (first (:result out)))))))
+
+    (t/testing "admin reads the webhook with its full uri"
+      (let [out (th/command! {::th/type :get-webhooks
+                              ::rpc/profile-id (:id admin)
+                              :team-id (:id team)})]
+        (t/is (nil? (:error out)))
+        (t/is (vector? (:result out)))
+        (t/is (= 1 (count (:result out))))
+        (t/is (= uri (:uri (first (:result out)))))))
+
+    (t/testing "editor reads the webhook with its full uri"
+      (let [out (th/command! {::th/type :get-webhooks
+                              ::rpc/profile-id (:id editor)
+                              :team-id (:id team)})]
+        (t/is (nil? (:error out)))
+        (t/is (vector? (:result out)))
+        (t/is (= 1 (count (:result out))))
+        (t/is (= uri (:uri (first (:result out)))))))))
+
+(t/deftest webhooks-get-denies-team-viewers
+  (let [owner  (th/create-profile* 1 {:is-active true})
+        viewer (th/create-profile* 2 {:is-active true})
+        team   (th/create-team* 1 {:profile-id (:id owner)})]
+
+    (th/create-team-role* {:team-id (:id team)
+                           :profile-id (:id viewer)
+                           :role :viewer})
+    (th/create-webhook* {:team-id (:id team)
+                         :uri "http://hookuser:hookpass@example.com/hook"})
+
+    (let [out        (th/command! {::th/type :get-webhooks
+                                   ::rpc/profile-id (:id viewer)
+                                   :team-id (:id team)})
+          error      (:error out)
+          error-data (ex-data error)]
+      (t/is (nil? (:result out)))
+      (t/is (th/ex-info? error))
+      (t/is (= :not-found (:type error-data)))
+      (t/is (= :object-not-found (:code error-data))))))
+
+(t/deftest webhooks-get-denies-outsiders
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        outsider (th/create-profile* 2 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id owner)})]
+
+    (th/create-webhook* {:team-id (:id team)
+                         :uri "http://hookuser:hookpass@example.com/hook"})
+
+    (let [out        (th/command! {::th/type :get-webhooks
+                                   ::rpc/profile-id (:id outsider)
+                                   :team-id (:id team)})
+          error      (:error out)
+          error-data (ex-data error)]
+      (t/is (nil? (:result out)))
+      (t/is (th/ex-info? error))
+      (t/is (= :not-found (:type error-data)))
+      (t/is (= :object-not-found (:code error-data))))))
+
+(t/deftest webhooks-get-denies-non-member-organization-owners
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        outsider (th/create-profile* 2 {:is-active true})
+        team     (th/create-team* 1 {:profile-id (:id owner)})]
+
+    (th/create-webhook* {:team-id (:id team)
+                         :uri "http://hookuser:hookpass@example.com/hook"})
+
+    (with-redefs [nitrate/organization-owner-of-team? (fn [_ _ _] true)]
+      (let [out        (th/command! {::th/type :get-webhooks
+                                     ::rpc/profile-id (:id outsider)
+                                     :team-id (:id team)})
+            error      (:error out)
+            error-data (ex-data error)]
+        (t/is (nil? (:result out)))
+        (t/is (th/ex-info? error))
+        (t/is (= :not-found (:type error-data)))
+        (t/is (= :object-not-found (:code error-data)))))))

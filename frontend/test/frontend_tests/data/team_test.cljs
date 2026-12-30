@@ -160,6 +160,22 @@
   (t/is (= :list (dtui/invitations-section-content {:is-owner true :is-admin true})))
   (t/is (= :no-permission (dtui/invitations-section-content {:is-owner false :is-admin false}))))
 
+(t/deftest only-members-who-can-edit-manage-webhooks
+  (t/are [permissions can-manage]
+         (= can-manage (dtm/can-manage-webhooks? permissions))
+    {:is-admin true :can-edit true}                   true
+    {:is-owner false :is-admin false :can-edit true}  true
+    {:is-owner false :is-admin false :can-edit false} false
+    {:is-owner true :is-admin false :can-edit false}  false
+    {:is-owner false :is-admin true :can-edit false}  false
+    {}                                                false
+    nil                                               false))
+
+(t/deftest webhooks-section-shows-the-list-only-to-members-who-can-edit
+  (t/is (= :list (dtui/webhooks-section-content {:can-edit true})))
+  (t/is (= :no-permission (dtui/webhooks-section-content {:can-edit false})))
+  (t/is (= :no-permission (dtui/webhooks-section-content nil))))
+
 (t/deftest owner-invitation-link-is-copyable-only-by-the-team-owner
   ;; An admin cannot create nor promote an owner invitation, so the backend
   ;; does not mint its token for them: the action is not offered either.

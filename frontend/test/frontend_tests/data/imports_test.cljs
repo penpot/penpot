@@ -62,6 +62,32 @@
   [payload]
   {:type :message :payload payload})
 
+(def ^:private import-commands
+  #{:cancel-job
+    :create-import-binfile-job
+    :create-upload-session
+    :get-job
+    :upload-chunk})
+
+(defn- import-command?
+  "True for RPC commands the import flow and its uploads can send. A
+  background flow left by another test can reach the process-wide
+  `rp/cmd!` mock with unrelated commands."
+  [command]
+  (contains? import-commands command))
+
+(defn- capture-import-warnings
+  "A `log/emit-log` stub collecting only the warning the import reference
+  reader emits; background flows left by other tests can log through the
+  same process-wide logger while a test runs."
+  [warnings]
+  (mock/stub (fn [props _ _ _ level _]
+               (let [props @props]
+                 (when (and (= :warn level)
+                            (= "cannot read a reference of the package"
+                               (:msg props)))
+                   (swap! warnings conj props))))))
+
 (defn- slurp-stub
   "The transport of a request that answers with `body`."
   [body]
@@ -139,7 +165,10 @@
      (mock/with-mocks*
        {cf/flags      (disj cf/flags :binfile-v1)
         http/send!    (slurp-stub v1-magic)
-        rp/cmd!       (mock/stub (fn [id _] (swap! calls conj id) (rx/empty)))
+        rp/cmd!       (mock/stub (fn [id _]
+                                   (when (import-command? id)
+                                     (swap! calls conj id))
+                                   (rx/empty)))
         uploads/upload-blob-chunked (mock/stub (fn [& _] (rx/empty)))}
        (await (hva/observe (imp/analyze [{:uri uri :name "legacy.penpot" :size 10}])
                            {:on-next #(swap! seen conj %)}))))
@@ -231,9 +260,7 @@
                  {:filename thumb-path :compressedSize 4 :content "[bad]\n"}]
         seen (await
               (mock/with-mocks*
-                {log/emit-log (mock/stub (fn [props _ _ _ level _]
-                                           (when (= :warn level)
-                                             (swap! warnings conj @props))))}
+                {log/emit-log (capture-import-warnings warnings)}
                 (await (analyze-entries 2 [file-id] entries reads))))]
     (t/is (= [107] (mapv :size seen)))
     (t/is (not-any? #{media-path thumb-path} @reads))
@@ -294,9 +321,7 @@
                  {:filename header :compressedSize 2}]
         seen (await
               (mock/with-mocks*
-                {log/emit-log (mock/stub (fn [props _ _ _ level _]
-                                           (when (= :warn level)
-                                             (swap! warnings conj @props))))}
+                {log/emit-log (capture-import-warnings warnings)}
                 (await (analyze-entries 2 [first-id second-id] entries reads))))]
     (t/is (= [nil 205] (mapv :size seen)))
     (t/is (some #{chunk} @reads))
@@ -319,9 +344,7 @@
                  {:filename (str first-base "/thumbnails.json") :compressedSize 2 :content "{\"chunks\":1}"}]
         seen (await
               (mock/with-mocks*
-                {log/emit-log (mock/stub (fn [props _ _ _ level _]
-                                           (when (= :warn level)
-                                             (swap! warnings conj @props))))}
+                {log/emit-log (capture-import-warnings warnings)}
                 (await (analyze-entries 2 [first-id second-id] entries reads))))]
     (t/is (= [nil 204] (mapv :size seen)))
     (t/is (not-any? #{chunk orphan} @reads))
@@ -436,10 +459,12 @@
        (mock/with-mocks*
          {rp/cmd! (mock/stub
                    (fn [command _]
-                     (swap! calls conj command)
+                     (when (import-command? command)
+                       (swap! calls conj command))
                      (case command
                        :create-upload-session (rx/of {:session-id (uuid/next)})
-                       :upload-chunk (http/send! {:method :post :uri "http://example.test/chunk"}))))}
+                       :upload-chunk (http/send! {:method :post :uri "http://example.test/chunk"})
+                       (rx/empty))))}
          (let [sub (rx/subs! (constantly nil)
                              (imp/import-files {:project-id project-id
                                                 :entries [(assoc (entry) :blob (js/Blob. #js ["data"]))]}))]
@@ -458,7 +483,10 @@
     (await
      (mock/with-mocks*
        {uploads/upload-blob-chunked (fn [_ & _] (rx/observe-on :async upload))
-        rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+        rp/cmd! (mock/stub (fn [command _]
+                             (when (import-command? command)
+                               (swap! commands conj command))
+                             (rx/empty)))}
        (let [done (hva/observe (imp/import-files {:project-id project-id
                                                   :entries [(assoc (entry) :blob #js {})]
                                                   :on-package #(swap! phases conj %)})
@@ -473,7 +501,10 @@
     (await
      (mock/with-mocks*
        {uploads/upload-blob-chunked (fn [_ & _] (rx/observe-on :async upload))
-        rp/cmd! (mock/stub (fn [command _] (swap! commands conj command) (rx/empty)))}
+        rp/cmd! (mock/stub (fn [command _]
+                             (when (import-command? command)
+                               (swap! commands conj command))
+                             (rx/empty)))}
        (let [sub (rx/subs! (constantly nil)
                            (imp/import-files {:project-id project-id
                                               :entries [(assoc (entry) :blob #js {})]
@@ -1522,7 +1553,8 @@
       (await
        (mock/with-mocks*
          {rp/cmd! (mock/stub (fn [id params]
-                               (swap! calls conj {:cmd id :params params})
+                               (when (import-command? id)
+                                 (swap! calls conj {:cmd id :params params}))
                                (rx/of {:id job-id :status "cancelled"})))}
          (dj/cancel-job job-id)
          (await (hva/settle))
