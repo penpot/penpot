@@ -93,8 +93,10 @@
         single?        (= selected-tab "single")
         tokens-lib     (deref refs/tokens-lib)
         tokens-status  (deref refs/tokens-status)
-        tokens-json    (single-file-json tokens-lib tokens-status)
-        files          (multi-file-entries tokens-lib tokens-status)
+        tokens-json    (when single?
+                         (single-file-json tokens-lib tokens-status))
+        files          (when-not single?
+                         (multi-file-entries tokens-lib tokens-status))
         is-disabled    (if single?
                          (nil? tokens-json)
                          (or (empty? files)
