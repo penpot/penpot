@@ -68,6 +68,8 @@ Serena, Playwright) and supports a launcher that wires them into your AI client.
 Optional: watch Serena's activity in its dashboard
 (<http://localhost:14182> for ws0, <http://localhost:24182> for ws1, etc.).
 
+The Serena MCP and dashboard ports are published on host loopback only, so other machines on the local network cannot reach them. Recreate an existing DevEnv container to apply changes to published ports.
+
 [^cfg]: One-time, if you don't already have it: set
 `penpotFlags = "enable-mcp"` in `frontend/resources/public/js/config.js`
 (gitignored; create if missing).
