@@ -49,7 +49,8 @@
       and exists (select 1
                     from team_profile_rel as tpr
                    where tpr.team_id = p.team_id
-                     and tpr.profile_id = ppr.profile_id)")
+                     and tpr.profile_id = ppr.profile_id
+                     and tpr.can_edit is true)")
 
 (defn- get-permissions
   [conn profile-id project-id]
@@ -168,9 +169,7 @@
                                     from team_profile_rel as tpr
                                    where tpr.team_id = p.team_id
                                      and tpr.profile_id = ppr.profile_id
-                                     and not (tpr.is_owner is true and
-                                              tpr.is_admin is false and
-                                              tpr.can_edit is false))
+                                     and tpr.can_edit is true)
                       and (ppr.can_edit = true or
                            ppr.is_owner = true or
                            ppr.is_admin = true))

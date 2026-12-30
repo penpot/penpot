@@ -1048,7 +1048,9 @@
 
 (t/deftest confirmed-file-subscription-announces-the-page-and-edit-permission-after-the-redis-ack
   (let [profile         (th/create-profile* 1 {:is-active true})
-        file            (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        file            (th/create-file* 1 {:id (uuid/next)
+                                            :profile-id (:id profile)
+                                            :project-id (:default-project-id profile)})
         file-id         (:id file)
         page-id         (first (get-in file [:data :pages]))
         conn            (open-registered-connection (:id profile))

@@ -277,14 +277,18 @@
 
         ;; NOTE: on the share-link path we fetch at most the caller's own
         ;; row with a composite (id, file-id) predicate, so sibling tokens
-        ;; never leave postgres. The membership path keeps the full list
-        ;; the share-management UI needs. A nil share-id never falls back
-        ;; to the full query; it simply resolves to an empty vector.
+        ;; never leave postgres. A nil share-id never falls back to the
+        ;; full query; it simply resolves to an empty vector. On the
+        ;; membership path only callers with edit permission receive the
+        ;; share-link list the share-management UI needs; read-only
+        ;; members get an empty vector.
         links   (if (= :share-link (:type perms))
                   (if-some [row (db/get* conn :share-link {:id share-id :file-id file-id})]
                     [(decode-link row)]
                     [])
-                  (mapv decode-link (db/query conn :share-link {:file-id file-id})))
+                  (if (:can-edit perms)
+                    (mapv decode-link (db/query conn :share-link {:file-id file-id}))
+                    []))
 
         fonts   (db/query conn :team-font-variant
                           {:team-id (:id team)

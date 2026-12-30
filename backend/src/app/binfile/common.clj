@@ -647,6 +647,7 @@
                    inner join team as t on (t.id = tpr.team_id)
                    where tpr.team_id = p.team_id
                      and tpr.profile_id = fpr.profile_id
+                     and tpr.can_edit is true
                      and t.deleted_at is null)
    union all
    select tpr.is_owner,
@@ -677,6 +678,7 @@
                    inner join team as t on (t.id = tpr.team_id)
                    where tpr.team_id = p.team_id
                      and tpr.profile_id = ppr.profile_id
+                     and tpr.can_edit is true
                      and t.deleted_at is null)")
 
 (defn- get-file-permissions*
@@ -804,8 +806,17 @@
 (def ^:private sql:get-missing-media-references
   "SELECT fmo.*
      FROM file_media_object AS fmo
+     JOIN file AS f ON f.id = fmo.file_id
+     JOIN project AS p ON p.id = f.project_id
     WHERE fmo.id = ANY(?::uuid[])
-      AND file_id != ?")
+      AND fmo.file_id != ?
+      AND p.team_id = (SELECT p2.team_id
+                         FROM file AS f2
+                         JOIN project AS p2 ON p2.id = f2.project_id
+                        WHERE f2.id = ?)
+      AND fmo.deleted_at IS NULL
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL")
 
 (defn update-media-references!
   "Given a file and a coll of media-refs, check if all provided
@@ -823,6 +834,7 @@
                 (db/exec! conn [sql:get-missing-media-references
                                 (->> (into #{} xf-map-id media-refs)
                                      (db/create-array conn "uuid"))
+                                file-id
                                 file-id]))
 
         lookup-index
@@ -855,13 +867,21 @@
     file))
 
 (def sql:get-file-media
-  "SELECT * FROM file_media_object WHERE id = ANY(?)")
+  "SELECT fmo.*
+     FROM file_media_object AS fmo
+     JOIN file AS f ON f.id = fmo.file_id
+     JOIN project AS p ON p.id = f.project_id
+    WHERE fmo.id = ANY(?)
+      AND p.team_id = ?
+      AND fmo.deleted_at IS NULL
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL")
 
 (defn get-file-media*
   [{:keys [::db/conn] :as cfg} {:keys [data id] :as file}]
   (let [used (cfh/collect-used-media data)
         used (db/create-array conn "uuid" used)]
-    (->> (db/exec! conn [sql:get-file-media used])
+    (->> (db/exec! conn [sql:get-file-media used (:team-id file)])
          (mapv (fn [row] (assoc row :file-id id))))))
 
 (defn get-file-media
@@ -937,21 +957,45 @@
              colors
              colors))
 
+(defn normalize-imported-tokens-source
+  "Resolve or detach the tokens source of an imported file. `source-id` is
+  the id stored in the package and `valid-source-ids` are the file or
+  resolved library ids that the import can reference. A missing source
+  leaves the data untouched."
+  [data file-id source-id valid-source-ids]
+  (if (some? source-id)
+    (let [mapped (when (and (not= source-id file-id)
+                            (contains? valid-source-ids source-id))
+                   (lookup-index source-id))]
+      (if mapped
+        (assoc data :tokens-source mapped)
+        (cfo/detach-tokens-source data)))
+    data))
+
 (defn absorb-unlinked-tokens-source
   "Make the file its own tokens source when its tokens source is not one
   of the given library-ids, as happens when the library was deleted. The
-  tokens lib of the source is copied while the library still exists, even
-  if deleted; otherwise the tokens source is removed and the file gets back
-  the tokens status kept aside for its own tokens lib, if any."
-  [cfg data library-ids]
+  tokens lib of the source is copied while the library still exists and
+  belongs to `team-id`, even if deleted; otherwise the tokens source is
+  removed and the file gets back the tokens status kept aside for its own
+  tokens lib, if any."
+  [cfg team-id data library-ids]
   (let [source-id (cfo/get-tokens-source data)]
     (if (and (some? source-id)
              (not (contains? library-ids source-id)))
-      (if-let [library (get-file cfg source-id
-                                 :include-deleted? true
-                                 :throw-if-not-exists? false)]
-        (cfo/absorb-tokens-lib data (:data library))
-        (cfo/detach-tokens-source data))
+      (let [source (get-file cfg source-id
+                             :include-deleted? true
+                             :load-data? false
+                             :load-migrations? false
+                             :migrate? false
+                             :throw-if-not-exists? false)]
+        (if (and source (= team-id (:team-id source)))
+          (if-let [library (get-file cfg source-id
+                                     :include-deleted? true
+                                     :throw-if-not-exists? false)]
+            (cfo/absorb-tokens-lib data (:data library))
+            (cfo/detach-tokens-source data))
+          (cfo/detach-tokens-source data)))
       data)))
 
 (defn get-tokens-source-lib
@@ -991,7 +1035,7 @@
              :base-font-size (ctf/get-base-font-size data)))))
 
 (defn embed-assets
-  [cfg data file-id]
+  [cfg team-id data file-id]
   (let [library-ids (get-libraries cfg [file-id])
         data        (reduce (fn [data library-id]
                               (if-let [library (get-file cfg library-id :include-deleted? true)]
@@ -1006,7 +1050,7 @@
                                 data))
                             data
                             library-ids)]
-    (absorb-unlinked-tokens-source cfg data library-ids)))
+    (absorb-unlinked-tokens-source cfg team-id data library-ids)))
 
 (def transaction-idle-timeout-ms
   "Idle-in-transaction guard for the long binfile transactions: 30
