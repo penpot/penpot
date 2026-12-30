@@ -23,15 +23,14 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.components.editable-select :refer [editable-select]]
-   [app.main.ui.components.numeric-input :as deprecated-input]
    [app.main.ui.components.search-bar :refer [search-bar*]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.buttons.icon-button :refer [icon-button*]]
+   [app.main.ui.ds.controls.numeric-input :refer [numeric-input*]]
    [app.main.ui.ds.controls.radio-buttons :refer [radio-buttons*]]
    [app.main.ui.ds.controls.select :refer [select*]]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
-   [app.main.ui.icons :as deprecated-icon]
    [app.util.dom :as dom]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.keyboard :as kbd]
@@ -702,42 +701,31 @@
           (on-change {attr (ust/format-precision value 2)}))]
 
     [:div {:class (stl/css :spacing-options)}
-     [:div {:class (stl/css :line-height)
-            :title (tr "inspect.attributes.typography.line-height")}
-      [:span {:class (stl/css :icon)
-              :alt (tr "workspace.options.text-options.line-height")}
-       deprecated-icon/text-lineheight]
-      [:> deprecated-input/numeric-input*
-       {:min txt/spacing-min
-        :max txt/spacing-max
-        :step 0.1
-        :default-value "1.2"
-        :class (stl/css :line-height-input)
-        :aria-label (tr "inspect.attributes.typography.line-height")
-        :value (attr->string line-height)
-        :placeholder (if (= :multiple line-height) (tr "settings.multiple") "--")
-        :is-nillable (= :multiple line-height)
-        :on-change #(handle-change % :line-height)
-        :on-blur on-blur}]]
+     [:> numeric-input*
+      {:min txt/spacing-min
+       :max txt/spacing-max
+       :step 0.1
+       :default "1.2"
+       :icon i/text-lineheight
+       :property (tr "inspect.attributes.typography.line-height")
+       :value line-height
+       :placeholder (if (= :multiple line-height) (tr "settings.multiple") "--")
+       :nillable (= :multiple line-height)
+       :on-change #(handle-change % :line-height)
+       :on-blur on-blur}]
 
-     [:div {:class (stl/css :letter-spacing)
-            :title (tr "inspect.attributes.typography.letter-spacing")}
-      [:span
-       {:class (stl/css :icon)
-        :alt (tr "workspace.options.text-options.letter-spacing")}
-       deprecated-icon/text-letterspacing]
-      [:> deprecated-input/numeric-input*
-       {:min txt/spacing-min
-        :max txt/spacing-max
-        :step 0.1
-        :default-value "0"
-        :class (stl/css :letter-spacing-input)
-        :aria-label (tr "inspect.attributes.typography.letter-spacing")
-        :value (attr->string letter-spacing)
-        :placeholder (if (= :multiple letter-spacing) (tr "settings.multiple") "--")
-        :on-change #(handle-change % :letter-spacing)
-        :is-nillable (= :multiple letter-spacing)
-        :on-blur on-blur}]]]))
+     [:> numeric-input*
+      {:min txt/spacing-min
+       :max txt/spacing-max
+       :step 0.1
+       :default "0"
+       :icon i/text-letterspacing
+       :property (tr "inspect.attributes.typography.letter-spacing")
+       :value letter-spacing
+       :placeholder (if (= :multiple letter-spacing) (tr "settings.multiple") "--")
+       :nillable (= :multiple letter-spacing)
+       :on-change #(handle-change % :letter-spacing)
+       :on-blur on-blur}]]))
 
 (mf/defc text-transform-options*
   [{:keys [values on-change on-blur]}]
