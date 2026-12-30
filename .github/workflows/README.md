@@ -10,7 +10,7 @@ Only `/review` is routed, and it runs OpenCode Go with the repository defaults. 
 
 Set secrets and variables under **Settings → Secrets and variables → Actions**. With the GitHub CLI, use `gh secret set NAME` for a credential or `gh variable set NAME --body VALUE` for a default. Without overrides, OpenCode uses DeepSeek V4.1 Flash at high effort. GitHub supplies the token for posting reviews.
 
-Each reviewer CLI uses Serena for code navigation. The CI-only MCP config defines how to start the image’s bundled `serena` in the checked-out project. A shared adapter translates that config for each supported CLI. [CI MCP config](../scripts/pr-review/config/mcp.json) · [Adapter](../scripts/pr-review/render-mcp-config.py)
+Each reviewer CLI uses Serena for code navigation. The CI-only MCP config defines how to start the image’s bundled `serena` in the checked-out project. The setup writes a `.serena/project.local.yml` that forces the read-only tools interface without shell or Python execution, overriding the reviewed checkout’s project configuration. A shared adapter translates that config for each supported CLI. [CI MCP config](../scripts/pr-review/config/mcp.json) · [Adapter](../scripts/pr-review/render-mcp-config.py)
 
 The review job installs `playwright-cli` and headless Chromium in its official `penpotapp/devenv` container. On same-repository PRs, the reviewer can open a page with `playwright-cli open --browser=chromium <url>` and inspect it with `playwright-cli snapshot`. [Container setup and CLI version](../scripts/pr-review/setup-review-tools.sh)
 

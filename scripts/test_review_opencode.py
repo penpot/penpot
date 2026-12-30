@@ -164,6 +164,73 @@ class ReviewRequestCommandTests(unittest.TestCase):
         self.assertEqual(self.read_outputs(), {})
 
 
+class ReviewToolsSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="review-tools-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        shutil.copytree(ROOT / REVIEW, self.root / "ci" / REVIEW)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        npm = self.bin / "npm"
+        npm.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "prefix=\n"
+            'while [[ $# -gt 0 ]]; do\n'
+            '  if [[ $1 == --prefix ]]; then prefix=$2; shift 2; else shift; fi\n'
+            "done\n"
+            'mkdir -p "$prefix/node_modules/.bin"\n'
+            'printf "#!/bin/sh\\nexit 0\\n" > "$prefix/node_modules/.bin/playwright"\n'
+            'chmod +x "$prefix/node_modules/.bin/playwright"\n'
+        )
+        npm.chmod(0o755)
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "PROVIDER": "opencode",
+            "RUNNER_TEMP": str(self.root / "runner"),
+            "GITHUB_PATH": str(self.root / "github-path"),
+            "GITHUB_ENV": str(self.root / "github-env"),
+        }
+
+    def run_setup(self):
+        script = self.root / "ci" / REVIEW / "setup-review-tools.sh"
+        return subprocess.run(
+            ["bash", str(script)],
+            cwd=self.project,
+            env=self.env,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_serena_project_local_forces_read_only_tools_without_shell(self):
+        serena = self.project / ".serena"
+        serena.mkdir()
+        (serena / "project.local.yml").write_text("agent_interface: REPL\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        local = (serena / "project.local.yml").read_text()
+        self.assertNotIn("agent_interface: REPL", local)
+        self.assertIn("agent_interface: tools", local)
+        self.assertIn("read_only: true", local)
+        self.assertIn("fixed_tools: []", local)
+        self.assertIn("included_optional_tools: []", local)
+        self.assertIn("- execute_shell_command", local)
+        self.assertIn("included_apis: []", local)
+        self.assertIn("- shell", local)
+
+    def test_serena_mcp_config_pins_tools_interface(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads((self.root / "runner/review/mcp.json").read_text())
+        command = config["mcp"]["serena"]["command"]
+        index = command.index("--agent-interface")
+        self.assertEqual(command[index + 1], "tools")
+
+
 class OpenCodeReviewSetupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="review-opencode-")

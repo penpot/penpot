@@ -6,6 +6,7 @@
         "start-mcp-server",
         "--project", "${PROJECT_ROOT}",
         "--context", "${SERENA_CONTEXT}",
+        "--agent-interface", "tools",
         "--enable-web-dashboard", "false",
         "--open-web-dashboard", "false",
         "--log-level", "ERROR"
