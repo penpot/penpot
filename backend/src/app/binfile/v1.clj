@@ -24,6 +24,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
+   [app.features.file-snapshots :as fsnap]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.rpc :as-alias rpc]
@@ -486,14 +487,17 @@
                     (read-section options))))
               [:v1/metadata :v1/files :v1/rels :v1/sobjects])
 
+        (bfc/convert-deferred-files cfg)
         (bfm/apply-pending-migrations! cfg)
 
         ;; Knowing that the ids of the created files are in index,
         ;; just lookup them and return them in the same shape as v3. The
         ;; metadata of an old package may repeat a file id, so the answer
         ;; carries one id per imported file.
-        (let [files (-> bfc/*state* deref :files)]
-          {:file-ids (into [] (comp (keep #(get-in @bfc/*state* [:index %])) (distinct)) files)})))))
+        (let [{:keys [files index]} @bfc/*state*
+              file-ids             (into [] (comp (keep index) (distinct)) files)]
+          (run! #(fsnap/record-current-base cfg % nil) file-ids)
+          {:file-ids file-ids})))))
 
 (defmethod read-import :v1
   [options]
@@ -508,6 +512,17 @@
            ::l/sync? true)
     (vswap! bfc/*state* update :index bfc/update-index files)
     (vswap! bfc/*state* assoc :version version :files files)))
+
+(def ^:private media-attrs
+  "Columns accepted from a package media object. Unknown keys are ignored
+  so the package cannot choose the columns of the insert."
+  [:id :created-at :deleted-at :name :width :height :mtype :is-local
+   :media-id :thumbnail-id])
+
+(def ^:private thumbnail-attrs
+  "Columns accepted from a package object thumbnail. Unknown keys are
+  ignored so the package cannot choose the columns of the insert."
+  [:file-id :object-id :tag :media-id :created-at :updated-at :deleted-at])
 
 (defn- remap-thumbnails
   [thumbnails file-id]
@@ -579,8 +594,9 @@
                              (assoc :name name))
                            (assoc :project-id project-id)
                            (dissoc :thumbnails)
+                           (bfc/check-components-v2)
                            (bfl/clean-page-flows recover-legacy?))
-                  file (bfc/process-file system file)]
+                  file (bfc/process-imported-file system file)]
 
               ;; All features that are enabled and requires explicit migration
               ;; are added to the state for a posterior migration step.
@@ -600,12 +616,12 @@
                   (sort-by (fn [{:keys [file-id library-file-id]}]
                              [(str file-id) (str library-file-id)])))
         ids  (into #{} (-> bfc/*state* deref :files))]
-    (doseq [{:keys [library-file-id] :as rel} rels]
-      (let [rel (-> rel
-                    (update :file-id bfc/lookup-index)
-                    (update :library-file-id bfc/lookup-index))]
-
-        (if (contains? ids library-file-id)
+    (doseq [{:keys [file-id library-file-id] :as rel} rels]
+      (if (and (contains? ids file-id)
+               (contains? ids library-file-id))
+        (let [rel (-> rel
+                      (update :file-id bfc/lookup-index)
+                      (update :library-file-id bfc/lookup-index))]
           (case (bfc/library-link-status cfg (:file-id rel) (:library-file-id rel))
             :self-link
             (l/warn :hint "ignoring self-referencing library link"
@@ -625,17 +641,18 @@
                      :file-id (:file-id rel)
                      :lib-id (:library-file-id rel)
                      ::l/sync? true)
-              (let [rel-params (dissoc rel :synced-at)]
+              (let [rel-params {:file-id (:file-id rel)
+                                :library-file-id (:library-file-id rel)}]
                 (db/insert! conn :file-library-rel rel-params)
                 (bfc/upsert-file-library-sync! conn {:file-id (:file-id rel-params)
                                                      :library-file-id (:library-file-id rel-params)
                                                      :synced-at (or (:synced-at rel)
-                                                                    timestamp)}))))
+                                                                    timestamp)})))))
 
-          (l/warn :hint "ignoring file library link"
-                  :file-id (:file-id rel)
-                  :lib-id (:library-file-id rel)
-                  ::l/sync? true))))))
+        (l/warn :hint "ignoring file library link"
+                :file-id (str file-id)
+                :lib-id (str library-file-id)
+                ::l/sync? true)))))
 
 (defmethod read-section :v1/sobjects
   [{:keys [::db/conn ::bfc/input ::bfc/timestamp] :as cfg}]
@@ -706,12 +723,13 @@
         (if (= file-id (:file-id item))
           (l/warn :hint "ignoring file media object" :file-id (str file-id) ::l/sync? true)
           (db/insert! conn :file-media-object
-                      (-> item
+                      (-> (select-keys item media-attrs)
                           (assoc :file-id file-id)
                           (bfc/resolve-storage-row :media))))))
 
     (doseq [item (:thumbnails @bfc/*state*)]
-      (let [item (bfc/resolve-storage-row item :thumbnail)]
+      (let [item (-> (select-keys item thumbnail-attrs)
+                     (bfc/resolve-storage-row :thumbnail))]
         (l/dbg :hint "inserting file object thumbnail"
                :file-id (str (:file-id item))
                :media-id (str (:media-id item))

@@ -146,7 +146,8 @@
   "UPDATE team
       SET name = ? || name,
           is_default = FALSE
-    WHERE id = ?;")
+    WHERE id = ?
+RETURNING id, name;")
 
 (def ^:private sql:get-member-teams-info
   "SELECT t.id,
@@ -343,7 +344,8 @@
 (defn leave-organization
   [{:keys [::db/conn] :as cfg}
    {:keys [profile-id id name default-team-id teams-to-delete teams-to-leave skip-validation keep-default-team-requested?
-           user-who-delete-member deleted-by-role]}]
+           user-who-delete-member deleted-by-role]
+    :as params}]
   (let [organization-prefix (str "[" (d/sanitize-string name) "] ")
         {:keys [deletable-team-ids
                 keep-default-team?
@@ -369,12 +371,40 @@
 
     ;; leave the teams-to-leave
     (doseq [{:keys [id reassign-to]} teams-to-leave]
-      (teams/leave-team cfg {:profile-id profile-id :id id :reassign-to reassign-to}))
+      (let [actor-id (or user-who-delete-member profile-id)
+            params   {:profile-id profile-id :id id :reassign-to reassign-to
+                      :actor-id actor-id}]
+        (teams/leave-team cfg params)
+        (when cf/audit-persist?
+          (audit/submit cfg
+                        (-> (audit/event-from-rpc-params params)
+                            (assoc :name "leave-team"
+                                   :type "action"
+                                   :profile-id actor-id)
+                            (assoc :props (d/without-nils
+                                           {:id id
+                                            :team-id id
+                                            :member-id profile-id
+                                            :reassign-to reassign-to})))))))
 
     ;; Process organization "Personal Projects" team: keep with prefix if needed, otherwise delete.
     (when default-team-id
       (if keep-default-team?
-        (db/exec! conn [sql:prefix-team-name-and-unset-default organization-prefix default-team-id])
+        (let [actor-id (or user-who-delete-member profile-id)
+              team     (db/exec-one! conn [sql:prefix-team-name-and-unset-default
+                                           organization-prefix default-team-id])]
+          (when cf/audit-persist?
+            (audit/submit
+             cfg
+             (-> (audit/event-from-rpc-params params)
+                 (assoc :name "update-team"
+                        :type "action"
+                        :profile-id actor-id)
+                 (assoc :props (d/without-nils
+                                {:id (:id team)
+                                 :team-id (:id team)
+                                 :name (:name team)
+                                 :is-default false}))))))
         (teams/delete-team cfg {:profile-id profile-id
                                 :team-id default-team-id})))
 
@@ -395,7 +425,8 @@
                    :throw-on-error? restore-default-team?})
 
     (when restore-default-team?
-      (teams/restore-read-only-owners conn [default-team-id]))
+      (teams/restore-read-only-owners cfg [default-team-id]
+                                      :actor-id (or user-who-delete-member profile-id)))
 
     ;; Leaving takes the profile off the organization's SSO exceptions list,
     ;; so a cached pass must not outlive it if the profile is invited back.
@@ -631,7 +662,7 @@
                                 (remove #{profile-id})
                                 (remove organization-member-ids-before))]
         (doseq [member-id new-member-ids]
-          (teams/initialize-user-in-organization cfg member-id organization-id)))
+          (teams/initialize-user-in-organization cfg member-id organization-id nil nil profile-id)))
 
       ;; Api call to nitrate
       (let [team (nitrate/call cfg :set-team-organization {:team-id team-id

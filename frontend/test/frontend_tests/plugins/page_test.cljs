@@ -84,13 +84,21 @@
       (t/is (= (str board-id) (.-id sb2)))
       (t/is (= plugin-id (obj/get sb2 "$plugin"))))))
 
+(defn- mock-tokens-ready
+  [store page-id]
+  (let [state @store]
+    (ptk/emit! store (ptk/data-event ::dwtc/tokens-ready
+                                     {:page-id page-id
+                                      :opening (select-keys state [:current-file-id :workspace-load-id])
+                                      :vern (get-in state [:files (:current-file-id state) :vern])}))))
+
 (defn- mock-page-initialized
   "Simulates opening a page without routing: the page becomes current,
   tokens are ready, and the renderer can export it."
   [store page-id]
   (ptk/emit! store #(assoc % :current-page-id page-id))
   (ptk/emit! store (ptk/data-event ::dwpg/initialized page-id))
-  (ptk/emit! store (dwtc/tokens-ready page-id))
+  (mock-tokens-ready store page-id)
   (wasm.api/mark-page-export-ready page-id))
 
 (defn- mock-page-store-initialized
@@ -117,21 +125,19 @@
   (let [^js context (:context (setup))]
     (t/is (thrown? js/Error (.openPage context "not-a-page")))))
 
-(t/deftest test-open-page-resolves-when-page-changes
-  (t/async done
-    (let [result                  (setup)
-          store                   (:store result)
-          ^js context             (:context result)
-          ^js pages               (.. context -currentFile -pages)
-          ^js page2               (aget pages 1)
-          page2-id                (obj/get page2 "$id")]
-
-      (-> (.openPage context page2)
-          (.then (fn [_]
-                   (t/is (= (:current-page-id @store) page2-id))
-                   (done))))
-
-      (mock-page-initialized store page2-id))))
+(t/deftest ^:async test-open-page-resolves-when-page-changes
+  (let [result      (setup)
+        store       (:store result)
+        ^js context (:context result)
+        ^js pages   (.. context -currentFile -pages)
+        ^js page2   (aget pages 1)
+        page2-id    (obj/get page2 "$id")
+        ready       (.openPage context page2)
+        resolved?   (atom false)]
+    (.then ready #(reset! resolved? true))
+    (mock-page-initialized store page2-id)
+    (await (a/wait-for #(deref resolved?) "openPage resolves after page and token readiness"))
+    (t/is (= (:current-page-id @store) page2-id))))
 
 (t/deftest test-open-page-waits-until-wasm-export-ready
   (t/async done
@@ -145,7 +151,7 @@
       (-> (.openPage context page2)
           (.then (fn [_] (reset! resolved? true))))
       (mock-page-store-initialized store page2-id)
-      (ptk/emit! store (dwtc/tokens-ready page2-id))
+      (mock-tokens-ready store page2-id)
       (js/setTimeout
        (fn []
          (t/is (not @resolved?))
@@ -169,7 +175,7 @@
       (-> (.openPage page2)
           (.then (fn [_] (reset! resolved? true))))
       (mock-page-store-initialized store page2-id)
-      (ptk/emit! store (dwtc/tokens-ready page2-id))
+      (mock-tokens-ready store page2-id)
       (js/setTimeout
        (fn []
          (t/is (not @resolved?))

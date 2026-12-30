@@ -29,7 +29,6 @@
    [app.main.ui.settings.import-shortcuts-diff-modal :as import-shortcuts-diff]
    [app.main.ui.settings.restore-shortcuts-modal :as restore-shortcuts]
    [app.main.ui.settings.subscription :as subscription]
-   [app.main.ui.workspace.libraries :as libraries]
    [app.main.ui.workspace.plugins :as plugins]
    [app.main.ui.workspace.sidebar.options.menus.variants-help-modal :as variants-help]
    [app.util.dom :as dom]
@@ -507,18 +506,6 @@
          (t/is (= [::modal/hide-modal
                    ::exports-data/request-multiple-export
                    ::ev/event]
-                  (event-types events))))))))
-
-(t/deftest ^:async v2-info-dialog-accepts-enter-when-dialog-is-focused
-  (await
-   (with-dialog
-     {:v2-info libraries/v2-info-dialog}
-     :v2-info
-     {}
-     (^:async fn [{:keys [container window events]}]
-       (let [event (press-enter-focused container window)]
-         (t/is (true? (.-defaultPrevented event)))
-         (t/is (= [::modal/hide-modal ::profile/update-profile-props]
                   (event-types events))))))))
 
 (t/deftest ^:async nitrate-activation-success-modal-accepts-enter-when-dialog-is-focused

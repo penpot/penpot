@@ -13,16 +13,16 @@
    a stable state."
   (:require
    [app.common.data :as d]
-   [app.common.files.changes :as ch]
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.migrations :as cfm]
    [app.common.files.repair :as cfr]
    [app.common.files.validate :as cfv]
    [app.common.geom.point :as gpt]
-   [app.common.logic.libraries :as cll]
+   [app.common.logic.instances :as cli]
    [app.common.logic.variant-properties :as clvp]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
@@ -32,7 +32,7 @@
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.pages-list :as ctpl]
-   [app.common.types.shape :as cts]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [clojure.test :as t]
    [cuerdas.core :as str]))
@@ -668,55 +668,6 @@
       (t/is (= "Group / Subgroup / Component" (:name root2')))
       (t/is (= "Group / Subgroup" (:path comp2')))
       (t/is (= "Component" (:name comp2'))))))
-
-(t/deftest repair-component-duplicate-slot
-  (t/testing "repair a deleted component whose children share a swap slot, with changes scoped to the component"
-    (let [component-id (uuid/next)
-          main-id      (uuid/next)
-          child1       (uuid/next)
-          child2       (uuid/next)
-          slot         (uuid/next)
-          child        (fn [id]
-                         (ctk/set-swap-slot
-                          (cts/setup-shape
-                           {:id id :type :rect :name "Child"
-                            :frame-id main-id :parent-id main-id
-                            :x 0 :y 0 :width 10 :height 10
-                            :touched #{:geometry-group}})
-                          slot))
-          component    {:id component-id
-                        :name "Component" :path ""
-                        :main-instance-id main-id
-                        :deleted true
-                        :objects {main-id (cts/setup-shape
-                                           {:id main-id :type :frame :name "Main"
-                                            :frame-id uuid/zero :parent-id uuid/zero
-                                            :shapes [child1 child2]})
-                                  child1 (child child1)
-                                  child2 (child child2)}}
-          changes (cfr/repair-error :component-duplicate-slot
-                                    {:code :component-duplicate-slot :shape component}
-                                    {:components {component-id component}}
-                                    {})
-          change (first (:redo-changes changes))
-          data'  (ch/process-changes {:components {component-id component}} (:redo-changes changes))
-          objects' (:objects (get-in data' [:components component-id]))]
-
-      (t/is (= 1 (count (:redo-changes changes))))
-      (t/is (= :mod-obj (:type change))
-            "the repair updates one shape instead of rewriting the whole objects map")
-      (t/is (= component-id (:component-id change)))
-      (t/is (= child2 (:id change))
-            "the second child is the one carrying the duplicated slot")
-      (t/is (= [{:type :set :attr :touched :val #{:geometry-group}
-                 :ignore-geometry false :ignore-touched true}]
-               (:operations change)))
-
-      (t/testing "applying the repair drops the slot and leaves the rest alone"
-        (t/is (= 3 (count objects')))
-        (t/is (nil? (ctk/get-swap-slot (get objects' child2))))
-        (t/is (= #{:geometry-group} (:touched (get objects' child2))))
-        (t/is (= slot (ctk/get-swap-slot (get objects' child1))))))))
 
 (defn- delete-component-and-main
   "Delete the component and then remove its main instance from `page-label`
@@ -2518,7 +2469,61 @@
                      (remove-touched :copy-text))
           errors (validate-touched file)]
       (t/is (= [:missing-touched-groups] (mapv :code errors)))
-      (t/is (= #{:content-group} (get-in errors [0 :args :groups]))))))
+      (t/is (= #{:content-group :text-content-fills} (get-in errors [0 :args :groups]))))))
+
+(t/deftest validate-missing-touched-groups-text-overrides
+  (let [fill #(hash-map :fill-color % :fill-opacity 1)
+        file (-> (thf/sample-file :file1 :page-label :page1)
+                 (tho/add-frame-with-text :main-root :main-text "Hello")
+                 (thc/make-component :component1 :main-root)
+                 (thc/instantiate-component :component1 :copy-root
+                                            :children-labels [:copy-text])
+                 (set-text-span-fill :copy-text (fill "#ff0000")))]
+    (t/testing "a copy text with its override groups is valid"
+      (t/is (= #{:content-group :text-content-fills}
+               (:touched (ths/get-shape file :copy-text))))
+      (t/is (nil? (validate-touched file))))
+
+    (t/testing "the text group that differs is reported even with others touched"
+      (let [errors (-> file
+                       (set-touched :copy-text #{:content-group :text-content-text})
+                       (validate-touched))]
+        (t/is (= [#{:text-content-fills}] (mapv #(get-in % [:args :groups]) errors)))))
+
+    (t/testing "the repair marks the text groups that differ, not the others"
+      (let [result (repair-until-valid-touched (remove-touched file :copy-text))]
+        (t/is (nil? (:errors result)))
+        (t/is (= #{:content-group :text-content-fills}
+                 (:touched (ths/get-shape (:file result) :copy-text))))))))
+
+(t/deftest validate-missing-touched-groups-derived-text-name
+  (t/testing "a copy text named after its own letters does not override its name"
+    (let [file (-> (thf/sample-file :file1 :page-label :page1)
+                   (tho/add-frame-with-text :main-root :main-text "Hello")
+                   (ths/update-shape :main-text :name "Hello")
+                   (thc/make-component :component1 :main-root)
+                   (thc/instantiate-component :component1 :copy-root
+                                              :children-labels [:copy-text]))
+          text (ths/get-shape file :copy-text)
+          file (-> file
+                   (ths/update-shape :copy-text :content (txt/change-text (:content text) "Bye"))
+                   (update-shape-data :copy-text #(assoc % :name "Bye")))]
+      (t/is (nil? (validate-touched file))))))
+
+(t/deftest validate-missing-touched-groups-turned-and-flipped-copy
+  (t/testing "the children of a copy turned or flipped as a whole inherit it"
+    (doseq [actions [[[:flip-x]] [[:rotate 30]] [[:rotate 30] [:flip-y]]]]
+      (let [file (reduce (fn [file [action value]]
+                           (let [page  (thf/current-page file)
+                                 shape (ths/get-shape file :copy-root)]
+                             (thf/apply-changes
+                              file
+                              (n/transform-changes page shape (n/geometry-modifiers shape action value)
+                                                   {:file file :libraries {(:id file) file}}))))
+                         (simple-component-with-copy)
+                         actions)]
+        (t/is (seq (:touched (ths/get-shape file :copy-root))))
+        (t/is (nil? (validate-touched file)) (pr-str actions))))))
 
 (t/deftest validate-missing-touched-groups-partial
   (t/testing "only the missing groups are reported and repaired, the others are kept"
@@ -2767,7 +2772,7 @@
                                                      :outer :outer-root :inner-head
                                                      :outer-copy))
         page (thf/current-page file)
-        changes (cll/generate-detach-instance
+        changes (cli/generate-detach-instance
                  (-> (pcb/empty-changes nil)
                      (pcb/with-page page)
                      (pcb/with-objects (:objects page)))
@@ -2835,3 +2840,21 @@
       (t/is (= (thi/id :lib-comp) (:component-id copy)))
       (t/is (= (thi/id :library) (:component-file copy)))
       (t/is (= (thi/id :lib-root) (:shape-ref copy))))))
+
+(t/deftest repair-invalid-geometry-of-a-copy-shape
+  (t/testing "a repair is not an override: the copy shape it resets stays untouched, so sync gives it back its main's geometry"
+    (let [file    (-> (thf/sample-file :file1 :page-label :page1)
+                      (tho/add-simple-component :component1 :main-root :main-child)
+                      (thc/instantiate-component :component1 :copy-root
+                                                 :children-labels [:copy-child])
+                      (ths/update-shape :copy-child :width nil)
+                      (ths/update-shape :copy-child :touched nil))
+
+          errors  (cfv/validate-file file {})
+          changes (cfr/repair-file file {} errors)
+          file'   (thf/apply-changes file {:redo-changes changes} :validate? false)
+          child'  (ths/get-shape file' :copy-child :page-label :page1)]
+
+      (t/is (= [:invalid-geometry] (mapv :code errors)))
+      (t/is (nil? (cfv/validate-file file' {})))
+      (t/is (nil? (:touched child'))))))

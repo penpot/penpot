@@ -38,6 +38,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-snapshots :as fsnap]
    [app.storage :as sto]
    [app.storage.impl :as sto.impl]
    [app.util.events :as events]
@@ -2204,6 +2205,7 @@
                      (assoc :tokens-source (bfc/lookup-index (:tokens-source file)))))
 
           file (-> (select-keys file bfc/file-attrs)
+                   (dissoc :deleted-at)
                    (assoc :id file-id')
                    (assoc :data data)
                    (assoc :name file-name)
@@ -2213,8 +2215,9 @@
                                       :referer (or (get manifest :referer) (get manifest :refer))}))
                    (dissoc :options)
                    (dissoc :tokens-source)
+                   (bfc/check-components-v2)
                    (bfl/clean-page-flows recover-legacy?))
-          file  (bfc/process-file cfg file)
+          file  (bfc/process-imported-file cfg file)
           file  (ctf/check-file file)]
 
       ;; The file schema checks component objects only as maps.
@@ -2522,7 +2525,9 @@
 
     (let [resolution (resolve-and-link-libraries cfg files-info)]
 
+      (bfc/convert-deferred-files cfg)
       (bfm/apply-pending-migrations! cfg)
+      (run! #(fsnap/record-current-base cfg % nil) file-ids)
       {:file-ids   file-ids
        :resolution resolution})))
 
@@ -2584,7 +2589,7 @@
                     :path path
                     :file-id file-id))
 
-        (cfeat/check-supported-features! features)))
+        (cfeat/check-supported-features! (cfeat/migrate-legacy-features features))))
 
     (tap-progress cfg {:section :manifest})
 
@@ -2606,13 +2611,12 @@
   `:detach-libraries` (treat assets as basic objects),
   `:link-later` (preserve component metadata for relinking on import).
 
-  `::bfc/variant` determines the layout of the package: `:verbose`
-  writes one JSON entry per shape and is the default; `:compact` embeds
-  every shape of a page in chunked entries, packs the components,
+  `::bfc/variant` determines the layout of the package: `:compact`
+  embeds every shape of a page in chunked entries, packs the components,
   colors, typographies, media descriptors, thumbnails and storage
-  objects of a file into one entry per family, and marks the manifest
-  with version 2, which is what the frontend asks for while the
-  `binfile-v3-compact` flag is on; `:compact-<codec>` (today
+  objects of a file into one entry per family, marks the manifest with
+  version 2, and is the default; `:verbose` writes one JSON entry per
+  shape; `:compact-<codec>` (today
   `:compact-zstd`) does the same but writes the chunks and the packed
   families as frames of that codec, and marks the manifest with version
   3. The importer reads all of them and detects the codec of each entry

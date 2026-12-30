@@ -162,6 +162,128 @@ test("findShapes — excludes the root shape itself from the results", () => {
     assert.ok(!result.includes(root as any));
 });
 
+// ---------------------------------------------------------------------------
+// Global searches (no root given)
+// ---------------------------------------------------------------------------
+
+function makePage(id: string, shapes: { id: string; name: string }[], stats: { shapeTreeReads: number }) {
+    return {
+        id,
+        get root() {
+            stats.shapeTreeReads++;
+            return { id: `${id}-root`, name: "Root Frame", children: shapes };
+        },
+        getShapeById(shapeId: string) {
+            if (!shapeId.startsWith("shape-")) {
+                throw new Error(`invalid string '${shapeId}' for uuid`);
+            }
+            return shapes.find((shape) => shape.id === shapeId) ?? null;
+        },
+    };
+}
+
+/**
+ * Installs a `penpot` mock with a file of three pages, each holding a shape named "button".
+ *
+ * @param currentPageId - the ID of the active page, or null if no page is active
+ * @returns counters of the accesses to the file
+ */
+function installFileWithPages(currentPageId: string | null) {
+    const stats = { pageListReads: 0, shapeTreeReads: 0 };
+    const pages = [1, 2, 3].map((n) => makePage(`page-${n}`, [{ id: `shape-${n}`, name: "button" }], stats));
+    (globalThis as any).penpot = {
+        currentFile: {
+            get pages() {
+                stats.pageListReads++;
+                return pages;
+            },
+        },
+        currentPage: pages.find((page) => page.id === currentPageId) ?? null,
+    };
+    return stats;
+}
+
+const isButton = (shape: any) => shape.name === "button";
+
+test("findShapeById — finds a shape on the current page without reading the page list", () => {
+    const stats = installFileWithPages("page-2");
+
+    assert.equal(PenpotUtils.findShapeById("shape-2")?.id, "shape-2");
+    assert.equal(stats.pageListReads, 0);
+});
+
+test("findShapeById — finds a shape on another page", () => {
+    installFileWithPages("page-2");
+
+    assert.equal(PenpotUtils.findShapeById("shape-3")?.id, "shape-3");
+});
+
+test("findShapeById — looks shapes up by ID without walking the shape tree of any page", () => {
+    const stats = installFileWithPages("page-2");
+
+    PenpotUtils.findShapeById("shape-3");
+    PenpotUtils.findShapeById("shape-9");
+
+    assert.equal(stats.shapeTreeReads, 0);
+});
+
+test("findShapeById — returns null for an unknown ID", () => {
+    installFileWithPages("page-2");
+
+    assert.equal(PenpotUtils.findShapeById("shape-9"), null);
+});
+
+test("findShapeById — returns null for an ID with an invalid format", () => {
+    installFileWithPages("page-2");
+
+    assert.equal(PenpotUtils.findShapeById("not-an-id"), null);
+});
+
+test("findShape — prefers a match on the current page", () => {
+    const stats = installFileWithPages("page-2");
+
+    assert.equal(PenpotUtils.findShape(isButton)?.id, "shape-2");
+    assert.equal(stats.pageListReads, 0);
+});
+
+test("findShapes — returns the current page's matches first, then the other pages in file order", () => {
+    installFileWithPages("page-2");
+
+    assert.deepEqual(
+        PenpotUtils.findShapes(isButton).map((shape) => shape.id),
+        ["shape-2", "shape-1", "shape-3"]
+    );
+});
+
+test("findShapeById — searches the file's pages when no page is active", () => {
+    installFileWithPages(null);
+
+    assert.equal(PenpotUtils.findShapeById("shape-3")?.id, "shape-3");
+});
+
+test("findShape — searches the file's pages when no page is active", () => {
+    installFileWithPages(null);
+
+    assert.equal(PenpotUtils.findShape(isButton)?.id, "shape-1");
+});
+
+test("findShapes — searches the file's pages in file order when no page is active", () => {
+    installFileWithPages(null);
+
+    assert.deepEqual(
+        PenpotUtils.findShapes(isButton).map((shape) => shape.id),
+        ["shape-1", "shape-2", "shape-3"]
+    );
+});
+
+test("global searches — throw when no file is open", () => {
+    (globalThis as any).penpot = { currentFile: null, currentPage: null };
+
+    assert.throws(() => PenpotUtils.findShapeById("shape-1"), /^Error: No file is open$/);
+    assert.throws(() => PenpotUtils.findShape(isButton), /^Error: No file is open$/);
+    assert.throws(() => PenpotUtils.findShapes(isButton), /^Error: No file is open$/);
+});
+
 test("isWasmRenderer — true when the open file has render-wasm/v1", () => {
     (globalThis as any).penpot = { currentFile: { features: ["components/v2", "render-wasm/v1"] } };
     assert.equal(PenpotUtils.isWasmRenderer(), true);

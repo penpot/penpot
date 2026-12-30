@@ -6,6 +6,7 @@
 
 (ns common-tests.types.shape-layout-test
   (:require
+   [app.common.files.builder :as fb]
    [app.common.types.shape :as cts]
    [app.common.types.shape.layout :as layout]
    [app.common.uuid :as uuid]
@@ -49,6 +50,162 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Layout predicates
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(t/deftest fitting-grid-cells-keeps-occupied-placement-and-metadata
+  (let [a        (make-cell :row 1 :column 1 :shapes [(uuid/next)] :align-self :start)
+        b        (make-cell :row 3 :column 1 :row-span 2 :shapes [(uuid/next)]
+                            :position :area :area-name "Kept area" :align-self :end :justify-self :center)
+        empty    (make-cell :row 1 :column 2)
+        shape    (make-grid-frame :layout-grid-rows [layout/default-track-value]
+                                  :layout-grid-columns [layout/default-track-value layout/default-track-value]
+                                  :layout-grid-cells {(:id a) a (:id b) b (:id empty) empty})
+        after    (layout/fit-cells-to-tracks shape)
+        kept     (get-in after [:layout-grid-cells (:id b)])]
+    (t/is (= a (get-in after [:layout-grid-cells (:id a)])))
+    (t/is (= (assoc b :row 1 :column 2 :row-span 1) kept))
+    (t/is (= #{(:id a) (:id b)} (set (keys (:layout-grid-cells after)))))
+    (t/is (empty? (layout/overlapping-cells after)))
+    (t/is (= (:layout-grid-rows shape) (:layout-grid-rows after)))
+    (t/is (= (:layout-grid-columns shape) (:layout-grid-columns after)))
+    (t/is (= after (layout/fit-cells-to-tracks after)))))
+
+(t/deftest fitting-grid-cells-keeps-an-empty-authored-area
+  (let [area     (make-cell :row 2 :column 1 :position :area :area-name "Kept empty area" :align-self :end)
+        a        (make-cell :row 1 :column 1)
+        b        (make-cell :row 1 :column 2)
+        shape    (make-grid-frame :layout-grid-rows [layout/default-track-value]
+                                  :layout-grid-columns [layout/default-track-value layout/default-track-value]
+                                  :layout-grid-cells {(:id area) area (:id a) a (:id b) b})
+        after    (layout/fit-cells-to-tracks shape)]
+    (t/is (= (assoc area :row 1) (get-in after [:layout-grid-cells (:id area)])))
+    (t/is (= 2 (count (:layout-grid-cells after))))
+    (t/is (empty? (layout/overlapping-cells after)))
+    (t/is (= after (layout/fit-cells-to-tracks after)))))
+
+(t/deftest fitting-grid-cells-shortens-spans-around-retained-cells
+  (let [a        (make-cell :row 1 :column 1 :row-span 2 :shapes [(uuid/next)] :position :manual)
+        b        (make-cell :row 3 :column 1 :row-span 2 :column-span 2 :shapes [(uuid/next)]
+                            :position :manual :align-self :end)
+        shape    (make-grid-frame :layout-grid-rows [layout/default-track-value layout/default-track-value]
+                                  :layout-grid-columns [layout/default-track-value layout/default-track-value]
+                                  :layout-grid-cells {(:id a) a (:id b) b})
+        after    (layout/fit-cells-to-tracks shape)]
+    (t/is (= a (get-in after [:layout-grid-cells (:id a)])))
+    (t/is (= (assoc b :row 1 :column 2 :row-span 1 :column-span 1)
+             (get-in after [:layout-grid-cells (:id b)])))
+    (t/is (= #{[1 1] [1 2] [2 2]}
+             (set (map (juxt :row :column) (vals (:layout-grid-cells after))))))
+    (t/is (empty? (layout/overlapping-cells after)))
+    (t/is (= after (layout/fit-cells-to-tracks after)))))
+
+(t/deftest fitting-grid-cells-keeps-all-children-when-slots-run-out
+  (let [children [(make-shape) (make-shape)]
+        ids      (mapv :id children)
+        a        (make-cell :row 1 :column 1 :shapes [(first ids)] :align-self :end)
+        b        (make-cell :row 2 :column 1 :shapes [(second ids)] :position :manual :align-self :end)
+        shape    (make-grid-frame :layout-grid-rows [layout/default-track-value]
+                                  :layout-grid-columns [layout/default-track-value]
+                                  :shapes ids :layout-grid-cells {(:id a) a (:id b) b})
+        after    (layout/fit-cells-to-tracks shape)]
+    (t/is (= {(:id a) (assoc a :shapes ids :position :manual)} (:layout-grid-cells after)))
+    (t/is (= ids (vec (mapcat :shapes (vals (:layout-grid-cells after))))))
+    (t/is (= after (layout/assign-cells after (into {} (map (juxt :id identity)) children))))
+    (t/is (= after (layout/fit-cells-to-tracks after)))))
+
+(t/deftest fitting-grid-cells-uses-the-existing-flow-order
+  (doseq [direction [:row :column nil]]
+    (let [a     (make-cell :row 1 :column 1 :shapes [(uuid/next)] :position :manual)
+          b     (make-cell :row 2 :column 2 :shapes [(uuid/next)] :position :manual)
+          moved (make-cell :row 3 :column 3 :shapes [(uuid/next)] :position :manual)
+          shape (make-grid-frame :layout-grid-rows [layout/default-track-value layout/default-track-value]
+                                 :layout-grid-columns [layout/default-track-value layout/default-track-value]
+                                 :layout-grid-cells {(:id a) a (:id b) b (:id moved) moved})
+          shape (if direction (assoc shape :layout-grid-dir direction) (dissoc shape :layout-grid-dir))
+          after (layout/fit-cells-to-tracks shape)
+          cell  (get-in after [:layout-grid-cells (:id moved)])]
+      (t/is (= (if (= :column direction) [2 1] [1 2]) [(:row cell) (:column cell)]))
+      (t/is (empty? (layout/overlapping-cells after)))
+      (t/is (= after (layout/fit-cells-to-tracks after))))))
+
+(defn- build-grid-with-children
+  "A grid board with `tracks` rows and columns and three children without
+  cells, built as library imports build files. Returns the board after cell
+  assignment and the children's ids."
+  [direction tracks]
+  (let [board-id  (uuid/next)
+        child-ids [(uuid/next) (uuid/next) (uuid/next)]
+        state     (-> (fb/create-state)
+                      (fb/add-file {:name "Grid file"})
+                      (fb/add-page {:name "Page 1"})
+                      (fb/add-board (cond-> {:id board-id :name "Grid" :x 0 :y 0 :width 200 :height 200
+                                             :layout :grid
+                                             :layout-grid-rows []
+                                             :layout-grid-columns []
+                                             :layout-grid-cells {}}
+                                      (some? direction) (assoc :layout-grid-dir direction))))
+        state     (reduce (fn [state id]
+                            (fb/add-shape state {:id id :type :rect :name "Rect" :x 0 :y 0 :width 10 :height 10}))
+                          state
+                          child-ids)
+        objects   (fb/get-current-objects state)
+        board     (reduce (fn [board _]
+                            (-> board
+                                (layout/add-grid-row layout/default-track-value)
+                                (layout/add-grid-column layout/default-track-value)))
+                          (get objects board-id)
+                          (range tracks))]
+    [(layout/assign-cells board objects) child-ids]))
+
+(defn- child-coords
+  [board child-ids]
+  (mapv #(let [cell (layout/get-cell-by-shape-id board %)] [(:row cell) (:column cell)]) child-ids))
+
+(t/deftest a-grid-without-direction-assigns-children-like-a-row-grid
+  (doseq [tracks [0 2]]
+    (let [[absent absent-ids] (build-grid-with-children nil tracks)
+          [row row-ids]       (build-grid-with-children :row tracks)]
+      (t/is (not (contains? absent :layout-grid-dir)))
+      (t/is (= (child-coords row row-ids) (child-coords absent absent-ids))))))
+
+(t/deftest a-grid-without-direction-reflows-to-column-like-a-row-grid
+  ;; The direction event reads a missing direction as :row.
+  (let [[absent absent-ids] (build-grid-with-children nil 2)
+        [row row-ids]       (build-grid-with-children :row 2)
+        absent              (layout/reflow-grid-auto-items-for-direction absent :row :column)
+        row                 (layout/reflow-grid-auto-items-for-direction row :row :column)]
+    (t/is (= [[1 1] [2 1] [1 2]] (child-coords row row-ids)))
+    (t/is (= (child-coords row row-ids) (child-coords absent absent-ids)))))
+
+(t/deftest a-grid-without-track-lists-assigns-its-children
+  ;; Library imports may build a grid board without track lists.
+  (let [board-id (uuid/next)
+        child-id (uuid/next)
+        state    (-> (fb/create-state)
+                     (fb/add-file {:name "Grid file"})
+                     (fb/add-page {:name "Page 1"})
+                     (fb/add-board {:id board-id :name "Grid" :x 0 :y 0 :width 200 :height 200
+                                    :layout :grid})
+                     (fb/add-shape {:id child-id :type :rect :name "Rect" :x 0 :y 0 :width 10 :height 10}))
+        objects  (fb/get-current-objects state)
+        board    (get objects board-id)
+        after    (layout/assign-cells board objects)]
+    (t/is (nil? (:layout-grid-rows board)))
+    (t/is (= [layout/default-track-value] (:layout-grid-rows after)))
+    (t/is (= [layout/default-track-value] (:layout-grid-columns after)))
+    (t/is (= [1 1] ((juxt :row :column) (layout/get-cell-by-shape-id after child-id))))
+    (t/is (= [layout/default-track-value] (:layout-grid-columns (layout/add-grid-column board layout/default-track-value))))
+    (t/is (= [layout/default-track-value] (:layout-grid-rows (layout/add-grid-row board layout/default-track-value))))))
+
+(t/deftest fitting-a-grid-with-no-tracks-clears-empty-cells
+  (doseq [rows [0 1] columns [0 1] :when (or (zero? rows) (zero? columns))]
+    (let [cell  (make-cell :row 1 :column 1)
+          shape (make-grid-frame :layout-grid-rows (vec (repeat rows layout/default-track-value))
+                                 :layout-grid-columns (vec (repeat columns layout/default-track-value))
+                                 :layout-grid-cells {(:id cell) cell})
+          after (layout/fit-cells-to-tracks shape)]
+      (t/is (= {} (:layout-grid-cells after)))
+      (t/is (= (:layout-grid-rows shape) (:layout-grid-rows after)))
+      (t/is (= (:layout-grid-columns shape) (:layout-grid-columns after))))))
 
 (t/deftest flex-layout?-test
   (t/testing "returns true for flex frame"
@@ -371,6 +528,16 @@
     (let [shape (make-flex-frame :layout-padding-type :simple
                                  :layout-padding {:p1 8 :p2 10 :p3 99 :p4 99})]
       (t/is (= 16 (layout/v-padding shape))))))
+
+(t/deftest absent-layout-padding-means-zero
+  (doseq [layout-type [:flex :grid]
+          padding-type [nil :simple :multiple]]
+    (let [shape (cond-> (make-frame :layout layout-type)
+                  padding-type (assoc :layout-padding-type padding-type))]
+      (t/is (cts/valid-shape? shape) "Padding is optional in stored shapes")
+      (t/is (= [0 0 0 0] (layout/paddings shape)))
+      (t/is (zero? (layout/h-padding shape)))
+      (t/is (zero? (layout/v-padding shape))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; child-min/max-width/height
@@ -1440,6 +1607,20 @@
 ;; check-deassigned-cells
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(t/deftest assigning-overflow-cells-is-idempotent-after-a-manual-cell
+  (let [children [(make-shape) (make-shape)]
+        objects (into {} (map (juxt :id identity)) children)
+        parent (-> (make-grid-frame :shapes (mapv :id children))
+                   (layout/add-grid-row {:type :flex :value 1})
+                   (layout/add-grid-column {:type :flex :value 1}))
+        cell-id (first (keys (:layout-grid-cells parent)))
+        parent (-> parent
+                   (assoc-in [:layout-grid-cells cell-id :shapes] [(:id (first children))])
+                   (assoc-in [:layout-grid-cells cell-id :position] :manual))
+        assigned (layout/assign-cells parent objects)]
+    (t/is (= assigned (layout/assign-cells assigned objects)))
+    (t/is (= #{:manual} (into #{} (map :position) (vals (:layout-grid-cells assigned)))))))
+
 (t/deftest check-deassigned-cells-test
   (t/testing "removes shape ids no longer in parent's shapes list"
     (let [old-id (uuid/next)
@@ -1754,3 +1935,16 @@
       (t/is (= [e] (:shapes (get-in result [:layout-grid-cells (:id auto-c)]))))
       (t/is (= (set before) (set after)))
       (t/is (= (count after) (count (distinct after)))))))
+
+(t/deftest resizing-a-cell-over-part-of-a-span-leaves-the-rest-of-the-span-one-cell
+  (let [child  (uuid/next)
+        a      (make-cell :row 1 :column 1)
+        b      (make-cell :row 1 :column 2 :column-span 2 :position :manual :shapes [child])
+        shape  (make-grid-frame :layout-grid-rows [layout/default-track-value]
+                                :layout-grid-columns (vec (repeat 3 layout/default-track-value))
+                                :layout-grid-cells {(:id a) a (:id b) b})
+        after  (layout/resize-cell-area shape 1 1 1 1 1 2)
+        cells  (vals (:layout-grid-cells after))]
+    (t/is (empty? (layout/overlapping-cells after)))
+    (t/is (= #{[1 1 2] [1 3 1]} (set (map (juxt :row :column :column-span) cells))))
+    (t/is (= (assoc b :column 3 :column-span 1) (get-in after [:layout-grid-cells (:id b)])))))

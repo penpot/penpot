@@ -35,6 +35,9 @@
 (def ^:private zip-magic
   (js/Uint8Array. #js [0x50 0x4b 0x03 0x04]))
 
+(def ^:private v1-magic
+  (js/Uint8Array. #js [1 11 26 134]))
+
 (defn- entry
   "An entry of the wizard, as the analysis leaves it."
   [& {:keys [id name type]
@@ -128,6 +131,36 @@
        (await (hva/observe (imp/analyze [{:uri uri :name "package.penpot"}])
                            {:on-next #(swap! seen conj %)}))))
     @seen))
+
+(t/deftest ^:async analyze-rejects-v1-package-when-flag-is-off
+  (let [seen  (atom [])
+        calls (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags      (disj cf/flags :binfile-v1)
+        http/send!    (slurp-stub v1-magic)
+        rp/cmd!       (mock/stub (fn [id _] (swap! calls conj id) (rx/empty)))
+        uploads/upload-blob-chunked (mock/stub (fn [& _] (rx/empty)))}
+       (await (hva/observe (imp/analyze [{:uri uri :name "legacy.penpot" :size 10}])
+                           {:on-next #(swap! seen conj %)}))))
+    (t/is (= 1 (count @seen)))
+    (t/is (= :error (:status (first @seen))))
+    (t/is (= :unknown (:type (first @seen))))
+    (t/is (= (tr "dashboard.import.analyze-error") (:error (first @seen))))
+    (t/is (empty? @calls))))
+
+(t/deftest ^:async analyze-accepts-v1-package-when-flag-is-on
+  (let [seen (atom [])]
+    (await
+     (mock/with-mocks*
+       {cf/flags   (conj cf/flags :binfile-v1)
+        http/send! (slurp-stub v1-magic)}
+       (await (hva/observe (imp/analyze [{:uri uri :name "legacy.penpot" :size 10}])
+                           {:on-next #(swap! seen conj %)}))))
+    (t/is (= 1 (count @seen)))
+    (t/is (= :success (:status (first @seen))))
+    (t/is (= :binfile-v1 (:type (first @seen))))
+    (t/is (= 10 (:container-size (first @seen))))))
 
 (t/deftest ^:async compact-chunks-count-distinct-referenced-objects
   (let [file-id (uuid/next)
@@ -865,6 +898,39 @@
                      {:libraries-resolution {}}]
                     @seen))))))))
 
+(t/deftest ^:async a-components-v1-file-fails-with-its-own-message
+  (let [ws-stream (rx/subject)
+        calls     (atom [])
+        rows      (atom {})
+        seen      (atom [])
+        target    (entry :name "Old")]
+
+    (await
+     (mock/with-mocks*
+       {st/state (atom {:ws-conn ws-stream})
+        http/send! (slurp-stub ::blob)
+        uploads/upload-blob-chunked (upload-stub (uuid/next))
+        rp/cmd! (fake-server calls rows (fn [job-id] (job job-id "running")))
+        ws/get-rcv-stream (ws-stub ws-stream)}
+
+       (let [done   (hva/observe (imp/import-files {:project-id project-id
+                                                    :entries    [target]})
+                                 {:on-next #(swap! seen conj %)})
+             job-id (:job-id (first @calls))]
+
+         (swap! rows assoc job-id
+                (job job-id "failed" :error {:type :restriction
+                                             :code :file-in-components-v1
+                                             :hint "components v1 is deprecated"}))
+         (rx/push! ws-stream (message (event job-id :end {:outcome "failed"})))
+         (await done)
+
+         (t/testing "the entry explains that the file is too old to import"
+           (t/is (= {:status  :error
+                     :file-id (:file-id target)
+                     :error   (tr "dashboard.import.components-v1-error")}
+                    (second @seen)))))))))
+
 (t/deftest ^:async a-package-that-cannot-be-created-fails-its-entries
   (let [ws-stream (rx/subject)
         seen      (atom [])
@@ -1376,13 +1442,33 @@
     ;; offering the import step here would leave the missing one behind
     (t/is (false? (imp/ready-to-import? [{:status :import-ready}] false))))
 
-  (t/testing "a file that cannot be imported is not ready either"
-    (t/is (false? (imp/ready-to-import? [{:status :import-ready}
+  (t/testing "a file that failed its analysis does not hold the others back"
+    (t/is (true? (imp/ready-to-import? [{:status :import-ready}
+                                        {:status :analyze-error}]
+                                       true))))
+
+  (t/testing "nothing to import when every file failed its analysis"
+    (t/is (false? (imp/ready-to-import? [{:status :analyze-error}
                                          {:status :analyze-error}]
                                         true))))
 
   (t/testing "no files at all is not ready"
     (t/is (false? (imp/ready-to-import? [] true)))))
+
+(t/deftest import-outcome-leaves-out-the-files-that-failed-their-analysis
+  (t/is (= :import-success (imp/import-outcome [{:status :analyze-error}
+                                                {:status :import-success}])))
+  (t/is (= :import-error (imp/import-outcome [{:status :analyze-error}
+                                              {:status :import-success}
+                                              {:status :import-error}])))
+  (t/is (nil? (imp/import-outcome [{:status :analyze-error}]))))
+
+(t/deftest import-outcome-waits-for-every-file
+  (t/is (nil? (imp/import-outcome [{:status :import-success}
+                                   {:status :import-progress}])))
+  (t/is (nil? (imp/import-outcome [{:status :import-error}
+                                   {:status :import-queued}])))
+  (t/is (nil? (imp/import-outcome []))))
 
 (t/deftest import-step-follows-the-wizard-status
   (t/testing "analysis paints the check step"

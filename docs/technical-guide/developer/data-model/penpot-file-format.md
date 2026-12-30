@@ -20,7 +20,7 @@ The `.penpot` format (version 3) uses a ZIP container with JSON files for metada
 
 | Version | Description | Status |
 |---------|-------------|--------|
-| v1 | Custom binary format | Deprecated |
+| v1 | Custom binary format | Deprecated; imports off by default, opt in with `enable-binfile-v1` |
 | v2 | SQLite-based format | Removed (never released) |
 | v3 | ZIP + JSON format | **Current** |
 
@@ -100,7 +100,9 @@ The `manifest.json` file is the root of the archive and contains metadata about 
 
 New exports with manifest version `2` or `3` add `binfile/compact-v1` to each file's manifest features. This package-only signal makes older importers that check supported features reject the package instead of silently importing incomplete files. The signal is not written to the exported file's own features or persisted on import. Compact packages generated before this signal was added remain readable by the new importer but do not gain this protection on older installations.
 
-Upgrade every RPC server and `binfile` worker before enabling compact export flags: older workers reject the `:variant` job parameter. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
+The public SSE `import-binfile` RPC is removed. Clients that used it must upload in chunks, call `create-import-binfile-job`, and monitor the job outcome. Requests to the removed RPC return 404.
+
+Compact is the default export layout for both the frontend and the backend when no `:variant` is requested. `disable-binfile-v3-compact` only stops the frontend from sending `:variant :compact`; it does not restore the verbose backend default. Upgrade every RPC server and `binfile` worker before deploying this default: older workers reject the `:variant` job parameter, and older importers reject compact packages through the `binfile/compact-v1` signal. An older server may accept an upload, return a legacy `import-binfile` SSE response, or create an import job before the import itself rejects the signal; check the terminal outcome.
 
 ### Example
 
@@ -336,8 +338,8 @@ Optional attributes available on all shapes:
 | `blocked` | boolean | Shape is locked |
 | `hidden` | boolean | Shape is hidden |
 | `collapsed` | boolean | Shape is collapsed |
-| `componentId` | UUID | Component reference |
-| `componentFile` | UUID | Component library file |
+| `componentId` | UUID | ID of the component |
+| `componentFile` | UUID | ID of the file that defines the component |
 | `shapeRef` | UUID | Shape reference for components |
 | `touched` | array | Modified component properties |
 | `interactions` | array | Prototype interactions |
@@ -352,6 +354,8 @@ When writing a file, use `constraintsH: "leftright"` to keep both horizontal mar
 Each `shadow` entry requires an `id` (a UUID or `null`) and a `hidden` boolean. When importing a v3 file, Penpot can fill in these fields on page and component shapes if the rest of the shadow is valid. It assigns a new UUID if `id` is missing and sets `hidden` to `false` if `hidden` is missing. This repair does not replace fields that are already present or remove the shadow.
 
 To navigate without a transition, omit `animation` from a `navigate` interaction. For v3 imports, Penpot treats `animation: null`, `animation: {}`, and `animation: { "animationType": null }` with no other animation fields as omission. It removes only the `animation` field, so the interaction can survive the migration that drops invalid interactions. This rule does not apply to other actions, unknown animation types, or animations with settings.
+
+A stored shape either includes both `componentId` and `componentFile` as UUIDs or omits both. Neither field can be `null`.
 
 #### Type-Specific Attributes
 
@@ -642,7 +646,7 @@ cat /tmp/penpot-inspect/files/*/pages/*/*.json | jq .
 
 For an interactive way to explore a `.penpot` file, try the [**Penpot file inspector**](/technical-guide/developer/data-model/penpot-file-inspector/). It runs entirely in your browser, displays a collapsible file tree, syntax-highlighted JSON, image previews, and clickable cross-references between shapes, components, colors, and media.
 
-It reads packages in the verbose layout (manifest version `1`), which is the one without a compact variant: one JSON entry per shape and one per object of every family. A package exported with a compact layout (manifest versions `2` and `3`) keeps the shapes in `chunks/{i}.json` JSONL entries and the families in a header plus their chunks, which the inspector does not read, so it shows no shapes and no assets for them. To inspect a compact package, unzip it and read the chunks: a version `2` package keeps them as plain `chunks/{i}.json`, one JSON value per line; a version `3` package keeps them as `chunks/{i}.json.{codec}` frames (today `.json.zstd`), which must be decompressed first (`zstd -d` or `unzstd`) — see [Codecs](#codecs). Importing the package into Penpot works for both.
+It reads packages in the verbose layout (manifest version `1`), which is the one without a compact variant: one JSON entry per shape and one per object of every family. A package exported with a compact layout (manifest versions `2` and `3`) keeps the shapes in `chunks/{i}.json` JSONL entries and the families in a header plus their chunks, which the inspector does not read, so it shows no shapes and no assets for them. Default Penpot exports are compact, so the inspector needs a package written with `:variant :verbose`. To inspect a compact package, unzip it and read the chunks: a version `2` package keeps them as plain `chunks/{i}.json`, one JSON value per line; a version `3` package keeps them as `chunks/{i}.json.{codec}` frames (today `.json.zstd`), which must be decompressed first (`zstd -d` or `unzstd`) — see [Codecs](#codecs). Importing the package into Penpot works for both.
 
 ### Quick Inspection Script
 

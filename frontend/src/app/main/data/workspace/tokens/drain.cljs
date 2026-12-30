@@ -28,6 +28,7 @@
   another session stops it too, and it goes on with the new tokens
   (`resume`): that session drains only the pages of its own change."
   (:require
+   [app.common.files.tokens :as cfo]
    [app.common.logging :as l]
    [app.common.logic.tokens-propagation :as cltp]
    [app.common.types.objects-map :as omap]
@@ -36,6 +37,7 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as-alias dps]
    [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.main-propagation :as dwmp]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.leader :as leader]
    [app.main.data.workspace.tokens.page-values :as pv]
@@ -148,13 +150,19 @@
                  parts)))
 
 (defn- commit-chunk
-  [{:keys [redo-changes undo-changes]}]
-  (dch/commit-changes {:redo-changes redo-changes
-                       :undo-changes undo-changes
-                       :save-undo? false
-                       :tags #{:token-propagation}
-                       ;; Follows the tokens already committed
-                       :ignore-save-lock true}))
+  [file-id {:keys [redo-changes undo-changes]} next refused]
+  (dwmp/commit-with-follow-up
+   {:file-id file-id
+    :redo-changes redo-changes
+    :undo-changes undo-changes
+    :save-undo? false
+    :tags #{:token-propagation}
+    :revision-tags #{:derived/tokens}
+    :revision-undo-group nil
+    ;; Follows the tokens already committed, but cannot join a Restore drain.
+    :ignore-save-lock true}
+   next
+   refused))
 
 ;; --- Queue
 ;;
@@ -217,6 +225,7 @@
               (not= reason :closed)
               (assoc ::left (assoc (not-set drain)
                                    :file-id (:current-file-id state)
+                                   :guard (:guard drain)
                                    :attempt (:attempt drain)))))
           state))
 
@@ -242,9 +251,12 @@
         (terminate-worker)))))
 
 (defn- tokens-commit?
-  [event]
-  (and (dch/commit? event)
-       (pv/tokens-change? (:redo-changes (deref event)))))
+  [file-ids event]
+  (when (or (dch/commit? event) (ptk/type? ::dch/remote-changes-applied event))
+    (let [{target-id :file-id :keys [source redo-changes]} @event]
+      (and (contains? file-ids target-id)
+           (contains? #{:local :remote} source)
+           (pv/tokens-change? redo-changes)))))
 
 (defn leaves-file?
   "True when `event` closes the workspace, restores a version or loads the
@@ -278,12 +290,15 @@
   or the correction of the page when it doesn't propagate), a failed save
   reverts commits of the file, or the workspace closes, restores a version
   or loads its file again, while the run lasts."
-  [stream file-id run-id]
-  (->> stream
-       (rx/filter #(or (tokens-commit? %) (rolled-back? file-id %) (leaves-file? %)))
-       (rx/take 1)
-       (rx/map #(stop run-id (if (leaves-file? %) :closed :replaced)))
-       (rx/take-until (rx/filter #(and (ptk/type? ::run-ended %) (= run-id (deref %))) stream))))
+  [stream state run-id]
+  (let [file-id   (:current-file-id state)
+        source-id (cfo/get-effective-tokens-source (dsh/lookup-file-data state))
+        file-ids  (cond-> #{file-id} source-id (conj source-id))]
+    (->> stream
+         (rx/filter #(or (tokens-commit? file-ids %) (rolled-back? file-id %) (leaves-file? %)))
+         (rx/take 1)
+         (rx/map #(stop run-id (if (leaves-file? %) :closed :replaced)))
+         (rx/take-until (rx/filter #(and (ptk/type? ::run-ended %) (= run-id (deref %))) stream)))))
 
 (defn- run-ended
   [run-id]
@@ -312,6 +327,15 @@
   (or (= page-id (:current-page-id state))
       (leader/page-editor? (:workspace-presence state) page-id)))
 
+(defn- run-admitted?
+  [state]
+  (let [{:keys [guard base]} (::drain state)
+        file-id (:current-file-id state)]
+    (and (not (dch/restore-edit-blocked? state (:current-file-id state)))
+         (not (get-in state [:workspace-global :preview-id]))
+         (= base (dch/get-commit-context state file-id))
+         (or (nil? guard) (guard state)))))
+
 (defn- apply-chunks
   "Event that applies the first of `chunks`, what is left of `result`, the
   drain of `page-id` for the tokens `version`, and then the next ones. Each
@@ -337,6 +361,9 @@
                        (rx/empty))
                      (if run? (rx/of (next-page run-id)) (rx/empty)))]
         (cond
+          (and run? (not (run-admitted? state)))
+          (rx/of (stop run-id :replaced))
+
           (or (not run?)
               (nil? chunk)
               (nil? page)
@@ -351,10 +378,12 @@
               done)
 
           :else
-          (rx/concat
-           (rx/of (commit-chunk chunk))
-           (rx/ignore (tm/next-task))
-           (rx/of (apply-chunks run-id page-id version nil result (rest chunks) true))))))))
+          (rx/of (commit-chunk file-id chunk
+                               (fn [_]
+                                 (rx/concat
+                                  (rx/ignore (tm/next-task))
+                                  (rx/of (apply-chunks run-id page-id version nil result (rest chunks) true))))
+                               #(rx/of (stop run-id :replaced)))))))))
 
 (defn- page-drained
   "Event that applies `result`, the drain of `page-id` for the tokens
@@ -384,6 +413,9 @@
       (cond
         (not (current-run? state run-id))
         (rx/empty)
+
+        (not (run-admitted? state))
+        (rx/of (stop run-id :replaced))
 
         (= version (get-in state [::drain :version]))
         (rx/concat
@@ -448,6 +480,9 @@
           (not (current-run? state run-id))
           (rx/empty)
 
+          (not (run-admitted? state))
+          (rx/of (stop run-id :replaced))
+
           (nil? current)
           (rx/of (run-ended run-id))
 
@@ -486,68 +521,78 @@
   `version` (token name to resolved value), for the token names
   `token-names` (nil for any token); a new run takes the pages a stopped
   run left too, and is the attempt `attempt` of its pages."
-  [version token-names page-ids attempt]
+  [version token-names page-ids attempt guard]
   (let [new-run-id (random-uuid)]
     (ptk/reify ::start
       ptk/UpdateEvent
       (update [_ state]
-        (let [{:keys [queue current] :as drain} (::drain state)
-              left  (::left state)
-              ;; The pages left by a run stopped in this file
-              left  (when (= (:file-id left) (:current-file-id state)) left)
-              state (-> state
-                        (dissoc ::left)
-                        (assoc ::last {:file-id (:current-file-id state) :version version}))]
-          (cond
-            (nil? drain)
-            (let [pages (merge-pages page-ids (:page-ids left))]
-              (assoc state ::drain {:run-id new-run-id
-                                    :attempt attempt
-                                    :version version
-                                    :token-names (if (some? left)
-                                                   (merge-names token-names (:token-names left))
-                                                   token-names)
-                                    :thumbnails pages
-                                    :queue pages}))
+        (if (and guard (not (guard state)))
+          state
+          (let [base (dch/get-commit-context state (:current-file-id state))
+                {:keys [queue current] :as drain} (::drain state)
+                left  (::left state)
+                ;; The pages left by a run stopped in this file
+                left  (when (= (:file-id left) (:current-file-id state)) left)
+                state (-> state
+                          (dissoc ::left)
+                          (assoc ::last {:file-id (:current-file-id state) :version version}))]
+            (cond
+              (nil? drain)
+              (let [pages (merge-pages page-ids (:page-ids left))]
+                (assoc state ::drain {:run-id new-run-id
+                                      :attempt attempt
+                                      :guard guard
+                                      :base base
+                                      :version version
+                                      :token-names (if (some? left)
+                                                     (merge-names token-names (:token-names left))
+                                                     token-names)
+                                      :thumbnails pages
+                                      :queue pages}))
 
-            (= version (:version drain))
-            ;; The same tokens: only the pages that don't wait yet
-            (let [waiting (cond-> (set queue) (some? current) (conj current))
-                  added   (into [] (remove waiting) page-ids)]
-              (update state ::drain
-                      #(-> %
-                           (update :thumbnails (fn [pages] (into (vec pages) added)))
-                           (update :queue (fn [queue] (into (vec queue) added)))
-                           (update :token-names merge-names token-names))))
+              (and (= version (:version drain)) (= base (:base drain)))
+              ;; The same tokens: only the pages that don't wait yet
+              (let [waiting (cond-> (set queue) (some? current) (conj current))
+                    added   (into [] (remove waiting) page-ids)]
+                (update state ::drain
+                        #(-> %
+                             (assoc :guard guard)
+                             (update :thumbnails (fn [pages] (into (vec pages) added)))
+                             (update :queue (fn [queue] (into (vec queue) added)))
+                             (update :token-names merge-names token-names))))
 
-            :else
-            ;; Newer tokens: their pages and the ones not set yet, the page
-            ;; in progress included, as its result is discarded when it comes
-            (let [{left-names :token-names left-pages :page-ids} (not-set drain)
-                  pages (merge-pages page-ids left-pages)]
-              (update state ::drain assoc
-                      :version version
-                      :token-names (merge-names token-names left-names)
-                      :thumbnails pages
-                      :queue pages)))))
+              :else
+              ;; Newer tokens: their pages and the ones not set yet, the page
+              ;; in progress included, as its result is discarded when it comes
+              (let [{left-names :token-names left-pages :page-ids} (not-set drain)
+                    pages (merge-pages page-ids left-pages)]
+                (update state ::drain assoc
+                        :version version
+                        :guard guard
+                        :base base
+                        :token-names (merge-names token-names left-names)
+                        :thumbnails pages
+                        :queue pages))))))
 
       ptk/WatchEvent
       (watch [_ state stream]
         ;; A new run starts its loop; a run in progress takes the new pages
         (when (current-run? state new-run-id)
           (rx/merge
-           (stopper stream (:current-file-id state) new-run-id)
+           (stopper stream state new-run-id)
            (rx/of (next-page new-run-id))))))))
 
 (defn start
   "Event that drains the pages `page-ids`, left out of date with
   `resolved-tokens` by a lazy change of the tokens `changed` (a map of
   token name to token, nil for any token)."
-  [resolved-tokens changed page-ids]
-  (start-run (cltp/resolved-values resolved-tokens)
-             (when (some? changed) (vec (keys changed)))
-             page-ids
-             1))
+  ([resolved-tokens changed page-ids]
+   (start resolved-tokens changed page-ids nil))
+  ([resolved-tokens changed page-ids guard]
+   (start-run (cltp/resolved-values resolved-tokens)
+              (when (some? changed) (vec (keys changed)))
+              page-ids
+              1 guard)))
 
 (defn restart
   "Event that drains again `page-ids`, for any token, after a change of the
@@ -590,6 +635,6 @@
   (ptk/reify ::retry
     ptk/WatchEvent
     (watch [_ state _]
-      (when-let [{:keys [attempt]} (and (nil? (::drain state)) (left-pages state))]
+      (when-let [{:keys [attempt guard]} (and (nil? (::drain state)) (left-pages state))]
         (when (< attempt max-attempts)
-          (rx/of (start-run version [] [] (inc attempt))))))))
+          (rx/of (start-run version [] [] (inc attempt) guard)))))))

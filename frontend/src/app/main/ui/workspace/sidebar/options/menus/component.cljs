@@ -10,6 +10,7 @@
    [app.common.data :as d]
    [app.common.data.macros :as dm]
    [app.common.files.variant :as cfv]
+   [app.common.logic.variants :as clv]
    [app.common.path-names :as cpn]
    [app.common.types.component :as ctk]
    [app.common.types.components-list :as ctkl]
@@ -397,11 +398,11 @@
          (mf/deps component-ids)
          (fn [pos value]
            (when-let [value (ctv/prepare-property-value value)]
-             (doseq [id component-ids]
-               (st/emit!
-                (ev/event {::ev/name "variant-edit-property-value" ::ev/origin "workspace:combo-design-tab"})
-                (dwv/update-property-value id pos value))
-               (st/emit! (dwv/update-error id))))))
+             (apply st/emit!
+                    (dwv/update-property-value component-ids pos value)
+                    (repeat (count component-ids)
+                            (ev/event {::ev/name "variant-edit-property-value"
+                                       ::ev/origin "workspace:combo-design-tab"}))))))
 
         update-property-name
         (mf/use-fn
@@ -419,7 +420,7 @@
         (mf/use-fn
          (mf/deps variant-id)
          (fn [from-pos to-space-between-pos]
-           (st/emit! (dwv/reorder-variant-poperties variant-id from-pos to-space-between-pos))))]
+           (st/emit! (dwv/reorder-variant-properties variant-id from-pos to-space-between-pos))))]
 
     [:*
      [:> h/sortable-container* {}
@@ -849,7 +850,7 @@
             (let [data       (dm/get-in libraries [current-library-id :data])
                   container  (ctf/get-component-page data item)
                   root-shape (ctf/get-component-root data item)
-                  loop?      (some #(dwl/component-swap-nesting-loop?
+                  loop?      (some #(clv/swap-nesting-loop?
                                      objects % data (:id item))
                                    shapes)]
               [:> component-swap-item* {:key (dm/str (:id item))
@@ -948,11 +949,12 @@
                       :on-close on-menu-close}
          [:ul {:class (stl/css-case :pill-actions-dropdown true
                                     :extended subtext)}
-          (for [{:keys [title action]} menu-entries]
+          (for [{:keys [title action disabled]} menu-entries]
             (when (some? title)
               [:li {:key title
                     :class (stl/css :pill-actions-dropdown-item)
-                    :on-click (partial do-action action)}
+                    :disabled disabled
+                    :on-click (when-not disabled (partial do-action action))}
                [:span {:class (stl/css :pill-actions-dropdown-item-label)} title]]))]]])]))
 
 (mf/defc component-menu*
@@ -1054,7 +1056,7 @@
          (fn []
            (swap! state* update :render inc)))
 
-        menu-entries (cmm/generate-components-menu-entries shapes {:for-design-tab? true})
+        menu-entries (cmm/use-components-menu-entries shapes {:for-design-tab? true})
         path         (->> component (:path) (cpn/split-path) (cpn/join-path-with-dot))]
 
     (when (seq shapes)
@@ -1303,7 +1305,7 @@
         (mf/use-fn
          (mf/deps variant-id)
          (fn [from-pos to-space-between-pos]
-           (st/emit! (dwv/reorder-variant-poperties variant-id from-pos to-space-between-pos))))
+           (st/emit! (dwv/reorder-variant-properties variant-id from-pos to-space-between-pos))))
 
         select-shapes-with-malformed
         (mf/use-fn

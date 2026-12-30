@@ -157,6 +157,16 @@
                         :uri uri
                         :status status}))
 
+    ;; A transit map is the backend's own error; it wins over the
+    ;; Cloudflare classification below.
+    (and (>= status 400) (map? body))
+    (rx/throw (ex-info "http error"
+                       (assoc body
+                              :uri uri
+                              :status status
+                              :hint (or (:hint body)
+                                        (http-error-hint uri status body)))))
+
     (and (= status 403)
          (or (= "cloudflare" (get headers "server"))
              (= "challenge" (get headers "cf-mitigated"))))
@@ -166,14 +176,6 @@
                         :hint "challenge required"
                         :uri uri
                         :status status}))
-
-    (and (>= status 400) (map? body))
-    (rx/throw (ex-info "http error"
-                       (assoc body
-                              :uri uri
-                              :status status
-                              :hint (or (:hint body)
-                                        (http-error-hint uri status body)))))
 
     ;; The branches below handle responses the backend never wrote: the
     ;; body carries no error code, so the status is all we can read.
@@ -215,7 +217,7 @@
                :data (body-excerpt body)))))
 
 (def default-options
-  {:update-file {:query-params [:id]}
+  {:update-file-v2 {:query-params [:id]}
    :get-raw-file {:rename-to :get-file :raw-transit? true}
 
    :create-file-object-thumbnail
@@ -230,9 +232,6 @@
    {:stream? true}
 
    ::sse/clone-template
-   {:stream? true}
-
-   ::sse/import-binfile
    {:stream? true}
 
    ::sse/permanently-delete-team-files
@@ -285,6 +284,7 @@
         {:method method
          :uri (u/join cf/public-uri "api/main/methods/" nid)
          :credentials "include"
+         :cache (::cache (meta params))
          :headers (assoc (get-backend-headers params)
                          "accept" "application/transit+json,text/event-stream,*/*"
                          "x-session-id" (str cf/session-id))
@@ -341,7 +341,10 @@
         (with-retry make-request)
         (make-request)))))
 
-(defmulti cmd! (fn [id _] id))
+(defmulti cmd!
+  "Run an RPC. The default method accepts `::cache` on the params metadata
+  as a Fetch cache mode, not as an RPC parameter."
+  (fn [id _] id))
 
 (defmethod cmd! :default
   [id params]

@@ -41,6 +41,7 @@ rules:
       - tests-e2e.yml
       - tests-exporter.yml
       - tests-frontend.yml
+      - tests-generative.yml
       - tests-library.yml
       - tests-mcp.yml
       - tests-plugins.yml

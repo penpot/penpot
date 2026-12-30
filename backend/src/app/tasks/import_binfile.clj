@@ -138,12 +138,17 @@
                             _       (bfj/check-active tx-cfg context)
                             _       (projects/check-edition-permissions! tx-cfg profile-id project-id)
                             team    (teams/get-team tx-cfg :profile-id profile-id
-                                                    :project-id project-id)]
+                                                    :project-id project-id)
+                            version (or (:version params)
+                                        (case (bfc/parse-file-format input)
+                                          :binfile-v3 3
+                                          1))]
                         (when (and (:team-id params)
                                    (not= (:team-id params) (:team-id project)))
                           (ex/raise :type :validation
                                     :code :import-team-changed
                                     :hint "the destination project changed teams"))
+                        (bfc/check-import-version version)
                         ;; the core joins this transaction: it is the one
                         ;; that decides whether the whole import is kept or
                         ;; rolled back
@@ -155,17 +160,17 @@
                             (bfj/check-active context)
                             (bfj/run context
                                      (fn [cfg]
-                                       (let [result (case (int (:version params))
+                                       (let [result (case (int version)
                                                       1 (bf.v1/import-files! cfg)
                                                       3 (bf.v3/import-files! cfg)
                                                       (ex/raise :type :validation
                                                                 :code :unsupported-version
                                                                 :hint "unsupported binfile version"
-                                                                :version (:version params)))]
+                                                                :version version))]
                                          (touch-project cfg project-id)
                                          result)))
                             (assoc :name (:name params))
-                            (assoc :version (:version params))
+                            (assoc :version version)
                             (check-result)
                             (as-> result {:team team :result result})))))))
 
@@ -243,6 +248,7 @@
                                          {:type :validation :code :invalid-binfile
                                           :hint "invalid binfile package"}
                                          cause))))
+            _        (bfc/check-import-version version)
             _        (persist-preparation cfg context {:version version})
             _        (check)
             manifest (when (= version 3)

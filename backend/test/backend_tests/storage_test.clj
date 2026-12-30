@@ -32,13 +32,19 @@
    (io.prometheus.client
     Counter
     Counter$Child)
+   (java.util.concurrent
+    CompletableFuture
+    TimeoutException)
    (org.postgresql.util
     PGobject)
    (software.amazon.awssdk.core
     ResponseInputStream)
+   (software.amazon.awssdk.core.async
+    AsyncResponseTransformer)
    (software.amazon.awssdk.services.s3
     S3AsyncClient)
    (software.amazon.awssdk.services.s3.model
+    GetObjectRequest
     HeadObjectResponse
     NoSuchBucketException
     NoSuchKeyException
@@ -335,7 +341,7 @@
                      {:id (:id result-1)})
 
       ;; run the objects gc task for permanent deletion
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 1 (:processed res))))
 
       ;; check that we still have all the storage objects
@@ -445,7 +451,7 @@
 
         ;; run the objects gc task for permanent deletion
         ;; (processed = 2: the consumed upload session plus the font variant)
-        (let [res (th/run-task! :objects-gc {})]
+        (let [res (th/run-legacy-objects-gc {})]
           (t/is (= 2 (:processed res))))
 
         ;; revert touched state to all storage objects
@@ -512,7 +518,7 @@
     ;; now we proceed to manually delete all file_media_object
     (th/db-exec! ["update file_media_object set deleted_at = ?" (ct/now)])
 
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 2 (:processed res))))
 
     ;; run the touched gc task
@@ -807,11 +813,11 @@
                      {:id (:id result-1)})
 
       ;; without skip-delay the future deleted row is not processed
-      (let [res (th/run-task! :objects-gc {})]
+      (let [res (th/run-legacy-objects-gc {})]
         (t/is (= 0 (:processed res))))
 
       ;; with skip-delay the future deleted row IS processed immediately
-      (let [res (th/run-task! :objects-gc {:skip-delay true})]
+      (let [res (th/run-legacy-objects-gc {:skip-delay true})]
         (t/is (= 1 (:processed res)))
         (t/is (nil? (th/db-get :file-media-object {:id (:id result-1)})))))))
 
@@ -1218,7 +1224,7 @@
                   session-id])
 
     ;; objects-gc purges session and mappings, touching the objects
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 1 (:processed res))))
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"
                                          session-id]))))
@@ -1441,7 +1447,7 @@
                                                 session-id]))))
 
     ;; objects-gc purges the consumed session immediately
-    (let [res (th/run-task! :objects-gc {})]
+    (let [res (th/run-legacy-objects-gc {})]
       (t/is (= 1 (:processed res))))
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"
                                          session-id]))))
@@ -1471,7 +1477,7 @@
     ;; soft-delete the profile; the live session is neither consumed nor stalled
     (th/db-update! :profile {:deleted-at (ct/now)} {:id (:id prof)})
 
-    (th/run-task! :objects-gc {})
+    (th/run-legacy-objects-gc {})
 
     ;; session and mappings are gone, profile row deletes cleanly
     (t/is (= 0 (:count (th/db-exec-one! ["select count(*) from upload_session where id = ?"
@@ -1550,6 +1556,26 @@
   (with-mocks [_ {:target 'app.storage.s3/probe-object :return (p/resolved nil)}]
     (t/is (thrown? clojure.lang.ExceptionInfo
                    (impl/readable-object? (fake-s3-backend) {:id (uuid/next)})))))
+
+(defn- s3-byte-read-error
+  [cause]
+  (let [client  (reify S3AsyncClient
+                  (^CompletableFuture getObject [_ ^GetObjectRequest _request ^AsyncResponseTransformer _transformer]
+                    (CompletableFuture/failedFuture cause)))
+        backend (assoc (fake-s3-backend) ::sto.s3/client client)]
+    (try
+      (impl/get-object-bytes backend {:id (uuid/next)})
+      (catch Exception error error))))
+
+(t/deftest s3-get-object-bytes-distinguishes-a-missing-key-from-other-errors
+  (let [missing (s3-byte-read-error (-> (NoSuchKeyException/builder) (.build)))
+        timeout (TimeoutException. "snapshot bytes not available yet")
+        denied  (-> (S3Exception/builder) (.statusCode 403) (.build))]
+    (t/is (= ::impl/object-bytes-not-found (th/ex-code missing)))
+    (doseq [cause [timeout denied]]
+      (let [error (s3-byte-read-error cause)]
+        (t/is (ex/instance? (class cause) error))
+        (t/is (not= ::impl/object-bytes-not-found (th/ex-code error)))))))
 
 (t/deftest s3-exists-object-returns-true-on-found
   (with-mocks [mock {:target 'app.storage.s3/head-object

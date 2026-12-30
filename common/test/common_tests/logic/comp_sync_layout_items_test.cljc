@@ -7,12 +7,18 @@
 (ns common-tests.logic.comp-sync-layout-items-test
   (:require
    [app.common.files.changes-builder :as pcb]
+   [app.common.geom.point :as gpt]
+   [app.common.geom.shapes :as gsh]
    [app.common.logic.libraries :as cll]
    [app.common.test-helpers.components :as thc]
+   [app.common.test-helpers.composable.comp.nodes :as n]
+   [app.common.test-helpers.composable.comp.runner :as r]
+   [app.common.test-helpers.composable.core :as tm]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.types.modifiers :as ctm]
    [clojure.set :as set]
    [clojure.test :as t]))
 
@@ -226,3 +232,60 @@
                     ", board1=" board-value
                     ", rect1=" rect-value)
       (run-case comp-value board-value rect-value))))
+
+(t/deftest swapped-child-that-stops-filling-takes-its-component-size
+  (let [file (-> (thf/sample-file :file1)
+                 (tho/add-frame :frame-small :width 100 :height 100)
+                 (thc/make-component :small :frame-small)
+                 (tho/add-frame :frame-big :width 140 :height 100)
+                 (thc/make-component :big :frame-big)
+                 (add-flex-frame :frame-main)
+                 (thc/instantiate-component :small :nested :parent-label :frame-main)
+                 (tho/change-shape :nested #(assoc % :layout-item-h-sizing :fill))
+                 (thc/make-component :main :frame-main)
+                 (thc/instantiate-component :main :copy :children-labels [:copy-nested])
+                 (tho/swap-component-in-shape :copy-nested :big :new-shape-label :copy-big)
+                 ;; the width the layout gives the swapped child that fills
+                 (tho/change-shape :copy-big #(gsh/transform-shape % (ctm/change-size % 50 100))
+                                   :ignore-touched true))
+        file' (-> file
+                  (tho/change-shape :nested #(assoc % :layout-item-h-sizing :fix))
+                  (tho/propagate-component-changes :main))
+        copy-big (ths/get-shape file :copy-big)
+        copy-big' (ths/get-shape file' :copy-big)]
+    (t/is (= :fill (:layout-item-h-sizing copy-big)))
+    (t/is (== 50 (-> copy-big :selrect :width)))
+    (t/is (= :fix (:layout-item-h-sizing copy-big')))
+    (t/is (== 140 (:width copy-big')))
+    (t/is (== 140 (-> copy-big' :selrect :width)))))
+
+(t/deftest swapped-child-turned-to-fill-takes-the-skew-of-its-main
+  ;; the main turns a child that fills the height of its row, and the layout
+  ;; skews it: a swapped copy of it in an identical row shows the same shape
+  (let [file      (-> (thf/sample-file :file1)
+                      (tho/add-frame :frame-a :width 100 :height 100)
+                      (thc/make-component :a :frame-a)
+                      (tho/add-frame :frame-b :width 100 :height 100)
+                      (thc/make-component :b :frame-b)
+                      (tho/add-frame :row-main {:layout :flex :layout-flex-dir :row :width 100 :height 100})
+                      (thc/instantiate-component :a :nested :parent-label :row-main)
+                      (tho/change-shape :nested #(assoc % :layout-item-v-sizing :fill))
+                      (thc/make-component :row :row-main)
+                      (thc/instantiate-component :row :plain :children-labels [:plain-nested])
+                      (thc/instantiate-component :row :swapped :children-labels [:swapped-nested])
+                      (tho/swap-component-in-shape :swapped-nested :b :new-shape-label :swapped-b))
+        settled   (-> (tm/make-situation file)
+                      (r/step (n/rotate :nested 45))
+                      r/settle)
+        resynced  (-> (tm/file settled)
+                      (as-> file (:file (r/sync-cascade file {} (keys (get-in file [:data :components])))))
+                      (tm/make-situation)
+                      r/settle-layout)
+        ;; the corners of the child of the row `row`, from the row's corner
+        corners   (fn [situation row child]
+                    (let [origin (-> (tm/resolve-shape situation row) :points first)]
+                      (mapv #(gpt/subtract % origin) (:points (tm/resolve-shape situation child)))))]
+    (t/is (gsh/close-attrs? :points (corners settled :plain :plain-nested)
+                            (corners settled :swapped :swapped-b) 0.01))
+    (t/is (gsh/close-attrs? :points (corners settled :swapped :swapped-b)
+                            (corners resynced :swapped :swapped-b) 0.01))))

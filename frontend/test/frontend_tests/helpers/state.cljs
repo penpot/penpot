@@ -71,6 +71,11 @@
     (reset! thumbnail-rendering-original dwth/update-thumbnail)
     (set! dwth/update-thumbnail (fn [& _] (noop-thumbnail-event)))))
 
+(defn get-original-update-thumbnail
+  "Returns the real event constructor for tests that stub the render queue."
+  []
+  (or @thumbnail-rendering-original dwth/update-thumbnail))
+
 (defn- noop-update-thumbnail
   [_file-id _page-id _frame-id _tag _requester]
   (noop-thumbnail-event))

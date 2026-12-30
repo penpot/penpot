@@ -78,7 +78,10 @@
 (defn- append-all
   [{:keys [store]} entries]
   (doseq [entry entries]
-    (ptk/emit! store (dwu/append-undo entry false))))
+    (let [file (ths/get-file-from-state @store)]
+      (ptk/emit! store (dwu/append-undo
+                        (assoc entry :contributions [(assoc entry :file-id (:id file) :file-vern (:vern file))])
+                        false)))))
 
 (t/deftest ^:async undo-and-redo-replay-with-the-flag-of-the-entry
   (let [ctx (setup)]

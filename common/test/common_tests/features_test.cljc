@@ -32,6 +32,20 @@
     (t/is (= enabled
              (cfeat/check-file-features! enabled team-features)))))
 
+;; Files stored while the component overrides had features of their own.
+
+(def ^:private features-with-removed-ones
+  (conj cfeat/default-features "components/swap-group" "components/text-overrides"))
+
+(t/deftest removed-features-are-dropped-from-a-file
+  (t/is (= cfeat/default-features
+           (cfeat/migrate-legacy-features features-with-removed-ones))))
+
+(t/deftest file-with-removed-features-opens
+  (let [enabled (cfeat/get-team-enabled-features #{} {:features cfeat/default-features})]
+    (t/is (= enabled
+             (cfeat/check-file-features! enabled features-with-removed-ones)))))
+
 ;; The same newer version saves the resolved token values on the shapes
 ;; (`:token-values`). They are declared here so this version validates
 ;; and keeps them.
@@ -42,3 +56,27 @@
 (t/deftest shape-accepts-token-values
   (t/is (cts/valid-shape? (assoc shape :token-values {:fill "#ff0000" :r1 4})))
   (t/is (not (cts/valid-shape? (assoc shape :token-values "#ff0000")))))
+
+(defn- incompatibility
+  "The code of the error raised when moving files between two teams
+  with the given features, or nil when they are compatible."
+  [source-features destination-features]
+  (try
+    (cfeat/check-teams-compatibility! {:features source-features}
+                                      {:features destination-features})
+    nil
+    (catch #?(:clj Exception :cljs :default) cause
+      (:code (ex-data cause)))))
+
+(t/deftest teams-with-the-same-features-are-compatible
+  (t/is (nil? (incompatibility cfeat/default-features cfeat/default-features))))
+
+(t/deftest a-feature-only-one-team-has-makes-them-incompatible
+  (let [features (conj cfeat/default-features "test/unknown")]
+    (t/is (= :team-feature-mismatch (incompatibility features cfeat/default-features)))
+    (t/is (= :team-feature-mismatch (incompatibility cfeat/default-features features)))))
+
+(t/deftest ephimeral-features-left-on-a-team-are-ignored
+  (let [features (conj cfeat/default-features "ephimeral/migration")]
+    (t/is (nil? (incompatibility features cfeat/default-features)))
+    (t/is (nil? (incompatibility cfeat/default-features features)))))

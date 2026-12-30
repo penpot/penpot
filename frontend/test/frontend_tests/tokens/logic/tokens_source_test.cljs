@@ -14,10 +14,13 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as ctht]
+   [app.common.time :as ct]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.common.uuid :as uuid]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.notifications :as dwntf]
    [app.main.data.workspace.tokens.correction :as dwtc]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
    [app.main.data.workspace.undo :as dwu]
@@ -243,7 +246,10 @@
                            "without the feature every page is set" {:max-ticks 200}))
 
     (ptk/emit! store #(update % :features conj "token-values/v1"))
-    (ptk/emit! store (dwl/ext-library-changed (:id library) nil 1 (:redo-changes changes)))
+    (ptk/emit! store (dwntf/handle-library-change
+                      {:type :library-change :file-id (:id library) :modified-at (ct/now)
+                       :profile-id (uuid/next) :session-id (uuid/next) :revn (inc (:revn library))
+                       :changes (:redo-changes changes)}))
     (await (async/wait-for #(= "#0000ff" (fill-color store))
                            "the current page is set"
                            {:max-ticks 300}))

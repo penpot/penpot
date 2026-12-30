@@ -136,9 +136,10 @@
           accepted-team-id (if organization-id
                              ;; Insert the invited member to the organization
                              (when (contains? cf/flags :admin-console)
-                               (teams/initialize-user-in-organization cfg id-member organization-id member-email role))
+                               (teams/initialize-user-in-organization cfg id-member organization-id member-email role id-member))
                              ;; Insert the invited member to the team
-                             (do (teams/add-profile-to-team! cfg params {::db/on-conflict-do-nothing? true})
+                             (do (teams/add-profile-to-team! cfg params {::db/on-conflict-do-nothing? true}
+                                                             {:actor-id id-member})
                                  team-id))]
 
       (when-not accepted-team-id

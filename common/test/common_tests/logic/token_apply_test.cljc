@@ -17,6 +17,7 @@
    [app.common.test-helpers.shapes :as ths]
    [app.common.test-helpers.tokens :as tht]
    [app.common.types.container :as ctn]
+   [app.common.types.modifiers :as ctm]
    [app.common.types.text :as txt]
    [app.common.types.token :as cto]
    [app.common.types.tokens-lib :as ctob]
@@ -366,6 +367,38 @@
     (t/is (= (count applied-tokens-text') 0))
     (t/is (= (count applied-tokens-circle') 0))))
 
+(t/deftest unapply-the-token-of-the-corner-a-flipped-shape-shows
+  (let [file    (-> (thf/sample-file :file1)
+                    (ths/add-sample-shape :rect :type :rect :flip-x true
+                                          :applied-tokens {:r1 "radius.s"}))
+        page    (thf/current-page file)
+        rect    (ths/get-shape file :rect)
+        ;; the stored corner a flipped shape shows as its first one
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page page)
+                    (pcb/with-objects (:objects page))
+                    (cls/generate-update-shapes [(:id rect)] #(assoc % :r2 8) (:objects page) {}))
+        rect'   (ths/get-shape (thf/apply-changes file changes) :rect)]
+    (t/is (= 8 (:r2 rect')))
+    (t/is (empty? (:applied-tokens rect')))))
+
+(t/deftest a-flip-moves-a-radius-token-with-its-corner
+  (let [file    (-> (thf/sample-file :file1)
+                    (ths/add-sample-shape :rect :type :rect :r1 8
+                                          :applied-tokens {:r1 "radius.s"}))
+        page    (thf/current-page file)
+        rect    (ths/get-shape file :rect)
+        flip    #(gsh/transform-shape % (ctm/resize-modifiers (gpt/point -1 1) (gsh/shape->center %)))
+        changes (-> (pcb/empty-changes nil)
+                    (pcb/with-page page)
+                    (pcb/with-objects (:objects page))
+                    (cls/generate-update-shapes [(:id rect)] flip (:objects page) {:attrs ctm/transform-attrs}))
+        rect'   (ths/get-shape (thf/apply-changes file changes) :rect)]
+    ;; the corner it stores as the first shows second once flipped
+    (t/is (true? (:flip-x rect')))
+    (t/is (= 8 (:r1 rect')))
+    (t/is (= {:r2 "radius.s"} (:applied-tokens rect')))))
+
 (t/deftest unapply-only-changed-per-side-token
   (let [file    (-> (setup-file)
                     (tht/apply-token-to-shape :frame1 "token-stroke-width"
@@ -614,3 +647,51 @@
           "the board moved in its parent")
     (t/is (empty? (:applied-tokens (ths/get-shape alone :child)))
           "the child moved in the board")))
+
+(defn- setup-copy-with-radius-token
+  "A component whose main child applies the radius token, and a copy of it."
+  []
+  (let [file (-> (setup-file)
+                 (tho/add-simple-component-with-copy :component1 :main-root :main-child :copy-root
+                                                     :main-child-params {:r1 10 :r2 10 :r3 10 :r4 10
+                                                                         :applied-tokens {:r1 "token-radius" :r2 "token-radius"
+                                                                                          :r3 "token-radius" :r4 "token-radius"}}))
+        copy (ths/get-shape file :copy-root)]
+    (thi/set-id! :copy-child (first (:shapes copy)))
+    file))
+
+(defn- update-copy-child
+  [file f]
+  (let [page (thf/current-page file)]
+    (thf/apply-changes file
+                       (cls/generate-update-shapes (pcb/empty-changes nil (:id page))
+                                                   #{(thi/id :copy-child)}
+                                                   f
+                                                   (:objects page)
+                                                   {}))))
+
+(t/deftest taking-a-token-off-a-copy-authors-its-group
+  (let [file  (update-copy-child (setup-copy-with-radius-token)
+                                 #(cto/unapply-tokens-from-shape % [:r1 :r2 :r3 :r4]))
+        child (ths/get-shape file :copy-child)]
+    (t/is (empty? (:applied-tokens child)))
+    (t/is (= #{:radius-group} (:touched child)))))
+
+(t/deftest applying-a-token-on-a-copy-authors-its-group
+  (let [file  (update-copy-child (setup-copy-with-radius-token)
+                                 #(assoc % :applied-tokens {:r1 "token-radius" :r2 "token-radius"
+                                                            :r3 "token-radius" :r4 "token-radius"
+                                                            :rotation "token-rotation"}))
+        child (ths/get-shape file :copy-child)]
+    (t/is (contains? (:touched child) :geometry-group))
+    (t/is (not (contains? (:touched child) :radius-group)))))
+
+(t/deftest a-copy-that-took-a-token-off-keeps-it-off
+  (let [file  (-> (setup-copy-with-radius-token)
+                  (update-copy-child #(cto/unapply-tokens-from-shape % [:r1 :r2 :r3 :r4]))
+                  (tho/update-bottom-color :main-child "#00ff00" :propagate-fn #(tho/propagate-component-changes % :component1)))
+        child (ths/get-shape file :copy-child)]
+    ;; other groups still follow the main
+    (t/is (= "#00ff00" (-> child :fills first :fill-color)))
+    (t/is (empty? (select-keys (:applied-tokens child) [:r1 :r2 :r3 :r4])))
+    (t/is (= 10 (:r1 child)))))

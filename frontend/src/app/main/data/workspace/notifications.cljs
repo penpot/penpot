@@ -13,7 +13,7 @@
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
-   [app.main.data.changes :as dch]
+   [app.config :as cf]
    [app.main.data.common :as dc]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -27,12 +27,14 @@
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.texts :as dwt]
+   [app.main.data.workspace.tokens.application :as dwta]
    [app.main.repo :as rp]
    [app.main.router :as rt]
    [app.util.globals :refer [global]]
    [app.util.mouse :as mse]
    [app.util.object :as obj]
    [app.util.rxops :as rxs]
+   [app.util.websocket :as ws]
    [beicon.v2.core :as rx]
    [clojure.set :as set]
    [potok.v2.core :as ptk]))
@@ -46,12 +48,11 @@
 (declare handle-file-deleted)
 (declare handle-file-restored)
 (declare handle-library-change)
+(declare handle-library-restored)
 (declare handle-pointer-send)
 (declare handle-export-update)
 (declare refresh-team-permissions)
 (declare send-presence-update)
-(declare mark-resync)
-(declare resync-file)
 
 (defn- resubscribed?
   "True when `event` is a new subscription to `file-id`, which a reload of
@@ -59,6 +60,68 @@
   [file-id event]
   (and (ptk/type? ::initialize event)
        (= file-id (:file-id (deref event)))))
+
+(def ^:private subscription-ready-timeout-ms 5000)
+
+(defn- recovery-current?
+  [state file-id load-id]
+  (and (some? load-id)
+       (= file-id (:current-file-id state))
+       (= load-id (:workspace-load-id state))
+       (nil? (get-in state [:workspace-global :preview-id]))))
+
+(defn- resubscribe-file
+  [load-id {:keys [file-id] :as message} retry?]
+  (ptk/reify ::resubscribe-file
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (if (recovery-current? state file-id load-id)
+        (let [subscription-id (uuid/next)
+              ready           (->> stream
+                                   (rx/filter (ptk/type? ::dws/message))
+                                   (rx/map deref)
+                                   (rx/filter (fn [{:keys [type topic] :as msg}]
+                                                (and (= :file-subscription-ready type)
+                                                     (= file-id topic)
+                                                     (= subscription-id (:subscription-id msg)))))
+                                   (rx/map (constantly true)))
+              timeout         (->> (rx/timer subscription-ready-timeout-ms)
+                                   (rx/map (constantly false)))
+              stopper         (rx/filter #(contains? #{::initialize ::finalize
+                                                       ::dw/initialize-workspace ::dw/finalize-workspace
+                                                       :app.main.data.workspace.versions/enter-preview
+                                                       ::resubscribe-file
+                                                       ::dws/opened ::dws/initialize ::dws/finalize}
+                                                     (ptk/type %))
+                                         stream)]
+          (->> (rx/merge
+                ;; Listen before sending. Only the first matching ready or
+                ;; timeout can end this attempt, even if both arrive.
+                (->> (rx/merge ready timeout)
+                     (rx/take 1)
+                     (rx/map (fn [ready?]
+                               (cond
+                                 ready? (dps/request-catch-up file-id load-id {:reconnected true})
+                                 retry? (resubscribe-file load-id message false)
+                                 :else (dps/request-catch-up file-id load-id {:force-reload true})))))
+                (rx/of (dws/send (assoc message :subscription-id subscription-id))
+                       (send-presence-update)))
+               (rx/take-until stopper)))
+        (if (and (= file-id (:current-file-id state))
+                 (= load-id (:workspace-load-id state)))
+          (rx/of (dws/send message) (send-presence-update))
+          (rx/empty))))))
+
+(defn- recover-file
+  [load-id {:keys [file-id] :as file-msg} catch-up?]
+  (ptk/reify ::recover-file
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (recovery-current? state file-id load-id)
+        (rx/of (if catch-up?
+                 (resubscribe-file load-id file-msg true)
+                 (dps/request-catch-up file-id load-id {:force-reload true})))
+        (rx/empty)))))
 
 (defn initialize
   "Subscribes to the notifications of `file-id` and its team until the file
@@ -79,19 +142,22 @@
             profile-id (:profile-id state)
             organization-id (dm/get-in state [:teams team-id :organization :id])
 
-            initmsg    [{:type :subscribe-file
-                         :file-id file-id
-                         :version (obj/get global "penpotVersion")}
-                        {:type :subscribe-team
-                         :team-id team-id}]
+            load-id      (:workspace-load-id state)
+            catch-up?    (and (some? load-id) (contains? cf/flags :file-catch-up))
+            opened?      (volatile! (boolean (some-> (:ws-conn state) ws/open?)))
+            file-msg     {:type :subscribe-file
+                          :file-id file-id
+                          :version (obj/get global "penpotVersion")}
+            team-msg     {:type :subscribe-team
+                          :team-id team-id}
+            subscribe    #(rx/of (dws/send file-msg) (dws/send team-msg))
 
             endmsg     {:type :unsubscribe-file
                         :file-id file-id}
 
             stream     (->> (rx/merge
                              ;; Send the subscription message
-                             (->> (rx/from initmsg)
-                                  (rx/map dws/send))
+                             (subscribe)
 
                              ;; Subscribe to notifications of the subscription
                              (->> stream
@@ -106,35 +172,36 @@
                                                      (= topic organization-id)))))
                                   (rx/map process-message))
 
-                             ;; On reconnect, send again the subscription messages
+                             ;; If the socket was not open at initialization,
+                             ;; the first opened event is the initial subscription.
                              (->> stream
                                   (rx/filter (ptk/type? ::dws/opened))
-                                  (rx/mapcat #(rx/concat
-                                               (->> (rx/from initmsg)
-                                                    (rx/map dws/send))
-                                               (rx/of (send-presence-update)))))
+                                  (rx/mapcat
+                                   (fn [_]
+                                     (let [reconnect? @opened?]
+                                       (vreset! opened? true)
+                                       (rx/concat
+                                        (if (and catch-up? reconnect?)
+                                          (rx/of (resubscribe-file load-id file-msg true)
+                                                 (dws/send team-msg))
+                                          (rx/concat (subscribe) (rx/of (send-presence-update))))
+                                        (when (and reconnect? (not catch-up?))
+                                          (rx/of (recover-file load-id file-msg false))))))))
 
                              ;; The other sessions learn the page this one opens
                              (->> stream
                                   (rx/filter (ptk/type? ::dwpg/initialized))
                                   (rx/map (fn [_] (send-presence-update))))
 
-                             ;; The changes of the file sent while the
-                             ;; connection was lost or the tab was frozen
-                             (let [resyncs (->> (rx/merge
-                                                 (rx/filter (ptk/type? ::dws/opened) stream)
-                                                 (if (exists? js/document)
-                                                   (rx/merge
-                                                    (rx/from-event js/document "resume")
-                                                    (->> (rx/from-event js/document "visibilitychange")
-                                                         (rx/filter #(= "visible" (.-visibilityState js/document)))))
-                                                   (rx/empty)))
-                                                (rx/share))]
-                               (rx/merge
-                                (rx/map (fn [_] (mark-resync file-id)) resyncs)
-                                (->> resyncs
-                                     (rx/debounce 500)
-                                     (rx/map (fn [_] (resync-file file-id))))))
+                             ;; A frozen tab may miss messages without a socket close.
+                             (if (exists? js/document)
+                               (->> (rx/merge
+                                     (rx/from-event js/document "resume")
+                                     (->> (rx/from-event js/document "visibilitychange")
+                                          (rx/filter #(= "visible" (.-visibilityState js/document)))))
+                                    (rx/debounce 500)
+                                    (rx/map (fn [_] (recover-file load-id file-msg catch-up?))))
+                               (rx/empty))
 
                              ;; A permissions message sent while the socket
                              ;; was down is lost: read them again
@@ -262,6 +329,7 @@
     :file-deleted            (handle-file-deleted msg)
     :file-restored           (handle-file-restored msg)
     :library-change          (handle-library-change msg)
+    :library-restored        (handle-library-restored msg)
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
     :team-permissions-change (handle-change-team-permissions msg)
@@ -377,11 +445,6 @@
                           :updated-at (ct/now)
                           :page-id page-id))))))
 
-(def ^:private max-applied-revns
-  "Revisions of the changes applied that are kept, to skip the ones that
-  come again; past it the older half is dropped."
-  512)
-
 (def ^:private
   schema:handle-file-change
   [:map {:title "handle-file-change"}
@@ -392,133 +455,43 @@
    [:revn :int]
    [:vern :int]
    [:changes cpc/schema:changes]
+   [:library-change {:optional true} :boolean]
+   [:revision-ids {:optional true} [:vector ::sm/uuid]]
+   [:repair-base-revn {:optional true} :int]
    [:repaired {:optional true} :boolean]])
 
 (def ^:private check-file-change-params!
   (sm/check-fn schema:handle-file-change))
 
-(defn handle-file-change
-  [{:keys [file-id changes revn vern] :as msg}]
+(defn- library-effects
+  [state file-id changes notify-token-update?]
+  (let [consumer-id (:current-file-id state)
+        context     {:file-id consumer-id
+                     :load-id (:workspace-load-id state)
+                     :vern (:vern (dsh/lookup-file state consumer-id))}]
+    (rx/of (dwl/library-change-effects file-id changes notify-token-update?
+                                       {:previous-tokens (dwta/active-tokens state) :context context})
+           (dwl/notify-sync-file))))
 
+(defn handle-file-change
+  [{:keys [file-id changes library-change repaired] :as msg}]
   (dm/assert!
    "expected valid parameters"
    (check-file-change-params! msg))
 
-  (let [applied? (volatile! false)]
-    (ptk/reify ::handle-file-change
-      IDeref
-      (-deref [_] {:changes changes :session-id (:session-id msg)})
-
-      ptk/UpdateEvent
-      (update [_ state]
-        ;; A change can come twice: notified and fetched again after a
-        ;; lost connection
-        (vreset! applied? (contains? (get-in state [::applied-revns file-id]) revn))
-        (update-in state [::applied-revns file-id]
-                   (fn [revns]
-                     (let [revns (conj (or revns (sorted-set)) revn)]
-                       (if (> (count revns) max-applied-revns)
-                         (into (sorted-set) (drop (quot max-applied-revns 2)) revns)
-                         revns)))))
-
-      ptk/WatchEvent
-      (watch [_ _ _]
-        ;; The commit event is responsible to apply the data locally
-        ;; and update the persistence internal state with the updated
-        ;; file-revn
-        (if @applied?
-          (rx/empty)
-          (rx/concat
-           (rx/of (dch/commit {:file-id file-id
-                               :file-revn revn
-                               :file-vern vern
-                               :save-undo? false
-                               :source :remote
-                               :redo-changes (vec changes)
-                               :undo-changes []})
-                  ;; A peer may have removed the shape being edited here
-                  (dwe/clear-removed-edition))
-           (if (:repaired msg)
-             (rx/of (dps/notify-repaired))
-             (rx/empty))))))))
-
-(defn- previewing?
-  "True while the workspace shows an earlier version of the file."
-  [state]
-  (some? (dm/get-in state [:workspace-global :preview-id])))
-
-(defn- mark-resync
-  "Keep the revision of `file-id` when the connection opens or the tab comes
-  back: the changes after it are the ones to fetch, even when the changes
-  notified from then on arrive before the fetch."
-  [file-id]
-  (ptk/reify ::mark-resync
-    ptk/UpdateEvent
-    (update [_ state]
-      (let [revn (:revn (dsh/lookup-file state file-id))]
-        (cond-> state
-          (and (some? revn) (not (previewing? state)))
-          (update-in [::resync-revn file-id] #(if (some? %) (min % revn) revn)))))))
-
-(defn- apply-missed-changes
-  "Apply the changes of other sessions in `rows`, fetched after a lost
-  connection, that are not applied yet. When one of them is older than a
-  change already applied it would go after a newer one, so the file is
-  loaded again instead."
-  [file-id vern rows]
-  (ptk/reify ::apply-missed-changes
+  (ptk/reify ::handle-file-change
     ptk/WatchEvent
     (watch [_ state _]
-      (let [session-id (:session-id state)
-            applied    (dm/get-in state [::applied-revns file-id])
-            newest     (some-> applied rseq first)
-            missed     (into []
-                             (remove #(or (= session-id (:session-id %))
-                                          (contains? applied (:revn %))))
-                             rows)]
-        (if (and (some? newest) (some #(< (:revn %) newest) missed))
-          (rx/of (ptk/event ::dw/reload-current-file))
-          (->> (rx/from missed)
-               (rx/map (fn [{:keys [revn changes] :as row}]
-                         (handle-file-change {:type :file-change
-                                              :file-id file-id
-                                              :profile-id (or (:profile-id row) uuid/zero)
-                                              :session-id (:session-id row)
-                                              :revn revn
-                                              :vern vern
-                                              :changes changes})))))))))
-
-(defn- resync-file
-  "Apply the changes of other sessions saved in the file after the revision
-  kept by `mark-resync`, or else the last one this session has: the ones
-  notified while the connection was lost or the tab was frozen. When they
-  can't all be fetched, or not in order, the file is loaded again. Nothing
-  is fetched while an earlier version is shown."
-  [file-id]
-  (let [revn* (volatile! nil)]
-    (ptk/reify ::resync-file
-      ptk/UpdateEvent
-      (update [_ state]
-        (vreset! revn* (or (dm/get-in state [::resync-revn file-id])
-                           (:revn (dsh/lookup-file state file-id))))
-        (update state ::resync-revn dissoc file-id))
-
-      ptk/WatchEvent
-      (watch [_ state _]
-        (let [revn @revn*]
-          (when (and (some? revn) (not (previewing? state)))
-            (->> (rp/cmd! :get-file-changes {:file-id file-id :revn revn})
-                 (rx/map
-                  (fn [{:keys [complete changes vern]}]
-                    (if complete
-                      ;; Checked with the changes applied while fetching
-                      (apply-missed-changes file-id vern changes)
-                      (ptk/event ::dw/reload-current-file))))
-                 (rx/catch (fn [cause]
-                             (log/wrn :hint "unable to fetch the missed changes of the file"
-                                      :file-id (dm/str file-id)
-                                      :cause cause)
-                             (rx/empty))))))))))
+      (if (= file-id (:current-file-id state))
+        (let [effects (fn [previous]
+                        (rx/concat
+                         (rx/of (dwe/clear-removed-edition))
+                         ;; Keep the repair warning and any rejection link.
+                         (if library-change
+                           (library-effects previous file-id changes (not repaired))
+                           (rx/empty))))]
+          (rx/of (dps/apply-remote-message msg effects)))
+        (rx/empty)))))
 
 (defn handle-file-deleted
   [{:keys [file-id] :as msg}]
@@ -538,6 +511,7 @@
    [:type :keyword]
    [:file-id ::sm/uuid]
    [:vern :int]
+   [:revn {:optional true} [:and :int [:>= 0]]]
    [:profile-id {:optional true} ::sm/uuid]
    [:label {:optional true} :string]
    [:created-at {:optional true} ::ct/inst]])
@@ -554,10 +528,8 @@
     (dm/get-in state [:profiles profile-id :fullname])))
 
 (defn handle-file-restored
-  "Reloads the file a peer restored to an earlier version and tells the
-  user who restored which version, and whether their edits not saved yet
-  were dropped with the replaced version."
-  [{:keys [file-id vern session-id profile-id label created-at] :as msg}]
+  "Ask persistence to read and install a peer's restore if it is newer."
+  [{:keys [file-id vern revn session-id profile-id label created-at] :as msg}]
 
   (assert (check-file-restored-params msg)
           "expected valid parameters")
@@ -565,20 +537,14 @@
   (ptk/reify ::handle-file-restored
     ptk/WatchEvent
     (watch [_ state _]
-      (let [curr-file-id    (:current-file-id state)
-            file            (dsh/lookup-file state curr-file-id)
-            curr-vern       (:vern file)]
-
-        (if (and (= file-id curr-file-id)
-                 (not= vern curr-vern))
-          (rx/of (ptk/event ::dw/reload-current-file)
-                 (modal/show :file-restored
-                             {:fullname   (restorer-fullname state profile-id session-id)
-                              :label      label
-                              :date       created-at
-                              ;; Made on the replaced version, so the reload drops them
-                              :unsaved    (boolean (seq (dps/pending-file-changes state file)))}))
-          (rx/empty))))))
+      (when (= file-id (:current-file-id state))
+        (rx/of (dps/reconcile-restored-file
+                (cond-> {:file-id file-id
+                         :vern vern
+                         :fullname (restorer-fullname state profile-id session-id)
+                         :label label
+                         :date created-at}
+                  (some? revn) (assoc :revn revn))))))))
 
 (def ^:private schema:handle-library-change
   [:map {:title "handle-library-change"}
@@ -588,19 +554,36 @@
    [:session-id ::sm/uuid]
    [:revn :int]
    [:modified-at ::ct/inst]
+   [:vern {:optional true} :int]
+   [:revision-ids {:optional true} [:vector ::sm/uuid]]
+   [:repair-base-revn {:optional true} :int]
+   [:repaired {:optional true} :boolean]
    [:changes cpc/schema:changes]])
 
 (def ^:private check-library-change-params
   (sm/check-fn schema:handle-library-change))
 
 (defn handle-library-change
-  [{:keys [file-id modified-at changes revn] :as msg}]
+  [{:keys [file-id changes] :as msg}]
   (assert (check-library-change-params msg)
           "expected valid arguments")
 
   (ptk/reify ::handle-library-change
     ptk/WatchEvent
     (watch [_ state _]
-      (when (contains? (:files state) file-id)
-        (rx/of (dwl/ext-library-changed file-id modified-at revn changes)
-               (dwl/notify-sync-file))))))
+      ;; The open file consumes only its complete file-topic delta. The
+      ;; team topic is filtered and may arrive before or after that delta.
+      (if (= file-id (:current-file-id state))
+        (rx/empty)
+        (rx/of (dps/apply-remote-message
+                msg
+                #(library-effects % file-id changes true)))))))
+
+(defn handle-library-restored
+  [{:keys [topic file-id revn vern] :as msg}]
+  (ptk/reify ::handle-library-restored
+    ptk/WatchEvent
+    (watch [_ state _]
+      (when (and (uuid? topic) (= topic (:current-team-id state))
+                 (uuid? file-id) (int? revn) (int? vern))
+        (rx/of (dps/reconcile-restored-library msg))))))

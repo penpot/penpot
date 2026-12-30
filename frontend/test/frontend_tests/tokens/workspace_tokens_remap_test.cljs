@@ -11,18 +11,30 @@
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.test-helpers.tokens :as ctht]
+   [app.common.types.shape :as cts]
    [app.common.types.text :as txt]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.persistence :as dps]
+   [app.main.data.style-dictionary :as sd]
+   [app.main.data.workspace :as-alias dw]
+   [app.main.data.workspace.shapes :as dwsh]
+   [app.main.data.workspace.tokens.application :as dwta]
    [app.main.data.workspace.tokens.library-edit :as dwtl]
+   [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.data.workspace.tokens.remapping :as remap]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.persistence :as thp]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.helpers.wasm :as thw]
    [frontend-tests.tokens.helpers.state :as tohs]
-   [frontend-tests.tokens.helpers.tokens :as toht]))
+   [frontend-tests.tokens.helpers.tokens :as toht]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each
   {:before (fn []
@@ -522,3 +534,175 @@
                               [:applied-tokens :r1])))
     (t/is (seq items))
     (t/is (every? #(= undo-group (:undo-group %)) items) "every entry is in the undo step")))
+
+(defn- get-save-requests
+  [requests]
+  (keep (fn [[cmd params]] (when (= :update-file-v2 cmd) params)) @requests))
+
+(defn- ^:async flush-token-commits
+  [{:keys [store requests requests$]}]
+  (ptk/emit! store ::dps/force-persist)
+  (await (async/wait-for #(seq (get-save-requests requests))
+                         "the token commits are posted" {:signal requests$}))
+  (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status]))
+                               "the token save settles"))
+  (into [] (mapcat :commits) (get-save-requests requests)))
+
+(defn- ^:async with-token-saves
+  [resolve-tokens scenario]
+  (await
+   (mock/with-mocks*
+     {cf/flags          (disj cf/flags :tokenscript)
+      sd/resolve-tokens (mock/stub resolve-tokens)}
+     (await
+      (thp/with-persistence
+        (^:async fn [{:keys [store] :as fixture}]
+          (try
+            (await (scenario fixture))
+            (finally (ptk/emit! store ::dw/finalize-workspace))))
+        (fn [cmd {:keys [revn vern]}]
+          (if (= :update-file-v2 cmd)
+            (rx/of (thp/save-response revn vern))
+            (rx/empty))))))))
+
+(defn- token-data
+  [file-id data sets active]
+  (assoc data
+         :id file-id
+         :tokens-lib (reduce (fn [lib [set-id set-name token]]
+                               (-> lib
+                                   (ctob/add-set (ctob/make-token-set :id set-id :name set-name))
+                                   (ctob/add-token set-id token)))
+                             (ctob/make-tokens-lib)
+                             sets)
+         :tokens-status (ctos/set-tokens-status (ctos/make-tokens-status) #{} active)))
+
+(t/deftest ^:async saves-token-set-edit-and-preserves-unrelated-text
+  (let [resolved   (rx/subject)
+        old-color  "#ff0000"
+        new-color  "#0000ff"
+        token-name "color.shared"]
+    (await
+     (with-token-saves
+       (fn [tokens]
+         (if (= new-color (get-in tokens [token-name :value]))
+           (rx/take 1 resolved)
+           (rx/of {token-name {:resolved-value old-color}})))
+       (^:async fn [{:keys [file-id store] :as fixture}]
+         (let [page-id    (uuid/next)
+               other-page (uuid/next)
+               rect-id    (uuid/next)
+               text-id    (uuid/next)
+               set-a      (uuid/next)
+               set-b      (uuid/next)
+               token-a    (ctob/make-token :name token-name :type :color :value new-color)
+               token-b    (ctob/make-token :name token-name :type :color :value old-color)
+               position   [{:x 0 :y 0 :width 10 :height 10 :fills [] :text "Sample"}]
+               other-data (-> (thp/file-data other-page text-id "Text")
+                              (assoc-in [:pages-index other-page :objects text-id]
+                                        (cts/setup-shape {:id text-id :type :text :name "Text"
+                                                          :parent-id uuid/zero :frame-id uuid/zero
+                                                          :position-data position})))
+               data       (-> (thp/file-data page-id rect-id "Rect"
+                                             :applied-tokens {:fill token-name :stroke-color token-name}
+                                             :fills [{:fill-color old-color :fill-opacity 1}])
+                              (update :pages conj other-page)
+                              (update :pages-index merge (:pages-index other-data))
+                              (update-in [:pages-index page-id]
+                                         assoc :background old-color :background-token token-name))]
+           (ptk/emit! store (thp/open-file file-id page-id
+                                           (token-data file-id data [[set-a "A" token-a] [set-b "B" token-b]]
+                                                       #{set-a set-b}))
+                      (dwtl/set-enabled-token-set set-b false))
+           (let [group (first (get-in @store [:workspace-undo :actions]))]
+             (t/is (uuid? group) "the action remains open while resolution is pending")
+             (rx/push! resolved {token-name {:resolved-value new-color}})
+             (await (async/wait-for-store store #(empty? (get-in @store [:workspace-undo :actions]))
+                                          "the action finishes after propagation"))
+             (let [commits (await (flush-token-commits fixture))
+                   origin  (first commits)
+                   [derived] (rest commits)
+                   canvas? (fn [c] (some #(and (= :mod-page (:type %))
+                                               (= page-id (:id %))
+                                               (= new-color (:background %)))
+                                         (:changes c)))
+                   shape?  (fn [c] (some #(and (= :mod-obj (:type %)) (= rect-id (:id %))) (:changes c)))
+                   text?   (fn [c] (some #(and (= :mod-obj (:type %)) (= text-id (:id %))) (:changes c)))
+                   ops     (into #{} (comp (mapcat :operations) (map :attr))
+                                 (filter #(= rect-id (:id %)) (:changes derived)))]
+               (t/is (= [:set-tokens-status] (mapv :type (:changes origin))))
+               (t/is (= [] (:tags origin)))
+               (t/is (= [group group] (mapv :undo-group commits)))
+               (t/is (= [:derived/tokens] (:tags derived)))
+               (t/is (canvas? derived))
+               (t/is (shape? derived))
+               (t/is (not (text? derived)))
+               (t/is (contains? ops :fills))
+               (t/is (contains? ops :strokes))
+               (t/is (= position (thp/shape-attr store file-id other-page text-id :position-data)))))))))))
+
+(t/deftest ^:async editing-and-manually-applying-a-token-do-not-tag-a-shared-shape-buffer
+  (await
+   (with-token-saves
+     (constantly (rx/of {"opacity" {:resolved-value 0.6}}))
+     (^:async fn [{:keys [file-id store] :as fixture}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             set-id   (uuid/next)
+             token    (ctob/make-token :name "opacity" :type :opacity :value 0.2)
+             data     (thp/file-data page-id shape-id "Rect" :opacity 0.2)]
+         (ptk/emit! store
+                    (thp/open-file file-id page-id (token-data file-id data [[set-id "Active" token]] #{set-id}))
+                    (dwtl/update-token set-id (:id token) {:value 0.6})
+                    (dwsh/update-shapes-buffer-start)
+                    (dwta/apply-token-from-input {:token token :attrs #{:opacity} :shape-ids [shape-id]})
+                    (dwsh/update-shapes [shape-id] #(assoc % :name "Unrelated edit"))
+                    (dwsh/update-shapes-buffer-stop))
+         (let [commits (await (flush-token-commits fixture))]
+           (t/is (= [:set-token] (mapv :type (:changes (first commits)))))
+           (t/is (every? (comp empty? :tags) commits))
+           (t/is (= {:opacity "opacity"} (thp/shape-attr store file-id page-id shape-id :applied-tokens)))
+           (t/is (= 0.6 (thp/shape-attr store file-id page-id shape-id :opacity)))
+           (t/is (= "Unrelated edit" (thp/shape-name store file-id page-id shape-id)))))))))
+
+(t/deftest ^:async unchanged-token-propagation-does-not-save-a-commit
+  (await
+   (with-token-saves
+     (constantly (rx/of {"opacity" {:resolved-value 0.6}}))
+     (^:async fn [{:keys [file-id store requests]}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             set-id   (uuid/next)
+             token    (ctob/make-token :name "opacity" :type :opacity :value 0.6)
+             data     (thp/file-data page-id shape-id "Rect"
+                                     :opacity 0.6 :applied-tokens {:opacity "opacity"})]
+         (ptk/emit! store
+                    (thp/open-file file-id page-id (token-data file-id data [[set-id "Active" token]] #{set-id}))
+                    (dwtp/propagate-workspace-tokens)
+                    ::dps/force-persist)
+         (await (async/settle))
+         (let [buffer (get-in @store [:persistence :buffer])]
+           (t/is (not-any? (comp seq :redo-changes) buffer))
+           (t/is (not-any? (comp seq :revision-tags) buffer)))
+         (ptk/emit! store ::dps/force-persist)
+         (await (async/settle))
+         (t/is (empty? (get-save-requests requests))))))))
+
+(t/deftest ^:async position-token-propagation-tags-the-page-commit
+  (await
+   (with-token-saves
+     (constantly (rx/of {"position" {:resolved-value 80}}))
+     (^:async fn [{:keys [file-id store] :as fixture}]
+       (let [page-id  (uuid/next)
+             shape-id (uuid/next)
+             set-id   (uuid/next)
+             token    (ctob/make-token :name "position" :type :dimensions :value "80px")
+             data     (thp/file-data page-id shape-id "Rect" :applied-tokens {:x "position"})]
+         (ptk/emit! store
+                    (thp/open-file file-id page-id (token-data file-id data [[set-id "Active" token]] #{set-id}))
+                    (dwtp/propagate-workspace-tokens))
+         (let [[commit :as commits] (await (flush-token-commits fixture))]
+           (t/is (= 1 (count commits)))
+           (t/is (= [:derived/tokens] (:tags commit)))
+           (t/is (nil? (:undo-group commit)))
+           (t/is (= 80 (thp/shape-attr store file-id page-id shape-id :x)))))))))

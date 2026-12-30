@@ -255,10 +255,15 @@
   and never carries a value."
   [mdata explain]
   (let [method (some-> (::sv/name mdata) name)
-        path   (or (some-> explain :errors first :in)
-                   (some-> explain first :in))
-        tag    (or (some-> (change-type path) name)
-                   (some->> path (filter keyword?) first name))]
+        tag    (if (::schema-only-validation-error mdata)
+                 (let [{:keys [path type]} (first (:errors explain))
+                       ;; The extra key is the only instance key in a Malli schema path.
+                       path (if (= type :malli.core/extra-key) (pop path) path)]
+                   (some->> path (filter keyword?) last name))
+                 (let [path (or (some-> explain :errors first :in)
+                                (some-> explain first :in))]
+                   (or (some-> (change-type path) name)
+                       (some->> path (filter keyword?) first name))))]
     (cond
       (nil? method) "invalid request parameters"
       (nil? tag)    (str "invalid params for " method)
@@ -295,7 +300,8 @@
               (ex/raise :type :validation
                         :code :params-validation
                         :hint (validation-hint mdata explain)
-                        ::sm/explain explain))))))
+                        ::ex/data (when-not (::schema-only-validation-error mdata)
+                                    {::sm/explain explain})))))))
     f))
 
 

@@ -9,6 +9,7 @@
   (:require
    [app.common.data.macros :as dm]
    [app.common.uri :as u]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.event :as ev]
    [app.util.browser-history :as bhistory]
@@ -43,8 +44,20 @@
    (when (contains? router id)
      ;; The target screen always wins: callers often forward the
      ;; current query params (which carry the previous screen).
-     (str "?" (u/map->query-string
-               (into {:screen (name id)} (dissoc params :screen)))))))
+     (let [params  (dissoc params :screen)
+           section (:section params)
+           params  (dissoc params :section)
+           query   (u/map->query-string
+                    (into {:screen (name id)} params))]
+       (if (some? section)
+         ;; A `&section=` that follows another query param is decoded as
+         ;; `§ion=` by tools that decode HTML entities, which breaks
+         ;; copied links and address-bar URLs (#13632, #13742). Leading
+         ;; with `section` keeps that sequence out of the URL; the
+         ;; viewer reads query params by name, so their order is
+         ;; irrelevant to it.
+         (str "?" (u/map->query-string {:section section}) "&" query)
+         (str "?" query))))))
 
 (defn resolve-uri
   "Build the absolute URL string for a route under `cf/public-uri`."
@@ -100,12 +113,14 @@
     ptk/WatchEvent
     (watch [_ _ _]
       (when send-event-info?
-        (let [route  (dm/get-in match [:data :name])
-              params (get match :query-params)]
+        (let [route   (dm/get-in match [:data :name])
+              params  (get match :query-params)
+              viewer? (= :viewer route)
+              team-id (when-not viewer? (some-> (:team-id params) uuid/parse*))
+              params  (dissoc params :share-id :team-id)]
           (rx/of (ev/event
-                  (assoc params
-                         ::ev/name "navigate"
-                         :route (name route)))))))
+                  (cond-> (assoc params ::ev/name "navigate" :route (name route))
+                    team-id (assoc :team-id team-id)))))))
 
     ptk/UpdateEvent
     (update [_ state]

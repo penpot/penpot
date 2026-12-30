@@ -22,6 +22,8 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
+   [app.main.ui.ds.foundations.typography :as t]
+   [app.main.ui.ds.foundations.typography.text :refer [text*]]
    [app.main.ui.flex-controls :as mfc]
    [app.main.ui.hooks :as ui-hooks]
    [app.main.ui.measurements :as msr]
@@ -58,6 +60,7 @@
    [app.main.ui.workspace.viewport.viewport-ref :refer [create-viewport-ref]]
    [app.main.ui.workspace.viewport.widgets :as widgets]
    [app.util.debug :as dbg]
+   [app.util.i18n :refer [tr]]
    [beicon.v2.core :as rx]
    [rumext.v2 :as mf]))
 
@@ -774,11 +777,17 @@
           :bottom-padding (when palete-size (+ palete-size 8))}]]]]]))
 
 (mf/defc viewport*
-  [{:keys [file page] :as props}]
+  [{:keys [file page layout] :as props}]
   (let [vern         (get file :vern)
         page-id      (get page :id)
         render-wasm? (features/use-feature "render-wasm/v1")]
     [:* {:key (dm/str "viewport-" page-id "-" vern)}
      (if ^boolean render-wasm?
        [:> viewport.wasm/viewport* props]
-       [:> viewport-classic* props])]))
+       [:*
+        [:> viewport-classic* props]
+        (when-not (contains? layout :hide-ui)
+          [:> text* {:as "span"
+                     :class (stl/css :deprecated-render-label)
+                     :typography t/body-small}
+           (tr "workspace.viewport.deprecated-render")])])]))

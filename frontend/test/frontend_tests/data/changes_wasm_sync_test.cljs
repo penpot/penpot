@@ -23,17 +23,20 @@
 (def ^:private objects {uuid/zero {:shapes [(:id shape)]} (:id shape) shape})
 
 (t/deftest structural-sync-rebuilds-a-stub-root
-  (let [state   {:current-file-id uuid/zero
+  (let [file-id uuid/zero
+        state   {:current-file-id file-id
                  :current-page-id page-id
-                 :files {uuid/zero {:data {:pages-index {page-id {:objects (assoc objects stub-id {})}}}}}}
+                 :files {file-id {:data {:pages-index {page-id {:objects (assoc objects stub-id {})}}}}}}
         changes [{:type :mov-objects :parent-id uuid/zero :shapes [(:id shape)]}
                  {:type :mov-objects :parent-id stub-id :shapes []}
                  {:type :mov-objects :parent-id uuid/zero :shapes [(:id shape)]}]
         synced  (atom nil)]
     (with-redefs [wasm.api/initialized?    (constantly true)
-                  wasm.api/process-objects #(reset! synced %)
+                  wasm.api/process-objects (fn [shapes _objects] (reset! synced shapes))
                   wasm.api/request-render  mock/noop]
-      (ptk/effect (#'dch/sync-wasm-structural-changes {:redo-changes changes}) state nil))
+      (ptk/effect (#'dch/sync-wasm-structural-changes
+                   {:file-id file-id :page-id page-id :redo-changes changes})
+                  state nil))
     (t/is (= [(ctp/make-root-shape objects)] @synced))))
 
 (t/deftest page-load-rebuilds-a-stub-root

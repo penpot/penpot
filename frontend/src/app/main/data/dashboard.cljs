@@ -28,7 +28,6 @@
    [app.main.data.websocket :as dws]
    [app.main.repo :as rp]
    [app.main.router :as rt]
-   [app.main.store :as st]
    [app.util.clipboard :as clipboard]
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.sse :as sse]
@@ -38,6 +37,17 @@
    [potok.v2.core :as ptk]))
 
 (log/set-level! :warn)
+
+(defn get-template-name
+  "The file name of the `template` of a link, given as a name or as a URL of
+  the templates site, without the spaces around it. Nil when it is not a
+  `.penpot` file."
+  [template]
+  (let [template (str/trim template)]
+    (when (str/ends-with? template ".penpot")
+      (if (str/starts-with? template "http")
+        (subs template (count cf/templates-uri))
+        template))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Initialization
@@ -623,7 +633,7 @@
 ;; --- EVENT: move-files
 
 (defn move-files
-  [{:keys [ids project-id origin-project] :as params}]
+  [{:keys [ids project-id origin-project team-id source-team-id] :as params}]
   (assert (uuid? project-id))
   (assert (sm/check-set-of-uuid ids))
 
@@ -631,7 +641,10 @@
     ev/Event
     (-data [_]
       {:num-files (count ids)
-       :project-id project-id})
+       :project-id project-id
+       :team-id team-id
+       :source-team-id source-team-id
+       :dest-team-id team-id})
 
     ptk/UpdateEvent
     (update [_ state]
@@ -658,10 +671,10 @@
   "Move the files currently selected in the dashboard to `project-id`.
 
   The destination project id travels in `params`; the callbacks
-  (`:on-success` and `:on-error`) travel in its metadata. The selection and
-  the origin project are read from the store snapshot that Potok passes to
-  the watch, so a drag that ends before the next React render still uses
-  the current state. Do nothing when there is no selection, the origin is
+  (`:on-success` and `:on-error`) travel in its metadata. The selection,
+  origin project and known team ids are read from the store snapshot that
+  Potok passes to the watch, so a drag that ends before the next React render
+  still uses the current state. Do nothing when there is no selection, the origin is
   unknown or the destination is the origin: `move-files` updates projects
   optimistically even with an empty id set."
   [{:keys [project-id] :as params}]
@@ -669,13 +682,17 @@
     ptk/WatchEvent
     (watch [_ state _]
       (let [ids            (set (get state :selected-files))
-            origin-project (:selected-project state)]
+            origin-project (:selected-project state)
+            team-id        (get-in state [:projects project-id :team-id])
+            source-team-id (get-in state [:projects origin-project :team-id])]
         (if (and (seq ids)
                  (some? origin-project)
                  (not= origin-project project-id))
-          (rx/of (move-files (with-meta {:ids ids
-                                         :project-id project-id
-                                         :origin-project origin-project}
+          (rx/of (move-files (with-meta (cond-> {:ids ids
+                                                 :project-id project-id
+                                                 :origin-project origin-project}
+                                          (uuid? team-id) (assoc :team-id team-id)
+                                          (uuid? source-team-id) (assoc :source-team-id source-team-id))
                                (meta params))))
           (rx/empty))))))
 
@@ -1021,18 +1038,19 @@
             (->> stream
                  (rx/filter sse/end-of-stream?)
                  (rx/map sse/get-payload)
-                 (rx/mapcat (fn [_]
+                 (rx/mapcat (fn [restored-ids]
                               (rx/concat
                                (rx/of (dcm/clear-progress)
-                                      ;; (ntf/success (tr "dashboard.restore-success-notification"))
                                       (fetch-projects team-id)
                                       (fetch-deleted-files team-id)
                                       (fetch-projects team-id))
-                               (on-success))))
-                 (rx/catch (fn [error]
+                               (if (seq restored-ids)
+                                 (on-success restored-ids)
+                                 (on-error)))))
+                 (rx/catch (fn [_]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
-                              (on-error error))))))))))))
+                              (on-error))))))))))))
 
 
 
@@ -1048,14 +1066,15 @@
             (get state :deleted-files)
 
             on-success
-            (fn []
-              (if (= 1 (count ids))
-                (let [fname (get-in deleted-files [(first ids) :name])]
-                  (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
-                (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" (count ids))))))
+            (fn [restored-ids]
+              (let [restored-count (count restored-ids)]
+                (if (= 1 restored-count)
+                  (let [fname (get-in deleted-files [(first restored-ids) :name])]
+                    (rx/of (ntf/success (tr "dashboard.restore-success-notification" fname))))
+                  (rx/of (ntf/success (tr "dashboard.restore-files-success-notification" restored-count))))))
 
             on-error
-            (fn [_cause]
+            (fn []
               (if (= 1 (count ids))
                 (let [fname (get-in deleted-files [(first ids) :name])]
                   (rx/of (ntf/error (tr "dashboard.errors.error-on-restore-file" fname))))
@@ -1088,10 +1107,11 @@
                        (get state :deleted-files))
 
             on-success
-            #(st/emit! (ntf/success (tr "dashboard.restore-success-notification" name)))
+            (fn [_]
+              (rx/of (ntf/success (tr "dashboard.restore-success-notification" name))))
 
             on-error
-            #(st/emit! (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
+            #(rx/of (ntf/error (tr "dashboard.errors.error-on-restoring-project" name)))]
 
         (rx/of (ev/event
                 {::ev/name "restore-files"

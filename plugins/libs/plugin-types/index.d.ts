@@ -1951,6 +1951,35 @@ export interface Export {
 }
 
 /**
+ * Options for the options-map overload of `File.export`.
+ */
+export interface FileExportOptions {
+  /**
+   * Type of file to generate. `'zip'` is an alias of `'penpot'`; both produce
+   * a `.penpot` v3 file. Defaults to `'penpot'`.
+   */
+  format?: 'penpot' | 'zip';
+  /**
+   * What to do with the linked libraries of the file when exporting it.
+   * Defaults to `'include-libraries'`.
+   * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
+   * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
+   * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
+   * - `'link-later'` will preserve component metadata so instances can be relinked on import
+   */
+  exportType?:
+    'include-libraries' | 'merge-libraries' | 'detach-libraries' | 'link-later';
+  /**
+   * Layout of the exported package. Defaults to the instance configuration
+   * (`'compact'`).
+   * - `'compact'` writes chunked pages and packed collections (manifest version 2)
+   * - `'compact-zstd'` writes the chunks as zstd frames (manifest version 3)
+   * - `'verbose'` writes one JSON entry per shape and per collection object (manifest version 1)
+   */
+  variant?: 'compact' | 'compact-zstd' | 'verbose';
+}
+
+/**
  * File represents a file in the Penpot application.
  * It includes properties for the file's identifier, name, and revision number.
  */
@@ -1994,24 +2023,40 @@ export interface File extends PluginData {
 
   /**
    * Export the current file to an archive.
-   * @param `exportType` indicates the type of file to generate.
+   *
+   * Pass an options map to choose the format, the linked-library mode and the
+   * package layout. All fields are optional; `variant` defaults to the instance
+   * configuration (`'compact'`). `exportType` also accepts `libraryExportType`
+   * as a legacy alias.
+   *
+   * @example
+   * ```js
+   * const exportedData = await file.export({
+   *   format: 'penpot',
+   *   exportType: 'include-libraries',
+   *   variant: 'compact',
+   * });
+   * ```
+   */
+  export(options: FileExportOptions): Promise<Uint8Array>;
+
+  /**
+   * Legacy positional form, kept for compatibility. Prefer the options-map
+   * overload.
+   * @deprecated Use `file.export({ format, exportType, variant })` instead.
+   * @param `format` indicates the type of file to generate.
    * - `'penpot'` will create a *.penpot file with a binary representation of the file
-   * - `'zip'` will create a *.zip with the file exported in several SVG files with some JSON metadata
-   * @param `libraryExportType` indicates what to do with the linked libraries of the file when
+   * - `'zip'` is an alias of `'penpot'`: it also creates a *.penpot file
+   * @param `exportType` indicates what to do with the linked libraries of the file when
    * exporting it. Defaults to `'include-libraries'` if not sent.
    * - `'include-libraries'` will include the libraries as external files that will be exported in a single bundle
    * - `'merge-libraries'` will add all the assets into the main file and only one file will be imported
    * - `'detach-libraries'` will unlink all the external assets and no libraries will be imported
    * - `'link-later'` will preserve component metadata so instances can be relinked on import
-   *
-   * @example
-   * ```js
-   * const exportedData = await file.export('penpot', 'include-libraries');
-   * ```
    */
   export(
-    exportType: 'penpot' | 'zip',
-    libraryExportType?:
+    format: 'penpot' | 'zip',
+    exportType?:
       | 'include-libraries'
       | 'merge-libraries'
       | 'detach-libraries'
@@ -3214,7 +3259,8 @@ export interface LibraryVariantComponent extends LibraryComponent {
   variantError: string;
 
   /**
-   * Creates a duplicate of the current VariantComponent on its Variant
+   * Creates a duplicate of the current VariantComponent on its Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 
@@ -4401,7 +4447,8 @@ export interface ShapeBase extends PluginData {
 
   /**
    * @return Returns the equivalent shape in the component main instance. If the current shape is inside a
-   * main instance will return `null`;
+   * main instance will return `null`; For a copy that was swapped for another component, returns the shape
+   * of the main instance that it replaces.
    */
   componentRefShape(): Shape | null;
 
@@ -4425,14 +4472,15 @@ export interface ShapeBase extends PluginData {
 
   /**
    * If the current shape is a component it will remove the component information and leave the
-   * shape as a "basic shape"
+   * shape as a "basic shape". The shape must be a component copy that is not inside another copy.
    */
   detach(): void;
 
   /**
-   * Swaps the component instance for another component, keeping the overrides
-   * when possible. Similar to the "swap component" action on the Penpot interface.
-   * The current shape must be a component copy instance.
+   * Swaps the component instance for another component. The overrides are kept only
+   * when both components are variants of the same set. Similar to the "swap component"
+   * action on the Penpot interface.
+   * The current shape must be the head of a component copy.
    * @param component The new component to replace the current one
    */
   swapComponent(component: LibraryComponent): void;
@@ -6237,7 +6285,8 @@ export interface Variants {
   variantComponents(): LibraryComponent[];
 
   /**
-   * Creates a duplicate of the main VariantComponent of this Variant
+   * Creates a duplicate of the main VariantComponent of this Variant.
+   * The Variant must be on the current page.
    */
   addVariant(): void;
 

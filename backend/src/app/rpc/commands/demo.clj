@@ -99,8 +99,7 @@
                                                         :release-notes-viewed (:main cf/version))
                                  renderer (assoc :renderer renderer))}
         profile        (db/tx-run! cfg (fn [cfg]
-                                         (->> (auth/create-profile cfg params)
-                                              (auth/create-profile-rels cfg))))]
+                                         (auth/create-profile-rels cfg (auth/create-profile cfg params))))]
 
     (jobs/submit cfg
                  {::jobs/name :demo-purge

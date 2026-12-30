@@ -140,10 +140,16 @@
     :feature-token-values "token-values/v1"
     nil))
 
+;; Names of features that a file may store but that no longer exist
+(def ^:private removed-features
+  #{"components/swap-group"
+    "components/text-overrides"})
+
 (defn migrate-legacy-features
-  "A helper that translates old feature names to new names"
+  "A helper that translates old feature names to new names and drops the
+  names of removed features"
   [features]
-  (cond-> (or features #{})
+  (cond-> (reduce disj (or features #{}) removed-features)
     (contains? features "storage/pointer-map")
     (-> (conj "fdata/pointer-map")
         (disj "storage/pointer-map"))
@@ -223,7 +229,7 @@
   enabled features set on backend with the provided featured set by
   the penpot file"
   [enabled-features file-features]
-  (let [file-features (into #{} xf-remove-ephimeral file-features)
+  (let [file-features (into #{} xf-remove-ephimeral (migrate-legacy-features file-features))
         not-supported (-> enabled-features
                           (set/difference file-features)
                           ;; NOTE: we don't want to raise a feature-mismatch
@@ -261,40 +267,32 @@
 
 (defn check-teams-compatibility!
   [{source-features :features} {destination-features :features}]
-  (when (contains? source-features "ephimeral/migration")
-    (ex/raise :type :restriction
-              :code :migration-in-progress
-              :hint "the source team is in migration process"))
+  (let [source-features      (into #{} xf-remove-ephimeral source-features)
+        destination-features (into #{} xf-remove-ephimeral destination-features)]
 
-  (when (contains? destination-features "ephimeral/migration")
-    (ex/raise :type :restriction
-              :code :migration-in-progress
-              :hint "the destination team is in migration process"))
+    (let [not-supported (-> source-features
+                            (set/difference destination-features)
+                            (set/difference no-migration-features)
+                            (set/difference default-features)
+                            (seq))]
+      (when not-supported
+        (ex/raise :type :restriction
+                  :code :team-feature-mismatch
+                  :feature (first not-supported)
+                  :hint (str/ffmt "the destination team does not have support '%' features"
+                                  (str/join "," not-supported)))))
 
-  (let [not-supported (-> (or source-features #{})
-                          (set/difference destination-features)
-                          (set/difference no-migration-features)
-                          (set/difference default-features)
-                          (seq))]
-    (when not-supported
-      (ex/raise :type :restriction
-                :code :team-feature-mismatch
-                :feature (first not-supported)
-                :hint (str/ffmt "the destination team does not have support '%' features"
-                                (str/join "," not-supported)))))
-
-  (let [not-supported (-> (or destination-features #{})
-                          (set/difference source-features)
-                          (set/difference no-migration-features)
-                          (set/difference default-features)
-                          (seq))]
-    (when not-supported
-      (ex/raise :type :restriction
-                :code :team-feature-mismatch
-                :feature (first not-supported)
-                :hint (str/ffmt "the source team does not have support '%' features"
-                                (str/join "," not-supported))))))
-
+    (let [not-supported (-> destination-features
+                            (set/difference source-features)
+                            (set/difference no-migration-features)
+                            (set/difference default-features)
+                            (seq))]
+      (when not-supported
+        (ex/raise :type :restriction
+                  :code :team-feature-mismatch
+                  :feature (first not-supported)
+                  :hint (str/ffmt "the source team does not have support '%' features"
+                                  (str/join "," not-supported)))))))
 
 (defn check-paste-features!
   "Function used for check feature compability between currently enabled

@@ -240,9 +240,10 @@
                              (imp/upload-done? entry))
 
         ;; a file can be dropped while the wizard has not started yet: once
-        ;; the import runs, its entries are committed
+        ;; the import runs, its entries are committed. The last file to
+        ;; import stays, whatever files failed their analysis
         can-be-deleted? (and import-ready?
-                             (> (count entries) 1))
+                             (> (count (imp/importable-entries entries)) 1))
 
         is-shared?      (:shared entry)
         subtitle        (imp/format-file-size (:size entry))
@@ -685,6 +686,24 @@
                  :style (when (some? pct)
                           #js {:width (str pct "%")})}]])])))
 
+(defn import-error-detail
+  "The text that explains why an entry could not be imported."
+  [err]
+  (cond
+    (= err (tr "dashboard.import.components-v1-error"))
+    err
+
+    (and (string? err)
+         (str/includes? (str/lower err) "check error"))
+    (tr "dashboard.import.import-error.check-error")
+
+    (and (string? err)
+         (str/includes? (str/lower err) "corrupt"))
+    (tr "dashboard.import.import-error.corrupt-file")
+
+    :else
+    (tr "dashboard.import.import-error.unknown-error")))
+
 (mf/defc import-files-stage*
   {::mf/private true}
   [{:keys [entries template status step errors? import-success-total auto-linked-count
@@ -698,7 +717,7 @@
     [:div {:class (stl/css :modal-body)}
      [:> import-phase-header* {:status status
                                :step step
-                               :entries entries
+                               :entries (imp/importable-entries entries)
                                :template template}]
      (when ambiguous-creation
        [:> context-notification* {:level :warning}
@@ -708,6 +727,12 @@
         {:level :warning
          :class (stl/css :context-notification-error)}
         (tr "dashboard.import.import-warning")])
+
+     ;; the import goes on without the files that failed the check
+     (when (and (= :import-ready status)
+                (some #(= :analyze-error (:status %)) entries))
+       [:> context-notification* {:level :warning}
+        (tr "dashboard.import.import-error.message2")])
 
      (when (= :import-success status)
        [:*
@@ -750,21 +775,10 @@
                  [:> text* {:as "p"
                             :class (stl/css :import-error-detail)
                             :typography t/body-small}
-                  (cond
+                  (if (= :limit (:error-kind entry))
                     ;; a limit message is written for the user
-                    (= :limit (:error-kind entry))
                     err
-
-                    (and (string? err)
-                         (str/includes? (str/lower err) "check error"))
-                    (tr "dashboard.import.import-error.check-error")
-
-                    (and (string? err)
-                         (str/includes? (str/lower err) "corrupt"))
-                    (tr "dashboard.import.import-error.corrupt-file")
-
-                    :else
-                    (tr "dashboard.import.import-error.unknown-error"))])]))]]
+                    (import-error-detail err))])]))]]
 
         (imp/awaiting-analysis? status errors?)
         ;; while checking, the phase header carries the message: no rows,
@@ -1184,17 +1198,19 @@
         (imp/ready-to-import? entries analysis-ended?)
         (reset! status* :import-ready)
 
-        (and (seq entries)
-             (every? #(= :import-success (:status %)) entries))
-        (reset! status* (if (seq resolution)
-                          (if (seq (filter has-unresolved? (vals resolution)))
-                            :library-resolution
-                            :library-summary)
-                          :import-success))
-        (and (seq entries)
-             (and (every? #(contains? #{:import-error :import-success} (:status %)) entries)
-                  (some #(= :import-error (:status %)) entries)))
-        (reset! status* :import-error)))
+        :else
+        (case (imp/import-outcome entries)
+          :import-success
+          (reset! status* (if (seq resolution)
+                            (if (seq (filter has-unresolved? (vals resolution)))
+                              :library-resolution
+                              :library-summary)
+                            :import-success))
+
+          :import-error
+          (reset! status* :import-error)
+
+          nil)))
 
     ;; Run analyze operation on component mount
     (mf/with-effect []

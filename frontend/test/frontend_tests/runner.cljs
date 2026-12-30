@@ -8,14 +8,19 @@
    [frontend-tests.browser-history-test]
    [frontend-tests.code-gen-style-test]
    [frontend-tests.composable-tests.comp.sync-test]
+   [frontend-tests.composable-tests.completion-contract-test]
+   [frontend-tests.composable-tests.generated-test]
+   [frontend-tests.composable-tests.grid-layout-test]
    [frontend-tests.config-test]
    [frontend-tests.copy-as-svg-test]
    [frontend-tests.data.auth-test]
+   [frontend-tests.data.changes-test]
    [frontend-tests.data.changes-wasm-sync-test]
    [frontend-tests.data.clipboard-test]
    [frontend-tests.data.comments-batches-test]
    [frontend-tests.data.comments-filters-test]
    [frontend-tests.data.common-test]
+   [frontend-tests.data.component-index-test]
    [frontend-tests.data.dashboard-test]
    [frontend-tests.data.event-test]
    [frontend-tests.data.exports-assets-test]
@@ -48,35 +53,51 @@
    [frontend-tests.data.workspace-colors-test]
    [frontend-tests.data.workspace-comments-test]
    [frontend-tests.data.workspace-context-menu-test]
+   [frontend-tests.data.workspace-edit-watchers-test]
    [frontend-tests.data.workspace-fit-content-test]
    [frontend-tests.data.workspace-focus-test]
+   [frontend-tests.data.workspace-font-variants-test]
+   [frontend-tests.data.workspace-frame-guides-undo-test]
    [frontend-tests.data.workspace-heal-undo-test]
    [frontend-tests.data.workspace-hug-parents-test]
    [frontend-tests.data.workspace-interactions-test]
    [frontend-tests.data.workspace-layout-other-page-test]
+   [frontend-tests.data.workspace-layout-owned-sizes-test]
    [frontend-tests.data.workspace-libraries-change-test]
    [frontend-tests.data.workspace-libraries-link-test]
    [frontend-tests.data.workspace-libraries-load-test]
    [frontend-tests.data.workspace-libraries-sync-test]
+   [frontend-tests.data.workspace-libraries-test]
    [frontend-tests.data.workspace-library-colors-test]
+   [frontend-tests.data.workspace-library-links-test]
+   [frontend-tests.data.workspace-library-updates-test]
+   [frontend-tests.data.workspace-line-gesture-test]
    [frontend-tests.data.workspace-mcp-test]
    [frontend-tests.data.workspace-media-test]
    [frontend-tests.data.workspace-notifications-test]
+   [frontend-tests.data.workspace-nudge-test]
    [frontend-tests.data.workspace-pages-test]
    [frontend-tests.data.workspace-path-edition-test]
    [frontend-tests.data.workspace-position-data-test]
    [frontend-tests.data.workspace-reflow-test]
+   [frontend-tests.data.workspace-remote-cascade-test]
    [frontend-tests.data.workspace-remove-layout-wasm-test]
    [frontend-tests.data.workspace-shape-layout-test]
    [frontend-tests.data.workspace-shortcuts-test]
    [frontend-tests.data.workspace-show-component-in-assets-test]
+   [frontend-tests.data.workspace-sync-barrier-test]
    [frontend-tests.data.workspace-sync-text-wasm-test]
+   [frontend-tests.data.workspace-sync-wasm-text-test]
+   [frontend-tests.data.workspace-text-modifier-test]
    [frontend-tests.data.workspace-texts-test]
    [frontend-tests.data.workspace-thumbnails-test]
    [frontend-tests.data.workspace-thumbnails-wasm-test]
+   [frontend-tests.data.workspace-token-context-test]
+   [frontend-tests.data.workspace-undo-stack-test]
    [frontend-tests.data.workspace-undo-test]
    [frontend-tests.data.workspace-undo-translation-test]
    [frontend-tests.data.workspace-variant-rename-test]
+   [frontend-tests.data.workspace-variant-switch-wasm-test]
    [frontend-tests.data.workspace-variants-test]
    [frontend-tests.data.workspace-versions-test]
    [frontend-tests.data.workspace-wasm-text-test]
@@ -88,15 +109,15 @@
    [frontend-tests.helpers.async-test]
    [frontend-tests.helpers.state :as ths]
    [frontend-tests.logic.bool-move-test]
-   [frontend-tests.logic.comp-remove-swap-slots-test]
+   [frontend-tests.logic.comp-move-swapped-copies-test]
    [frontend-tests.logic.comp-watcher-test]
    [frontend-tests.logic.components-and-tokens]
    [frontend-tests.logic.copy-paste-typography-test]
    [frontend-tests.logic.copying-and-duplicating-test]
+   [frontend-tests.logic.cut-paste-undo-test]
    [frontend-tests.logic.drag-on-save-failure-test]
    [frontend-tests.logic.frame-guides-test]
    [frontend-tests.logic.groups-test]
-   [frontend-tests.logic.ignore-tree-test]
    [frontend-tests.logic.main-structure-propagation-test]
    [frontend-tests.logic.move-shapes-to-frame-test]
    [frontend-tests.logic.multi-variant-switch-test]
@@ -116,6 +137,7 @@
    [frontend-tests.logic.update-position-test]
    [frontend-tests.logic.wasm-modifiers-bool-test]
    [frontend-tests.logic.wasm-modifiers-nil-id-test]
+   [frontend-tests.logic.wasm-modifiers-rotation-test]
    [frontend-tests.logic.wasm-pixel-snap-test]
    [frontend-tests.main-errors-test]
    [frontend-tests.main.refs-test]
@@ -154,6 +176,7 @@
    [frontend-tests.render-wasm.call-test]
    [frontend-tests.render-wasm.fonts-test]
    [frontend-tests.render-wasm.frame-grids-test]
+   [frontend-tests.render-wasm.layout-data-test]
    [frontend-tests.render-wasm.load-failure-test]
    [frontend-tests.render-wasm.mem-tests]
    [frontend-tests.render-wasm.modifiers-test]
@@ -165,6 +188,7 @@
    [frontend-tests.render-wasm.serialization-test]
    [frontend-tests.render-wasm.set-objects-async-test]
    [frontend-tests.render-wasm.shape-proxy-test]
+   [frontend-tests.render-wasm.shape-test]
    [frontend-tests.render-wasm.stale-text-selrects-test]
    [frontend-tests.render-wasm.store-raster-image-test]
    [frontend-tests.render-wasm.store-svg-image-test]
@@ -188,6 +212,7 @@
    [frontend-tests.tokens.export-modal-test]
    [frontend-tests.tokens.form-input-test]
    [frontend-tests.tokens.import-export-test]
+   [frontend-tests.tokens.import-from-library-modal-test]
    [frontend-tests.tokens.leader-test]
    [frontend-tests.tokens.logic.token-actions-test]
    [frontend-tests.tokens.logic.token-change-propagation-test]
@@ -220,6 +245,7 @@
    [frontend-tests.tokens.tokenscript-test]
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
+   [frontend-tests.ui.assets-components-test]
    [frontend-tests.ui.check-updates-test]
    [frontend-tests.ui.color-selection-test]
    [frontend-tests.ui.color-token-position-test]
@@ -228,19 +254,24 @@
    [frontend-tests.ui.comment-input-ime-test]
    [frontend-tests.ui.comments-clustering-test]
    [frontend-tests.ui.comments-position-modifier-test]
+   [frontend-tests.ui.context-menu-prototype-test]
    [frontend-tests.ui.context-menu-submenu-test]
    [frontend-tests.ui.copy-button-test]
    [frontend-tests.ui.dashboard-drag-test]
    [frontend-tests.ui.dashboard-fonts-test]
+   [frontend-tests.ui.dashboard-import-errors-test]
    [frontend-tests.ui.dashboard-import-linking-test]
    [frontend-tests.ui.dashboard-import-status-test]
    [frontend-tests.ui.dashboard-move-files-test]
    [frontend-tests.ui.dashboard-search-test]
+   [frontend-tests.ui.dashboard-templates-import-test]
+   [frontend-tests.ui.delete-shared-test]
    [frontend-tests.ui.dialog-keyboard-test]
    [frontend-tests.ui.drawarea-test]
    [frontend-tests.ui.ds-combobox-disabled-reason-test]
    [frontend-tests.ui.ds-controls-numeric-input-test]
    [frontend-tests.ui.ds-controls-radio-buttons-test]
+   [frontend-tests.ui.ds-input-with-meta-test]
    [frontend-tests.ui.ds-select-open-change-test]
    [frontend-tests.ui.editable-select-test]
    [frontend-tests.ui.error-boundary-test]
@@ -283,10 +314,13 @@
    [frontend-tests.ui.text-editor-v3-input-test]
    [frontend-tests.ui.text-styles-test]
    [frontend-tests.ui.truncated-text-test]
+   [frontend-tests.ui.viewer-share-link-test]
+   [frontend-tests.ui.viewport-render-label-test]
    [frontend-tests.ui.viewport-texts-html-test]
    [frontend-tests.ui.viewport-top-bar-test]
    [frontend-tests.ui.webgl-unavailable-modal-test]
    [frontend-tests.ui.workspace-libraries-test]
+   [frontend-tests.ui.workspace-version-preview-test]
    [frontend-tests.util-activity-test]
    [frontend-tests.util-clipboard-test]
    [frontend-tests.util-dom-test]
@@ -338,13 +372,18 @@
    'frontend-tests.code-gen-style-test
    'frontend-tests.composable-tests.comp.sync-test
    'frontend-tests.config-test
+   'frontend-tests.composable-tests.completion-contract-test
+   'frontend-tests.composable-tests.generated-test
+   'frontend-tests.composable-tests.grid-layout-test
    'frontend-tests.copy-as-svg-test
    'frontend-tests.data.auth-test
    'frontend-tests.data.changes-wasm-sync-test
+   'frontend-tests.data.changes-test
    'frontend-tests.data.clipboard-test
    'frontend-tests.data.comments-batches-test
    'frontend-tests.data.comments-filters-test
    'frontend-tests.data.common-test
+   'frontend-tests.data.component-index-test
    'frontend-tests.data.dashboard-test
    'frontend-tests.data.event-test
    'frontend-tests.data.fix-deleted-fonts-test
@@ -386,6 +425,7 @@
    'frontend-tests.data.workspace-comments-test
    'frontend-tests.data.workspace-context-menu-test
    'frontend-tests.data.workspace-fit-content-test
+   'frontend-tests.data.workspace-edit-watchers-test
    'frontend-tests.data.workspace-focus-test
    'frontend-tests.data.workspace-heal-undo-test
    'frontend-tests.data.workspace-hug-parents-test
@@ -394,26 +434,41 @@
    'frontend-tests.data.workspace-libraries-change-test
    'frontend-tests.data.workspace-libraries-link-test
    'frontend-tests.data.workspace-libraries-load-test
+   'frontend-tests.data.workspace-layout-owned-sizes-test
+   'frontend-tests.data.workspace-font-variants-test
+   'frontend-tests.data.workspace-frame-guides-undo-test
    'frontend-tests.data.workspace-libraries-sync-test
+   'frontend-tests.data.workspace-text-modifier-test
+   'frontend-tests.data.workspace-libraries-test
    'frontend-tests.data.workspace-library-colors-test
+   'frontend-tests.data.workspace-library-links-test
+   'frontend-tests.data.workspace-library-updates-test
+   'frontend-tests.data.workspace-line-gesture-test
    'frontend-tests.data.workspace-mcp-test
    'frontend-tests.data.workspace-media-test
    'frontend-tests.data.workspace-notifications-test
+   'frontend-tests.data.workspace-nudge-test
    'frontend-tests.data.workspace-pages-test
    'frontend-tests.data.workspace-path-edition-test
    'frontend-tests.data.workspace-position-data-test
    'frontend-tests.data.workspace-reflow-test
+   'frontend-tests.data.workspace-remote-cascade-test
    'frontend-tests.data.workspace-remove-layout-wasm-test
    'frontend-tests.data.workspace-shape-layout-test
    'frontend-tests.data.workspace-shortcuts-test
    'frontend-tests.data.workspace-show-component-in-assets-test
    'frontend-tests.data.workspace-sync-text-wasm-test
+   'frontend-tests.data.workspace-sync-wasm-text-test
    'frontend-tests.data.workspace-texts-test
    'frontend-tests.data.workspace-thumbnails-test
    'frontend-tests.data.workspace-thumbnails-wasm-test
+   'frontend-tests.data.workspace-sync-barrier-test
+   'frontend-tests.data.workspace-token-context-test
+   'frontend-tests.data.workspace-undo-stack-test
    'frontend-tests.data.workspace-undo-test
    'frontend-tests.data.workspace-undo-translation-test
    'frontend-tests.data.workspace-variant-rename-test
+   'frontend-tests.data.workspace-variant-switch-wasm-test
    'frontend-tests.data.workspace-variants-test
    'frontend-tests.data.workspace-versions-test
    'frontend-tests.data.workspace-wasm-text-test
@@ -424,15 +479,15 @@
    'frontend-tests.helpers-shapes-test
    'frontend-tests.helpers.async-test
    'frontend-tests.logic.bool-move-test
-   'frontend-tests.logic.comp-remove-swap-slots-test
    'frontend-tests.logic.comp-watcher-test
+   'frontend-tests.logic.comp-move-swapped-copies-test
    'frontend-tests.logic.components-and-tokens
    'frontend-tests.logic.copy-paste-typography-test
    'frontend-tests.logic.copying-and-duplicating-test
+   'frontend-tests.logic.cut-paste-undo-test
    'frontend-tests.logic.drag-on-save-failure-test
    'frontend-tests.logic.frame-guides-test
    'frontend-tests.logic.groups-test
-   'frontend-tests.logic.ignore-tree-test
    'frontend-tests.logic.main-structure-propagation-test
    'frontend-tests.logic.move-shapes-to-frame-test
    'frontend-tests.logic.multi-variant-switch-test
@@ -454,6 +509,7 @@
    'frontend-tests.logic.update-position-test
    'frontend-tests.logic.wasm-modifiers-bool-test
    'frontend-tests.logic.wasm-modifiers-nil-id-test
+   'frontend-tests.logic.wasm-modifiers-rotation-test
    'frontend-tests.logic.wasm-pixel-snap-test
    'frontend-tests.plugins.comments-test
    'frontend-tests.plugins.context-shapes-test
@@ -488,6 +544,7 @@
    'frontend-tests.render-wasm.call-test
    'frontend-tests.render-wasm.modifiers-test
    'frontend-tests.render-wasm.fonts-test
+   'frontend-tests.render-wasm.layout-data-test
    'frontend-tests.render-wasm.load-failure-test
    'frontend-tests.render-wasm.mem-tests
    'frontend-tests.render-wasm.frame-grids-test
@@ -501,6 +558,7 @@
    'frontend-tests.render-wasm.shape-proxy-test
    'frontend-tests.render-wasm.text-serialization-test
    'frontend-tests.render-wasm.stale-text-selrects-test
+   'frontend-tests.render-wasm.shape-test
    'frontend-tests.render-wasm.store-raster-image-test
    'frontend-tests.render-wasm.store-svg-image-test
    'frontend-tests.render-wasm.text-editor-apply-styles-test
@@ -528,6 +586,7 @@
    'frontend-tests.tokens.leader-test
    'frontend-tests.tokens.drain-test
    'frontend-tests.tokens.import-export-test
+   'frontend-tests.tokens.import-from-library-modal-test
    'frontend-tests.tokens.lookup-test
    'frontend-tests.tokens.logic.token-actions-test
    'frontend-tests.tokens.logic.token-change-propagation-test
@@ -554,6 +613,7 @@
    'frontend-tests.tokens.logic.tokens-source-test
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
+   'frontend-tests.ui.assets-components-test
    'frontend-tests.ui.check-updates-test
    'frontend-tests.ui.color-selection-test
    'frontend-tests.ui.color-token-position-test
@@ -562,19 +622,24 @@
    'frontend-tests.ui.comment-input-ime-test
    'frontend-tests.ui.comments-clustering-test
    'frontend-tests.ui.comments-position-modifier-test
+   'frontend-tests.ui.context-menu-prototype-test
    'frontend-tests.ui.context-menu-submenu-test
    'frontend-tests.ui.copy-button-test
    'frontend-tests.ui.dashboard-drag-test
    'frontend-tests.ui.dashboard-fonts-test
+   'frontend-tests.ui.dashboard-import-errors-test
    'frontend-tests.ui.dashboard-import-linking-test
    'frontend-tests.ui.dashboard-import-status-test
    'frontend-tests.ui.dashboard-move-files-test
    'frontend-tests.ui.dashboard-search-test
+   'frontend-tests.ui.dashboard-templates-import-test
+   'frontend-tests.ui.delete-shared-test
    'frontend-tests.ui.dialog-keyboard-test
    'frontend-tests.ui.drawarea-test
    'frontend-tests.ui.ds-combobox-disabled-reason-test
    'frontend-tests.ui.ds-controls-numeric-input-test
    'frontend-tests.ui.ds-controls-radio-buttons-test
+   'frontend-tests.ui.ds-input-with-meta-test
    'frontend-tests.ui.ds-select-open-change-test
    'frontend-tests.ui.editable-select-test
    'frontend-tests.ui.error-boundary-test
@@ -620,10 +685,13 @@
    'frontend-tests.ui.text-editor-v3-input-test
    'frontend-tests.ui.text-styles-test
    'frontend-tests.ui.truncated-text-test
+   'frontend-tests.ui.viewer-share-link-test
+   'frontend-tests.ui.viewport-render-label-test
    'frontend-tests.ui.viewport-texts-html-test
    'frontend-tests.ui.viewport-top-bar-test
    'frontend-tests.ui.webgl-unavailable-modal-test
    'frontend-tests.ui.workspace-libraries-test
+   'frontend-tests.ui.workspace-version-preview-test
    'frontend-tests.util-activity-test
    'frontend-tests.util-clipboard-test
    'frontend-tests.util-dom-test
@@ -663,6 +731,7 @@
 
 (def cli-options
   [["-f" "--focus FOCUS" "Run one test namespace or one test var, e.g. frontend-tests.logic.components-and-tokens/change-token-in-main"]
+   ["-g" "--generative" "Run only the generative tests (generated component programs), which the default run leaves out"]
    ["-l" "--log-level LEVEL" "Set app logger level: trace|debug|info|warn|error"
     :parse-fn keyword
     :validate [log-levels "must be one of trace, debug, info, warn, error"]]
@@ -686,6 +755,8 @@
        "Focus examples:\n"
        "  pnpm run test -- --focus frontend-tests.logic.components-and-tokens\n"
        "  pnpm run test -- --focus frontend-tests.logic.components-and-tokens/change-token-in-main\n\n"
+       "Generative tests (left out of the default run):\n"
+       "  pnpm run test:generative\n\n"
        "Log level example (quiets app logging during the run):\n"
        "  pnpm run test -- --focus frontend-tests.logic.groups-test --log-level warn"))
 
@@ -779,6 +850,26 @@
   [focus]
   (run-test-vars! [(selected-tests (parse-focus focus))]))
 
+(defn- select-vars
+  "Keep in each of `tests` only the vars `pred` accepts, dropping the
+  namespaces left without any."
+  [pred tests]
+  (->> tests
+       (map #(update % :vars (partial filterv pred)))
+       (filter (comp seq :vars))))
+
+(defn- generative?
+  [test-var]
+  (true? (:generative (meta test-var))))
+
+(defn- run-all-tests
+  "Run every test but the generative ones, or only those with
+  `generative-only?`."
+  [generative-only?]
+  (run-test-vars!
+   (select-vars (if generative-only? generative? (complement generative?))
+                (map #(selected-tests {:ns %}) test-namespaces))))
+
 (defn init
   []
   (let [{:keys [options errors summary]} (parse-opts (argv) cli-options)]
@@ -803,4 +894,4 @@
 
         (if (:focus options)
           (run-focused-test! (:focus options))
-          (run-test-vars! (map #(selected-tests {:ns %}) test-namespaces)))))))
+          (run-all-tests (:generative options)))))))

@@ -140,10 +140,13 @@
 
 ;; redo-changes is a vector and :undo-changes is a list
 (defn concat-changes
+  "`changes1` followed by `changes2`: the redo changes of the second after
+  those of the first, its undo changes before. The undo list is built at
+  once, so joining many changes nests no lazy sequences."
   [changes1 changes2]
   (-> changes1
       (update :redo-changes d/concat-vec (:redo-changes changes2))
-      (update :undo-changes #(concat (:undo-changes changes2) %))))
+      (update :undo-changes #(reduce conj (or % '()) (reverse (:undo-changes changes2))))))
 
 ; TODO: remove this when not needed
 (defn- assert-page-id!
@@ -214,6 +217,19 @@
                  ::library-data new-library-data
                  ::applied-changes-count (count redo-changes)))
     changes))
+
+(defn add-changes
+  "Add the changes `redo` and their inverse `undo`, on the objects of
+  `container` (a page or a component), and apply them locally. Each list is
+  added in order, as one `conj` after another."
+  [changes container redo undo]
+  (let [in-container (if (cfh/page? container)
+                       #(assoc % :page-id (:id container))
+                       #(assoc % :component-id (:id container)))]
+    (-> changes
+        (update :redo-changes into (map in-container) redo)
+        (update :undo-changes into (map in-container) undo)
+        (apply-changes-local))))
 
 (defn skip-local
   "Stop applying changes to the builder objects."
@@ -450,6 +466,15 @@
 
 ;; Shape tree changes
 
+(defn- restore-parent-state-change
+  [page-id parent]
+  {:type :mod-obj
+   :page-id page-id
+   :id (:id parent)
+   :operations (cond-> [{:type :set-touched :touched (:touched parent)}]
+                 (:remote-synced parent)
+                 (conj {:type :set-remote-synced :remote-synced true}))})
+
 (defn add-object
   ([changes obj]
    (add-object changes obj nil))
@@ -477,14 +502,11 @@
          del-change
          {:type :del-obj
           :id (:id obj)
-          :page-id (::page-id (meta changes))}
+          :page-id (::page-id (meta changes))
+          :ignore-touched true}
 
          restore-touched-change
-         {:type :mod-obj
-          :page-id (::page-id (meta changes))
-          :id (:id parent)
-          :operations [{:type :set-touched
-                        :touched (:touched parent)}]}]
+         (restore-parent-state-change (::page-id (meta changes)) parent)]
 
      (-> changes
          (update :redo-changes conj add-change)
@@ -542,15 +564,13 @@
                             :shapes [(:id shape)]
                             :after-shape prev-sibling
                             :index 0} ; index is used in case there is no after-shape (moving bottom shapes)
+                     (cfh/components-nesting-loop? objects (:id shape) (:parent-id shape))
+                     (assoc :restore-component-nesting true)
                      (:allow-altering-copies options)
                      (assoc :allow-altering-copies true)))))
 
          restore-touched-change
-         {:type :mod-obj
-          :page-id (::page-id (meta changes))
-          :id (:id parent)
-          :operations [{:type :set-touched
-                        :touched (:touched parent)}]}]
+         (restore-parent-state-change (::page-id (meta changes)) parent)]
 
      (-> changes
          (update :redo-changes conj set-parent-change)
@@ -595,7 +615,8 @@
 
 (defn update-shapes
   "Calculate the changes and undos to be done when a function is applied to a
-  single object"
+  single object. `ignore-touched` is a boolean, or the set of attributes whose
+  change on a copy is derived and touches nothing."
   ([changes ids update-fn]
    (update-shapes changes ids update-fn nil))
 
@@ -630,10 +651,19 @@
                                       :values (cttv/values-diff new-val old-val)})
                           (rest attrs))
 
+                   ;; the touched groups are written whole, with the
+                   ;; operation of their own
+                   (= attr :touched)
+                   (recur (conj rops {:type :set-touched :touched new-val})
+                          uops
+                          (rest attrs))
+
                    :else
                    (recur (conj rops (cond-> {:type :set :attr attr :val new-val
                                               :ignore-geometry ignore-geometry?
-                                              :ignore-touched ignore-touched}
+                                              :ignore-touched (if (set? ignore-touched)
+                                                                (contains? ignore-touched attr)
+                                                                ignore-touched)}
                                        derived? (assoc :derived true)))
                           (conj uops (cond-> {:type :set :attr attr :val old-val
                                               :ignore-touched true}
@@ -643,7 +673,7 @@
 
          ;; Apply :set operations without touched flags to the objects directly
          direct? #?(:clj false
-                    :cljs (and ignore-touched
+                    :cljs (and (true? ignore-touched)
                                (= (::applied-changes-count (meta changes))
                                   (count (:redo-changes changes)))))
 
@@ -653,9 +683,12 @@
             shape
             (if (every? #(= :set (:type %)) operations)
               (cts/set-attrs shape (map (juxt :attr :val) operations))
-              (reduce (fn [shape {:keys [type attr val values]}]
+              (reduce (fn [shape {:keys [type attr val values touched]}]
                         (cond
                           (= type :set-token-values) (cttv/set-values shape values)
+                          (= type :set-touched)      (if (and (seq touched) (ctk/in-component-copy? shape))
+                                                       (assoc shape :touched touched)
+                                                       (dissoc shape :touched))
                           (nil? val) (dissoc shape attr)
                           :else (assoc shape attr val)))
                       shape
@@ -668,12 +701,23 @@
                  new-obj (if with-objects? (update-fn old-obj objects) (update-fn old-obj))]
              (if (= old-obj new-obj)
                [changes local-objects]
-               (let [[rops uops] (-> (or attrs (changed-keys old-obj new-obj))
-                                     (generate-operations old-obj new-obj))
+               (let [attrs       (or attrs (changed-keys old-obj new-obj))
+                     ;; the touched groups the update sets go first, so the
+                     ;; attributes it changes touch on top of them
+                     attrs       (if (some #{:touched} attrs)
+                                   (cons :touched (remove #{:touched} attrs))
+                                   attrs)
+                     [rops uops] (generate-operations attrs old-obj new-obj)
 
-                     uops        (cond-> uops
-                                   (seq uops)
-                                   (conj {:type :set-touched :touched (:touched old-obj)}))
+                     ;; Restore links before their copy-only state. Detach
+                     ;; removes shape-ref, so set-touched must run last.
+                     ;; A touch also clears :remote-synced.
+                     uops        (cond-> (vec uops)
+                                   (seq rops)
+                                   (conj {:type :set-touched :touched (:touched old-obj)})
+
+                                   (and (seq rops) (:remote-synced old-obj))
+                                   (conj {:type :set-remote-synced :remote-synced true}))
 
                      change      (cond-> {:type :mod-obj :id id}
                                    (some? page-id)
@@ -723,6 +767,7 @@
               (some? shape)
               (conj {:type :add-obj
                      :id id
+                     :ignore-touched true
                      :page-id page-id
                      :parent-id (:parent-id shape)
                      :frame-id (:frame-id shape)
@@ -750,7 +795,17 @@
     (-> changes
         (update :redo-changes #(reduce add-redo-change % ids))
         (update :undo-changes #(as-> % $
-                                 (reduce add-undo-change-parent $ ids)
+                                 (reduce (fn [undo parent-id]
+                                           (let [parent (get objects parent-id)]
+                                             (cond-> undo
+                                               (and (not ignore-touched) (:shape-ref parent)
+                                                    (:remote-synced parent))
+                                               (conj (restore-parent-state-change page-id parent)))))
+                                         $ (distinct (keep (fn [id] (:parent-id (get objects id))) ids)))
+                                 ;; Moves undo in sibling order: each preceding
+                                 ;; sibling must be in place before its follower.
+                                 (reduce add-undo-change-parent $
+                                         (reverse (sort-by (partial cfh/get-position-on-parent objects) (seq ids))))
                                  (reduce add-undo-change-shape $ ids))))))
 
 (defn remove-objects
@@ -905,33 +960,6 @@
         (update :undo-changes conj {:type :add-color :color prev-color})
         (apply-changes-local))))
 
-(defn add-media
-  [changes object]
-  (-> changes
-      (update :redo-changes conj {:type :add-media :object object})
-      (update :undo-changes conj {:type :del-media :id (:id object)})
-      (apply-changes-local)))
-
-(defn update-media
-  [changes object]
-  (assert-library! changes)
-  (let [library-data (::library-data (meta changes))
-        prev-object (get-in library-data [:media (:id object)])]
-    (-> changes
-        (update :redo-changes conj {:type :mod-media :object object})
-        (update :undo-changes conj {:type :mod-media :object prev-object})
-        (apply-changes-local))))
-
-(defn delete-media
-  [changes id]
-  (assert-library! changes)
-  (let [library-data (::library-data (meta changes))
-        prev-object (get-in library-data [:media id])]
-    (-> changes
-        (update :redo-changes conj {:type :del-media :id id})
-        (update :undo-changes conj {:type :add-media :object prev-object})
-        (apply-changes-local))))
-
 (defn add-typography
   [changes typography]
   (-> changes
@@ -990,9 +1018,8 @@
                                    {:type :set
                                     :attr :shape-ref
                                     :val (:shape-ref shape)}
-                                   {:type :set
-                                    :attr :touched
-                                    :val (:touched shape)}]})]
+                                   {:type :set-touched
+                                    :touched (:touched shape)}]})]
      (-> changes
          (update :redo-changes
                  (fn [redo-changes]
@@ -1012,13 +1039,15 @@
          (update :undo-changes
                  (fn [undo-changes]
                    (-> undo-changes
-                       (conj {:type :del-component
-                              :id id
-                              :skip-undelete? true})
                        (into (comp (map :id)
                                    (map lookupf)
                                    (map mk-change))
-                             updated-shapes))))
+                             updated-shapes)
+                       ;; marked deleted, keeping its main's shapes, so a
+                       ;; copy another file made of it still finds it; it runs
+                       ;; first, while they are still a component
+                       (conj {:type :del-component
+                              :id id}))))
 
          (apply-changes-local {:apply-to-library? apply-changes-local-library?})))))
 
@@ -1339,17 +1368,22 @@
                 new-shapes (->> (:shapes grid)
                                 (filterv #(contains? objects %)))
 
+                ;; a copy with its own cells orders its children itself
+                copy?       (ctk/in-component-copy? grid)
+
                 redo-change
-                {:type :reorder-children
-                 :parent-id (:id grid)
-                 :page-id page-id
-                 :shapes new-shapes}
+                (cond-> {:type :reorder-children
+                         :parent-id (:id grid)
+                         :page-id page-id
+                         :shapes new-shapes}
+                  copy? (assoc :allow-altering-copies true))
 
                 undo-change
-                {:type :reorder-children
-                 :parent-id (:id grid)
-                 :page-id page-id
-                 :shapes old-shapes}]
+                (cond-> {:type :reorder-children
+                         :parent-id (:id grid)
+                         :page-id page-id
+                         :shapes old-shapes}
+                  copy? (assoc :allow-altering-copies true))]
             (-> changes
                 (update :redo-changes conj redo-change)
                 (update :undo-changes conj undo-change)
@@ -1359,8 +1393,10 @@
         (->> ids
              (map (d/getf objects))
              (filter ctl/grid-layout?)
-             ;; Component sync owns copy child ordering.
-             (remove ctk/in-component-copy?)
+             ;; Component sync orders a copy that takes its main's cells; a
+             ;; copy with its own cells follows their flow.
+             (remove #(and (ctk/in-component-copy? %)
+                           (not (ctk/touched-group? % :layout-grid-cells))))
              (reduce reorder-grid changes))]
 
     changes))

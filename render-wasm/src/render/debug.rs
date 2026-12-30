@@ -47,29 +47,6 @@ pub fn render_debug_cache_surface(render_state: &mut RenderState) {
     render_state.surfaces.canvas(SurfaceId::Debug).restore();
 }
 
-pub fn render_wasm_label(render_state: &mut RenderState) {
-    if render_state.preview_mode || !render_state.options.show_wasm_info() {
-        return;
-    }
-
-    let canvas = render_state.surfaces.canvas(SurfaceId::Target);
-    let canvas_width = canvas.base_layer_size().width as f32;
-    let mut paint = skia::Paint::default();
-    paint.set_color(skia::Color::GRAY);
-
-    let str = if render_state.options.is_debug_visible() {
-        "WebGL rendering (debug)"
-    } else {
-        "WebGL rendering"
-    };
-    let dpr = render_state.options.dpr;
-    let debug_font = get_resources().fonts.debug_font();
-    let (scalar, _) = debug_font.measure_str(str, None);
-    let p = skia::Point::new(canvas_width - (20.0 * dpr) - scalar, 50.0 * dpr);
-
-    canvas.draw_str(str, p, debug_font, &paint);
-}
-
 pub fn render_debug_tiles_for_viewbox(render_state: &mut RenderState) {
     let tiles::TileRect(sx, sy, ex, ey) = render_state.tile_viewbox.interest_rect;
     let canvas = render_state.surfaces.canvas(SurfaceId::Debug);

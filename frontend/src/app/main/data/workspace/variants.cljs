@@ -11,27 +11,20 @@
    [app.common.files.changes-builder :as pcb]
    [app.common.files.helpers :as cfh]
    [app.common.files.variant :as cfv]
-   [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.logic.variant-properties :as clvp]
    [app.common.logic.variants :as clv]
-   [app.common.path-names :as cpn]
-   [app.common.types.color :as clr]
    [app.common.types.component :as ctc]
    [app.common.types.components-list :as ctkl]
-   [app.common.types.file :as ctf]
    [app.common.types.shape.layout :as ctsl]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
-   [app.main.data.common :as dcm]
    [app.main.data.event :as ev]
    [app.main.data.helpers :as dsh]
-   [app.main.data.workspace.colors :as cl]
    [app.main.data.workspace.libraries :as dwl]
-   [app.main.data.workspace.pages :as dwpg]
+   [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.selection :as dws]
-   [app.main.data.workspace.shape-layout :as dwsl]
-   [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.transforms :as dwt]
    [app.main.data.workspace.undo :as dwu]
    [app.util.dom :as dom]
@@ -58,70 +51,56 @@
       {:page-id page-id
        :objects objects})))
 
-(defn- with-main-page
-  "Run `f` with the page id and objects that hold the component/variant mains.
-   Returns an empty stream when the file cannot resolve them."
-  [data opts f]
-  (if-let [{:keys [page-id objects]} (get-variant-mains-page data opts)]
-    (f page-id objects)
-    (rx/empty)))
+(defn- variant-changes
+  "The empty changes of a page, with its objects and the data of the file:
+  the page `page-id`, the one that holds the mains of `component-id` or
+  `variant-id` (see `get-variant-mains-page`), or the current one. Nil when
+  the file has no page for those mains."
+  [it state & {:keys [page-id component-id variant-id]}]
+  (let [data    (dsh/lookup-file-data state)
+        page-id (cond
+                  (some? page-id) page-id
+                  (or (some? component-id) (some? variant-id))
+                  (:page-id (get-variant-mains-page data {:component-id component-id :variant-id variant-id}))
+                  :else (:current-page-id state))]
+    (when page-id
+      (-> (pcb/empty-changes it page-id)
+          (pcb/with-library-data data)
+          (pcb/with-objects (:objects (dsh/get-page data page-id)))))))
 
-(defn update-properties-names-and-values
-  "Compares the previous properties with the updated ones and executes the correspondent action
-   for each one depending on if it needs to be removed, updated or added"
-  [component-id variant-id previous-properties updated-properties]
-  (ptk/reify ::update-properties-names-and-values
+(defn rename-member
+  "Rename the component `component-id` of the variant `variant-id` from the
+  layers panel, with the text `name` (`clvp/generate-rename-member`)."
+  [component-id variant-id name]
+  (ptk/reify ::rename-member
     ptk/UpdateEvent
     (update [_ state]
       (update state :workspace-local dissoc :shape-for-rename))
 
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:component-id component-id}
-          (fn [page-id objects]
-            (let [updated-properties   (ctv/update-number-in-repeated-prop-names updated-properties)
-
-                  properties-to-remove (ctv/find-properties-to-remove previous-properties updated-properties)
-                  properties-to-add    (ctv/find-properties-to-add previous-properties updated-properties)
-                  properties-to-update (ctv/find-properties-to-update previous-properties updated-properties)
-
-                  changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-objects objects)
-                              (pcb/with-library-data data))
-
-                  changes (reduce
-                           (fn [changes {:keys [name]}]
-                             (-> changes
-                                 (clvp/generate-update-property-value component-id (ctv/find-index-for-property-name previous-properties name) "")))
-                           changes
-                           properties-to-remove)
-
-                  changes (reduce
-                           (fn [changes {:keys [name value]}]
-                             (-> changes
-                                 (clvp/generate-update-property-value component-id (ctv/find-index-for-property-name previous-properties name) value)))
-                           changes
-                           properties-to-update)
-
-                  changes (reduce
-                           (fn [changes [idx {:keys [name value]}]]
-                             (-> changes
-                                 (clvp/generate-add-new-property variant-id {:property-name name})
-                                 (clvp/generate-update-property-value component-id (+ idx (count previous-properties)) value)))
-                           changes
-                           (map-indexed vector properties-to-add))
-
-                  undo-id (js/Symbol)]
-
-              (rx/of
-               (when (or (seq properties-to-remove) (seq properties-to-update))
-                 (ev/event {::ev/name "variant-edit-property-value" ::ev/origin "workspace:rename-in-layers"}))
-               (when (seq properties-to-add)
-                 (ev/event {::ev/name "variant-add-property" ::ev/origin "workspace:rename-in-layers"}))
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
+      (let [previous (-> (dsh/lookup-file-data state)
+                         (ctkl/get-component component-id)
+                         :variant-properties)
+            updated  (ctv/update-number-in-repeated-prop-names
+                      (if (ctv/valid-properties-formula? name) (ctv/properties-formula->map name) []))
+            to-add   (ctv/find-properties-to-add previous updated)
+            changes  (some-> (variant-changes it state :component-id component-id)
+                             (clvp/generate-rename-member component-id variant-id name))
+            removed? (< (count (-> (pcb/get-library-data changes)
+                                   (ctkl/get-component component-id)
+                                   :variant-properties))
+                        (+ (count previous) (count to-add)))]
+        (when changes
+          (rx/of
+           (when (or (seq (ctv/find-properties-to-remove previous updated))
+                     (seq (ctv/find-properties-to-update previous updated)))
+             (ev/event {::ev/name "variant-edit-property-value" ::ev/origin "workspace:rename-in-layers"}))
+           (when (seq to-add)
+             (ev/event {::ev/name "variant-add-property" ::ev/origin "workspace:rename-in-layers"}))
+           (when removed?
+             (ev/event {::ev/name "variant-remove-property" ::ev/origin "workspace:rename-in-layers"}))
+           (dch/commit-changes changes)))))))
 
 (defn update-property-name
   "Update the variant property name on the position pos
@@ -145,44 +124,34 @@
 
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [related-components (cfv/find-variant-components data objects variant-id)
-                  props              (-> related-components last :variant-properties)
-                  valid-pos?         (> (count props) pos)
-                  prop-name          (when valid-pos? (-> props (nth pos) :name))
-                  changes            (when valid-pos?
-                                       (-> (pcb/empty-changes it page-id)
-                                           (pcb/with-objects objects)
-                                           (pcb/with-library-data data)
-                                           (clvp/generate-update-property-name variant-id pos new-name)))
-                  undo-id            (js/Symbol)]
-              (when (and valid-pos? (not= prop-name new-name))
-                (rx/of
-                 (dwu/start-undo-transaction undo-id)
-                 (dch/commit-changes changes)
-                 (dwu/commit-undo-transaction undo-id)
-                 (ev/event {::ev/name "variant-edit-property-name" ::ev/origin trigger}))))))))))
+      (when-let [changes (variant-changes it state :variant-id variant-id)]
+        (let [data       (dsh/lookup-file-data state)
+              props      (-> (cfv/find-variant-components data (pcb/get-objects changes) variant-id)
+                             last
+                             :variant-properties)
+              valid-pos? (> (count props) pos)
+              prop-name  (when valid-pos? (-> props (nth pos) :name))]
+          (when (and valid-pos? (not= prop-name new-name))
+            (rx/of
+             (dch/commit-changes (clvp/generate-update-property-name changes variant-id pos new-name))
+             (ev/event {::ev/name "variant-edit-property-name" ::ev/origin trigger}))))))))
 
 (defn update-property-value
-  "Updates the variant property value on the position pos in a component"
-  [component-id pos value]
+  "Set the value of the variant property at `pos` of the components
+  `component-ids`, and clear their errors."
+  [component-ids pos value]
   (ptk/reify ::update-property-value
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:component-id component-id}
-          (fn [page-id objects]
-            (let [changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-library-data data)
-                              (pcb/with-objects objects)
-                              (clvp/generate-update-property-value component-id pos value))
-                  undo-id (js/Symbol)]
-              (rx/of
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
+      ;; the components of one variant have their mains in the same page
+      (when-let [changes (variant-changes it state :component-id (first component-ids))]
+        (rx/of (dch/commit-changes
+                (reduce (fn [changes id]
+                          (-> changes
+                              (clvp/generate-update-property-value id pos value)
+                              (clvp/generate-set-variant-error id nil)))
+                        changes
+                        component-ids)))))))
 
 (defn update-error
   "Sets or unsets an error for a component"
@@ -192,18 +161,8 @@
    (ptk/reify ::update-error
      ptk/WatchEvent
      (watch [it state _]
-       (let [data (dsh/lookup-file-data state)]
-         (with-main-page data {:component-id component-id}
-           (fn [page-id objects]
-             (let [changes (-> (pcb/empty-changes it page-id)
-                               (pcb/with-library-data data)
-                               (pcb/with-objects objects)
-                               (clvp/generate-set-variant-error component-id value))
-                   undo-id (js/Symbol)]
-               (rx/of
-                (dwu/start-undo-transaction undo-id)
-                (dch/commit-changes changes)
-                (dwu/commit-undo-transaction undo-id))))))))))
+       (when-let [changes (variant-changes it state :component-id component-id)]
+         (rx/of (dch/commit-changes (clvp/generate-set-variant-error changes component-id value))))))))
 
 (defn remove-property
   "Remove the variant property on the position pos
@@ -212,18 +171,8 @@
   (ptk/reify ::remove-property
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-library-data data)
-                              (pcb/with-objects objects)
-                              (clvp/generate-remove-property variant-id pos))
-                  undo-id (js/Symbol)]
-              (rx/of
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
+      (when-let [changes (variant-changes it state :variant-id variant-id)]
+        (rx/of (dch/commit-changes (clvp/generate-remove-property changes variant-id pos)))))))
 
 (defn remove-empty-properties
   "Remove every empty property for all components when their respective values are empty
@@ -232,38 +181,12 @@
   (ptk/reify ::remove-empty-properties
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [properties-empty-pos (->> (cfv/extract-properties-values data objects variant-id)
-                                            (map-indexed
-                                             (fn [i {:keys [value]}]
-                                               [i (->> value
-                                                       (remove empty?)
-                                                       empty?)]))
-                                            (reverse))
-                  changes              (-> (pcb/empty-changes it page-id)
-                                           (pcb/with-library-data data)
-                                           (pcb/with-objects objects))
-                  changes              (reduce
-                                        (fn [changes [pos property-empty?]]
-                                          (if property-empty?
-                                            (-> changes
-                                                ;; Removing a property that is empty everywhere
-                                                ;; cannot make two variants equal: keep any
-                                                ;; duplicate the rename made, so its warning shows.
-                                                (clvp/generate-remove-property variant-id pos :sanitize-set? false))
-                                            changes))
-                                        changes
-                                        properties-empty-pos)
-                  undo-id              (js/Symbol)]
-
-              (when (seq (:redo-changes changes))
-                (rx/of
-                 (ev/event {::ev/name "variant-remove-property" ::ev/origin "workspace:rename-in-layers"})
-                 (dwu/start-undo-transaction undo-id)
-                 (dch/commit-changes changes)
-                 (dwu/commit-undo-transaction undo-id))))))))))
+      (when-let [changes (some-> (variant-changes it state :variant-id variant-id)
+                                 (clvp/generate-remove-empty-properties variant-id))]
+        (when (seq (:redo-changes changes))
+          (rx/of
+           (ev/event {::ev/name "variant-remove-property" ::ev/origin "workspace:rename-in-layers"})
+           (dch/commit-changes changes)))))))
 
 (defn add-new-property
   "Add a new variant property to all the components with this variant-id"
@@ -271,54 +194,17 @@
   (ptk/reify ::add-new-property
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-library-data data)
-                              (pcb/with-objects objects)
-                              (clvp/generate-add-new-property variant-id options))
-                  undo-id (js/Symbol)]
-              (rx/of
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
+      (when-let [changes (variant-changes it state :variant-id variant-id)]
+        (rx/of (dch/commit-changes (clvp/generate-add-new-property changes variant-id options)))))))
 
-(defn reorder-variant-poperties
+(defn reorder-variant-properties
   "Reorder properties by moving a property from some position to some space between positions"
   [variant-id from-pos to-space-between-pos]
   (ptk/reify ::reorder-variant-properties
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-library-data data)
-                              (pcb/with-objects objects)
-                              (clvp/generate-reorder-variant-poperties variant-id from-pos to-space-between-pos))
-                  undo-id (js/Symbol)]
-              (rx/of
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
-
-(defn- define-variant-container
-  "Read page objects after the artboard exists, then commit the defining
-   variant fields in one change."
-  [variant-id main-id component-id name]
-  (ptk/reify ::define-variant-container
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [page-id (:current-page-id state)
-            data    (dsh/lookup-file-data state)
-            objects (dsh/lookup-page-objects state page-id)
-            changes (-> (pcb/empty-changes it page-id)
-                        (pcb/with-objects objects)
-                        (pcb/with-library-data data)
-                        (clv/generate-define-variant-container
-                         variant-id main-id component-id name))]
-        (rx/of (dch/commit-changes changes))))))
+      (when-let [changes (variant-changes it state :variant-id variant-id)]
+        (rx/of (dch/commit-changes (clvp/generate-reorder-variant-properties changes variant-id from-pos to-space-between-pos)))))))
 
 (defn- focus-property
   [variant-id]
@@ -399,105 +285,28 @@
               (->> (rx/of (focus-property (:id variant-container)))
                    (rx/delay 250))))))))))
 
-(defn- transform-in-variant-stream
-  "Event stream that turns `main-instance-id` into a variant set.
-   The defining fields share one commit (`define-variant-container`).
-   Combine concatenates this stream before relocating the other mains.
-   `page-id` is the page that holds the main; nil means the open page."
-  [state main-instance-id variant-id delta prefix add-wrapper? duplicate? flex? page-id]
-  (let [variant-id   (or variant-id (uuid/next))
-        variant-vec  [variant-id]
-        file-id      (:current-file-id state)
-        page-id      (or page-id (:current-page-id state))
-        objects      (dsh/lookup-page-objects state file-id page-id)
-        main         (get objects main-instance-id)
-        parent       (get objects (:parent-id main))
-        component-id (:component-id main)
-        name         (if add-wrapper?
-                       (str "Component/" (:name main))
-                       (:name main))
-        ;; If there is a prefix, set is as first item of path
-        cpath (-> name
-                  cpn/split-path
-                  (cond->
-                   (seq prefix)
-                    (->> (drop (count prefix))
-                         (cons (cpn/join-path prefix))
-                         vec)))
-
-        name         (first cpath)
-        num-props    (max 1 (dec (count cpath)))
-        style-props  (cond-> {:r1 20
-                              :r2 20
-                              :r3 20
-                              :r4 20
-                              :layout-item-absolute true}
-                       flex?
-                       (into {:layout-item-h-sizing :auto
-                              :layout-item-v-sizing :auto
-                              :layout-padding {:p1 30 :p2 30 :p3 30 :p4 30}
-                              :layout-gap     {:row-gap 0 :column-gap 20}}))
-
-        stroke-props {:stroke-alignment :inner
-                      :stroke-style :solid
-                      :stroke-color "#bb97d8" ;; todo use color var?
-                      :stroke-opacity 1
-                      :stroke-width 2}
-
-        ;; Move the position of the variant container so the main shape doesn't
-        ;; change its position
-        delta        (or delta
-                         (if (ctsl/any-layout? parent)
-                           (gpt/point 0 0)
-                           (gpt/point -30 -30)))
-        undo-id      (js/Symbol)]
-
-    (rx/concat
-     (rx/of
-      (dwu/start-undo-transaction undo-id)
-
-      ;; Create the frame while it is still a normal board
-      (dwsh/create-artboard-from-shapes [main-instance-id] variant-id nil nil nil delta flex?)
-      (cl/remove-all-fills variant-vec {:color clr/black :opacity 1})
-      (when flex? (dwsl/create-layout-from-id variant-id :flex))
-      (dwsh/update-shapes variant-vec #(merge % style-props))
-      ;; The container hugs the main, which cannot be fill inside it
-      (when flex?
-        (dwsh/update-shapes [main-instance-id] ctsl/toggle-fix-if-auto))
-      (cl/add-stroke variant-vec stroke-props))
-
-     (rx/of (define-variant-container variant-id main-instance-id component-id name))
-
-     ;; First property is in the defining commit
-     (when (> num-props 1)
-       (rx/from
-        (repeatedly (dec num-props)
-                    #(add-new-property variant-id {:fill-values? true}))))
-
-     ;; When the component has path, set the path items as properties values
-     (when (> (count cpath) 1)
-       (rx/from
-        (map
-         #(update-property-value component-id % (nth cpath (inc %)))
-         (range num-props))))
-
-     (rx/of
-      (when duplicate? (add-new-variant main-instance-id))
-      (dwsh/update-shapes variant-vec #(dissoc % :layout-item-absolute))
-      (dwu/commit-undo-transaction undo-id)
-      (when flex?
-        (ptk/data-event :layout/update {:ids [variant-id]}))))))
-
 (defn transform-in-variant
   "Given the id of a main shape of a component, creates a variant structure for
-   that component"
+   that component, with a second member (`clv/generate-transform-in-variant`).
+   The variant set takes `variant-id`, or a new id."
   ([main-instance-id]
-   (transform-in-variant main-instance-id nil nil [] false true true))
-  ([main-instance-id variant-id delta prefix add-wrapper? duplicate? flex?]
+   (transform-in-variant main-instance-id (uuid/next)))
+  ([main-instance-id variant-id]
    (ptk/reify ::transform-in-variant
      ptk/WatchEvent
-     (watch [_ state _]
-       (transform-in-variant-stream state main-instance-id variant-id delta prefix add-wrapper? duplicate? flex? nil)))))
+     (watch [it state _]
+       (let [new-shape-id (uuid/next)
+             changes      (-> (variant-changes it state)
+                              (clv/generate-transform-in-variant main-instance-id variant-id
+                                                                 {:layout?          true
+                                                                  :new-component-id (uuid/next)
+                                                                  :new-shape-id     new-shape-id}))]
+         (rx/concat
+          (rx/of (dch/commit-changes changes)
+                 (ptk/data-event :layout/update {:ids [variant-id]})
+                 (dws/select-shape new-shape-id))
+          (->> (rx/of (focus-property variant-id))
+               (rx/delay 250))))))))
 
 (defn add-component-or-variant
   "Manage the shared shortcut, and do the pertinent action"
@@ -516,8 +325,14 @@
                                        (not (ctc/is-variant? first-shape))
                                        (ctc/main-instance? first-shape))
             add-new-variant?      (every? ctc/is-variant? selected-shapes)
+            variant-container?    (and single? (ctc/is-variant-container? first-shape))
             undo-id              (js/Symbol)]
         (cond
+          variant-container?
+          (rx/of
+           (ev/event {::ev/name "add-new-variant" ::ev/origin "workspace:shortcut-create-component"})
+           (add-new-variant (:id first-shape)))
+
           transform-in-variant?
           (rx/of
            (ev/event {::ev/name "transform-in-variant" ::ev/origin "workspace:shortcut"})
@@ -562,24 +377,14 @@
           (rx/empty))))))
 
 (defn rename-variant
-  "Rename the variant container and all components belonging to this variant"
+  "Rename the variant container and all components belonging to this variant
+  (`clv/generate-rename-variant`), in one commit."
   [variant-id name]
   (ptk/reify ::rename-variant
-
     ptk/WatchEvent
     (watch [it state _]
-      (let [data (dsh/lookup-file-data state)]
-        (with-main-page data {:variant-id variant-id}
-          (fn [page-id objects]
-            (let [changes (-> (pcb/empty-changes it page-id)
-                              (pcb/with-library-data data)
-                              (pcb/with-objects objects)
-                              (clv/generate-rename-variant variant-id name))
-                  undo-id (js/Symbol)]
-              (rx/of
-               (dwu/start-undo-transaction undo-id)
-               (dch/commit-changes changes)
-               (dwu/commit-undo-transaction undo-id)))))))))
+      (when-let [changes (variant-changes it state :variant-id variant-id)]
+        (rx/of (dch/commit-changes (clv/generate-rename-variant changes variant-id name)))))))
 
 (defn rename-comp-or-variant-and-main
   "If the component is in a variant, rename the variant.
@@ -595,122 +400,41 @@
           (rx/of (rename-variant (:variant-id component) name))
           (rx/of (dwl/rename-component-and-main-instance component-id name)))))))
 
-(defn- bounding-rect
-  "Receives a list of frames (with X, y, width and height) and
-  calculates a rect that contains them all"
-  [frames]
-  (let [xs   (map :x frames)
-        ys   (map :y frames)
-        x2s  (map #(+ (:x %) (:width %)) frames)
-        y2s  (map #(+ (:y %) (:height %)) frames)
-        min-x (apply min xs)
-        min-y (apply min ys)
-        max-x (apply max x2s)
-        max-y (apply max y2s)]
-    {:x min-x
-     :y min-y
-     :width (- max-x min-x)
-     :height (- max-y min-y)}))
-
-(defn- common-prefix
-  [paths]
-  (->> (apply map vector paths)
-       (take-while #(apply = %))
-       (map first)
-       vec))
-
-(defn- order-variant-children
-  "Reorders the children of a variant container so that the variant components
-   (as returned by cfv/find-variant-components, which reverses the children
-   vector) appear in the given order of ids. Ids that are not children of the
-   container are ignored; children not covered by ids keep their position at
-   the end."
-  [variant-id ordered-ids]
-  (ptk/reify ::order-variant-children
-    ptk/WatchEvent
-    (watch [it state _]
-      (let [page-id   (:current-page-id state)
-            objects   (dsh/lookup-page-objects state page-id)
-            children  (set (dm/get-in objects [variant-id :shapes]))
-            ;; The desired :shapes vector is the reverse of ordered-ids;
-            ;; change-parent at index 0 inverts the order of the given shapes,
-            ;; so they are passed in ordered-ids order
-            shapes    (->> ordered-ids
-                           (filter children)
-                           (mapv (d/getf objects)))]
-        (when (> (count shapes) 1)
-          (let [changes (-> (pcb/empty-changes it page-id)
-                            (pcb/with-objects objects)
-                            (pcb/change-parent variant-id shapes 0))]
-            (rx/of (dch/commit-changes changes)
-                   (ptk/data-event :layout/update {:ids [variant-id]}))))))))
-
 (defn combine-as-variants
   "Combines the components identified by the main-instance ids `ids` into a
-   new variant container. If `ids` is a sequential collection, its order
-   determines the order of the resulting variant components; unordered
-   collections are normalized to the layer-tree order."
+   new variant container (`clv/generate-combine-as-variants`). If `ids` is a
+   sequential collection, its order determines the order of the resulting
+   variant components; unordered collections are normalized to the
+   layer-tree order."
   [ids {:keys [page-id trigger variant-id]}]
   (ptk/reify ::combine-as-variants
     ptk/WatchEvent
     (watch [it state stream]
-      (let [current-page  (:current-page-id state)
+      (let [current-page (:current-page-id state)
 
             combine
-            (fn [current-page]
-              (let [objects       (dsh/lookup-page-objects state current-page)
-                    ids           (->> (if (sequential? ids)
-                                         ids
-                                         (cfh/order-by-indexed-shapes objects ids))
-                                       (cfh/clean-loops objects)
-                                       (remove (fn [id]
-                                                 (let [shape (get objects id)]
-                                                   (or (not (ctc/main-instance? shape))
-                                                       (ctc/is-variant? shape)))))
-                                       (vec))]
+            (fn [page-id]
+              (let [objects (dsh/lookup-page-objects state page-id)
+                    ids     (->> (if (sequential? ids)
+                                   ids
+                                   (cfh/order-by-indexed-shapes objects ids))
+                                 (cfh/clean-loops objects)
+                                 (remove (fn [id]
+                                           (let [shape (get objects id)]
+                                             (or (not (ctc/main-instance? shape))
+                                                 (ctc/is-variant? shape)))))
+                                 (vec))]
                 (when (> (count ids) 1)
-                  (let [shapes        (mapv #(get objects %) ids)
-                        rect          (bounding-rect shapes)
-                        prefix        (->> shapes
-                                           (mapv #(cpn/split-path (:name %)))
-                                           (common-prefix))
-                        ;; When the common parent is root, add a wrapper
-                        add-wrapper?  (empty? prefix)
-                        first-shape   (first shapes)
-                        delta         (gpt/point (- (:x rect) (:x first-shape) 30)
-                                                 (- (:y rect) (:y first-shape) 30))
-                        common-parent (->> ids
-                                           (mapv #(-> (cfh/get-parent-ids objects %) reverse))
-                                           common-prefix
-                                           last)
-                        index         (-> (get objects common-parent)
-                                          :shapes
-                                          count
-                                          inc)
-                        variant-id    (or variant-id (uuid/next))
-                        undo-id       (js/Symbol)]
-
+                  (let [rect       (grc/join-rects (map #(:selrect (get objects %)) ids))
+                        variant-id (or variant-id (uuid/next))
+                        changes    (-> (variant-changes it state :page-id page-id)
+                                       (clv/generate-combine-as-variants ids variant-id))
+                        undo-id    (js/Symbol)]
                     (rx/concat
-                     (if (and page-id (not= current-page page-id))
-                       (rx/of (dcm/go-to-workspace :page-id page-id))
-                       (rx/empty))
-
-                     (rx/of (dwu/start-undo-transaction undo-id))
-
-                     (transform-in-variant-stream state (first ids) variant-id delta prefix add-wrapper? false false current-page)
-
-                     ;; One relocation per main, in `ids` order, so the
-                     ;; generated property values follow the combine order
-                     (rx/from (map #(dwsh/relocate-shapes #{%} variant-id 0) (rest ids)))
-
-                     ;; Each relocation inserts at index 0, so restore the
-                     ;; intended order afterwards
-                     (rx/of (order-variant-children variant-id ids)
-                            (dwsh/update-shapes ids #(-> %
-                                                         (assoc :constraints-h :left)
-                                                         (assoc :constraints-v :top)
-                                                         (assoc :fixed-scroll false)))
-                            (dwsh/relocate-shapes #{variant-id} common-parent index)
+                     (rx/of (dwu/start-undo-transaction undo-id)
+                            (dch/commit-changes changes)
+                            (dws/select-shapes (d/ordered-set variant-id))
+                            (ptk/data-event :layout/update {:ids (into [variant-id] (map #(:parent-id (get objects %))) ids)})
                             (dwt/update-dimensions [variant-id] :width (+ (:width rect) 60))
                             (dwt/update-dimensions [variant-id] :height (+ (:height rect) 60))
                             (ev/event (-> {::ev/name "combine-as-variants" ::ev/origin trigger :number-of-combined (count ids)}
@@ -721,20 +445,10 @@
                      ;; microtask of previous events execute before the
                      ;; commit
                      (->> (rx/of (dwu/commit-undo-transaction undo-id))
-                          (rx/observe-on :async)))))))
-
-            redirect-to-page
-            (fn [page-id]
-              (rx/merge
-               (->> stream
-                    (rx/filter (ptk/type? ::dwpg/initialize-page))
-                    (rx/take 1)
-                    (rx/observe-on :async)
-                    (rx/mapcat (fn [_] (combine page-id))))
-               (rx/of (dcm/go-to-workspace :page-id page-id))))]
+                          (rx/observe-on :async)))))))]
 
         (if (and page-id (not= page-id current-page))
-          (redirect-to-page page-id)
+          (dwl/go-to-page-then stream (ptk/type? ::dwpg/initialize-page) page-id #(combine page-id))
           (combine current-page))))))
 
 (defn valid-components-for-variants?
@@ -753,29 +467,6 @@
                    (not (ctc/is-variant? component)))))
           ids))))
 
-(defn valid-variant-switch?
-  [state shape pos val]
-  (let [libraries              (dsh/lookup-libraries state)
-        component              (ctf/get-component libraries
-                                                  (:component-file shape)
-                                                  (:component-id shape)
-                                                  :include-deleted? false)
-        component-file-data    (dm/get-in libraries [(:component-file shape) :data])
-        component-page         (dsh/get-page component-file-data (:main-instance-page component))
-        component-page-objects (:objects component-page)
-        variant-components     (when component
-                                 (cfv/find-variant-components component-file-data
-                                                              component-page-objects
-                                                              (:variant-id component)))]
-    (and (ctc/instance-head? shape)
-         (ctc/in-component-copy? shape)
-         (ctc/is-variant? component)
-         (nat-int? pos)
-         (< pos (count (:variant-properties component)))
-         (string? val)
-         (some #(= val (dm/get-in % [:variant-properties pos :value]))
-               variant-components))))
-
 (defn combine-selected-as-variants
   [options]
   (ptk/reify ::combine-selected-as-variants
@@ -785,7 +476,10 @@
         (rx/of (combine-as-variants selected options))))))
 
 (defn- variant-switch
-  "Switch the shape (that must be a variant copy head) for the closest one with the property value passed as parameter.
+  "Switch the shape (that must be a variant copy head) for the closest one
+   with the property value passed as parameter. A switch that would nest a
+   component in itself does nothing and calls the `:on-error` of the
+   metadata of `params`.
 
    `params` may include `:swap-opts` forwarded to `component-swap` (e.g.
    `{:skip-select? true :skip-layout? true}` for a multi batch)."
@@ -798,40 +492,23 @@
         ;; Gone from objects → no-op (do not switch a closed-over stale shape).
         (if-let [shape (get objects (:id shape))]
           (let [libraries    (dsh/lookup-libraries state)
-                component-id (:component-id shape)
-                component    (ctf/get-component libraries (:component-file shape) component-id :include-deleted? false)]
-            ;; If the value is already val, do nothing
-            (if (not= val (dm/get-in component [:variant-properties pos :value]))
-              (let [variant-id             (:variant-id component)
-                    component-file-data    (dm/get-in libraries [(:component-file shape) :data])
-                    component-page-objects (-> (dsh/get-page component-file-data (:main-instance-page component))
-                                               (get :objects))
-                    variant-comps          (cfv/find-variant-components component-file-data component-page-objects variant-id)
-                    target-props           (-> (:variant-properties component)
-                                               (update pos assoc :value val))
-                    valid-comps            (->> variant-comps
-                                                (remove #(= (:id %) component-id))
-                                                (filter #(= (dm/get-in % [:variant-properties pos :value]) val))
-                                                (reverse))
-                    nearest-comp           (apply min-key #(ctv/properties-distance target-props (:variant-properties %)) valid-comps)
-                    shape-parents          (cfh/get-parents-with-self objects (:parent-id shape))
-                    nearest-comp-children  (cfh/get-children-with-self component-page-objects (:main-instance-id nearest-comp))
-                    comps-nesting-loop?    (seq? (cfh/components-nesting-loop? nearest-comp-children shape-parents))
+                nearest-comp (clv/find-switch-target libraries shape pos val)
 
-                    {:keys [on-error]
-                     :or {on-error rx/throw}} (meta params)]
-
-                ;; If there is no nearest-comp, do nothing
-                (if nearest-comp
-                  (if comps-nesting-loop?
-                    (do
-                      (on-error)
-                      (rx/empty))
-                    (rx/of
-                     (dwl/component-swap shape (:component-file shape) (:id nearest-comp) true swap-opts)
-                     (ev/event (-> {::ev/name "variant-switch" ::ev/origin "workspace:design-tab"}
-                                   (merge (meta it))))))
-                  (rx/empty)))
+                {:keys [on-error]
+                 :or {on-error (constantly nil)}} (meta params)]
+            ;; Nothing to do when the value is already val or no variant has it
+            (if nearest-comp
+              (if (clv/swap-nesting-loop? objects
+                                          shape
+                                          (dm/get-in libraries [(:component-file shape) :data])
+                                          (:id nearest-comp))
+                (do
+                  (on-error)
+                  (rx/empty))
+                (rx/of
+                 (dwl/component-swap shape (:component-file shape) (:id nearest-comp) true swap-opts)
+                 (ev/event (-> {::ev/name "variant-switch" ::ev/origin "workspace:design-tab"}
+                               (merge (meta it))))))
               (rx/empty)))
           (rx/empty))))))
 

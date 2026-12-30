@@ -108,9 +108,10 @@
          (t/testing "the file is exported by a job of its own"
            (t/is (= :create-export-binfile-job (:cmd (first @calls))))
            (t/is (= {:params {:file-ids    #{(:id target)}
-                              :export-type :detach-libraries}}
+                              :export-type :detach-libraries
+                              :variant     :compact}}
                     (:params (first @calls)))
-                 "without a flag the request leaves the layout out and the backend uses its default"))
+                 "the default flags ask the backend for the compact layout"))
 
          (t/testing "the milestone of the job is reported while it runs"
            (rx/push! ws-stream
@@ -142,7 +143,7 @@
                      :size     120}
                     (last @seen)))))))))
 
-(t/deftest ^:async the-compact-layout-is-behind-a-flag
+(t/deftest ^:async an-explicit-variant-overrides-the-flag-default
   (let [ws-stream (rx/subject)
         calls     (atom [])
         rows      (atom {})
@@ -151,7 +152,32 @@
     (await
      (mock/with-mocks*
        {st/state (atom {:ws-conn ws-stream})
-        cf/flags (conj cf/flags :binfile-v3-compact)
+        rp/cmd! (fake-server calls rows)
+        ws/get-rcv-stream (mock/stub (fn [_] ws-stream))}
+
+       (let [done   (hva/observe
+                     (fexp/export-files :files [target] :type :detach-libraries
+                                        :variant :verbose)
+                     {:on-next (constantly nil)})
+             job-id (:job-id (first @calls))]
+
+         (t/is (= :verbose (get-in (first @calls) [:params :params :variant])))
+
+         (swap! rows assoc job-id
+                (job job-id "completed" :result {:resource-uri "http://assets/export"}))
+         (rx/push! ws-stream (message (event job-id :end {:outcome "completed"})))
+         (await done))))))
+
+(t/deftest ^:async disabling-compact-omits-the-variant
+  (let [ws-stream (rx/subject)
+        calls     (atom [])
+        rows      (atom {})
+        target    (file "My file")]
+
+    (await
+     (mock/with-mocks*
+       {st/state (atom {:ws-conn ws-stream})
+        cf/flags (disj cf/flags :binfile-v3-compact)
         rp/cmd! (fake-server calls rows)
         ws/get-rcv-stream (mock/stub (fn [_] ws-stream))}
 
@@ -159,8 +185,8 @@
                                  {:on-next (constantly nil)})
              job-id (:job-id (first @calls))]
 
-         (t/testing "the flag asks the backend for the compact layout"
-           (t/is (= :compact (get-in (first @calls) [:params :params :variant]))))
+         (t/testing "disabling the flag leaves the layout out of the request"
+           (t/is (not (contains? (get-in (first @calls) [:params :params]) :variant))))
 
          (t/testing "and the run still answers when the job is over"
            (swap! rows assoc job-id

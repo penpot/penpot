@@ -1,0 +1,29 @@
+;; Component sync benchmark baseline, written by `scripts/bench-components record`.
+{:commit "27f9eb2c08",
+ :date "2026-12-28",
+ :machine
+ {:cpu "Intel(R) Core(TM) Ultra 7 255H",
+  :cores 16,
+  :os "Linux amd64",
+  :jvm "27.0.1.1"},
+ :results
+ {:deepest-edit-through-three-levels
+  {:mean-ms 8.546, :lower-q-ms 8.191, :passes 4},
+  :edit-through-a-chain-of-dependents
+  {:mean-ms 16.589, :lower-q-ms 15.96, :passes 3},
+  :edit-through-a-layered-library
+  {:mean-ms 28.805, :lower-q-ms 28.093, :passes 51},
+  :edit-through-many-mains
+  {:mean-ms 12.62, :lower-q-ms 11.93, :passes 101},
+  :library-update-into-copies
+  {:mean-ms 22.247, :lower-q-ms 21.489, :passes 1},
+  :main-edit-among-many-shapes
+  {:mean-ms 0.911, :lower-q-ms 0.851, :passes 1},
+  :main-edit-into-10-copies
+  {:mean-ms 0.399, :lower-q-ms 0.378, :passes 1},
+  :main-edit-into-100-copies
+  {:mean-ms 3.929, :lower-q-ms 3.739, :passes 1},
+  :main-edit-into-1000-copies
+  {:mean-ms 39.856, :lower-q-ms 37.658, :passes 1},
+  :variant-switch-into-copies
+  {:mean-ms 8.15, :lower-q-ms 7.719, :passes 2}}}

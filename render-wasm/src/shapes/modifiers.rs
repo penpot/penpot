@@ -135,10 +135,27 @@ fn calculate_bool_bounds(
     let mut subtree = shapes.subtree(&shape.id);
     subtree.set_modifiers(modifiers.clone());
 
-    let path = bools::bool_from_shapes(bool_data.bool_type, &children_ids, &subtree);
-    let result = path.bounds();
+    let mut path = bools::bool_from_shapes(bool_data.bool_type, &children_ids, &subtree);
 
-    Some(result)
+    // the path's extent along the axes of the bool's bounds, as a turned
+    // bool keeps its orientation
+    let hv = shape_bounds.hv(1.0);
+    let vv = shape_bounds.vv(1.0);
+    let axes = Matrix::new_all(hv.x, vv.x, 0.0, hv.y, vv.y, 0.0, 0.0, 0.0, 1.0);
+    let finite = [hv.x, hv.y, vv.x, vv.y].iter().all(|v| v.is_finite());
+    match axes.invert().filter(|_| finite) {
+        Some(inverse) => {
+            path.transform(&inverse);
+            let points = path
+                .bounds()
+                .points()
+                .into_iter()
+                .map(|p| axes.map_point(p))
+                .collect();
+            shape_bounds.with_points(points)
+        }
+        None => Some(path.bounds()),
+    }
 }
 
 /// Which parts of the geometry a pixel-grid correction rounds: only the ones
@@ -1184,6 +1201,42 @@ mod tests {
     }
 
     #[test]
+    fn test_turned_bool_bounds_keep_its_orientation() {
+        let bool_id = Uuid::new_v4();
+        let child_id = Uuid::new_v4();
+        let shapes = {
+            let mut shapes = ShapesPool::new();
+            shapes.initialize(10);
+
+            let child = shapes.add_shape(child_id);
+            child.set_selrect(0.0, 0.0, 50.0, 50.0);
+
+            let parent = shapes.add_shape(bool_id);
+            parent.set_shape_type(Type::Bool(Bool::default()));
+            parent.add_child(child_id);
+            parent.set_selrect(0.0, 0.0, 50.0, 50.0);
+            shapes
+        };
+
+        // the bool and its child turned 45 degrees about their center
+        let mut turn = Matrix::rotate_deg(45.0);
+        turn.pre_translate(Point::new(-25.0, -25.0));
+        turn.post_translate(Point::new(25.0, 25.0));
+        let parent = shapes.get(&bool_id).unwrap();
+        let mut bounds = FxHashMap::default();
+        bounds.insert(bool_id, parent.bounds().transform(&turn));
+        let mut modifiers = FxHashMap::default();
+        modifiers.insert(child_id, turn);
+
+        let result = calculate_bool_bounds(parent, &shapes, &bounds, &modifiers).unwrap();
+
+        assert!((result.width() - 50.0).abs() < 0.01, "{}", result.width());
+        assert!((result.height() - 50.0).abs() < 0.01, "{}", result.height());
+        let center = result.center();
+        assert!((center.x - 25.0).abs() < 0.01 && (center.y - 25.0).abs() < 0.01);
+    }
+
+    #[test]
     fn test_masked_group_bounds_are_mask_bounds() {
         let parent_id = Uuid::new_v4();
         let shapes = {
@@ -2014,8 +2067,8 @@ mod tests {
     };
 
     /// Bounds of a 100x100 grid board sized by its content, with a 50px track on the
-    /// constrained axis, a 50% track on the other one, and a 30x30 child filling the
-    /// 50% track, after reflow. `is_column`: the 50% track is a column instead of a row.
+    /// constrained axis, a 50% track on the other one, and a 30x30 child in the cell,
+    /// after reflow. `is_column`: the 50% track is a column instead of a row.
     fn auto_grid_percent_bounds(is_column: bool, limits: SizeLimits) -> (Xywh, Xywh) {
         let mut state = State::new();
         state.shapes.initialize(10);
@@ -2026,14 +2079,6 @@ mod tests {
             (0.0, 0.0, 30.0, 30.0),
             TestLayout::None,
         );
-        {
-            let item = shape_mut(&mut state, child).layout_item.as_mut().unwrap();
-            if is_column {
-                item.h_sizing = Sizing::Fill;
-            } else {
-                item.v_sizing = Sizing::Fill;
-            }
-        }
         let percent = GridTrack {
             track_type: GridTrackType::Percent,
             value: 50.0,
@@ -2066,32 +2111,27 @@ mod tests {
 
     #[test]
     fn test_auto_grid_board_keeps_the_tracks_of_its_unconstrained_axis() {
-        // The 50% row measures 50 in the 100 high board, which then gets 50 high: the
-        // second pass, for the minimum width, keeps that row instead of measuring it again
-        // in the new height (25)
+        // The 50% row of a board that hugs its height is sized by its content, 30: the
+        // second pass, for the minimum width, keeps that row
         let min_w = SizeLimits {
             min_w: Some(200.0),
             ..NO_LIMITS
         };
         let (board, child) = auto_grid_percent_bounds(false, min_w);
-        assert_bounds(board, (0.0, 0.0, 200.0, 50.0), "board, percent row");
-        assert_bounds(
-            child,
-            (0.0, 0.0, 30.0, 50.0),
-            "child filling the percent row",
-        );
+        assert_bounds(board, (0.0, 0.0, 200.0, 30.0), "board, percent row");
+        assert_bounds(child, (0.0, 0.0, 30.0, 30.0), "child in the percent row");
 
         // The same row as without limits
         let (board, child) = auto_grid_percent_bounds(false, NO_LIMITS);
         assert_bounds(
             board,
-            (0.0, 0.0, 50.0, 50.0),
+            (0.0, 0.0, 50.0, 30.0),
             "board, percent row, no limits",
         );
         assert_bounds(
             child,
-            (0.0, 0.0, 30.0, 50.0),
-            "child filling the percent row, no limits",
+            (0.0, 0.0, 30.0, 30.0),
+            "child in the percent row, no limits",
         );
 
         let min_h = SizeLimits {
@@ -2099,12 +2139,8 @@ mod tests {
             ..NO_LIMITS
         };
         let (board, child) = auto_grid_percent_bounds(true, min_h);
-        assert_bounds(board, (0.0, 0.0, 50.0, 200.0), "board, percent column");
-        assert_bounds(
-            child,
-            (0.0, 0.0, 50.0, 30.0),
-            "child filling the percent column",
-        );
+        assert_bounds(board, (0.0, 0.0, 30.0, 200.0), "board, percent column");
+        assert_bounds(child, (0.0, 0.0, 30.0, 30.0), "child in the percent column");
     }
 
     #[test]

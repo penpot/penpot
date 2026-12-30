@@ -139,13 +139,13 @@
 
 (mf/defc version-entry*
   {::mf/private true}
-  [{:keys [entry current-profile on-preview on-restore on-delete on-rename on-lock on-unlock on-edit on-cancel-edit is-editing]}]
+  [{:keys [entry current-profile on-preview on-restore on-delete on-rename on-lock on-unlock on-edit on-cancel-edit is-editing reveal]}]
   (let [show-menu? (mf/use-state false)
         profiles   (mf/deref refs/profiles)
+        row-ref    (mf/use-ref nil)
 
         created-by (get profiles (:profile-id entry))
 
-        entry-ref        (mf/use-ref nil)
         restore-focus-ref (mf/use-ref false)
 
         on-menu-open-change
@@ -209,8 +209,12 @@
         (mf/use-fn
          (mf/deps entry on-rename on-cancel-edit)
          (fn [event]
-           (let [label (str/trim (dom/get-target-val event))]
+           (let [value     (dom/get-target-val event)
+                 label     (str/trim value)
+                 old-label (:label entry)]
              (if (and (not (str/empty? label))
+                      (not= old-label value)
+                      (not= old-label label)
                       (fn? on-rename))
                (on-rename (:id entry) label event)
                (on-cancel-edit (:id entry) event)))))
@@ -238,6 +242,11 @@
                (mf/set-ref-val! restore-focus-ref true)
                (on-cancel-edit (:id entry) event)))))]
 
+    (mf/with-effect [reveal]
+      (when reveal
+        (dom/scroll-into-view! (mf/ref-val row-ref) #js {:block "nearest"})
+        (st/emit! (dwv/update-versions-state {:reveal nil}))))
+
     (use-menu-tracking (:id entry) @show-menu?)
 
     ;; Ending the rename from the keyboard removes the focused input and
@@ -249,11 +258,11 @@
       (when (and (not ^boolean is-editing)
                  ^boolean (mf/ref-val restore-focus-ref))
         (mf/set-ref-val! restore-focus-ref false)
-        (some-> (mf/ref-val entry-ref)
+        (some-> (mf/ref-val row-ref)
                 (dom/query "button")
                 (dom/focus!))))
 
-    [:li {:ref entry-ref
+    [:li {:ref row-ref
           :class (stl/css :version-entry-wrap)}
      (let [current-user-id  (:id current-profile)
            locked-by-id     (:locked-by entry)
@@ -344,7 +353,7 @@
         profile  (mf/deref refs/profile)
         team     (mf/deref refs/team)
 
-        {:keys [status data editing] :as state}
+        {:keys [status data editing reveal] author-filter :filter}
         (mf/deref versions)
 
         users
@@ -356,11 +365,11 @@
                 data))
 
         entries
-        (mf/with-memo [state]
-          (->> (:data state)
-               (filter #(or (not (:filter state))
+        (mf/with-memo [data author-filter]
+          (->> data
+               (filter #(or (not author-filter)
                             (and (= "user" (:created-by %))
-                                 (= (:filter state) (:profile-id %)))))
+                                 (= author-filter (:profile-id %)))))
                (group-snapshots)))
 
         on-preview-version
@@ -436,11 +445,10 @@
            (mf/set-ref-val! filter-escape-ref false)))
 
         selected-filter
-        (let [filter-id (:filter state)]
-          (cond
-            (nil? filter-id) "all"
-            (= filter-id (:id profile)) "own"
-            :else (str filter-id)))
+        (cond
+          (nil? author-filter) "all"
+          (= author-filter (:id profile)) "own"
+          :else (str author-filter))
 
         options
         (mf/with-memo [users profile profiles]
@@ -454,7 +462,9 @@
                   users)))]
 
     (mf/with-effect []
-      (st/emit! (dwv/init-versions-state)))
+      ;; Saving from the menu has already loaded the list and opened History.
+      (when-not reveal
+        (st/emit! (dwv/init-versions-state))))
 
     ;; Once the deleted version is gone from the list, its menu button,
     ;; where the closed menu left the focus, is gone too.
@@ -497,9 +507,10 @@
            (for [entry entries]
              (case (:type entry)
                :version
-               [:> version-entry* {:key (:index entry)
+               [:> version-entry* {:key (dm/str (:id entry))
                                    :entry entry
                                    :is-editing (= (:id entry) editing)
+                                   :reveal (= (:id entry) reveal)
                                    :current-profile profile
                                    :on-edit on-edit-version
                                    :on-cancel-edit on-cancel-version-edition

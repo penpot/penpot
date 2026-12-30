@@ -61,6 +61,19 @@
         (when (some? (lookup-tokens-lib state))
           ctos/empty-tokens-status))))
 
+(defn get-token-resolution-input
+  "Comparable token input, preserving active set precedence but not metadata."
+  [tokens-status tokens-lib]
+  (if (and tokens-status tokens-lib)
+    (into []
+          (keep (fn [[_ tokens]]
+                  (when (seq tokens)
+                    (into {}
+                          (map (fn [[name token]] [name (select-keys token [:name :type :value])]))
+                          tokens))))
+          (cfo/get-active-token-sets tokens-status tokens-lib))
+    []))
+
 (defn get-page
   [fdata page-id]
   (dm/get-in fdata [:pages-index page-id]))

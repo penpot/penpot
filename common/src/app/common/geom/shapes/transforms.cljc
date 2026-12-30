@@ -17,7 +17,8 @@
    [app.common.math :as mth]
    [app.common.schema :as sm]
    [app.common.types.modifiers :as ctm]
-   [app.common.types.path :as path]))
+   [app.common.types.path :as path]
+   [app.common.types.shape.radius :as ctsr]))
 
 #?(:clj (set! *warn-on-reflection* true))
 
@@ -245,8 +246,9 @@
 (defn- adjust-shape-flips
   "After some transformations the flip-x/flip-y flags can change we need
   to check this before adjusting the selrect. `points'` are the points
-  before the transformation and `points` the points after it."
-  [shape points' points]
+  before the transformation and `points` the points after it. `turn` is the
+  rotation in degrees the transform adds to the shape's own."
+  [shape points' points turn]
   (let [p0'     (nth points' 0)
         p0      (nth points 0)
 
@@ -257,19 +259,59 @@
 
         yv1     (gpt/to-vec p0' (nth points' 3))
         yv2     (gpt/to-vec p0  (nth points 3))
-        dot-y   (gpt/dot yv1 yv2)]
+        dot-y   (gpt/dot yv1 yv2)
+
+        ;; A right-angle turn has a zero dot product. Coordinate roundoff
+        ;; must not turn that into a reflection, regardless of shape size.
+        flip-x? (and (neg? dot-x)
+                     (not (mth/close? dot-x 0 (* 1e-10 (gpt/length xv1) (gpt/length xv2)))))
+        flip-y? (and (neg? dot-y)
+                     (not (mth/close? dot-y 0 (* 1e-10 (gpt/length yv1) (gpt/length yv2)))))
+
+        ;; The edges' orientation reverses exactly under a reflection, which
+        ;; then flips one axis. Without area the edges cannot tell.
+        cross1  (- (* (:x xv1) (:y yv1)) (* (:y xv1) (:x yv1)))
+        cross2  (- (* (:x xv2) (:y yv2)) (* (:y xv2) (:x yv2)))
+        area?   (not (or (mth/close? cross1 0 (* 1e-10 (gpt/length xv1) (gpt/length yv1)))
+                         (mth/close? cross2 0 (* 1e-10 (gpt/length xv2) (gpt/length yv2)))))
+        mirror? (neg? (* cross1 cross2))
+
+        [flip-x? flip-y?]
+        (cond
+          (not area?) [flip-x? flip-y?]
+          ;; Without a reflection both flags flip only for a half turn the
+          ;; rotation does not count, as a resize by -1 on both axes.
+          (not mirror?)
+          (let [edge-turn (mth/degrees (mth/atan2 (- (* (:x xv1) (:y xv2)) (* (:y xv1) (:x xv2)))
+                                                  (gpt/dot xv1 xv2)))
+                half?     (< (abs (- (mod (- edge-turn turn) 360) 180)) 1)]
+            [half? half?])
+          (not= flip-x? flip-y?) [flip-x? flip-y?]
+          ;; A mirror axis at 45 degrees to the edges turns both by a right
+          ;; angle. Flip the axis that keeps the final turn along the new x
+          ;; edge: flipping y keeps the x edge's direction, flipping x
+          ;; reverses it.
+          :else
+          (let [turn  (mth/radians (- turn (d/nilv (:rotation shape) 0)))
+                sign  (if (:flip-x shape) -1 1)
+                along (* sign (+ (* (mth/cos turn) (:x xv2)) (* (mth/sin turn) (:y xv2))))]
+            [(neg? along) (not (neg? along))]))]
 
     (cond-> shape
-      (neg? dot-x)
+      flip-x?
       (update :flip-x not)
 
-      (neg? dot-y)
+      flip-y?
       (update :flip-y not)
+
+      ;; the radius tokens keep to the corners they apply to
+      (and (or flip-x? flip-y?) (seq (:applied-tokens shape)))
+      (update :applied-tokens ctsr/mirror-token-corners flip-x? flip-y?)
 
       ;; Negate rotation only when an odd number of axes are flipped,
       ;; since flipping both axes is equivalent to a 180° rotation and
       ;; two negations would cancel each other out.
-      (not= (neg? dot-x) (neg? dot-y))
+      (not= flip-x? flip-y?)
       (update :rotation -))))
 
 (defn- apply-transform-move
@@ -295,14 +337,41 @@
         (assoc :points points))))
 
 
+(defn- turn-before-flips
+  "`shape` with the rotation that turns it before its flips. Under one flip
+  a shape may store the turn it takes after them, the opposite one; a
+  transform adds its turn to, and a flip negates, the turn before them."
+  [shape]
+  (let [transform (:transform shape)]
+    (if (and (some? transform)
+             (not= (boolean (:flip-x shape)) (boolean (:flip-y shape))))
+      (let [{:keys [a b c d]} transform
+            sign     (if (:flip-x shape) -1 1)
+            turn     (mth/degrees (mth/atan2 (* sign b) (* sign a)))
+            rotation (d/nilv (:rotation shape) 0)
+            same?    #(mth/close? (mod (- %1 %2 -180) 360) 180 0.01)
+            ;; the axes of a skewed transform decompose into no turn
+            square?  (mth/close? (/ (+ (* a c) (* b d))
+                                    (max (* (mth/hypot a b) (mth/hypot c d)) 1e-12))
+                                 0 1e-6)]
+        (if (and square?
+                 (neg? (- (* a d) (* b c)))
+                 (not (same? rotation turn))
+                 (same? rotation (- turn)))
+          (assoc shape :rotation (mod turn 360))
+          shape))
+      shape)))
+
 (defn- apply-transform-generic
   "Given a new set of points transformed, set up the rectangle so it keeps
   its properties. We adjust de x,y,width,height and create a custom transform"
-  [shape transform-mtx]
-  (let [base      (gco/get-points-with-area shape)
+  [shape transform-mtx turn]
+  (let [shape     (turn-before-flips shape)
+        base      (gco/get-points-with-area shape)
         points    (gco/transform-points base transform-mtx)
 
-        shape     (adjust-shape-flips shape base points)
+        shape     (adjust-shape-flips shape base points
+                                      (+ turn (d/nilv (dm/get-in shape [:modifiers :rotation]) 0)))
 
         center    (gco/points->center points)
         selrect   (calculate-selrect points center)
@@ -399,22 +468,25 @@
   shape is returned unchanged when the transform would leave it with
   invalid geometry: a non-finite matrix, points that cannot be converted,
   or a result without selrect or with values outside the range the
-  backend accepts."
-  [shape transform-mtx]
-  (if (nil? transform-mtx)
-    shape
-    (let [source (when ^boolean (finite-matrix? transform-mtx)
-                   (normalize-points shape))
-          result (when (some? source)
-                   (if ^boolean (gmt/move? transform-mtx)
-                     (apply-transform-move source transform-mtx)
-                     (apply-transform-generic source transform-mtx)))]
-      (if ^boolean (safe-geometry? result)
-        result
-        (do
-          (l/wrn :hint "skipping transform that would invalidate shape geometry"
-                 :id (dm/get-prop shape :id))
-          shape)))))
+  backend accepts. `turn` is the rotation in degrees that the caller adds
+  to the shape after the transform."
+  ([shape transform-mtx]
+   (apply-transform shape transform-mtx 0))
+  ([shape transform-mtx turn]
+   (if (nil? transform-mtx)
+     shape
+     (let [source (when ^boolean (finite-matrix? transform-mtx)
+                    (normalize-points shape))
+           result (when (some? source)
+                    (if ^boolean (gmt/move? transform-mtx)
+                      (apply-transform-move source transform-mtx)
+                      (apply-transform-generic source transform-mtx turn)))]
+       (if ^boolean (safe-geometry? result)
+         result
+         (do
+           (l/wrn :hint "skipping transform that would invalidate shape geometry"
+                  :id (dm/get-prop shape :id))
+           shape))))))
 
 (defn- update-group-viewbox
   "Updates the viewbox for groups imported from SVG's"
@@ -458,7 +530,15 @@
         new-selrect
         (-> new-points
             (gco/transform-points sr-transform)
-            (grc/points->rect))]
+            (grc/points->rect))
+
+        preserve-unflipped
+        (fn [after attr]
+          (if (or (get group attr) (get after attr))
+            after
+            (if (contains? group attr)
+              (assoc after attr (get group attr))
+              (dissoc after attr))))]
 
     ;; Updates the shape and the applytransform-rect will update the other properties
     (-> group
@@ -470,7 +550,11 @@
         ;; need to remove the flip flags
         (assoc :flip-x false)
         (assoc :flip-y false)
-        (apply-transform (gmt/matrix)))))
+        (apply-transform (gmt/matrix))
+        ;; Regrouping still recalculates real flips. An unchanged unflipped
+        ;; axis keeps its nil/false/absent value for exact undo and redo.
+        (preserve-unflipped :flip-x)
+        (preserve-unflipped :flip-y))))
 
 (defn update-mask-selrect
   [masked-group children]
@@ -522,7 +606,7 @@
        (cond-> shape
          (and (some? transform)
               (not (cfh/root? shape)))
-         (apply-transform transform)
+         (apply-transform transform (ctm/structure-rotation modifiers))
 
          (ctm/has-structure? modifiers)
          (ctm/apply-structure-modifiers modifiers)))

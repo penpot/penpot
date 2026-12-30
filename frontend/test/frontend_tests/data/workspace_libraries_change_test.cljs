@@ -10,8 +10,10 @@
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
    [app.common.uuid :as uuid]
-   [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.notifications :as dwntf]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.async :as async]
    [potok.v2.core :as ptk]))
 
 (defn- named-root
@@ -38,30 +40,41 @@
         page-id (first (:pages data))]
     (get-in data [:pages-index page-id :objects uuid/zero :name])))
 
+(defn- library-change
+  [file new-name]
+  (dwntf/handle-library-change
+   {:type :library-change :file-id (:id file) :modified-at (ct/now)
+    :profile-id (uuid/next) :session-id (uuid/next) :revn 9
+    :changes (rename-root file new-name)}))
+
 ;; Scenario: another session saves the shared library open here, so its
 ;; change comes as a file change and again as a library change. Proves:
 ;; the library change leaves the open file to the file change, which
 ;; already applied it under the edits of this session not saved yet.
-(t/deftest the-change-of-the-open-library-leaves-its-data
+(t/deftest ^:async the-change-of-the-open-library-leaves-its-data
   (let [file-id (uuid/next)
         file    (named-root file-id "local edit")
-        state   {:current-file-id file-id
-                 :files {file-id file}}
-        event   (dwl/ext-library-changed file-id (ct/now) 9 (rename-root file "peer edit"))
-        state'  (ptk/update event state)]
-    (t/is (= "local edit" (root-name state' file-id)))
-    (t/is (= 7 (get-in state' [:files file-id :revn])))))
+        store   (ptk/store {:state {:current-file-id file-id :files {file-id file}}})]
+    (try
+      (ptk/emit! store (library-change file "peer edit"))
+      (await (async/settle))
+      (t/is (= "local edit" (root-name @store file-id)))
+      (t/is (= 7 (get-in @store [:files file-id :revn])))
+      (finally
+        (rx/dispose! store)))))
 
 ;; Scenario: another session saves a library of the open file. Proves:
 ;; the library takes the change and its revision.
-(t/deftest the-change-of-another-library-is-applied
+(t/deftest ^:async the-change-of-another-library-is-applied
   (let [file-id    (uuid/next)
         library-id (uuid/next)
-        library    (named-root library-id "before")
-        state      {:current-file-id file-id
-                    :files {file-id (named-root file-id "file")
-                            library-id library}}
-        event      (dwl/ext-library-changed library-id (ct/now) 9 (rename-root library "after"))
-        state'     (ptk/update event state)]
-    (t/is (= "after" (root-name state' library-id)))
-    (t/is (= 9 (get-in state' [:files library-id :revn])))))
+        library    (assoc (named-root library-id "before") :library-of file-id)
+        store      (ptk/store {:state {:current-file-id file-id
+                                       :files {file-id (named-root file-id "file") library-id library}}})]
+    (try
+      (ptk/emit! store (library-change library "after"))
+      (await (async/wait-for-store store #(= 9 (get-in @store [:files library-id :revn]))
+                                   "the linked library delta installs"))
+      (t/is (= "after" (root-name @store library-id)))
+      (finally
+        (rx/dispose! store)))))

@@ -18,6 +18,7 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.storage :as sto]
+   [app.storage.impl :as-alias stimpl]
    [app.util.blob :as blob]
    [app.util.objects-map :as omap.legacy]
    [app.util.pointer-map :as pmap]))
@@ -104,6 +105,19 @@
   [_cfg file]
   (dissoc file :legacy-data))
 
+(defn- get-storage-bytes
+  [storage object]
+  (try
+    (sto/get-object-bytes storage object)
+    (catch Exception cause
+      ;; Keep the existing missing-byte signal for snapshot readers.
+      (if (some #(let [{:keys [type code]} (ex-data %)]
+                   (or (contains? #{:not-found :interrupt} type)
+                       (= ::stimpl/object-bytes-not-found code)))
+                (take-while some? (iterate ex-cause cause)))
+        (throw cause)
+        (ex/raise :type ::read-failed :cause cause)))))
+
 (defmethod resolve-file-data "storage"
   [cfg {:keys [storage-object-id] :as file}]
   (let [storage (sto/resolve cfg ::db/reuse-conn true)
@@ -114,7 +128,7 @@
                               :file-id (or (:file-id file) (:id file))
                               :id (:id file)
                               :storage-object-id storage-object-id))
-        data    (->> (sto/get-object-bytes storage sobject))]
+        data    (get-storage-bytes storage sobject)]
     (-> file
         (assoc :data data)
         (dissoc :legacy-data))))
@@ -247,7 +261,7 @@
 (def ^:private schema:update-params
   [:map {:closed true}
    [:id ::sm/uuid]
-   [:type [:enum "main" "snapshot" "fragment"]]
+   [:type [:enum "main" "snapshot" "fragment" "revision"]]
    [:file-id ::sm/uuid]
    [:backend {:optional true} [:enum "db" "storage"]]
    [:metadata {:optional true} ctf/schema:file-metadata]
@@ -324,10 +338,12 @@
                 :fragment-id id))
 
     ;; 2.20 only: nested legacy pointers belong to this fragment's file.
-    (binding [pmap/*legacy-file-id* file-id]
-      (-> (resolve-file-data cfg fragment)
-          (get :data)
-          (blob/decode)))))
+    (let [data (:data (resolve-file-data cfg fragment))]
+      (binding [pmap/*legacy-file-id* file-id]
+        (try
+          (blob/decode data)
+          (catch Exception cause
+            (ex/raise :type ::read-failed :cause cause)))))))
 
 (defn persist-pointers!
   "Persist all currently tracked pointer objects"

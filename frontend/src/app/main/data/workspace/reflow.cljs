@@ -27,6 +27,7 @@
     :text-position  DOM text fragment geometry   (texts)
     :text-bridge    change awaiting its pipeline (texts)
     :font           font change measurement      (texts)
+    :token          token resolution             (tokens application)
     :sync-file      component/library propagation (libraries)"
   (:require
    [beicon.v2.core :as rx]
@@ -247,6 +248,11 @@
                (finish-tasks! (map tasks-by-id @remaining))
                (reset! remaining #{})))))))))
 
+(defn pending
+  "The work pending right now, as `{id -> {kind -> #{task-id}}}`."
+  []
+  (.getValue ^js pending-shapes))
+
 (defn settled
   "Observable that emits once every id in `ids` has drained from the pending
   map, then completes. A nil `ids` waits for every pending id; an empty one has
@@ -267,6 +273,16 @@
 (defn- pending-has-kind?
   [pending kind]
   (boolean (some (fn [[_ kinds]] (contains? kinds kind)) pending)))
+
+(defn pending?
+  []
+  (boolean (seq @pending*)))
+
+(defn pending-s
+  []
+  (->> pending-shapes
+       (rx/map (comp boolean seq))
+       (rx/pipe (rxo/distinct-contiguous))))
 
 (defn layout-worker-pending?
   "True when any `:layout-worker` task is open (other-page WASM layout)."

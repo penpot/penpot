@@ -197,6 +197,12 @@
    (and (cfh/frame-shape? shape)
         (= :grid (:layout shape)))))
 
+(defn grid-direction
+  "The direction a grid flows its auto-placed cells in. A grid without one
+  flows by rows, the direction grids are created with."
+  [shape]
+  (d/nilv (:layout-grid-dir shape) :row))
+
 (defn any-layout?
   ([objects id]
    (any-layout? (get objects id)))
@@ -333,24 +339,21 @@
 
 (defn paddings
   [{:keys [layout-padding-type layout-padding]}]
-  (let [{pad-top :p1 pad-right :p2 pad-bottom :p3 pad-left :p4} layout-padding]
+  (let [{pad-top :p1 pad-right :p2 pad-bottom :p3 pad-left :p4
+         :or {pad-top 0 pad-right 0 pad-bottom 0 pad-left 0}} layout-padding]
     (if (= :simple layout-padding-type)
       [pad-top pad-right pad-top pad-right]
       [pad-top pad-right pad-bottom pad-left])))
 
 (defn h-padding
-  [{:keys [layout-padding-type layout-padding]}]
-  (let [{pad-right :p2 pad-left :p4} layout-padding]
-    (if (= :simple layout-padding-type)
-      (+ pad-right pad-right)
-      (+ pad-right pad-left))))
+  [shape]
+  (let [[_ right _ left] (paddings shape)]
+    (+ right left)))
 
 (defn v-padding
-  [{:keys [layout-padding-type layout-padding]}]
-  (let [{pad-top :p1 pad-bottom :p3} layout-padding]
-    (if (= :simple layout-padding-type)
-      (+ pad-top pad-top)
-      (+ pad-top pad-bottom))))
+  [shape]
+  (let [[top _ bottom _] (paddings shape)]
+    (+ top bottom)))
 
 (defn padding-type-for
   "`:simple` when top≈bottom and left≈right, `:multiple` otherwise (nil sides = 0)."
@@ -819,7 +822,8 @@
                layout-grid-cells))]
 
      (-> parent
-         (update tracks-prop d/add-at-index new-index value)
+         ;; A grid built without track lists starts from none.
+         (update tracks-prop #(d/add-at-index (or % []) new-index value))
          (assoc :layout-grid-cells layout-grid-cells)))))
 
 (defn add-grid-column
@@ -1070,9 +1074,9 @@
   (reorder-grid-track parent from-index to-index move-content? :layout-grid-rows :row))
 
 (defn cells-seq
-  [{:keys [layout-grid-cells layout-grid-dir]} & {:keys [sort?] :or {sort? false}}]
+  [{:keys [layout-grid-cells] :as parent} & {:keys [sort?] :or {sort? false}}]
 
-  (let [comp-fn (if (= layout-grid-dir :row)
+  (let [comp-fn (if (= (grid-direction parent) :row)
                   (juxt :row :column)
                   (juxt :column :row))
         maybe-sort?
@@ -1258,11 +1262,11 @@
             free-cells (get-free-cells parent)
 
             to-add-tracks
-            (if (= (:layout-grid-dir parent) :row)
+            (if (= (grid-direction parent) :row)
               (mth/ceil (/ (- (count no-cell-shapes) (count free-cells)) (count (:layout-grid-rows parent))))
               (mth/ceil (/ (- (count no-cell-shapes) (count free-cells)) (count (:layout-grid-columns parent)))))
 
-            add-track (if (= (:layout-grid-dir parent) :row) add-grid-column add-grid-row)
+            add-track (if (= (grid-direction parent) :row) add-grid-column add-grid-row)
 
             parent
             (->> (range to-add-tracks)
@@ -1284,7 +1288,9 @@
 
         ;; TODO: Remove after testing
         (assert (empty? (overlapping-cells parent)) (dm/str (overlapping-cells parent)))
-        (assoc parent :layout-grid-cells cells)))))
+        (-> parent
+            (assoc :layout-grid-cells cells)
+            (assign-cell-positions objects))))))
 
 (defn free-cell-push
   "Frees the cell at index and push the shapes in the order given by the `cells` attribute"
@@ -1468,7 +1474,7 @@
                              (update-in $ [:layout-grid-cells (:id cell)] merge (sga/area->cell-props (first new-areas)))
                              (reduce (fn [parent area]
                                        (let [cell (merge (assoc grid-cell-defaults :id (uuid/next)) (sga/area->cell-props area))]
-                                         (assoc-in parent [:layout-grid-cells (:id cell)] cell))) $ new-areas))))
+                                         (assoc-in parent [:layout-grid-cells (:id cell)] cell))) $ (rest new-areas)))))
                        parent))]
       parent)
 
@@ -1494,6 +1500,64 @@
         (fn [[_ {:keys [shapes]}]]
           (contains? (set shapes) shape-id)))
        (second)))
+
+(defn fit-cells-to-tracks
+  "Fit cell placements and spans within the current tracks. Keep occupied
+  cells before empty cells, authored empty areas before defaults, and keep
+  placements that already fit first.
+  If no separate slot remains, keep the receiving cell's properties and
+  combine their children in that cell."
+  [parent]
+  (let [rows (count (:layout-grid-rows parent))
+        cols (count (:layout-grid-columns parent))]
+    (if (or (zero? rows) (zero? cols))
+      (assoc parent :layout-grid-cells {})
+      (let [coords    (vec (sort-by (if (= :row (grid-direction parent)) identity (juxt second first))
+                                    (for [row (range 1 (inc rows)) column (range 1 (inc cols))] [row column])))
+            area      (fn [{:keys [row column row-span column-span]}]
+                        (for [row (range row (+ row row-span))
+                              column (range column (+ column column-span))] [row column]))
+            fits?     (fn [{:keys [row column row-span column-span]}]
+                        (and (<= 1 row (+ row row-span -1) rows)
+                             (<= 1 column (+ column column-span -1) cols)))
+            authored? (fn [cell]
+                        (not= grid-cell-defaults
+                              (merge grid-cell-defaults (dissoc cell :id :row :column :shapes))))
+            cells     (sort-by (juxt #(cond (seq (:shapes %)) 0 (authored? %) 1 :else 2)
+                                     #(if (fits? %) 0 1) :row :column (comp str :id))
+                               (vals (:layout-grid-cells parent)))
+            [cells covered]
+            (reduce
+             (fn [[cells covered :as result] cell]
+               (let [row     (min rows (:row cell))
+                     column  (min cols (:column cell))
+                     bounded (assoc cell :row row :column column
+                                    :row-span (min (:row-span cell) (inc (- rows row)))
+                                    :column-span (min (:column-span cell) (inc (- cols column))))
+                     free?   #(and (fits? %) (not-any? covered (area %)))
+                     places  (fn [cell] (cons cell (map (fn [[row column]] (assoc cell :row row :column column)) coords)))
+                     placed  (if (or (seq (:shapes cell)) (authored? cell))
+                               (or (d/seek free? (places bounded))
+                                   (d/seek free? (places (assoc bounded :row-span 1 :column-span 1))))
+                               (when (and (<= (:row cell) rows) (<= (:column cell) cols) (free? bounded)) bounded))]
+                 (cond
+                   placed
+                   [(assoc cells (:id placed) placed) (into covered (area placed))]
+
+                   (seq (:shapes cell))
+                   (let [target (d/seek #(in-cell? % row column) (vals cells))]
+                     [(update cells (:id target)
+                              #(cond-> (update % :shapes d/concat-vec (:shapes cell))
+                                 (= :auto (:position %)) (assoc :position :manual)))
+                      covered])
+
+                   :else result)))
+             [{} #{}] cells)]
+        (reduce (fn [parent [row column :as coord]]
+                  (if (contains? covered coord)
+                    parent
+                    (create-cells parent [column row 1 1])))
+                (assoc parent :layout-grid-cells cells) coords)))))
 
 (defn swap-shapes
   [parent id-from id-to]

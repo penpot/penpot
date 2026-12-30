@@ -1,21 +1,21 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-09-15 17:19+0000\n"
-"Last-Translator: Late Night Defender <latenightdef@techtransthai.org>\n"
-"Language-Team: Thai "
-"<https://hosted.weblate.org/projects/penpot/frontend/th/>\n"
+"PO-Revision-Date: 2026-12-03 23:09+0000\n"
+"Last-Translator: Andrey Antukh <niwinz@users.noreply.hosted.weblate.org>\n"
+"Language-Team: Thai <https://hosted.weblate.org/projects/penpot/frontend/th/"
+">\n"
 "Language: th\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=1; plural=0;\n"
-"X-Generator: Weblate 2026.10.dev0\n"
+"X-Generator: Weblate 2026.12.1.dev0\n"
 
-#: src/app/main/ui/auth/login_modal.cljs:125, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:193
+#: src/app/main/ui/auth/login_modal.cljs:126, src/app/main/ui/auth/register.cljs:227, src/app/main/ui/static.cljs:208
 msgid "auth.already-have-account"
 msgstr "มีบัญชีแล้ว?"
 
-#: src/app/main/ui/auth/recovery.cljs:83
+#: src/app/main/ui/auth/recovery.cljs:86
 msgid "auth.confirm-password"
 msgstr "ยืนยันรหัสผ่าน"
 
@@ -26,10 +26,9 @@ msgstr "สร้างบัญชีสาธิตการใช้งาน
 #: src/app/main/ui/auth/login.cljs:41
 msgid "auth.demo-warning"
 msgstr ""
-"บริการนี้มีไว้สำหรับสาธิตการใช้งาน ห้ามใช้สำหรับชิ้นงานจริง "
-"เนื่องจากข้อมูลจะถูกลบเป็นระยะ ๆ"
+"บริการนี้มีไว้สำหรับสาธิตการใช้งาน ห้ามใช้สำหรับชิ้นงานจริง เนื่องจากข้อมูลจะถูกลบเป็นระยะ ๆ"
 
-#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:109
+#: src/app/main/ui/auth/login.cljs:204, src/app/main/ui/auth/login_modal.cljs:110
 msgid "auth.forgot-password"
 msgstr "ลืมรหัสผ่าน?"
 
@@ -41,7 +40,7 @@ msgstr "ชื่อเต็ม"
 msgid "auth.login-account-title"
 msgstr "ลงชื่อเข้าใช้บัญชีของฉัน"
 
-#: src/app/main/ui/auth/login_modal.cljs:130, src/app/main/ui/auth/register.cljs:231, src/app/main/ui/static.cljs:199
+#: src/app/main/ui/auth/login_modal.cljs:131, src/app/main/ui/auth/register.cljs:231, src/app/main/ui/static.cljs:214
 msgid "auth.login-here"
 msgstr "ลงชื่อเข้าใช้ที่นี่"
 
@@ -69,11 +68,11 @@ msgstr "LDAP"
 msgid "auth.login-with-oidc-submit"
 msgstr "OpenID"
 
-#: src/app/main/ui/auth/recovery.cljs:76
+#: src/app/main/ui/auth/recovery.cljs:79
 msgid "auth.new-password"
 msgstr "พิมพ์รหัสผ่านใหม่"
 
-#: src/app/main/ui/auth/recovery.cljs:52
+#: src/app/main/ui/auth/recovery.cljs:55
 msgid "auth.notifications.password-changed-successfully"
 msgstr "เปลี่ยนรหัสผ่านแล้ว"
 
@@ -105,15 +104,15 @@ msgstr "นโยบายความเป็นส่วนตัว"
 msgid "auth.recovery-request-submit"
 msgstr "กู้คืนรหัสผ่าน"
 
-#: src/app/main/ui/auth/recovery.cljs:94, src/app/main/ui/auth/recovery_request.cljs:93
+#: src/app/main/ui/auth/recovery.cljs:105, src/app/main/ui/auth/recovery_request.cljs:93
 msgid "auth.recovery-request-title"
 msgstr "ลืมรหัสผ่าน?"
 
-#: src/app/main/ui/auth/recovery.cljs:86
+#: src/app/main/ui/auth/recovery.cljs:89
 msgid "auth.recovery-submit"
 msgstr "เปลี่ยนรหัสผ่านของคุณ"
 
-#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:113, src/app/main/ui/static.cljs:177
+#: src/app/main/ui/auth/login.cljs:311, src/app/main/ui/auth/login_modal.cljs:114, src/app/main/ui/static.cljs:192
 msgid "auth.register"
 msgstr "ยังไม่มีบัญชี?"
 
@@ -125,7 +124,7 @@ msgstr "เราควรเรียกคุณในแดชบอร์ด
 msgid "auth.register-account-title"
 msgstr "ชื่อของคุณ"
 
-#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:118, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:183
+#: src/app/main/ui/auth/login.cljs:315, src/app/main/ui/auth/login_modal.cljs:119, src/app/main/ui/auth/register.cljs:199, src/app/main/ui/auth/register.cljs:345, src/app/main/ui/static.cljs:198
 msgid "auth.register-submit"
 msgstr "สร้างบัญชี"
 
@@ -138,7 +137,7 @@ msgstr "สร้างบัญชี"
 msgid "auth.terms-and-privacy-agreement"
 msgstr "ฉันยอมรับ [ข้อกำหนดการให้บริการ](%s)และ[นโยบายความเป็นส่วนตัว](%s)"
 
-#: src/app/main/ui/auth/register.cljs:264, src/app/main/ui/dashboard/sidebar.cljs:535, src/app/main/ui/workspace/main_menu.cljs:211
+#: src/app/main/ui/auth/register.cljs:264, src/app/main/ui/dashboard/sidebar.cljs:541, src/app/main/ui/workspace/main_menu.cljs:213
 msgid "auth.terms-of-service"
 msgstr "เงื่อนไขการให้บริการ"
 
@@ -146,94 +145,94 @@ msgstr "เงื่อนไขการให้บริการ"
 msgid "auth.work-email"
 msgstr "อีเมลทำงาน"
 
-#: src/app/main/ui/viewer/share_link.cljs:309, src/app/main/ui/viewer/share_link.cljs:319
+#: src/app/main/ui/viewer/share_link.cljs:161
 msgid "common.share-link.all-users"
 msgstr "ผู้ใช้ Penpot ทั้งหมด"
 
-#: src/app/main/ui/viewer/share_link.cljs:202
+#: src/app/main/ui/viewer/share_link.cljs:210
 msgid "common.share-link.confirm-deletion-link-description"
 msgstr "คุณแน่ใจหรือไม่ว่าต้องการลบลิงก์นี้? หากคุณลบ จะไม่มีใครสามารถเปิดได้"
 
-#: src/app/main/ui/viewer/share_link.cljs:264, src/app/main/ui/viewer/share_link.cljs:294
+#: src/app/main/ui/viewer/share_link.cljs:125, src/app/main/ui/viewer/share_link.cljs:151
 msgid "common.share-link.current-tag"
 msgstr "(ปัจจุบัน)"
 
-#: src/app/main/ui/viewer/share_link.cljs:211, src/app/main/ui/viewer/share_link.cljs:217
+#: src/app/main/ui/viewer/share_link.cljs:220, src/app/main/ui/viewer/share_link.cljs:326
 msgid "common.share-link.destroy-link"
 msgstr "ทำลายลิงก์"
 
-#: src/app/main/ui/viewer/share_link.cljs:223
+#: src/app/main/ui/viewer/share_link.cljs:330
 msgid "common.share-link.get-link"
 msgstr "สร้างลิงก์"
 
-#: src/app/main/ui/viewer/share_link.cljs:140
+#: src/app/main/ui/viewer/share_link.cljs:59
 msgid "common.share-link.link-copied-success"
 msgstr "คัดลอกลิงก์แล้ว"
 
-#: src/app/main/ui/viewer/share_link.cljs:236
+#: src/app/main/ui/viewer/share_link.cljs:164
 msgid "common.share-link.manage-ops"
 msgstr "จัดการสิทธิ์"
 
-#: src/app/main/ui/viewer/share_link.cljs:282
+#: src/app/main/ui/viewer/share_link.cljs:135
 msgid "common.share-link.page-shared"
 msgid_plural "common.share-link.page-shared"
 msgstr[0] "แชร์แล้ว %s หน้า"
 
-#: src/app/main/ui/viewer/share_link.cljs:303
+#: src/app/main/ui/viewer/share_link.cljs:172
 msgid "common.share-link.permissions-can-comment"
 msgstr "สามารถคอมเมนต์"
 
-#: src/app/main/ui/viewer/share_link.cljs:313
+#: src/app/main/ui/viewer/share_link.cljs:177
 msgid "common.share-link.permissions-can-inspect"
 msgstr "สามารถตรวจดูโคด"
 
-#: src/app/main/ui/viewer/share_link.cljs:197
+#: src/app/main/ui/viewer/share_link.cljs:320
 msgid "common.share-link.permissions-hint"
 msgstr "ทุกคนที่มีลิงก์สามารถเข้าถึงได้"
 
-#: src/app/main/ui/viewer/share_link.cljs:246
+#: src/app/main/ui/viewer/share_link.cljs:115
 msgid "common.share-link.permissions-pages"
 msgstr "หน้าที่ต้องการแชร์"
 
-#: src/app/main/ui/viewer/share_link.cljs:187
+#: src/app/main/ui/viewer/share_link.cljs:310, src/app/main/ui/viewer/share_link.cljs:311
 msgid "common.share-link.placeholder"
 msgstr "ลิงก์ที่สามารถแชร์ได้จะปรากฏที่นี่"
 
-#: src/app/main/ui/viewer/share_link.cljs:308, src/app/main/ui/viewer/share_link.cljs:318
+#: src/app/main/ui/viewer/share_link.cljs:160
 msgid "common.share-link.team-members"
 msgstr "สมาชิกในทีมเท่านั้น"
 
-#: src/app/main/ui/viewer/share_link.cljs:174
+#: src/app/main/ui/viewer/share_link.cljs:404
 msgid "common.share-link.title"
 msgstr "แชร์โปรโตไทป์"
 
-#: src/app/main/ui/viewer/share_link.cljs:274
+#: src/app/main/ui/viewer/share_link.cljs:131
 msgid "common.share-link.view-all"
 msgstr "เลือกทั้งหมด"
 
-#: src/app/main/ui/dashboard/projects.cljs:98
+#: src/app/main/ui/dashboard/projects.cljs:109
 msgid "dasboard.team-hero.management"
 msgstr "การจัดการทีม"
 
-#: src/app/main/ui/dashboard/projects.cljs:97
+#: src/app/main/ui/dashboard/projects.cljs:106
 msgid "dasboard.team-hero.text"
 msgstr ""
 "Penpot เป็นเครื่องมือสำหรับการทำงานเป็นทีม "
 "เชิญชวนสมาชิกมาทำงานด้วยกันผ่านโปรเจกต์และไฟล์ต่าง ๆ เลย"
 
-#: src/app/main/ui/dashboard/projects.cljs:95
+#: src/app/main/ui/dashboard/projects.cljs:104
 msgid "dasboard.team-hero.title"
 msgstr "รวบรวมทีมเลย!"
 
-#: src/app/main/ui/settings/profile.cljs:79
+#: src/app/main/ui/settings/profile.cljs:80
 msgid "dashboard.change-email"
 msgstr "เปลี่ยนอีเมล"
 
-#: src/app/main/data/dashboard.cljs:317, src/app/main/data/dashboard.cljs:553, src/app/main/data/workspace/pages.cljs:206
+#: src/app/main/data/dashboard.cljs:323, src/app/main/data/dashboard.cljs:596, src/app/main/data/workspace/pages.cljs:255
 msgid "dashboard.copy-suffix"
 msgstr "(คัดลอก)"
 
-#: src/app/main/ui/dashboard/organization_team_switch.cljs:393
+#: src/app/main/ui/dashboard/organization_team_switch.cljs:392
 msgid "dashboard.create-new-team"
 msgstr "สร้างทีมใหม่"
 
@@ -241,118 +240,116 @@ msgstr "สร้างทีมใหม่"
 msgid "dashboard.default-team-name"
 msgstr "Penpot ของคุณ"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:227, src/app/main/ui/dashboard/team_form.cljs:157
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:229, src/app/main/ui/dashboard/team_form.cljs:156
 msgid "dashboard.delete-team"
 msgstr "ลบทีม"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:329, src/app/main/ui/workspace/main_menu.cljs:738
+#: src/app/main/ui/dashboard/file_menu.cljs:355, src/app/main/ui/workspace/main_menu.cljs:740
 msgid "dashboard.download-binary-file"
 msgstr "ดาวน์โหลดไฟล์ Penpot (.penpot)"
 
-#: src/app/main/ui/dashboard/files.cljs:243, src/app/main/ui/dashboard/projects.cljs:318
+#: src/app/main/ui/dashboard/files.cljs:250, src/app/main/ui/dashboard/projects.cljs:331
 msgid "dashboard.empty-placeholder-drafts-subtitle"
 msgstr "เมื่อสมาชิกโปรเจกต์สร้างแบบร่าง จะปรากฏที่นี่"
 
-#: src/app/main/ui/dashboard/files.cljs:238, src/app/main/ui/dashboard/projects.cljs:313
+#: src/app/main/ui/dashboard/files.cljs:245, src/app/main/ui/dashboard/projects.cljs:326
 msgid "dashboard.empty-placeholder-drafts-title"
 msgstr "ยังไม่มีแบบร่าง"
 
-#: src/app/main/ui/dashboard/deleted.cljs:186, src/app/main/ui/dashboard/files.cljs:244, src/app/main/ui/dashboard/projects.cljs:319
+#: src/app/main/ui/dashboard/deleted.cljs:193, src/app/main/ui/dashboard/files.cljs:251, src/app/main/ui/dashboard/projects.cljs:332
 msgid "dashboard.empty-placeholder-files-subtitle"
 msgstr "เมื่อสมาชิกของโปรเจกต์สร้างไฟล์ จะแสดงผลที่นี่"
 
-#: src/app/main/ui/dashboard/deleted.cljs:183, src/app/main/ui/dashboard/files.cljs:239, src/app/main/ui/dashboard/projects.cljs:314
+#: src/app/main/ui/dashboard/deleted.cljs:190, src/app/main/ui/dashboard/files.cljs:246, src/app/main/ui/dashboard/projects.cljs:327
 msgid "dashboard.empty-placeholder-files-title"
 msgstr "ยังไม่มีไฟล์"
 
-#: src/app/main/ui/dashboard/placeholder.cljs:117
+#: src/app/main/ui/dashboard/placeholder.cljs:119
 #, markdown
 msgid "dashboard.empty-placeholder-libraries"
 msgstr ""
-"ไลบรารีที่เพิ่มให้กับโปรเจกต์จะปรากฏที่นี่ "
-"ลองแชร์ไฟล์ของคุณหรือเพิ่มจาก[ไลบรารีและเทมเพลต](https://penpot.app/"
-"libraries-templates)ของเรา"
+"ไลบรารีที่เพิ่มให้กับโปรเจกต์จะปรากฏที่นี่ ลองแชร์ไฟล์ของคุณหรือเพิ่มจาก[ไลบรารีและเทมเพลต]"
+"(https://penpot.app/libraries-templates)ของเรา"
 
-#: src/app/main/ui/dashboard/placeholder.cljs:113
+#: src/app/main/ui/dashboard/placeholder.cljs:115
 msgid "dashboard.empty-placeholder-libraries-subtitle-viewer-role"
 msgstr "ไลบรารีที่เพิ่มลงในโปรเจกต์จะปรากฏที่นี่"
 
-#: src/app/main/ui/dashboard/placeholder.cljs:110
+#: src/app/main/ui/dashboard/placeholder.cljs:112
 msgid "dashboard.empty-placeholder-libraries-title"
 msgstr "ยังไม่มีไลบรารี"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:279
+#: src/app/main/ui/dashboard/file_menu.cljs:302
 msgid "dashboard.export-binary-multi"
 msgstr "ดาวน์โหลด %s ไฟล์ Penpot (.penpot)"
 
-#: src/app/main/ui/workspace/main_menu.cljs:746
+#: src/app/main/ui/workspace/main_menu.cljs:748
 msgid "dashboard.export-frames"
 msgstr "ส่งออกบอร์ดเป็น PDF"
 
-#: src/app/main/ui/exports/assets.cljs:194
+#: src/app/main/ui/exports/assets.cljs:188
 msgid "dashboard.export-frames.title"
 msgstr "ส่งออกเป็น PDF"
 
-#: src/app/main/ui/workspace/main_menu.cljs:729
+#: src/app/main/ui/workspace/main_menu.cljs:731
 msgid "dashboard.export-shapes"
 msgstr "ส่งออก"
 
-#: src/app/main/ui/exports/assets.cljs:181
+#: src/app/main/ui/exports/assets.cljs:175
 msgid "dashboard.export-shapes.title"
 msgstr "ส่งออกส่วนที่เลือก"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:652
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:666
 msgid "dashboard.fonts.deleted-placeholder"
 msgstr "ฟอนต์ที่หายไป"
 
-#: src/app/main/ui/dashboard/fonts.cljs:528
+#: src/app/main/ui/dashboard/fonts.cljs:552
 msgid "dashboard.fonts.empty-placeholder"
 msgstr "ฟอนต์ที่กำหนดเองที่คุณอัปโหลดจะปรากฏที่นี่"
 
-#: src/app/main/ui/dashboard/fonts.cljs:531
+#: src/app/main/ui/dashboard/fonts.cljs:555
 msgid "dashboard.fonts.empty-placeholder-viewer"
 msgstr "ยังไม่มีฟอนต์ที่กำหนดเอง"
 
-#: src/app/main/ui/dashboard/fonts.cljs:532
+#: src/app/main/ui/dashboard/fonts.cljs:556
 msgid "dashboard.fonts.empty-placeholder-viewer-sub"
 msgstr "เมื่อสมาชิกโปรเจกต์เพิ่มฟอนต์ที่กำหนดเอง จะปรากฏที่นี่"
 
-#: src/app/main/ui/dashboard/fonts.cljs:237
+#: src/app/main/ui/dashboard/fonts.cljs:261
 msgid "dashboard.fonts.fonts-added"
 msgid_plural "dashboard.fonts.fonts-added"
 msgstr[0] "เพิ่มแล้ว %s ฟอนต์"
 
-#: src/app/main/ui/dashboard/fonts.cljs:225
+#: src/app/main/ui/dashboard/fonts.cljs:249
 #, markdown
 msgid "dashboard.fonts.hero-text2"
 msgstr ""
 "คุณควรอัปโหลดเฉพาะฟอนต์ที่คุณเป็นเจ้าของหรือมีสิทธิ์ในการใช้งานใน Penpot "
 "ดูรายละอียดเพิ่มเติมในส่วนเนื้อหาของ[ข้อกำหนดการให้บริการของ Penpot](%s) "
-"นอกจากนี้คุณอาจต้องการอ่านเพิ่มเติมเกี่ยวกับ[ลิขสิทธิ์ฟอนต์](https://www."
-"typography.com/faq)"
+"นอกจากนี้คุณอาจต้องการอ่านเพิ่มเติมเกี่ยวกับ[ลิขสิทธิ์ฟอนต์](https://www.typography.com/faq)"
 
-#: src/app/main/ui/dashboard/fonts.cljs:245
+#: src/app/main/ui/dashboard/fonts.cljs:269
 msgid "dashboard.fonts.upload-all"
 msgstr "อัปโหลดทั้งหมด"
 
-#: src/app/main/ui/dashboard/project_menu.cljs:110
+#: src/app/main/ui/dashboard/project_menu.cljs:126
 msgid "dashboard.import"
 msgstr "นำเข้าไฟล์ Penpot"
 
-#: src/app/main/data/imports.cljs:272, src/app/main/data/imports.cljs:275, src/app/main/ui/dashboard/import.cljs:343
+#: src/app/main/data/imports.cljs:407, src/app/main/data/imports.cljs:410, src/app/main/ui/dashboard/import.cljs:360
 msgid "dashboard.import.analyze-error"
 msgstr "ไม่สามารถนำเข้าไฟล์นี้ได้"
 
-#: src/app/main/ui/dashboard/import.cljs:694
+#: src/app/main/ui/dashboard/import.cljs:741
 msgid "dashboard.import.import-message"
 msgid_plural "dashboard.import.import-message"
 msgstr[0] "นำเข้าสำเร็จแล้ว %s ไฟล์"
 
-#: src/app/main/ui/dashboard/import.cljs:688
+#: src/app/main/ui/dashboard/import.cljs:729
 msgid "dashboard.import.import-warning"
 msgstr "บางไฟล์มีวัตถุที่ไม่ถูกต้อง ซึ่งถูกนำออกให้แล้ว"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:210, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:216, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:221, src/app/main/ui/dashboard/team.cljs:455
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:212, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:218, src/app/main/ui/dashboard/organization_team_switch_menus.cljs:223, src/app/main/ui/dashboard/team.cljs:490
 msgid "dashboard.leave-team"
 msgstr "ออกจากทีม"
 
@@ -360,7 +357,7 @@ msgstr "ออกจากทีม"
 msgid "dashboard.libraries-and-templates"
 msgstr "ไลบรารีและเทมเพลต"
 
-#: src/app/main/ui/dashboard/import.cljs:937, src/app/main/ui/workspace/libraries.cljs:281
+#: src/app/main/ui/dashboard/import.cljs:1016, src/app/main/ui/workspace/libraries.cljs:360
 msgid "dashboard.libraries-and-templates.import-error"
 msgstr "พบปัญหาในการนำเข้าเทมเพลต เทมเพลตนี้จึงไม่ถูกนำเข้า"
 
@@ -368,39 +365,39 @@ msgstr "พบปัญหาในการนำเข้าเทมเพล
 msgid "dashboard.libraries-title"
 msgstr "ไลบรารี"
 
-#: src/app/main/ui/dashboard/placeholder.cljs:142
+#: src/app/main/ui/dashboard/placeholder.cljs:144
 msgid "dashboard.loading-files"
 msgstr "กำลังโหลดไฟล์ของคุณ…"
 
-#: src/app/main/ui/dashboard/fonts.cljs:520
+#: src/app/main/ui/dashboard/fonts.cljs:544
 msgid "dashboard.loading-fonts"
 msgstr "กำลังโหลดฟอนต์ของคุณ…"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:308, src/app/main/ui/dashboard/project_menu.cljs:101
+#: src/app/main/ui/dashboard/file_menu.cljs:331, src/app/main/ui/dashboard/project_menu.cljs:112
 msgid "dashboard.move-to"
 msgstr "ย้ายไปยัง"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:272
+#: src/app/main/ui/dashboard/file_menu.cljs:291
 msgid "dashboard.move-to-multi"
 msgstr "ย้าน %s ไฟล์ไปยัง"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:73
+#: src/app/main/ui/dashboard/file_menu.cljs:75
 msgid "dashboard.move-to-other-team"
 msgstr "ย้ายไปยังทีมอื่น"
 
-#: src/app/main/ui/dashboard/files.cljs:127, src/app/main/ui/dashboard/projects.cljs:268
+#: src/app/main/ui/dashboard/files.cljs:129, src/app/main/ui/dashboard/projects.cljs:279
 msgid "dashboard.new-file"
 msgstr "+ สร้างไฟล์ใหม่"
 
-#: src/app/main/data/dashboard.cljs:524, src/app/main/data/dashboard.cljs:636
+#: src/app/main/data/dashboard.cljs:553, src/app/main/data/dashboard.cljs:729
 msgid "dashboard.new-file-prefix"
 msgstr "สร้างไฟล์ใหม่"
 
-#: src/app/main/ui/dashboard/projects.cljs:67
+#: src/app/main/ui/dashboard/projects.cljs:69
 msgid "dashboard.new-project"
 msgstr "+ สร้างโปรเจกต์ใหม่"
 
-#: src/app/main/data/dashboard.cljs:269, src/app/main/data/dashboard.cljs:639
+#: src/app/main/data/dashboard.cljs:275, src/app/main/data/dashboard.cljs:732
 msgid "dashboard.new-project-prefix"
 msgstr "สร้างโปรเจกต์ใหม่"
 
@@ -408,87 +405,87 @@ msgstr "สร้างโปรเจกต์ใหม่"
 msgid "dashboard.notifications.email-changed-successfully"
 msgstr "อัปเดตอีเมลสำเร็จแล้ว"
 
-#: src/app/main/ui/settings/password.cljs:52
+#: src/app/main/ui/settings/password.cljs:54
 msgid "dashboard.notifications.password-saved"
 msgstr "บันทึกรหัสผ่านแล้ว"
 
-#: src/app/main/ui/dashboard/file_menu.cljs:294
+#: src/app/main/ui/dashboard/file_menu.cljs:317
 msgid "dashboard.open-in-new-tab"
 msgstr "เปิดไฟล์ในแท็บใหม่"
 
-#: src/app/main/ui/dashboard/deleted.cljs:167, src/app/main/ui/dashboard/files.cljs:153, src/app/main/ui/dashboard/grid.cljs:441, src/app/main/ui/dashboard/grid.cljs:452, src/app/main/ui/dashboard/grid.cljs:494, src/app/main/ui/dashboard/projects.cljs:226, src/app/main/ui/dashboard/projects.cljs:283, src/app/main/ui/dashboard/sidebar.cljs:143
+#: src/app/main/ui/dashboard/deleted.cljs:172, src/app/main/ui/dashboard/files.cljs:157, src/app/main/ui/dashboard/grid.cljs:503, src/app/main/ui/dashboard/grid.cljs:514, src/app/main/ui/dashboard/grid.cljs:557, src/app/main/ui/dashboard/projects.cljs:237, src/app/main/ui/dashboard/projects.cljs:296, src/app/main/ui/dashboard/sidebar.cljs:143
 msgid "dashboard.options"
 msgstr "ตัวเลือก"
 
-#: src/app/main/ui/settings/password.cljs:112, src/app/main/ui/settings/password.cljs:126
+#: src/app/main/ui/settings/password.cljs:114, src/app/main/ui/settings/password.cljs:132
 msgid "dashboard.password-change"
 msgstr "เปลี่ยนรหัสผ่าน"
 
-#: src/app/main/data/common.cljs:194
+#: src/app/main/data/common.cljs:196
 msgid "dashboard.permissions-change.admin"
 msgstr "คุณเป็นแอดมินในทีมนี้แล้ว"
 
-#: src/app/main/data/common.cljs:193
+#: src/app/main/data/common.cljs:195
 msgid "dashboard.permissions-change.editor"
 msgstr "คุณเป็นเอดิเตอร์ในทีมนี้แล้ว"
 
-#: src/app/main/data/common.cljs:195
+#: src/app/main/data/common.cljs:197
 msgid "dashboard.permissions-change.owner"
 msgstr "คุณเป็นเจ้าของในทีมนี้แล้ว"
 
-#: src/app/main/ui/settings/profile.cljs:82
+#: src/app/main/ui/settings/profile.cljs:83
 msgid "dashboard.save-settings"
 msgstr "บันทึกการตั้งค่า"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:215, src/app/main/ui/dashboard/sidebar.cljs:216, src/app/main/ui/ds/controls/shared/searchable_options_dropdown.cljs:140
+#: src/app/main/ui/dashboard/sidebar.cljs:219, src/app/main/ui/dashboard/sidebar.cljs:220, src/app/main/ui/ds/controls/shared/searchable_options_dropdown.cljs:140
 msgid "dashboard.search-placeholder"
 msgstr "ค้นหา…"
 
-#: src/app/main/ui/settings/options.cljs:69
+#: src/app/main/ui/settings/options.cljs:70
 msgid "dashboard.select-ui-language"
 msgstr "เลือกภาษาของ UI"
 
-#: src/app/main/ui/settings/options.cljs:79
+#: src/app/main/ui/settings/options.cljs:80
 msgid "dashboard.select-ui-theme"
 msgstr "เลือกธีม"
 
-#: src/app/main/ui/dashboard/projects.cljs:297
+#: src/app/main/ui/dashboard/projects.cljs:310
 msgid "dashboard.show-all-files"
 msgstr "แสดงไฟล์ทั้งหมด"
 
-#: src/app/main/ui/dashboard/team.cljs:1682
+#: src/app/main/ui/dashboard/team.cljs:1750
 msgid "dashboard.team-info"
 msgstr "ข้อมูลของทีม"
 
-#: src/app/main/ui/dashboard/team.cljs:1728
+#: src/app/main/ui/dashboard/team.cljs:1799
 msgid "dashboard.team-members"
 msgstr "สมาชิกของทีม"
 
-#: src/app/main/ui/dashboard/team.cljs:1744
+#: src/app/main/ui/dashboard/team.cljs:1815
 msgid "dashboard.team-projects"
 msgstr "โปรเจกต์ของทีม"
 
-#: src/app/main/ui/settings/options.cljs:77
+#: src/app/main/ui/settings/options.cljs:78
 msgid "dashboard.theme-change"
 msgstr "ธีมของ UI"
 
-#: src/app/main/ui/dashboard/search.cljs:63
+#: src/app/main/ui/dashboard/search.cljs:65
 msgid "dashboard.title-search"
 msgstr "ผลการค้นหา"
 
-#: src/app/main/ui/settings/options.cljs:88
+#: src/app/main/ui/settings/options.cljs:89
 msgid "dashboard.update-settings"
 msgstr "อัปเดตการตั้งค่า"
 
-#: src/app/main/ui/dashboard/team.cljs:1399
+#: src/app/main/ui/dashboard/team.cljs:1467
 msgid "dashboard.webhooks.content-type"
 msgstr "ประเภทเนื้อหา"
 
-#: src/app/main/ui/dashboard/team.cljs:1433
+#: src/app/main/ui/dashboard/team.cljs:1502
 msgid "dashboard.webhooks.create"
 msgstr "สร้าง Webhook"
 
-#: src/app/main/ui/dashboard/team.cljs:1331
+#: src/app/main/ui/dashboard/team.cljs:1404
 msgid "dashboard.webhooks.create.success"
 msgstr "สร้าง Webhook แล้ว"
 
@@ -496,31 +493,31 @@ msgstr "สร้าง Webhook แล้ว"
 msgid "dashboard.your-account-title"
 msgstr "บัญชีของคุณ"
 
-#: src/app/main/ui/settings/profile.cljs:72
+#: src/app/main/ui/settings/profile.cljs:73
 msgid "dashboard.your-email"
 msgstr "อีเมล"
 
-#: src/app/main/ui/settings/profile.cljs:64
+#: src/app/main/ui/settings/profile.cljs:65
 msgid "dashboard.your-name"
 msgstr "ชื่อของคุณ"
 
-#: src/app/main/ui/workspace/plugins.cljs:443, src/app/main/ui/workspace/plugins.cljs:508
+#: src/app/main/ui/workspace/plugins.cljs:445, src/app/main/ui/workspace/plugins.cljs:506
 msgid "ds.confirm-allow"
 msgstr "อนุญาต"
 
-#: src/app/main/ui/comments.cljs:719, src/app/main/ui/confirm.cljs:43, src/app/main/ui/settings/subscription.cljs:331, src/app/main/ui/settings/subscription.cljs:364, src/app/main/ui/settings/subscription.cljs:869, src/app/main/ui/settings/subscription.cljs:920, src/app/main/ui/settings/subscription.cljs:930, src/app/main/ui/workspace/plugins.cljs:438, src/app/main/ui/workspace/plugins.cljs:503
+#: src/app/main/ui/comments.cljs:719, src/app/main/ui/confirm.cljs:40, src/app/main/ui/settings/subscription.cljs:334, src/app/main/ui/settings/subscription.cljs:365, src/app/main/ui/settings/subscription.cljs:858, src/app/main/ui/settings/subscription.cljs:916, src/app/main/ui/workspace/plugins.cljs:440, src/app/main/ui/workspace/plugins.cljs:501
 msgid "ds.confirm-cancel"
 msgstr "ยกเลิก"
 
-#: src/app/main/ui/auth/register.cljs:111, src/app/main/ui/auth/verify_token.cljs:121, src/app/main/ui/settings/change_email.cljs:30
+#: src/app/main/ui/auth/register.cljs:111, src/app/main/ui/auth/verify_token.cljs:121, src/app/main/ui/settings/change_email.cljs:31
 msgid "errors.email-already-exists"
 msgstr "อีเมลถูกใช้ไปแล้ว"
 
-#: src/app/main/data/auth.cljs:346, src/app/main/ui/auth/register.cljs:99, src/app/main/ui/dashboard/team.cljs:227
+#: src/app/main/data/auth.cljs:411, src/app/main/ui/auth/register.cljs:99, src/app/main/ui/dashboard/team.cljs:253
 msgid "errors.email-domain-not-allowed"
 msgstr "โดเมนนี้ไม่ได้รับอนุญาต"
 
-#: ../common/src/app/common/schema.cljc:1068
+#: ../common/src/app/common/schema.cljc:1076
 msgid "errors.field-min-length"
 msgstr "ต้องมีอย่างน้อย 1 ตัวอักษร"
 
@@ -528,11 +525,11 @@ msgstr "ต้องมีอย่างน้อย 1 ตัวอักษร
 msgid "errors.invalid-color"
 msgstr "สีไม่ถูกต้อง"
 
-#: src/app/main/ui/auth/login.cljs:67, ../common/src/app/common/schema.cljc:497
+#: src/app/main/ui/auth/login.cljs:67, ../common/src/app/common/schema.cljc:505
 msgid "errors.invalid-email"
 msgstr "กรุณาใส่อีเมลที่ถูกต้อง"
 
-#: ../common/src/app/common/schema.cljc:1092
+#: ../common/src/app/common/schema.cljc:1100
 msgid "errors.password-too-short"
 msgstr "รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร"
 
@@ -540,11 +537,11 @@ msgstr "รหัสผ่านต้องมีอย่างน้อย 8 
 msgid "errors.wrong-credentials"
 msgstr "อีเมลหรือรหัสผ่านไม่ถูกต้อง"
 
-#: src/app/main/ui/settings/password.cljs:25
+#: src/app/main/ui/settings/password.cljs:27
 msgid "errors.wrong-old-password"
 msgstr "รหัสผ่านเดิมไม่ถูกต้อง"
 
-#: src/app/main/ui/settings/feedback.cljs:152
+#: src/app/main/ui/settings/feedback.cljs:153
 msgid "feedback.discourse-title"
 msgstr "ชุมชน Penpot"
 
@@ -552,11 +549,11 @@ msgstr "ชุมชน Penpot"
 msgid "inspect.attributes.shadow"
 msgstr "เงา"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:656, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:662
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:670, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:676
 msgid "inspect.attributes.typography.font-size"
 msgstr "ขนาดฟอนต์"
 
-#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:729, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:740
+#: src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:724, src/app/main/ui/workspace/sidebar/options/menus/typography.cljs:735
 msgid "inspect.attributes.typography.letter-spacing"
 msgstr "ระยะห่างระหว่างตัวอักษร"
 
@@ -572,19 +569,19 @@ msgstr "SVG"
 msgid "labels.code"
 msgstr "โคด"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:472, src/app/main/ui/workspace/main_menu.cljs:166
+#: src/app/main/ui/dashboard/sidebar.cljs:478, src/app/main/ui/workspace/main_menu.cljs:168
 msgid "labels.community"
 msgstr "ชุมชน"
 
-#: src/app/main/ui/settings/password.cljs:109
+#: src/app/main/ui/settings/password.cljs:111
 msgid "labels.confirm-password"
 msgstr "ยืนยันรหัสผ่าน"
 
-#: src/app/main/ui/dashboard/team.cljs:760
+#: src/app/main/ui/dashboard/team.cljs:807
 msgid "labels.copy-invitation-link"
 msgstr "คัดลอกลิงก์"
 
-#: src/app/main/ui/dashboard/team_form.cljs:120, src/app/main/ui/dashboard/team_form.cljs:143, src/app/main/ui/dashboard/team_form.cljs:155
+#: src/app/main/data/team.cljs:161, src/app/main/ui/dashboard/team_form.cljs:122, src/app/main/ui/dashboard/team_form.cljs:140, src/app/main/ui/dashboard/team_form.cljs:154
 msgid "labels.create-team"
 msgstr "สร้างทีมใหม่"
 
@@ -592,63 +589,63 @@ msgstr "สร้างทีมใหม่"
 msgid "labels.dashboard"
 msgstr "แดชบอร์ด"
 
-#: src/app/main/ui/comments.cljs:1043, src/app/main/ui/dashboard/fonts.cljs:297, src/app/main/ui/dashboard/import.cljs:313, src/app/main/ui/dashboard/team.cljs:1452, src/app/main/ui/viewer/header.cljs:201, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:222, src/app/main/ui/workspace/tokens/themes.cljs:55
+#: src/app/main/ui/comments.cljs:1043, src/app/main/ui/dashboard/fonts.cljs:321, src/app/main/ui/dashboard/import.cljs:330, src/app/main/ui/dashboard/team.cljs:1521, src/app/main/ui/viewer/header.cljs:254, src/app/main/ui/workspace/sidebar/options/menus/component.cljs:223, src/app/main/ui/workspace/tokens/themes.cljs:55
 msgid "labels.edit"
 msgstr "แก้ไข"
 
-#: src/app/main/ui/dashboard/team.cljs:148, src/app/main/ui/dashboard/team.cljs:392, src/app/main/ui/dashboard/team.cljs:418, src/app/main/ui/dashboard/team.cljs:668, src/app/main/ui/dashboard/team.cljs:705, src/app/main/ui/dashboard/team.cljs:888, src/app/main/ui/onboarding/team_choice.cljs:71
+#: src/app/main/ui/dashboard/team.cljs:174, src/app/main/ui/dashboard/team.cljs:427, src/app/main/ui/dashboard/team.cljs:453, src/app/main/ui/dashboard/team.cljs:705, src/app/main/ui/dashboard/team.cljs:742, src/app/main/ui/dashboard/team.cljs:939, src/app/main/ui/onboarding/team_choice.cljs:71
 msgid "labels.editor"
 msgstr "เอดิเตอร์"
 
-#: src/app/main/ui/exports/assets.cljs:165, src/app/main/ui/settings/shortcuts.cljs:599, src/app/main/ui/workspace/tokens/sidebar.cljs:145
+#: src/app/main/ui/exports/assets.cljs:159, src/app/main/ui/settings/shortcuts.cljs:600, src/app/main/ui/workspace/tokens/sidebar.cljs:157
 msgid "labels.export"
 msgstr "ส่งออก"
 
-#: src/app/main/ui/onboarding/questions.cljs:156
+#: src/app/main/ui/onboarding/questions.cljs:155
 msgid "labels.figma"
 msgstr "Figma"
 
-#: src/app/main/ui/dashboard/fonts.cljs:82, src/app/main/ui/dashboard/sidebar.cljs:367
+#: src/app/main/ui/dashboard/fonts.cljs:109, src/app/main/ui/dashboard/sidebar.cljs:371
 msgid "labels.fonts"
 msgstr "ฟอนต์"
 
-#: src/app/main/ui/onboarding/questions.cljs:87
+#: src/app/main/ui/onboarding/questions.cljs:86
 msgid "labels.graphic-design"
 msgstr "กราฟิกดีไซน์"
 
-#: src/app/main/ui/settings/options.cljs:64
+#: src/app/main/ui/settings/options.cljs:65
 msgid "labels.language"
 msgstr "ภาษา"
 
-#: src/app/main/ui/workspace/main_menu.cljs:193
+#: src/app/main/ui/workspace/main_menu.cljs:195
 msgid "labels.libraries-and-templates"
 msgstr "ไลบรารีและเทมเพลต"
 
-#: src/app/main/ui/auth/verify_token.cljs:137, src/app/main/ui/dashboard/fonts.cljs:519, src/app/main/ui/dashboard/grid.cljs:127, src/app/main/ui/dashboard/grid.cljs:143, src/app/main/ui/dashboard/placeholder.cljs:139, src/app/main/ui/ds/product/loader.cljs:85, src/app/main/ui/mcp_authorize.cljs:140, src/app/main/ui/nitrate/entry.cljs:26, src/app/main/ui/static.cljs:694, src/app/main/ui/viewer.cljs:652, src/app/main/ui/workspace/sidebar/assets/file_library.cljs:263, src/app/main/ui/workspace.cljs:132
+#: src/app/main/ui/auth/verify_token.cljs:137, src/app/main/ui/dashboard/fonts.cljs:543, src/app/main/ui/dashboard/grid.cljs:151, src/app/main/ui/dashboard/grid.cljs:214, src/app/main/ui/dashboard/placeholder.cljs:141, src/app/main/ui/ds/product/loader.cljs:85, src/app/main/ui/exports/preview.cljs:102, src/app/main/ui/mcp_authorize.cljs:140, src/app/main/ui/nitrate/entry.cljs:26, src/app/main/ui/static.cljs:725, src/app/main/ui/viewer.cljs:688, src/app/main/ui/workspace/sidebar/assets/file_library.cljs:263, src/app/main/ui/workspace.cljs:136
 msgid "labels.loading"
 msgstr "กำลังโหลด…"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:742
+#: src/app/main/ui/dashboard/sidebar.cljs:748
 msgid "labels.logout"
 msgstr "ลงชื่อออก"
 
-#: src/app/main/ui/dashboard/team.cljs:614
+#: src/app/main/ui/dashboard/team.cljs:651
 msgid "labels.member"
 msgstr "สมาชิก"
 
-#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:181, src/app/main/ui/dashboard/team.cljs:101, src/app/main/ui/dashboard/team.cljs:111
+#: src/app/main/ui/dashboard/organization_team_switch_menus.cljs:181, src/app/main/ui/dashboard/team.cljs:116, src/app/main/ui/dashboard/team.cljs:128
 msgid "labels.members"
 msgstr "สมาชิก"
 
-#: src/app/main/ui/settings/password.cljs:102
+#: src/app/main/ui/settings/password.cljs:104
 msgid "labels.new-password"
 msgstr "รหัสผ่านใหม่"
 
-#: src/app/main/ui/settings/password.cljs:95
+#: src/app/main/ui/settings/password.cljs:97
 msgid "labels.old-password"
 msgstr "รหัสผ่านเดิม"
 
-#: src/app/main/ui/dashboard/team.cljs:390, src/app/main/ui/dashboard/team.cljs:425, src/app/main/ui/dashboard/team.cljs:666, src/app/main/ui/dashboard/team.cljs:886, src/app/main/ui/dashboard/team.cljs:1734
+#: src/app/main/ui/dashboard/team.cljs:425, src/app/main/ui/dashboard/team.cljs:460, src/app/main/ui/dashboard/team.cljs:703, src/app/main/ui/dashboard/team.cljs:937, src/app/main/ui/dashboard/team.cljs:1805
 msgid "labels.owner"
 msgstr "เจ้าของ"
 
@@ -656,10 +653,10 @@ msgstr "เจ้าของ"
 msgid "labels.password"
 msgstr "รหัสผ่าน"
 
-#: src/app/main/ui/settings/profile.cljs:162, src/app/main/ui/settings/sidebar.cljs:92
+#: src/app/main/ui/settings/profile.cljs:164, src/app/main/ui/settings/sidebar.cljs:92
 msgid "labels.profile"
 msgstr "โปรไฟล์"
 
-#: src/app/main/ui/dashboard/sidebar.cljs:348
+#: src/app/main/ui/dashboard/sidebar.cljs:352
 msgid "labels.projects"
 msgstr "โปรเจกต์"

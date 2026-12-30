@@ -813,11 +813,19 @@
                                 (some-> (get token-applied :id)
                                         (dm/str)))
                 label       (or (get token :name) applied-token-name)
-                token-value (or (get token :resolved-value)
-                                (fmt/format-number (or (mf/ref-val last-value*) value)))
-                token-value (if (and (some? id) (= name :opacity))
-                              (* 100 token-value)
-                              token-value)]
+                resolved    (get token :resolved-value)
+                ;; A resolved opacity is a fraction. A broken token has no
+                ;; resolved value: the field shows its own value, which is
+                ;; a percentage already.
+                token-value (cond
+                              (nil? resolved)
+                              (fmt/format-number (or (mf/ref-val last-value*) value))
+
+                              (= name :opacity)
+                              (* 100 resolved)
+
+                              :else
+                              resolved)]
             (mf/spread-props props
                              {:id id
                               :label label

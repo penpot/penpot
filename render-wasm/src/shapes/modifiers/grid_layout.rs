@@ -96,7 +96,7 @@ fn calculate_sized_tracks(
         &grid_data.rows
     };
 
-    let mut tracks = init_tracks(grid_tracks, layout_size);
+    let mut tracks = init_tracks(grid_tracks, layout_size, auto_layout);
     set_auto_base_size(is_column, &mut tracks, cells, shapes, bounds);
     set_auto_multi_span(is_column, &mut tracks, cells, shapes, bounds);
     set_flex_multi_span(is_column, layout_data, &mut tracks, cells, shapes, bounds);
@@ -118,39 +118,120 @@ fn calculate_sized_tracks(
     tracks
 }
 
-fn init_tracks(track: &[GridTrack], size: f32) -> Vec<TrackData> {
+/// The tracks of one axis at their initial sizes. A grid that hugs its
+/// content along the axis sizes its percent tracks by their content, as
+/// their percentages would depend on its own size.
+fn init_tracks(track: &[GridTrack], size: f32, auto_layout: bool) -> Vec<TrackData> {
     track
         .iter()
         .map(|t| {
-            let (size, max_size) = match t.track_type {
+            let track_type = if auto_layout && t.track_type == GridTrackType::Percent {
+                GridTrackType::Auto
+            } else {
+                t.track_type
+            };
+            let (size, max_size) = match track_type {
                 GridTrackType::Fixed => (t.value, t.value),
                 GridTrackType::Percent => (size * t.value / 100.0, size * t.value / 100.0),
                 _ => (MIN_SIZE, MAX_SIZE),
             };
             TrackData {
-                track_type: t.track_type,
+                track_type,
                 value: t.value,
                 size,
                 max_size,
-                anchor_start: Point::default(),
-                anchor_end: Point::default(),
+                anchor_start: Point::new(0.0, 0.0),
+                anchor_end: Point::new(0.0, 0.0),
             }
         })
         .collect()
 }
 
-fn min_size(column: bool, shape: &Shape, bounds: &FxHashMap<Uuid, Bounds>) -> f32 {
-    if column && shape.is_layout_horizontal_fill() {
-        shape.layout_item.and_then(|i| i.min_w).unwrap_or(MIN_SIZE)
-    } else if !column && shape.is_layout_vertical_fill() {
-        shape.layout_item.and_then(|i| i.min_h).unwrap_or(MIN_SIZE)
+/// The size a grid `shape` needs along an axis to hold its content: its
+/// tracks at the sizes its children need, with its paddings and gaps, as it
+/// sizes itself when it hugs. None when `shape` is no grid.
+fn grid_content_size(
+    column: bool,
+    shape: &Shape,
+    shapes: ShapesPoolRef,
+    bounds: &FxHashMap<Uuid, Bounds>,
+) -> Option<f32> {
+    let Type::Frame(Frame {
+        layout: Some(Layout::GridLayout(layout_data, grid_data)),
+        ..
+    }) = &shape.shape_type
+    else {
+        return None;
+    };
+    let (track_defs, padding, gap) = if column {
+        (
+            &grid_data.columns,
+            layout_data.padding_left + layout_data.padding_right,
+            layout_data.column_gap,
+        )
+    } else {
+        (
+            &grid_data.rows,
+            layout_data.padding_top + layout_data.padding_bottom,
+            layout_data.row_gap,
+        )
+    };
+    let mut tracks = init_tracks(track_defs, 0.0, true);
+    set_auto_base_size(column, &mut tracks, &grid_data.cells, shapes, bounds);
+    set_auto_multi_span(column, &mut tracks, &grid_data.cells, shapes, bounds);
+    set_flex_multi_span(
+        column,
+        layout_data,
+        &mut tracks,
+        &grid_data.cells,
+        shapes,
+        bounds,
+    );
+    set_fr_value(column, layout_data, &mut tracks, 0.0, true);
+    let size = tracks.iter().map(|t| t.size).sum::<f32>()
+        + padding
+        + tracks.len().saturating_sub(1) as f32 * gap;
+    Some(size)
+}
+
+/// The size a track takes for `shape` along its axis: that of its margin box,
+/// as CSS sizes tracks. A fill child takes its minimum size, and a fill grid
+/// at least the size its content needs.
+fn min_size(
+    column: bool,
+    shape: &Shape,
+    shapes: ShapesPoolRef,
+    bounds: &FxHashMap<Uuid, Bounds>,
+) -> f32 {
+    let margins = shape
+        .layout_item
+        .map(|i| {
+            if column {
+                i.margin_left + i.margin_right
+            } else {
+                i.margin_top + i.margin_bottom
+            }
+        })
+        .unwrap_or(0.0);
+    let fill = if column {
+        shape.is_layout_horizontal_fill()
+    } else {
+        shape.is_layout_vertical_fill()
+    };
+    let size = if fill {
+        let min = shape
+            .layout_item
+            .and_then(|i| if column { i.min_w } else { i.min_h })
+            .unwrap_or(MIN_SIZE);
+        grid_content_size(column, shape, shapes, bounds).map_or(min, |content| min.max(content))
     } else if column {
         let bounds = bounds.find(shape);
         bounds.width()
     } else {
         let bounds = bounds.find(shape);
         bounds.height()
-    }
+    };
+    size + margins
 }
 
 // Go through cells to adjust auto sizes for span=1. Base is the max of its children
@@ -183,7 +264,7 @@ fn set_auto_base_size(
             continue;
         };
 
-        let min_size = min_size(column, shape, bounds);
+        let min_size = min_size(column, shape, shapes, bounds);
         track.size = f32::max(track.size, min_size);
     }
 }
@@ -240,7 +321,7 @@ fn set_auto_multi_span(
         };
 
         // Retrieve the value we need to distribute (fixed cell size minus gaps)
-        let mut dist = min_size(column, child, bounds);
+        let mut dist = min_size(column, child, shapes, bounds);
         let mut num_auto = 0;
 
         let (start, end) = track_index(column, cell);
@@ -324,7 +405,7 @@ fn set_flex_multi_span(
         // Retrieve the value we need to distribute (fixed cell size minus gaps)
         let (start, end) = track_index(column, cell);
         let gaps = (end - start - 1) as f32 * gap_value;
-        let mut dist = min_size(column, child, bounds) - gaps;
+        let mut dist = min_size(column, child, shapes, bounds) - gaps;
         let mut num_flex = 0.0;
 
         // Distribute the size between the tracks that already have a set value
@@ -449,10 +530,12 @@ fn stretch_tracks(
         return;
     }
 
+    // An empty track list has no gap
+    let gaps = tracks.len().saturating_sub(1) as f32;
     let tot_gap: f32 = if column {
-        layout_data.column_gap * (tracks.len() - 1) as f32
+        layout_data.column_gap * gaps
     } else {
-        layout_data.row_gap * (tracks.len() - 1) as f32
+        layout_data.row_gap * gaps
     };
 
     // Total size already used
@@ -536,6 +619,8 @@ fn assign_anchors(
             let effective_gap = (pad_size - tot_track_length) / tracks.len() as f32;
             (padding_start + effective_gap / 2.0, effective_gap)
         }
+        // Fewer than two tracks leave no space between them to share
+        AlignContent::SpaceBetween if tracks.len() < 2 => (padding_start, gap),
         AlignContent::SpaceBetween => (
             padding_start,
             f32::max(
@@ -687,12 +772,25 @@ pub fn grid_cell_data<'a>(
     )
 }
 
+// Returns `(h, v)` such that `p = hv * h + vv * v`: the coordinates of `p` along the
+// frame's unit axes. The axes need not be perpendicular, as in a skewed frame.
+fn frame_coords(p: &Point, hv: Vector, vv: Vector) -> (f32, f32) {
+    let det = hv.x * vv.y - hv.y * vv.x;
+    if det.abs() < f32::EPSILON {
+        return (hv.x * p.x + hv.y * p.y, vv.x * p.x + vv.y * p.y);
+    }
+    (
+        (p.x * vv.y - p.y * vv.x) / det,
+        (hv.x * p.y - hv.y * p.x) / det,
+    )
+}
+
 // Returns `(h_min, v_min, h_size, v_size)` — the child's bounding box expressed in the
-// layout frame's own coordinate system (projected onto its `hv`/`vv` unit vectors).
+// layout frame's own coordinate system (its coordinates along the `hv`/`vv` unit vectors).
 //
 // Using the frame axes rather than screen x/y is necessary when the parent grid frame
-// is itself rotated: in that case `max_x - min_x` is the screen-AABB width, which
-// differs from the width measured along the frame's horizontal axis.
+// is itself rotated or skewed: in that case `max_x - min_x` is the screen-AABB width,
+// which differs from the width measured along the frame's horizontal axis.
 fn child_frame_aabb(child_bounds: &Bounds, hv: Vector, vv: Vector) -> (f32, f32, f32, f32) {
     let corners = child_bounds.points();
     let mut h_min = f32::INFINITY;
@@ -700,8 +798,7 @@ fn child_frame_aabb(child_bounds: &Bounds, hv: Vector, vv: Vector) -> (f32, f32,
     let mut v_min = f32::INFINITY;
     let mut v_max = f32::NEG_INFINITY;
     for p in &corners {
-        let h = hv.x * p.x + hv.y * p.y;
-        let v = vv.x * p.x + vv.y * p.y;
+        let (h, v) = frame_coords(p, hv, vv);
         if h < h_min {
             h_min = h;
         }
@@ -716,6 +813,31 @@ fn child_frame_aabb(child_bounds: &Bounds, hv: Vector, vv: Vector) -> (f32, f32,
         }
     }
     (h_min, v_min, h_max - h_min, v_max - v_min)
+}
+
+/// Where a child sits in its cell along one axis.
+#[derive(Clone, Copy)]
+enum CellAlignment {
+    Start,
+    Center,
+    End,
+}
+
+/// The offset of a child of `child_size` in a cell of `cell_size` along one
+/// axis, as CSS places its margin box: after its start margin, centered with
+/// its margins, or before its end margin.
+fn cell_offset(
+    alignment: CellAlignment,
+    cell_size: f32,
+    child_size: f32,
+    margin_start: f32,
+    margin_end: f32,
+) -> f32 {
+    match alignment {
+        CellAlignment::Start => margin_start,
+        CellAlignment::Center => (cell_size - child_size + margin_start - margin_end) / 2.0,
+        CellAlignment::End => cell_size - child_size - margin_end,
+    }
 }
 
 fn child_position(
@@ -739,14 +861,15 @@ fn child_position(
     // reduces to max_x-min_x / max_y-min_y, so non-rotated layouts are unaffected.
     let (_, _, child_width, child_height) = child_frame_aabb(child_bounds, hv, vv);
 
-    let vpos = match (cell.align_self, layout_data.align_items) {
-        (Some(AlignSelf::Start), _) => margin_top,
-        (Some(AlignSelf::Center), _) => (cell.height - child_height) / 2.0,
-        (Some(AlignSelf::End), _) => margin_bottom + cell.height - child_height,
-        (_, AlignItems::Center) => (cell.height - child_height) / 2.0,
-        (_, AlignItems::End) => margin_bottom + cell.height - child_height,
-        _ => margin_top,
+    let valign = match (cell.align_self, layout_data.align_items) {
+        (Some(AlignSelf::Start), _) => CellAlignment::Start,
+        (Some(AlignSelf::Center), _) => CellAlignment::Center,
+        (Some(AlignSelf::End), _) => CellAlignment::End,
+        (_, AlignItems::Center) => CellAlignment::Center,
+        (_, AlignItems::End) => CellAlignment::End,
+        _ => CellAlignment::Start,
     };
+    let vpos = cell_offset(valign, cell.height, child_height, margin_top, margin_bottom);
 
     let vpos = if child.is_layout_vertical_fill() {
         margin_top
@@ -754,14 +877,15 @@ fn child_position(
         vpos
     };
 
-    let hpos = match (cell.justify_self, layout_data.justify_items) {
-        (Some(JustifySelf::Start), _) => margin_left,
-        (Some(JustifySelf::Center), _) => (cell.width - child_width) / 2.0,
-        (Some(JustifySelf::End), _) => margin_right + cell.width - child_width,
-        (_, JustifyItems::Center) => (cell.width - child_width) / 2.0,
-        (_, JustifyItems::End) => margin_right + cell.width - child_width,
-        _ => margin_left,
+    let halign = match (cell.justify_self, layout_data.justify_items) {
+        (Some(JustifySelf::Start), _) => CellAlignment::Start,
+        (Some(JustifySelf::Center), _) => CellAlignment::Center,
+        (Some(JustifySelf::End), _) => CellAlignment::End,
+        (_, JustifyItems::Center) => CellAlignment::Center,
+        (_, JustifyItems::End) => CellAlignment::End,
+        _ => CellAlignment::Start,
     };
+    let hpos = cell_offset(halign, cell.width, child_width, margin_left, margin_right);
 
     let hpos = if child.is_layout_horizontal_fill() {
         margin_left
@@ -853,15 +977,14 @@ fn place_child(
     // For a rotated parent frame, (min_x, min_y) is wrong because it is the
     // screen-AABB corner, not the frame-axis-aligned corner.
     // child_ref = h_min * hv + v_min * vv gives the world-space point whose
-    // projections onto hv/vv are the child's minima along those axes —
+    // frame coordinates are the child's minima along those axes —
     // the "top-left in frame coordinates".
     //
     // For fill axes, resize_matrix scales local-x/y by (new_w / child_bounds.width())
     // anchored at nw. This shifts h_min/v_min: the post-resize minimum is
     //   h_min_new = nw_h + (h_min - nw_h) * scale_w
     // We must translate FROM this post-resize minimum, not the pre-resize one.
-    let nw_h = hv.x * child_bounds.nw.x + hv.y * child_bounds.nw.y;
-    let nw_v = vv.x * child_bounds.nw.x + vv.y * child_bounds.nw.y;
+    let (nw_h, nw_v) = frame_coords(&child_bounds.nw, hv, vv);
     let h_anchor = if child.is_layout_horizontal_fill() && child_bounds.width() > MIN_SIZE {
         let scale_w = new_width / child_bounds.width();
         nw_h + (h_min - nw_h) * scale_w
@@ -1250,5 +1373,194 @@ mod tests {
         set_fr_value(false, &layout_data(), &mut tracks, 0.0, false);
 
         assert!(tracks.iter().all(|t| t.size == 0.0));
+    }
+
+    fn space_between_layout() -> LayoutData {
+        LayoutData {
+            align_items: AlignItems::Start,
+            align_content: AlignContent::SpaceBetween,
+            justify_items: JustifyItems::Start,
+            justify_content: JustifyContent::SpaceBetween,
+            padding_top: 0.0,
+            padding_right: 0.0,
+            padding_bottom: 0.0,
+            padding_left: 0.0,
+            row_gap: 4.0,
+            column_gap: 4.0,
+        }
+    }
+
+    #[test]
+    fn test_a_fill_grid_child_takes_the_size_its_content_needs() {
+        use crate::shapes::{GridDirection, Sizing};
+        use crate::state::ShapesPool;
+
+        let grid_id = Uuid::new_v4();
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let mut shapes = ShapesPool::new();
+        shapes.initialize(10);
+        for id in [first_id, second_id] {
+            shapes.add_shape(id).set_selrect(0.0, 0.0, 60.0, 30.0);
+        }
+        let grid = shapes.add_shape(grid_id);
+        grid.set_shape_type(Type::Frame(Frame::default()));
+        grid.set_selrect(0.0, 0.0, 50.0, 100.0);
+        grid.set_grid_layout_data(
+            GridDirection::Row,
+            5.0,
+            9.0,
+            AlignItems::Start,
+            AlignContent::Start,
+            JustifyItems::Start,
+            JustifyContent::Start,
+            3.0,
+            6.0,
+            3.0,
+            6.0,
+        );
+        let flex = GridTrack {
+            track_type: GridTrackType::Flex,
+            value: 1.0,
+        };
+        grid.set_grid_columns(vec![flex.clone(), flex.clone(), flex.clone()]);
+        grid.set_grid_rows(vec![flex]);
+        let cell = |column: i32, shape: Option<Uuid>| GridCell {
+            row: 1,
+            row_span: 1,
+            column,
+            column_span: 1,
+            align_self: None,
+            justify_self: None,
+            shape,
+        };
+        grid.set_grid_cells(vec![
+            cell(1, None),
+            cell(2, Some(first_id)),
+            cell(3, Some(second_id)),
+        ]);
+        grid.set_flex_layout_child_data(
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            Sizing::Fill,
+            Sizing::Fix,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+        );
+        grid.add_child(first_id);
+        grid.add_child(second_id);
+
+        let grid = shapes.get(&grid_id).unwrap();
+        // three equal columns as wide as the widest child, two gaps, two paddings
+        let size = min_size(true, grid, &shapes, &FxHashMap::default());
+        assert!(
+            (size - (3.0 * 60.0 + 2.0 * 9.0 + 2.0 * 6.0)).abs() < 0.01,
+            "{size}"
+        );
+    }
+
+    #[test]
+    fn test_init_tracks_sizes_percent_tracks_by_content_while_hugging() {
+        let tracks = vec![GridTrack {
+            track_type: GridTrackType::Percent,
+            value: 50.0,
+        }];
+        let fixed = init_tracks(&tracks, 200.0, false);
+        assert_eq!(fixed[0].size, 100.0);
+        let hugging = init_tracks(&tracks, 200.0, true);
+        assert!(hugging[0].track_type == GridTrackType::Auto);
+        assert_eq!(hugging[0].size, MIN_SIZE);
+    }
+
+    #[test]
+    fn test_cell_offset_places_the_margin_box() {
+        assert_eq!(cell_offset(CellAlignment::Start, 30.0, 56.0, 5.0, 3.0), 5.0);
+        assert_eq!(
+            cell_offset(CellAlignment::Center, 30.0, 56.0, 5.0, 0.0),
+            -10.5
+        );
+        assert_eq!(
+            cell_offset(CellAlignment::Center, 100.0, 40.0, 7.0, 3.0),
+            32.0
+        );
+        assert_eq!(cell_offset(CellAlignment::End, 100.0, 40.0, 7.0, 3.0), 57.0);
+    }
+
+    #[test]
+    fn test_space_between_without_tracks_places_nothing() {
+        let bounds = Bounds::new(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(100.0, 100.0),
+            Point::new(0.0, 100.0),
+        );
+        let mut tracks: Vec<TrackData> = vec![];
+        assign_anchors(true, &space_between_layout(), &bounds, &mut tracks);
+        assign_anchors(false, &space_between_layout(), &bounds, &mut tracks);
+        assert!(tracks.is_empty());
+    }
+
+    #[test]
+    fn test_space_between_with_one_track_starts_it_at_the_padding() {
+        let bounds = Bounds::new(
+            Point::new(0.0, 0.0),
+            Point::new(100.0, 0.0),
+            Point::new(100.0, 100.0),
+            Point::new(0.0, 100.0),
+        );
+        let mut tracks = vec![TrackData {
+            track_type: GridTrackType::Fixed,
+            value: 30.0,
+            size: 30.0,
+            max_size: 30.0,
+            anchor_start: Point::new(0.0, 0.0),
+            anchor_end: Point::new(0.0, 0.0),
+        }];
+        assign_anchors(true, &space_between_layout(), &bounds, &mut tracks);
+        assert!((tracks[0].anchor_start.x - 0.0).abs() < 0.01);
+        assert!((tracks[0].anchor_end.x - 30.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_child_frame_aabb_in_a_skewed_frame() {
+        // A frame skewed by a fill resize, far from the page origin.
+        let frame = Bounds::new(
+            Point::new(1000.0, 500.0),
+            Point::new(1100.0, 500.0),
+            Point::new(1150.0, 600.0),
+            Point::new(1050.0, 600.0),
+        );
+        let hv = frame.hv(1.0);
+        let vv = frame.vv(1.0);
+        let at = |h: f32, v: f32| frame.nw + hv * h + vv * v;
+        let child = Bounds::new(
+            at(10.0, 20.0),
+            at(30.0, 20.0),
+            at(30.0, 40.0),
+            at(10.0, 40.0),
+        );
+
+        let (h_min, v_min, width, height) = child_frame_aabb(&child, hv, vv);
+        let corner = hv * h_min + vv * v_min;
+
+        assert!(
+            (corner.x - child.nw.x).abs() < 0.01,
+            "{corner:?} != {:?}",
+            child.nw
+        );
+        assert!(
+            (corner.y - child.nw.y).abs() < 0.01,
+            "{corner:?} != {:?}",
+            child.nw
+        );
+        assert!((width - 20.0).abs() < 0.01, "width {width}");
+        assert!((height - 20.0).abs() < 0.01, "height {height}");
     }
 }

@@ -5,51 +5,7 @@
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
 @use "ds/_utils.scss" as *;
-@use "ds/_sizes.scss" as *;
-@use "ds/_borders.scss" as *;
 @use "ds/typography.scss" as *;
-@use "ds/z-index.scss" as *;
-
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset: 0;
-  block-size: 100%;
-  inline-size: 100%;
-  z-index: var(--z-index-set);
-  background-color: var(--color-overlay-default);
-}
-
-.modal-container {
-  position: relative;
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-inline-size: $sz-364;
-  min-block-size: $sz-192;
-  max-inline-size: $sz-512;
-  max-block-size: $sz-712;
-  inline-size: $sz-364;
-}
-
-.modal-header {
-  margin-block-end: var(--sp-xxl);
-}
-
-.modal-header-title {
-  @include use-typography("headline-small");
-
-  color: var(--color-foreground-primary);
-}
-
-.modal-close {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-s);
-}
 
 .modal-content {
   @include use-typography("body-small");

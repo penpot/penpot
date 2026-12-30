@@ -18,7 +18,8 @@
 (defn- make-content-modifiers-ref
   [id]
   (l/derived (fn [local]
-               (dm/get-in local [:edit-path id :content-modifiers]))
+               (or (dm/get-in local [:line-point-preview id])
+                   (dm/get-in local [:edit-path id :content-modifiers])))
              refs/workspace-local))
 
 (defn- apply-content-modifiers

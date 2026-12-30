@@ -27,7 +27,6 @@
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as-alias dps]
    [app.main.data.workspace :as-alias dw]
-   [app.main.data.workspace.notifications :as-alias dwn]
    [app.main.data.workspace.pages :as-alias dwpg]
    [app.main.data.workspace.thumbnails :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
@@ -39,6 +38,7 @@
    [app.main.data.workspace.tokens.propagation :as dwtp]
    [app.main.features :as features]
    [app.main.fonts :as fonts]
+   [app.render-wasm.api :as-alias wasm.api]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -168,11 +168,17 @@
   (and (true? (get-in state [:permissions :can-edit]))
        (nil? (get-in state [:workspace-global :preview-id]))))
 
-(defn tokens-ready
-  "Event emitted when the shapes of `page-id` hold the values of their
-  tokens."
-  [page-id]
-  (ptk/data-event ::tokens-ready {:page-id page-id}))
+(defn- get-page-scope
+  [state]
+  {:opening    (select-keys state [:current-file-id :workspace-load-id])
+   :page-id    (:current-page-id state)
+   :vern       (:vern (dsh/lookup-file state))
+   :preview-id (get-in state [:workspace-global :preview-id])})
+
+(defn- tokens-ready
+  "Completion of a token check for an exact workspace page and base."
+  [scope cause]
+  (ptk/data-event ::tokens-ready (cond-> scope cause (assoc :cause cause))))
 
 (declare check-page)
 
@@ -182,7 +188,9 @@
   (ptk/reify ::page-opened
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state ::opened-page-id page-id))))
+      (if (= page-id (:current-page-id state))
+        (assoc state ::opened-page (get-page-scope state))
+        state))))
 
 (defn- shapes-loaded
   "Record that the renderer holds the shapes of `page-id`."
@@ -193,16 +201,18 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (assoc state ::shapes-page-id page-id))))
+      (if (= page-id (:current-page-id state))
+        (assoc state ::shapes-page (get-page-scope state))
+        state))))
 
 (defn- loading-shapes?
   "True when `page-id` has been opened and the renderer doesn't hold its
   shapes yet. The values of a page go through the renderer, so they wait
   for them."
-  [state page-id]
+  [state scope]
   (and (features/active-feature? state "render-wasm/v1")
-       (= page-id (::opened-page-id state))
-       (not= page-id (::shapes-page-id state))))
+       (= scope (::opened-page state))
+       (not= scope (::shapes-page state))))
 
 (defn- apply-in-memory
   "Set the values without saving them, for sessions that can't save."
@@ -276,77 +286,84 @@
 (defn- set-values
   "Set the token values `targets` and the `background` of `page-id` from its
   shapes when it runs."
-  [page-id resolved targets background undo-group]
+  [{:keys [page-id] :as scope} resolved targets background undo-group]
   (ptk/reify ::set-values
     ptk/WatchEvent
     (watch [it state _]
-      (let [objects (:objects (dsh/lookup-page state page-id))]
-        (set-page-values it state page-id objects resolved targets background
-                         (edit-undo-group state undo-group))))))
+      (when (= scope (get-page-scope state))
+        (let [objects (:objects (dsh/lookup-page state page-id))]
+          (set-page-values it state page-id objects resolved targets background
+                           (edit-undo-group state undo-group)))))))
 
 (defn- set-out-of-date
   "Set the out of date token attributes of the page for `resolved` tokens,
   reading the shapes when it runs."
-  [{:keys [ids opening? remote? undo-group] :as opts} resolved changed]
+  [{:keys [ids opening? remote? undo-group scope] :as opts} resolved changed source]
   (ptk/reify ::set-out-of-date
     ptk/WatchEvent
     (watch [it state _]
-      (let [page-id  (:current-page-id state)
-            file-id  (:current-file-id state)
-            page     (dsh/lookup-page state file-id page-id)
-            objects  (:objects page)
-            editor   (editor? state)
-            guard    (get state ::guard #{})
-            ids      (if (or (nil? ids) (nil? changed))
-                       (into #{} cat (vals (lookup/token-shape-ids objects)))
-                       (into (set ids) (lookup/shapes-using objects (keys changed))))
-            targets  (-> (cltp/out-of-date-targets objects resolved
-                                                   :ids ids
-                                                   :unassigned? (and editor (or opening? (nil? changed))))
-                         (without-guarded objects resolved guard))
-            background (stale-background page resolved guard)
-            position (queue-position state opts)
-            undo-group (when-not remote? undo-group)]
-        (cond
-          (and (empty? targets) (nil? background))
-          (rx/of (tokens-ready page-id))
-
-          (pos? position)
-          ;; Another session goes first; check again after a wait and take
-          ;; over if the page is still out of date.
-          (->> (rx/of (check-page (-> opts
-                                      (dissoc :remote?)
-                                      (assoc :ids (keys targets)))))
-               (rx/delay (leader/wait-ms position)))
-
-          :else
+      (if (= scope (get-page-scope state))
+        (let [page-id  (:current-page-id state)
+              file-id  (:current-file-id state)
+              page     (dsh/lookup-page state file-id page-id)
+              objects  (:objects page)
+              editor   (editor? state)
+              guard    (get state ::guard #{})
+              ids      (if (or (nil? ids) (nil? changed))
+                         (into #{} cat (vals (lookup/token-shape-ids objects)))
+                         (into (set ids) (lookup/shapes-using objects (keys changed))))
+              targets  (-> (cltp/out-of-date-targets objects resolved
+                                                     :ids ids
+                                                     :unassigned? (and editor (or opening? (nil? changed))))
+                           (without-guarded objects resolved guard))
+              background (stale-background page resolved guard)
+              position (queue-position state opts)
+              undo-group (when-not remote? undo-group)
+              failure (volatile! nil)]
           (rx/concat
-           (->> (rx/concat
-                 (rx/of (dwtpr/add-work 1)
-                        (add-to-guard targets objects resolved page-id background))
-                 (if (dwtpr/long-work? objects targets)
-                   ;; The dialog that blocks the workspace is painted before the work
-                   (rx/concat
-                    (rx/of (dwtpr/show))
-                    (->> (rx/of (set-values page-id resolved targets background undo-group))
-                         (rx/delay dwtpr/paint-delay-ms)))
-                   (try
-                     (set-page-values it state page-id objects resolved targets background
-                                      (edit-undo-group state undo-group))
-                     (catch :default cause
-                       (rx/throw cause))))
-                 ;; The other sessions on the page wait for these values: they
-                 ;; are saved now, not after the pause that groups the edits
-                 (if (and editor remote?)
-                   (rx/of ::dps/force-persist)
-                   (rx/empty)))
-                ;; A failure still ends the work, so the dialog closes, and
-                ;; the shapes are not taken as set
-                (rx/catch (fn [cause]
-                            (l/err :hint "unable to set the token values of the page" :cause cause)
-                            (rx/of (clear-guard (keys targets))))))
-           (rx/of (dwtpr/work-done 1)
-                  (tokens-ready page-id))))))))
+           (when source (rx/of (set-snapshot source resolved)))
+           (cond
+             (and (empty? targets) (nil? background))
+             (rx/of (tokens-ready scope nil))
+
+             (pos? position)
+             ;; Another session goes first; check again after a wait and take
+             ;; over if the page is still out of date.
+             (->> (rx/of (check-page (-> opts
+                                         (dissoc :remote?)
+                                         (assoc :ids (keys targets)))))
+                  (rx/delay (leader/wait-ms position)))
+
+             :else
+             (rx/concat
+              (->> (rx/concat
+                    (rx/of (dwtpr/add-work 1)
+                           (add-to-guard targets objects resolved page-id background))
+                    (if (dwtpr/long-work? objects targets)
+                      ;; The dialog that blocks the workspace is painted before the work
+                      (rx/concat
+                       (rx/of (dwtpr/show))
+                       (->> (rx/of (set-values scope resolved targets background undo-group))
+                            (rx/delay dwtpr/paint-delay-ms)))
+                      (try
+                        (set-page-values it state page-id objects resolved targets background
+                                         (edit-undo-group state undo-group))
+                        (catch :default cause
+                          (rx/throw cause))))
+                    ;; The other sessions on the page wait for these values: they
+                    ;; are saved now, not after the pause that groups the edits
+                    (if (and editor remote?)
+                      (rx/of ::dps/force-persist)
+                      (rx/empty)))
+                   ;; A failure still ends the work, so the dialog closes, and
+                   ;; the shapes are not taken as set
+                   (rx/catch (fn [cause]
+                               (vreset! failure cause)
+                               (l/err :hint "unable to set the token values of the page" :cause cause)
+                               (rx/of (clear-guard (keys targets))))))
+              (rx/defer #(rx/of (dwtpr/work-done 1)
+                                (tokens-ready scope @failure)))))))
+        (rx/empty)))))
 
 (defn check-page
   "Set again the out of date token attributes of the current page: of the
@@ -362,16 +379,29 @@
 
   Without the `token-values/v1` feature every page is set when the tokens
   change, so the page is ready as it is."
-  [opts]
+  [{:keys [scope libraries-loaded?] :as opts}]
   (ptk/reify ::check-page
     ptk/WatchEvent
     (watch [_ state stream]
-      (when-let [page-id (:current-page-id state)]
+      (let [{:keys [page-id] :as current} (get-page-scope state)
+            opts (assoc opts :scope current)
+            source-id (:tokens-source (dsh/lookup-file-data state (:current-file-id state)))
+            missing-source? (and source-id (nil? (dsh/lookup-tokens-source-data state)))]
         (cond
-          (not (dwta/lazy? state))
-          (rx/of (tokens-ready page-id))
+          (or (nil? page-id) (and scope (not= scope current)))
+          (rx/empty)
 
-          (loading-shapes? state page-id)
+          (not (dwta/lazy? state))
+          (rx/of (tokens-ready current nil))
+
+          (and missing-source? (not libraries-loaded?))
+          (rx/empty)
+
+          missing-source?
+          (rx/of (tokens-ready current (ex-info "The token source could not be loaded"
+                                                {:type :internal :code :missing-token-source})))
+
+          (loading-shapes? state current)
           (->> stream
                (rx/filter (ptk/type? ::shapes-loaded))
                (rx/filter #(= page-id (deref %)))
@@ -383,18 +413,14 @@
 
           :else
           (->> (resolved-tokens state)
-               (rx/mapcat
+               (rx/map
                 (fn [[resolved changed source]]
-                  (rx/concat
-                   (if (some? source)
-                     (rx/of (set-snapshot source resolved))
-                     (rx/empty))
-                   (rx/of (set-out-of-date opts resolved changed)))))
+                  (set-out-of-date opts resolved changed source)))
                ;; Without tokens the page holds its values already
-               (rx/if-empty (tokens-ready page-id))
+               (rx/if-empty (tokens-ready current nil))
                (rx/catch (fn [cause]
                            (l/err :hint "unable to check the token values" :cause cause)
-                           (rx/of (tokens-ready page-id))))))))))
+                           (rx/of (tokens-ready current cause))))))))))
 
 ;; --- Drain
 
@@ -444,8 +470,9 @@
 (defn- commit-info
   "What a commit may leave out of date: the token change, and the shapes it
   changes on any page."
-  [{:keys [redo-changes undo-changes source tags save-undo? undo-group]}]
+  [{:keys [redo-changes undo-changes source tags save-undo? undo-group session-id]}]
   {:tokens? (pv/tokens-change? redo-changes)
+   :author-id (when (= :remote source) session-id)
    ;; An edit of this session with a history entry
    :undo-group (when (and (= :local source) save-undo? (seq undo-changes))
                  undo-group)
@@ -473,14 +500,14 @@
                                       (ptk/type? ::initialize %))
                                  stream)
             pending*  (volatile! {:ids #{} :remote? false})
-            author*   (volatile! nil)
             ;; The libraries of the file, and the tokens of a library used
             ;; as tokens source, are loaded
             libraries?* (volatile! false)
 
             infos
             (->> stream
-                 (rx/filter dch/commit?)
+                 (rx/filter #(or (dch/commit? %)
+                                 (ptk/type? ::dch/remote-changes-applied %)))
                  (rx/map deref)
                  (rx/filter #(= file-id (:file-id %)))
                  (rx/map commit-info)
@@ -499,14 +526,6 @@
           (->> stream
                (rx/filter drain/leaves-file?)
                (rx/map (fn [_] (drain/forget))))
-
-          ;; The author of the last remote change of the tokens goes first
-          (->> stream
-               (rx/filter (ptk/type? ::dwn/handle-file-change))
-               (rx/map deref)
-               (rx/filter #(pv/tokens-change? (:changes %)))
-               (rx/tap #(vreset! author* (:session-id %)))
-               (rx/ignore))
 
           ;; A change of the tokens goes with the values of the current page
           (->> infos
@@ -534,24 +553,24 @@
                (rx/map (fn [_] (resume-drain))))
 
           (->> commits
-               (rx/tap (fn [{:keys [ids tokens? remote? undo-group]}]
+               (rx/tap (fn [{:keys [ids tokens? remote? undo-group author-id]}]
                          (vswap! pending* (fn [pending]
                                             (-> pending
                                                 (update :ids into ids)
                                                 (update :tokens? #(or % tokens?))
                                                 (update :remote? #(or % remote?))
+                                                (cond-> tokens?
+                                                  (assoc :author-id author-id))
                                                 (cond-> (some? undo-group)
                                                   (assoc :undo-group undo-group)))))))
                (rx/debounce leader/settle-ms)
                (rx/map (fn [_]
-                         (let [{:keys [ids tokens? remote? undo-group]} @pending*
-                               author-id @author*]
+                         (let [{:keys [ids tokens? remote? undo-group author-id]} @pending*]
                            (vreset! pending* {:ids #{} :remote? false})
-                           ;; The author goes first only for its change
-                           (when tokens? (vreset! author* nil))
                            (check-page {:ids (if tokens? ids (seq ids))
                                         :remote? remote?
                                         :author-id author-id
+                                        :libraries-loaded? @libraries?*
                                         :undo-group undo-group})))))
 
           ;; A propagation resolves the current tokens, for `current-resolution`
@@ -562,14 +581,28 @@
                          (set-snapshot (dissoc snapshot :resolved) resolved))))
 
           (->> stream
-               (rx/filter (ptk/type? ::dw/page-shapes-loaded))
-               (rx/map #(shapes-loaded (:page-id (deref %)))))
+               (rx/filter #(contains? #{::dw/page-shapes-loaded ::wasm.api/page-painted} (ptk/type %)))
+               (rx/map #(shapes-loaded (if (ptk/type? ::dw/page-shapes-loaded %)
+                                         (:page-id @%)
+                                         @%))))
 
           (->> stream
                (rx/filter (ptk/type? ::dwpg/initialized))
                (rx/mapcat (fn [event]
                             (rx/of (page-opened (deref event))
-                                   (check-page {:opening? true})))))
+                                   (check-page {:opening? true :libraries-loaded? @libraries?*})))))
+
+          ;; Verification of an already-installed base need not reinitialize
+          ;; its page. A preview still checks the live page when it exits.
+          (->> stream
+               (rx/filter (ptk/type? ::dw/plugin-restore-installed))
+               (rx/map deref)
+               (rx/filter #(and (= file-id (:file-id %)) (:same-version %)))
+               (rx/map (fn [scope]
+                         (check-page {:opening? true
+                                      :scope (select-keys (assoc scope :preview-id nil)
+                                                          [:opening :page-id :vern :preview-id])
+                                      :libraries-loaded? @libraries?*}))))
 
           ;; The tokens of a library used as tokens source arrive after the
           ;; page opens
@@ -577,7 +610,7 @@
                (rx/filter (ptk/type? ::dw/all-libraries-resolved))
                (rx/filter #(= file-id (:file-id (deref %))))
                (rx/tap (fn [_] (vreset! libraries?* true)))
-               (rx/map (fn [_] (check-page {:opening? true}))))
+               (rx/map (fn [_] (check-page {:opening? true :libraries-loaded? true}))))
 
           ;; A drain that didn't end (the tab closed, the drain was off) left
           ;; pages out of date, the main components among them, and nothing
@@ -587,6 +620,7 @@
           ;; start instead of from the libraries
           (->> stream
                (rx/filter (ptk/type? ::tokens-ready))
+               (rx/filter #(nil? (:cause @%)))
                (rx/filter (fn [_] @libraries?*))
                (rx/take 1)
                (rx/map (fn [_] (drain-other-pages)))))
@@ -597,4 +631,4 @@
   (ptk/reify ::finalize
     ptk/UpdateEvent
     (update [_ state]
-      (dissoc state ::snapshot ::guard ::opened-page-id ::shapes-page-id))))
+      (dissoc state ::snapshot ::guard ::opened-page ::shapes-page))))
