@@ -4,6 +4,7 @@
 
 ### 🩹 Fixes
 
+- **plugins-runtime**: The plugin modal resizes from a grip of its own, the same in every browser: one grip, inside its rounded corner and in the colours of the theme. Firefox showed two grips, and then only its native one, which sat outside the corner and was hard to see in the dark theme. Closes #11795.
 - **plugin-runtime:** `openPage` resolves once the page can be exported. With the WebGL renderer, `shape.export` on a shape whose page is not open rejects with an error that the page must be open, and no export resolves with an empty or invalid image.
 - **plugin-types:** Plugin data setters accept `null` to delete entries.
 - **plugin-runtime:** Plugin data setters require non-empty ASCII letters, digits, `.`, `_` or `-` in keys and shared namespaces for non-null values. Existing names remain readable and can be deleted with `null`, including on files. Omitted or `undefined` values are rejected instead of deleting data.
