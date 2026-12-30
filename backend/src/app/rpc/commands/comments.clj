@@ -40,12 +40,21 @@
 
 (def comment-max-length 750)
 
+(defn- share-link?
+  [perms]
+  (= :share-link (:type perms)))
+
 (defn- share-link-pages
   "The set of pages granted by a share-link, or nil when the access to the
    file is not restricted to a page scope."
   [perms]
-  (when (= :share-link (:type perms))
+  (when (share-link? perms)
     (or (:pages perms) #{})))
+
+(defn- redact-email
+  "Removes `field` from `row` when the request is authorized by a share link."
+  [perms field row]
+  (cond-> row (share-link? perms) (dissoc field)))
 
 (defn- check-page-scope
   "Raises a :not-found error when `page-id` is outside the page scope granted
@@ -253,11 +262,12 @@
    ::sm/params schema:get-comment-threads}
   [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
-                 (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)
-                       threads (get-comment-threads conn profile-id file-id)]
-                   (if-let [pages (share-link-pages perms)]
-                     (filterv #(contains? pages (:page-id %)) threads)
-                     threads)))))
+                 (let [perms   (files/check-comment-permissions! cfg profile-id file-id share-id)
+                       threads (get-comment-threads conn profile-id file-id)
+                       threads (if-let [pages (share-link-pages perms)]
+                                 (filterv #(contains? pages (:page-id %)) threads)
+                                 threads)]
+                   (mapv #(redact-email perms :owner-email %) threads)))))
 
 (defn- get-comment-threads-sql
   [where]
@@ -358,8 +368,8 @@
                        thread (some-> (db/exec-one! conn [sql:get-comment-thread profile-id file-id id])
                                       (decode-row))]
                    (when thread
-                     (check-page-scope perms (:page-id thread)))
-                   thread))))
+                     (check-page-scope perms (:page-id thread))
+                     (redact-email perms :owner-email thread))))))
 
 ;; --- COMMAND: Retrieve Comments
 
@@ -379,7 +389,7 @@
                  (let [{:keys [file-id page-id]} (get-comment-thread conn thread-id)
                        perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
                    (check-page-scope perms page-id)
-                   (get-comments conn thread-id)))))
+                   (mapv #(redact-email perms :owner-email %) (get-comments conn thread-id))))))
 
 (def sql:get-comments
   "SELECT c.*,
@@ -465,7 +475,8 @@
   [cfg {:keys [::rpc/profile-id file-id share-id]}]
   (db/run! cfg (fn [{:keys [::db/conn] :as cfg}]
                  (let [perms (files/check-comment-permissions! cfg profile-id file-id share-id)]
-                   (get-file-comments-users conn file-id profile-id (share-link-pages perms))))))
+                   (mapv #(redact-email perms :email %)
+                         (get-file-comments-users conn file-id profile-id (share-link-pages perms)))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; MUTATION COMMANDS
