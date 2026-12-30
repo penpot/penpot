@@ -15,9 +15,9 @@
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.comments :as cmt]
-   [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.foundations.assets.icon :refer [icon*] :as i]
+   [app.main.ui.ds.layout.menu :as menu :refer [menu* menu-item* menu-section* menu-separator*]]
    [app.main.ui.ds.product.empty-state :refer [empty-state*]]
    [app.main.ui.ds.product.panel-title :refer [panel-title*]]
    [app.util.dom :as dom]
@@ -32,52 +32,81 @@
   {::mf/props :obj}
   [{:keys [from-viewer]}]
   (let [{cmode :mode cshow :show} (mf/deref refs/comments-local)
-        update-mode
+        selected-mode
+        (mf/with-memo [cmode]
+          #js [(name (or cmode :all))])
+        selected-show
+        (mf/with-memo [cshow]
+          (if (= :pending cshow) #js ["pending"] #js []))
+
+        show-dropdown?*
+        (mf/use-state false)
+        show-dropdown?
+        (deref show-dropdown?*)
+
+        set-dropdown
+        (mf/use-fn
+         (fn [open?]
+           (reset! show-dropdown?* open?)))
+
+        toggle-dropdown
         (mf/use-fn
          (fn [event]
-           (let [mode (-> (dom/get-current-target event)
-                          (dom/get-data "value")
-                          (keyword))]
-             (st/emit! (dcmt/update-filters {:mode mode})))))
+           (dom/stop-propagation event)
+           (swap! show-dropdown?* not)))
+
+        update-mode
+        (mf/use-fn
+         (fn [selection]
+           (when-let [keys (menu/selection->array selection)]
+             (when-let [mode (first keys)]
+               (st/emit! (dcmt/update-filters {:mode (keyword mode)}))))))
 
         update-show
         (mf/use-fn
-         (mf/deps cshow)
-         (fn []
-           (let [mode (if (= :pending cshow) :all :pending)]
-             (st/emit! (dcmt/update-filters {:show mode})))))]
+         (fn [selection]
+           (when-let [keys (menu/selection->array selection)]
+             (let [show (if (some #{"pending"} keys) :pending :all)]
+               (st/emit! (dcmt/update-filters {:show show}))))))]
 
-    [:ul {:class (stl/css-case :comment-mode-dropdown true
-                               :viewer-dropdown from-viewer)}
-     [:li {:class (stl/css-case :dropdown-item true
-                                :selected (or (= :all cmode) (nil? cmode)))
-           :data-value "all"
-           :on-click update-mode}
+    [:> menu* {:is-open show-dropdown?
+               :on-open-change set-dropdown
+               :placement "bottom start"
+               :max-width 256
+               :class (stl/css :comment-mode-menu)
+               :trigger-class (stl/css-case :mode-dropdown-trigger true
+                                            :viewer-mode-dropdown-trigger from-viewer)
+               :trigger
+               (mf/html
+                [:button {:class (stl/css :mode-dropdown-wrapper)
+                          :type "button"
+                          :aria-haspopup "menu"
+                          :aria-expanded show-dropdown?
+                          :on-click toggle-dropdown}
+                 [:span {:class (stl/css :mode-label)}
+                  (case cmode
+                    (nil :all) (tr "labels.show-all-comments")
+                    :yours     (tr "labels.show-your-comments")
+                    :mentions  (tr "labels.show-mentions"))]
+                 [:div {:class (stl/css :arrow-icon)}
+                  [:> icon* {:icon-id i/arrow-down :size "s" :class (stl/css :arrow-svg)}]]])}
+     [:> menu-section* {:selection-mode "single"
+                        :selected-keys selected-mode
+                        :on-selection-change update-mode}
+      [:> menu-item* {:id "all"}
+       (tr "labels.show-all-comments")]
+      [:> menu-item* {:id "yours"}
+       (tr "labels.show-your-comments")]
+      [:> menu-item* {:id "mentions"}
+       (tr "labels.show-mentions")]]
 
-      [:span {:class (stl/css :label)} (tr "labels.show-all-comments")]
-      [:span {:class (stl/css :icon)}
-       [:> icon* {:icon-id i/tick :size "s" :class (stl/css :tick-icon)}]]]
-     [:li {:class  (stl/css-case :dropdown-item true
-                                 :selected (= :yours cmode))
-           :data-value "yours"
-           :on-click update-mode}
-      [:span {:class (stl/css :label)}  (tr "labels.show-your-comments")]
-      [:span {:class (stl/css :icon)}
-       [:> icon* {:icon-id i/tick :size "s" :class (stl/css :tick-icon)}]]]
-     [:li {:class (stl/css-case :dropdown-item true
-                                :selected (= :mentions cmode))
-           :data-value "mentions"
-           :on-click update-mode}
-      [:span {:class (stl/css :label)} (tr "labels.show-mentions")]
-      [:span {:class (stl/css :icon)}
-       [:> icon* {:icon-id i/tick :size "s" :class (stl/css :tick-icon)}]]]
-     [:li {:class (stl/css :separator)}]
-     [:li {:class (stl/css-case :dropdown-item true
-                                :selected (= :pending cshow))
-           :on-click update-show}
-      [:span {:class (stl/css :label)}  (tr "labels.hide-resolved-comments")]
-      [:span {:class (stl/css :icon)}
-       [:> icon* {:icon-id i/tick :size "s" :class (stl/css :tick-icon)}]]]]))
+     [:> menu-separator*]
+
+     [:> menu-section* {:selection-mode "multiple"
+                        :selected-keys selected-show
+                        :on-selection-change update-show}
+      [:> menu-item* {:id "pending" :should-close-on-select true}
+       (tr "labels.hide-resolved-comments")]]]))
 
 (mf/defc comments-sidebar*
   [{:keys [profiles threads page-id from-viewer]}]
@@ -86,9 +115,6 @@
         profiles'   (mf/deref refs/profiles)
         profiles    (or profiles profiles')
         local       (mf/deref refs/comments-local)
-
-        state*      (mf/use-state false)
-        options?    (deref state*)
 
         threads     (if (nil? threads)
                       (->> (vals threads-map)
@@ -112,12 +138,6 @@
 
         page-id     (or page-id (mf/use-ctx ctx/current-page-id))
 
-        toggle-mode-selector
-        (mf/use-fn
-         (fn [event]
-           (dom/stop-propagation event)
-           (swap! state* not)))
-
         on-thread-click
         (mf/use-fn
          (mf/deps page-id from-viewer)
@@ -133,23 +153,7 @@
                        :text (tr "labels.comments")
                        :on-close close-section}]
 
-     [:button {:class (stl/css :mode-dropdown-wrapper)
-               :type "button"
-               :aria-haspopup "menu"
-               :aria-expanded options?
-               :on-click toggle-mode-selector}
-
-      [:span {:class (stl/css :mode-label)}
-       (case (:mode local)
-         (nil :all) (tr "labels.show-all-comments")
-         :yours     (tr "labels.show-your-comments")
-         :mentions     (tr "labels.show-mentions"))]
-      [:div {:class (stl/css :arrow-icon)}
-       [:> icon* {:icon-id i/arrow-down :size "s" :class (stl/css :arrow-svg)}]]]
-
-     [:& dropdown {:show options?
-                   :on-close #(reset! state* false)}
-      [:& sidebar-options {:local local :from-viewer from-viewer}]]
+     [:& sidebar-options {:from-viewer from-viewer}]
 
      [:div {:class (stl/css :comments-section-content)}
 

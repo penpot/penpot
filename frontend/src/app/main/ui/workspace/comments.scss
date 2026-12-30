@@ -28,6 +28,23 @@
   margin: var(--sp-s) var(--sp-s) 0 var(--sp-s);
 }
 
+.mode-dropdown-trigger {
+  inline-size: calc(100% - var(--sp-m) - var(--sp-m));
+  margin-block-start: var(--sp-l);
+  margin-inline: var(--sp-m);
+}
+
+.viewer-mode-dropdown-trigger {
+  inline-size: calc(100% - var(--sp-s) - var(--sp-s));
+  margin-inline: var(--sp-s);
+}
+
+// Match the trigger width, capped at the legacy menu width.
+.comment-mode-menu {
+  inline-size: var(--trigger-width);
+  max-inline-size: px2rem(256);
+}
+
 .mode-dropdown-wrapper {
   @include use-typography("body-small");
 
@@ -43,9 +60,8 @@
   block-size: $sz-32;
   padding: var(--sp-s);
   border-radius: $br-8;
-  margin: var(--sp-l) auto 0 auto;
+  margin-inline: auto;
   cursor: pointer;
-  position: relative;
 
   &:hover {
     --mode-dropdown-bg-color: var(--color-background-quaternary);

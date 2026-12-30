@@ -8,11 +8,19 @@
   (:require
    ["@penpot/ui/menu" :as menu]
    [app.common.data :as d]
+   [app.util.object :as obj]
    [rumext.v2 :as mf]))
+
+(defn selection->array
+  "Converts a React Aria selection to a JS array, or nil for `all`."
+  [selection]
+  (when-not (= "all" selection)
+    (obj/into-array selection)))
 
 (def ^:private schema:menu
   [:map
    [:class {:optional true} [:maybe :string]]
+   [:trigger-class {:optional true} [:maybe :string]]
    [:is-open {:optional true} [:maybe :boolean]]
    [:on-open-change {:optional true} [:maybe fn?]]
    [:trigger {:optional true} [:maybe :any]]
@@ -30,12 +38,13 @@
 
 (mf/defc menu*
   {::mf/schema schema:menu}
-  [{:keys [class is-open on-open-change trigger placement on-action max-width is-dense
+  [{:keys [class trigger-class is-open on-open-change trigger placement on-action max-width is-dense
            selection-mode selected-keys on-selection-change children] :rest props}]
   (let [placement (d/nilv placement "bottom start")
         props
         (mf/spread-props props
                          {:class class
+                          :trigger-class-name trigger-class
                           :is-open is-open
                           :on-open-change on-open-change
                           :trigger trigger

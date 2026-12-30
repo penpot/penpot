@@ -40,6 +40,11 @@
   padding: px2rem(6);
 }
 
+// The DS menu keeps the legacy width.
+.comments-menu {
+  inline-size: px2rem(272);
+}
+
 .dropdown-title {
   @include use-typography("body-small");
 
