@@ -160,11 +160,11 @@
 .rotation-radius {
   display: grid;
   grid-template-columns: subgrid;
-  grid-column: 1/-1;
+  grid-column: 1 / -1;
 }
 
 .border-radius {
-  grid-column: 2/-1;
+  grid-column: 2 / -1;
 }
 
 .clip-show {

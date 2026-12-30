@@ -79,6 +79,8 @@ Integration tests fake backend behavior by intercepting network/websocket traffi
 
 Locator priority should follow user-facing semantics: `getByRole`, `getByLabel`, `getByPlaceholder`, `getByText`, then semantic alternatives such as alt/title, with `getByTestId` as the last resort. Name tests from the user's perspective and prefer positive, single-purpose assertions.
 
+Keep `playwright` and `@playwright/test` at the same exact version in `frontend/package.json`, and never pin either one through a `pnpm-workspace.yaml` override: the former `playwright@>=1.61.1 <2.0.0-0: "1.62.1"` override forced the installed `playwright` to 1.62.1 while the manifest declared 1.66.1, made dependency updaters report a stale 1.62.1 → 1.66.1 bump, and left stale peer metadata (`playwright: 1.62.1`) for `@vitest/browser-playwright` in `pnpm-lock.yaml` that only a targeted re-resolve clears; bump both packages together, regenerate only the lockfile, and check that the incremental lock diff stays Playwright-only before verifying with `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm peers check` and `pnpm exec playwright --version`.
+
 ## CI (E2E)
 
 `.github/workflows/tests-e2e.yml` runs the integration specs, the composable component suite, and the mocked Plugin API suite from one workflow that builds the frontend bundle once per SHA. Before adding a job that needs the bundle, read `mem:frontend/e2e-ci-workflow` (build-once contract, cache key, stable check names).

@@ -6,7 +6,7 @@ import os from "node:os";
 import url from "node:url";
 
 import * as marked from "marked";
-import SVGSpriter from "svg-sprite";
+import * as svgo from "@penpot/svgo";
 import Watcher from "watcher";
 import gettext from "gettext-parser";
 import l from "lodash";
@@ -360,21 +360,54 @@ export async function compileTranslations() {
 }
 
 async function generateSvgSprite(files, prefix) {
-  const spriter = new SVGSpriter({
-    mode: {
-      symbol: { inline: true },
-    },
-  });
+  const symbols = [];
 
-  for (let path of files) {
-    const name = `${prefix}${ph.basename(path)}`;
+  for (let path of [...files].sort()) {
+    const id = `${prefix}${ph.parse(path).name}`;
     const content = await fs.readFile(path, { encoding: "utf-8" });
-    spriter.add(name, name, content);
+    const optimized = svgo.optimize(content, {
+      plugins: [
+        {
+          name: "defaultPreset",
+          params: { overrides: { removeViewBox: false } },
+        },
+        {
+          name: "prefixIds",
+          params: { prefix: `${id}--` },
+        },
+      ],
+    });
+    const text = typeof optimized === "string" ? optimized : optimized.data;
+    const match = text.match(/^<svg([^>]*)>([\s\S]*)<\/svg>\s*$/);
+
+    if (!match) {
+      throw new Error(`Cannot build a symbol from ${path}`);
+    }
+
+    let attrs = match[1];
+    const attr = (name) =>
+      attrs.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1];
+    const width = attr("width")?.replace(/px$/, "");
+    const height = attr("height")?.replace(/px$/, "");
+    const hasViewBox = attr("viewBox") != null;
+
+    attrs = attrs
+      .replace(/\swidth="[^"]*"/g, "")
+      .replace(/\sheight="[^"]*"/g, "");
+
+    if (!hasViewBox) {
+      if (!width || !height) {
+        throw new Error(`Missing viewBox and width/height in ${path}`);
+      }
+      attrs += ` viewBox="0 0 ${width} ${height}"`;
+    }
+
+    symbols.push(
+      `<symbol id="${id}"${attrs.trim() ? attrs : ""}>${match[2]}</symbol>`,
+    );
   }
 
-  const { result } = await spriter.compileAsync();
-  const resource = result.symbol.sprite;
-  return resource.contents;
+  return `<svg width="0" height="0" style="position:absolute">${symbols.join("")}</svg>`;
 }
 
 async function generateSvgSprites() {

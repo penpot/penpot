@@ -247,12 +247,12 @@
 (defn scroll-to-row
   [node index]
   (when (and (some? node) (number? index))
-    (.scrollToRow ^js node index)))
+    (.scrollToRow ^js node #js {:index index})))
 
 (defn scroll-to-position
   [node offset]
   (when (and (some? node) (number? offset))
-    (.scrollToPosition ^js node offset)))
+    (.scrollToPosition ^js node #js {:scrollTop offset})))
 
 (def get-target-val (comp get-value get-target))
 
