@@ -7,14 +7,21 @@
 (ns frontend-tests.tokens.export-modal-test
   "The active themes and sets the export writes into the files."
   (:require
+   ["react-dom/server" :as rds]
    [app.common.files.tokens :as cfo]
    [app.common.json :as json]
    [app.common.types.tokens-lib :as ctob]
+   [app.main.refs :as refs]
    [app.main.ui.workspace.tokens.export.modal :as export-modal]
-   [cljs.test :as t :include-macros true]))
+   [app.util.i18n :as i18n]
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]
+   [okulary.core :as l]
+   [rumext.v2 :as mf]))
 
 (def ^:private single-file-json @#'export-modal/single-file-json)
 (def ^:private multi-file-entries @#'export-modal/multi-file-entries)
+(def ^:private export-modal-body* @#'export-modal/export-modal-body*)
 
 (defn- imported-lib
   "A library imported from a file with the themes `mode/light` and
@@ -63,3 +70,23 @@
   (t/testing "without a status there is nothing to export"
     (t/is (nil? (single-file-json (imported-lib) nil)))
     (t/is (nil? (multi-file-entries (imported-lib) nil)))))
+
+(t/deftest opening-single-file-export-builds-only-its-payload
+  (let [lib    (imported-lib)
+        status (cfo/make-tokens-status-from-lib lib)
+        calls  (atom [])]
+    (with-redefs [refs/tokens-lib (l/atom lib)
+                  refs/tokens-status (l/atom status)
+                  ctob/export-dtcg-json
+                  (mock/stub
+                   (fn [_ _]
+                     (swap! calls conj :single)
+                     {}))
+                  ctob/export-dtcg-multi-file
+                  (mock/stub
+                   (fn [_ _]
+                     (swap! calls conj :multiple)
+                     {}))
+                  i18n/tr (fn ([key] key) ([key & _] key))]
+      (rds/renderToStaticMarkup (mf/element export-modal-body*))
+      (t/is (= [:single] @calls)))))
