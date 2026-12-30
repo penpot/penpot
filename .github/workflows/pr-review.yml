@@ -119,7 +119,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash ../ci/.github/scripts/pr-review/prepare-context.sh
 
-      - name: Configure Serena MCP and install Playwright CLI
+      - name: Configure read-only Serena MCP
         run: bash ../ci/.github/scripts/pr-review/setup-review-tools.sh
 
       # Run Claude Code directly so both CLIs use the same head, chosen effort,

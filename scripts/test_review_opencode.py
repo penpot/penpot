@@ -172,28 +172,10 @@ class ReviewToolsSetupTests(unittest.TestCase):
         self.project = self.root / "project"
         self.project.mkdir()
         shutil.copytree(ROOT / REVIEW, self.root / "ci" / REVIEW)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        npm = self.bin / "npm"
-        npm.write_text(
-            "#!/usr/bin/env bash\n"
-            "set -euo pipefail\n"
-            "prefix=\n"
-            'while [[ $# -gt 0 ]]; do\n'
-            '  if [[ $1 == --prefix ]]; then prefix=$2; shift 2; else shift; fi\n'
-            "done\n"
-            'mkdir -p "$prefix/node_modules/.bin"\n'
-            'printf "#!/bin/sh\\nexit 0\\n" > "$prefix/node_modules/.bin/playwright"\n'
-            'chmod +x "$prefix/node_modules/.bin/playwright"\n'
-        )
-        npm.chmod(0o755)
         self.env = {
             **os.environ,
-            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
             "PROVIDER": "opencode",
             "RUNNER_TEMP": str(self.root / "runner"),
-            "GITHUB_PATH": str(self.root / "github-path"),
-            "GITHUB_ENV": str(self.root / "github-env"),
         }
 
     def run_setup(self):
@@ -344,6 +326,19 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
         self.assertIn(
             "bash ../ci/.github/scripts/pr-review/setup-opencode.sh", workflow
         )
+
+    def test_opencode_config_denies_shell_and_editing(self):
+        config = json.loads((ROOT / REVIEW / "config/opencode-go.json").read_text())
+        permissions = config["permission"]
+        self.assertEqual(permissions["bash"], "deny")
+        self.assertEqual(permissions["edit"], "deny")
+        self.assertEqual(permissions["webfetch"], "deny")
+        setup = (ROOT / REVIEW / "setup-opencode.sh").read_text()
+        self.assertNotIn("OPENCODE_REVIEW_BASH", setup)
+        self.assertNotIn("playwright-cli open", setup)
+        context = (ROOT / REVIEW / "prepare-context.sh").read_text()
+        self.assertNotIn("playwright-cli open", context)
+        self.assertNotIn("Run relevant Penpot checks", context)
 
     def test_both_review_modes_share_instructions_config(self):
         config = json.loads((ROOT / REVIEW / "config/opencode-go.json").read_text())

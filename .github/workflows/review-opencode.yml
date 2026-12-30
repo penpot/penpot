@@ -64,7 +64,7 @@ jobs:
           path: project
           persist-credentials: false
 
-      - name: Configure Serena MCP and install Playwright CLI
+      - name: Configure read-only Serena MCP
         run: bash ../ci/.github/scripts/pr-review/setup-review-tools.sh
 
       # The upstream installer tracks latest. Pin the V1 binary that implements

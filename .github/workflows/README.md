@@ -12,7 +12,7 @@ Set secrets and variables under **Settings → Secrets and variables → Actions
 
 Each reviewer CLI uses Serena for code navigation. The CI-only MCP config defines how to start the image’s bundled `serena` in the checked-out project. The setup writes a `.serena/project.local.yml` that forces the read-only tools interface without shell or Python execution, overriding the reviewed checkout’s project configuration. A shared adapter translates that config for each supported CLI. [CI MCP config](../scripts/pr-review/config/mcp.json) · [Adapter](../scripts/pr-review/render-mcp-config.py)
 
-The review job installs `playwright-cli` and headless Chromium in its official `penpotapp/devenv` container. On same-repository PRs, the reviewer can open a page with `playwright-cli open --browser=chromium <url>` and inspect it with `playwright-cli snapshot`. [Container setup and CLI version](../scripts/pr-review/setup-review-tools.sh)
+The review runs read-only: the OpenCode shell tool is denied and Serena runs in its tools interface with `read_only` enabled, without shell or Python execution.
 
 Only people who can push to the repository can request a review. Commands in the main PR conversation use the workflow on the default branch. To test a new workflow from an inline thread on an older PR, first update the PR branch from its base. For a PR from another fork, post the command in the main conversation. The reviewer reads the proposed changes alongside the base repository’s code. GitHub normally withholds credentials from inline comments and submitted reviews on those PRs.
 

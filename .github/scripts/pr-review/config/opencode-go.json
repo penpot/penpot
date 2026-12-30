@@ -13,6 +13,6 @@
     "edit": "deny",
     "webfetch": "deny",
     "external_directory": {"*": "deny", "{env:RUNNER_TEMP}/review/*": "allow"},
-    "bash": "{env:OPENCODE_REVIEW_BASH}"
+    "bash": "deny"
   }
 }
