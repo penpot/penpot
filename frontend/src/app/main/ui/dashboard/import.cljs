@@ -179,7 +179,9 @@
        (mapcat (fn [{:keys [id pending]}]
                  (keep (fn [entry]
                          (when-let [library-id (get-in selection [id (:id entry)])]
-                           {:file-id id :library-id library-id}))
+                           (cond-> {:file-id id :library-id library-id}
+                             (contains? entry :tokens-status-names)
+                             (assoc :tokens-status-names (:tokens-status-names entry)))))
                        pending)))))
 
 (defn- analyze-entries
@@ -380,21 +382,26 @@
   (fn []
     (mapv #(assoc % :status :analyze) entries)))
 
-(defn- link-files-to-library!
-  "Call the link-file-to-library RPC for each file-id with the given
-  library-id. Returns an observable that completes when all links are done."
-  [file-ids library-id]
-  (->> (rx/from file-ids)
-       (rx/merge-map (fn [file-id]
-                       (->> (rp/cmd! :link-file-to-library
-                                     {:file-id file-id
-                                      :library-id library-id})
-                            (rx/catch (fn [cause]
-                                        (log/error :hint "failed to link library"
-                                                   :file-id file-id
-                                                   :library-id library-id
-                                                   :cause cause)
-                                        (rx/of nil))))))))
+(defn- link-import-library
+  "Return whether the selected library was linked and its tokens source saved."
+  [{:keys [file-id library-id] :as params}]
+  (let [command (if (contains? params :tokens-status-names)
+                  :resolve-import-token-source
+                  :link-file-to-library)]
+    (->> (rp/cmd! command params)
+         (rx/map (constantly true))
+         (rx/catch (fn [cause]
+                     (log/error :hint "failed to link library"
+                                :file-id file-id
+                                :library-id library-id
+                                :cause cause)
+                     (rx/of false))))))
+
+(defn- link-import-libraries
+  [links]
+  (->> (rx/from links)
+       (rx/merge-map link-import-library)
+       (rx/reduce (fn [ok result] (and ok result)) true)))
 
 (mf/defc library-resolution*
   {::mf/private true}
@@ -1092,16 +1099,17 @@
          (fn [event]
            (dom/prevent-default event)
            ;; For each file with pending candidates, link it to the selected libraries
-           (->> (rx/from (pending-library-links resolution selection))
-                (rx/merge-map
-                 (fn [{:keys [file-id library-id]}]
-                   (link-files-to-library! [file-id] library-id)))
-                (rx/subs! (constantly nil)
-                          (constantly nil)
-                          (fn []
+           (->> (link-import-libraries (pending-library-links resolution selection))
+                (rx/subs! (fn [ok]
                             (st/emit! (modal/hide))
                             (when (fn? on-finish-import)
-                              (on-finish-import)))))))
+                              (on-finish-import))
+                            (when-not ok
+                              (st/emit! (ntf/error (tr "dashboard.import.library-link-failed")))))
+                          (fn [cause]
+                            (log/error :hint "failed to complete library links" :cause cause)
+                            (st/emit! (ntf/error (tr "dashboard.import.library-link-failed"))))))))
+
 
         on-wizard-next
         (mf/use-fn

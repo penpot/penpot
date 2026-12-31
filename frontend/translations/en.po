@@ -10462,3 +10462,16 @@ msgstr "Autosaved versions will be kept for %s days."
 #: src/app/main/ui/workspace/viewport.cljs:793
 msgid "workspace.viewport.deprecated-render"
 msgstr "Old render (deprecated)"
+
+
+#: src/app/main/ui/dashboard/import.cljs
+msgid "dashboard.import.library-link-failed"
+msgstr "The files were imported, but some libraries could not be connected. Check the library links in the imported files."
+
+#: src/app/main/data/workspace.cljs
+msgid "workspace.tokens.import-source-fallback-local"
+msgstr "Current Tokens Source has no tokens/sets or themes. Tokens source has been set to the local file"
+
+#: src/app/main/data/workspace.cljs
+msgid "workspace.tokens.import-source-deactivated"
+msgstr "There are no tokens in the file or in the attached libraries. Tokens source has been deactivated."

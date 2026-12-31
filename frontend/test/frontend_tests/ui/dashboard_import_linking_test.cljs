@@ -12,8 +12,11 @@
   of the map."
   (:require
    [app.common.uuid :as uuid]
+   [app.main.repo :as rp]
    [app.main.ui.dashboard.import :as import]
-   [cljs.test :as t :include-macros true]))
+   [beicon.v2.core :as rx]
+   [cljs.test :as t :include-macros true]
+   [frontend-tests.helpers.mock :as mock]))
 
 (def ^:private pending-library-links
   @#'import/pending-library-links)
@@ -126,3 +129,46 @@
 
     (t/testing "an empty resolution creates nothing"
       (t/is (= [] (pending-library-links {} {}))))))
+
+
+(t/deftest a-token-source-link-keeps-the-imported-activation-names
+  (let [file-id (uuid/next)
+        old-lib (uuid/next)
+        new-lib (uuid/next)
+        names   {:active-themes ["/Theme"]
+                 :active-sets ["Set"]}
+        resolution {file-id (assoc-in (file-resolution file-id old-lib)
+                                      [:pending 0 :tokens-status-names] names)}
+        selection {file-id {old-lib new-lib}}]
+    (t/is (= [{:file-id file-id
+               :library-id new-lib
+               :tokens-status-names names}]
+             (pending-library-links resolution selection)))))
+
+
+(t/deftest imports-route-only-the-token-source-to-the-token-resolution-command
+  (let [ordinary {:file-id (uuid/next) :library-id (uuid/next)}
+        token-source {:file-id (uuid/next)
+                      :library-id (uuid/next)
+                      :tokens-status-names {:active-themes [] :active-sets []}}
+        calls (atom [])
+        result (atom nil)]
+    (with-redefs [rp/cmd! (mock/stub (fn [command params]
+                                       (swap! calls conj [command params])
+                                       (rx/of nil)))]
+      (rx/subs! #(reset! result %)
+                (@#'import/link-import-libraries [ordinary token-source])))
+    (t/is (= #{[:link-file-to-library ordinary]
+               [:resolve-import-token-source token-source]}
+             (set @calls)))
+    (t/is (true? @result))))
+
+(t/deftest a-failed-token-source-link-does-not-report-success
+  (let [params {:file-id (uuid/next)
+                :library-id (uuid/next)
+                :tokens-status-names {:active-themes [] :active-sets []}}
+        result (atom nil)]
+    (with-redefs [rp/cmd! (mock/stub (fn [_ _] (rx/throw (ex-info "link failed" {}))))]
+      (rx/subs! #(reset! result %)
+                (@#'import/link-import-libraries [params])))
+    (t/is (false? @result))))
