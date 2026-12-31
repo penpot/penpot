@@ -157,6 +157,32 @@
                    (overlay.sync/staleness nil nil {:error message})
                    message)))))))
 
+(defn- mark-file-restored
+  "Mark the session stale when a snapshot restore replaces its file. The
+  message carries the new revision and no changes, so without the mark the
+  index would answer for the replaced document until the next save."
+  [profile-id {:keys [file-id revn]}]
+  (let [key     (session-key profile-id)
+        current (get @sessions key)]
+    (when (= file-id (:file-id current))
+      (let [verdict (overlay.sync/staleness (get-in current [:meta :graph-revn])
+                                            revn {:restored true})]
+        (swap! sessions update-in [key :meta]
+               applied-meta revn (ct/now) {:applied [] :skipped []} verdict)
+        (l/wrn :hint "graph index is stale"
+               :file-id (str file-id)
+               :revn revn
+               :reason (name (:reason verdict)))))))
+
+(defn- handle-message
+  "Apply one message of the file topic. Presence, pointer and other
+  messages of the topic do not change the document."
+  [profile-id message]
+  (case (:type message)
+    :file-change   (apply-file-change! profile-id message)
+    :file-restored (mark-file-restored profile-id message)
+    nil))
+
 (defn- start-sync-loop!
   [{:keys [profile-id file-id] :as session}]
   (if-let [msgbus (:msgbus session)]
@@ -171,8 +197,7 @@
       ;; `take!` returns nil would spin forever across every Load.
       (sp/go-loop []
         (when-let [message (sp/take! sync-ch)]
-          (when (= :file-change (:type message))
-            (apply-file-change! profile-id message))
+          (handle-message profile-id message)
           (recur)))
       (assoc session :sync-ch sync-ch))
     session))
@@ -194,8 +219,8 @@
   "Return incremental sync status for the active session.
 
   `:stale` is the verdict `app.graph.relation-overlay.sync/staleness` returned for
-  the batch that broke the index, nil while the index still equals a
-  rebuild, and `:reason` names which of the three cases it was. The two
+  the message that broke the index, nil while the index still equals a
+  rebuild, and `:reason` names which case it was. The two
   revisions are reported beside it and neither is the gate: `:revn` is
   the file's revision when this session was built and `:graph-revn` the
   last revision the session saw, so a subtraction says nothing about a
@@ -268,8 +293,8 @@
 (defn- check-fresh!
   "Refuse a read from an index that has fallen behind.
 
-  The mark is `app.graph.relation-overlay.sync/staleness`'s verdict, recorded by
-  `apply-file-change!`, and a reload clears it by rebuilding
+  The mark is `app.graph.relation-overlay.sync/staleness`'s verdict, recorded
+  by `handle-message`, and a reload clears it by rebuilding
   (`load-session!`). This refusal is what makes partial change-type
   coverage a performance property rather than a correctness one: a
   refused read falls back to the whole document, and a silently stale

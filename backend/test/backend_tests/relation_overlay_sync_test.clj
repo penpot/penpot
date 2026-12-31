@@ -1408,7 +1408,7 @@
   [thunk]
   (try (thunk) nil (catch Throwable cause (ex-data cause))))
 
-(t/deftest the-staleness-verdict-pins-its-three-cases
+(t/deftest the-staleness-verdict-pins-its-cases
   (t/is (nil? (sync/staleness 41 42 {:applied [:mod-obj] :skipped []}))
         "a contiguous revision with nothing skipped is not stale")
   (t/is (= {:reason :revision-gap :graph-revn 41 :revn 43}
@@ -1420,12 +1420,16 @@
                                              :reason :unsupported-type}]}))
         "a skipped change names its type")
   (t/is (= :apply-failed (:reason (sync/staleness 41 42 {:error "boom"}))))
+  (t/is (= {:reason :file-restored :graph-revn 41 :revn 42}
+           (sync/staleness 41 42 {:restored true}))
+        "a restore is stale even when its revision is contiguous")
   (t/is (= sync/stale-reasons
            (into #{} (keep :reason)
                  [(sync/staleness 41 43 {})
                   (sync/staleness 41 42 {:skipped [{:type :set-plugin-data}]})
-                  (sync/staleness 41 42 {:error "boom"})]))
-        "the three cases are the three the namespace names"))
+                  (sync/staleness 41 42 {:error "boom"})
+                  (sync/staleness 41 42 {:restored true})]))
+        "the cases are the ones the namespace names"))
 
 (t/deftest a-clean-contiguous-batch-leaves-the-session-fresh
   (with-session
@@ -1456,6 +1460,20 @@
       (deliver-batch! profile 4 [clean-change])
       (t/is (= {:reason :revision-gap :graph-revn 1 :revn 4}
                (:stale (graph.debug/sync-status profile)))))))
+
+(t/deftest a-restore-marks-the-session-stale
+  (with-session
+    (fn [profile]
+      (#'graph.debug/handle-message profile {:type    :file-restored
+                                             :file-id file-id
+                                             :revn    2
+                                             :vern    1})
+      (let [status (graph.debug/sync-status profile)]
+        (t/is (= :file-restored (:reason status)))
+        (t/is (= 2 (:graph-revn status))))
+      (t/is (= :graph-index-stale
+               (:code (refusal #(graph.debug/query-session! profile a-query))))
+            "the index still holds the document the restore replaced"))))
 
 (t/deftest a-batch-that-throws-marks-the-session-stale
   (with-session

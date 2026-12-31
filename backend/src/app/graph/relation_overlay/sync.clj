@@ -1323,34 +1323,41 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def stale-reasons
-  "The three ways one batch leaves a maintained index behind."
-  #{:apply-failed :revision-gap :skipped})
+  "The ways one message leaves a maintained index behind."
+  #{:apply-failed :file-restored :revision-gap :skipped})
 
 (defn staleness
-  "The verdict on one batch: nil while the index still equals a rebuild of
-  the file, otherwise why it no longer does. Pure, so the session layer
+  "The verdict on one message: nil while the index still equals a rebuild
+  of the file, otherwise why it no longer does. Pure, so the session layer
   owns what to do with it.
 
   - `:apply-failed` when applying threw: the index holds whatever prefix
     of the batch had been folded, and nothing says which.
+  - `:file-restored` when a snapshot replaced the document. A restore
+    advances the revision and publishes no changes to fold.
   - `:revision-gap` when `revn` is not `graph-revn` plus one.
-    `app.rpc.commands.files-update/process-changes-and-validate`
-    increments the file's revision once per accepted save and
-    `send-notifications!` publishes exactly one message per save, so
+    `app.rpc.commands.files-update/build-save-revision` increments the
+    file's revision once per accepted save and `send-notifications`
+    publishes exactly one message per save, repairs included, so
     consecutive messages carry consecutive revisions. Anything else is a
     message this index never saw, which is what the dropping buffer of
-    `app.graph.debug/start-sync-loop!` produces, or a redelivery, which
-    would fold a batch twice.
+    `app.graph.debug/start-sync-loop!` produces, a redelivery, which
+    would fold a batch twice, or two saves whose messages crossed, because
+    each save publishes after its own commit.
   - `:skipped` when the applier had no mirror for a change. The types are
     named, because which type diverged is where a repair starts.
 
   Every case is permanent: a later batch folds onto a state no rebuild
   produces, so only a rebuild clears the verdict. `result` is
-  `apply-changes`'s report, or a map carrying `:error` when it threw."
-  [graph-revn revn {:keys [skipped error] :as _result}]
+  `apply-changes`'s report, a map carrying `:error` when it threw, or a
+  map carrying `:restored` for a restore."
+  [graph-revn revn {:keys [skipped error restored] :as _result}]
   (cond
     (some? error)
     {:reason :apply-failed :error (str error)}
+
+    restored
+    {:reason :file-restored :graph-revn graph-revn :revn revn}
 
     (and (number? graph-revn) (number? revn) (not= revn (inc graph-revn)))
     {:reason :revision-gap :graph-revn graph-revn :revn revn}
