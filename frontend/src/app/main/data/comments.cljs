@@ -65,7 +65,7 @@
 
 (declare create-draft-thread)
 (declare retrieve-comment-threads)
-(declare refresh-comment-thread)
+(declare sync-comment-thread)
 
 (def r-mentions #"@\[([^\]]*)\]\(([^\)]*)\)")
 
@@ -86,6 +86,75 @@
   "Updates the params object with the mentiosn"
   [{:keys [content] :as props}]
   (assoc props :mentions (extract-mentions content)))
+
+(defn- remove-thread
+  "Takes a thread away with everything that depends on it."
+  [state thread-id]
+  (let [{:keys [file-id page-id]} (dm/get-in state [:comment-threads thread-id])]
+    (-> state
+        (d/update-when :comments dissoc thread-id)
+        (d/update-when :comment-threads dissoc thread-id)
+        (dsh/update-page (or file-id (:current-file-id state))
+                         (or page-id (:current-page-id state))
+                         #(d/update-when % :comment-thread-positions dissoc thread-id))
+        (cond-> (= thread-id (dm/get-in state [:comments-local :open]))
+          (update :comments-local dissoc :open :options)))))
+
+;; A read of a thread can cross a change of the same thread made in this
+;; session, and bring the data from before it. `:comments-revs` tells it: for
+;; each thread, `:rev` grows with every change and `:pending` counts the writes
+;; the server did not answer yet.
+
+(defn- bump-rev
+  [state thread-id]
+  (update-in state [:comments-revs thread-id :rev] (fnil inc 0)))
+
+(defn- pending-write?
+  [state thread-id]
+  (pos? (dm/get-in state [:comments-revs thread-id :pending] 0)))
+
+(defn- fresh-read?
+  "True when the thread did not change since `revs` was taken, just before
+  the read."
+  [state revs thread-id]
+  (and (not (pending-write? state thread-id))
+       (= (dm/get-in revs [thread-id :rev])
+          (dm/get-in state [:comments-revs thread-id :rev]))))
+
+(defn- write-started
+  [thread-id]
+  (ptk/reify ::write-started
+    ptk/UpdateEvent
+    (update [_ state]
+      (-> (bump-rev state thread-id)
+          (update-in [:comments-revs thread-id :pending] (fnil inc 0))))))
+
+(defn- write-ended
+  [thread-id]
+  (ptk/reify ::write-ended
+    ptk/UpdateEvent
+    (update [_ state]
+      (-> (bump-rev state thread-id)
+          (update-in [:comments-revs thread-id :pending] dec)))
+
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if (and (dm/get-in state [:comments-revs thread-id :stale])
+               (not (pending-write? state thread-id)))
+        (rx/of (sync-comment-thread (:current-file-id state) thread-id))
+        (rx/empty)))))
+
+(defn track-write
+  "Wraps the request that writes a thread, so the reads that cross it are not
+  used."
+  [thread-id request]
+  (rx/concat
+   (rx/of (write-started thread-id))
+   (rx/catch (fn [cause]
+               (rx/concat (rx/of (write-ended thread-id))
+                          (rx/throw cause)))
+             request)
+   (rx/of (write-ended thread-id))))
 
 (defn created-thread-on-workspace
   ([params]
@@ -243,7 +312,8 @@
                                    (= code :max-quote-reached))
                             (rx/throw cause)
                             (rx/throw {:type :comment-error}))))
-              (rx/ignore)))))))
+              (rx/ignore)
+              (track-write id)))))))
 
 (defn add-comment
   [thread content]
@@ -281,8 +351,9 @@
                           (if (and (= type :restriction)
                                    (= code :max-quote-reached))
                             (rx/throw cause)
-                            (rx/throw {:type :comment-error})))))
-         (rx/of (refresh-comment-thread thread)))))))
+                            (rx/throw {:type :comment-error}))))
+              (track-write (:id thread)))
+         (rx/of (sync-comment-thread (:file-id thread) (:id thread))))))))
 
 (defn update-comment
   [{:keys [id content thread-id file-id] :as comment}]
@@ -307,8 +378,9 @@
             params   {:id id :content content :share-id share-id}
             params   (update-mentions params)]
         (->> (rp/cmd! :update-comment params)
+             (rx/map #(retrieve-comment-threads file-id))
              (rx/catch #(rx/throw {:type :comment-error}))
-             (rx/map #(retrieve-comment-threads file-id)))))))
+             (track-write thread-id))))))
 
 (defn delete-comment-thread-on-workspace
   ([params]
@@ -319,10 +391,7 @@
    (ptk/reify ::delete-comment-thread-on-workspace
      ptk/UpdateEvent
      (update [_ state]
-       (-> state
-           (dsh/update-page #(update % :comment-thread-positions dissoc id))
-           (update :comments dissoc id)
-           (update :comment-threads dissoc id)))
+       (remove-thread state id))
 
      ptk/WatchEvent
      (watch [it _ _]
@@ -330,7 +399,8 @@
         (->> (rp/cmd! :delete-comment-thread {:id id})
              (rx/catch #(rx/throw {:type :comment-error}))
              (rx/tap on-delete)
-             (rx/ignore))
+             (rx/ignore)
+             (track-write id))
         (rx/of (ev/event
                 (merge
                  {::ev/name "delete-comment-thread"
@@ -349,8 +419,7 @@
       (let [page-id (:current-page-id state)]
         (-> state
             (update-in [:viewer :pages page-id :comment-thread-positions] dissoc id)
-            (update :comments dissoc id)
-            (update :comment-threads dissoc id))))
+            (remove-thread id))))
 
     ptk/WatchEvent
     (watch [_ state _]
@@ -384,80 +453,210 @@
       (let [share-id (-> state :viewer-local :share-id)]
         (->> (rp/cmd! :delete-comment {:id id :share-id share-id})
              (rx/catch #(rx/throw {:type :comment-error}))
-             (rx/ignore))))))
+             (rx/ignore)
+             (track-write thread-id))))))
 
-(defn refresh-comment-thread
-  [{:keys [id file-id] :as thread}]
-  (dm/assert!
-   "expected valid comment thread"
-   (check-comment-thread! thread))
-  (letfn [(fetched [thread state]
-            (assoc-in state [:comment-threads id] thread))]
-    (ptk/reify ::refresh-comment-thread
-      ptk/WatchEvent
-      (watch [_ state _]
-        (let [share-id (-> state :viewer-local :share-id)]
-          (->> (rp/cmd! :get-comment-thread {:file-id file-id :id id :share-id share-id})
-               (rx/map #(partial fetched %))
-               (rx/catch #(rx/throw {:type :comment-error}))))))))
+(defn- set-page-position
+  [state {:keys [id file-id page-id position frame-id]}]
+  (let [set-position #(update-in % [:comment-thread-positions id]
+                                 assoc :position position :frame-id frame-id)]
+    (cond-> (dsh/update-page state file-id page-id set-position)
+      ;; A version preview keeps the live file apart and puts it back at the end
+      (= file-id (dm/get-in state [:workspace-versions :backup :id]))
+      (d/update-in-when [:workspace-versions :backup :data :pages-index page-id] set-position))))
 
+(defn- store-thread
+  [state {:keys [id] :as thread}]
+  (-> state
+      (bump-rev id)
+      (update :comment-threads assoc id thread)
+      (set-page-position thread)))
 
-(defn- comment-threads-fetched
-  [threads]
-  (ptk/reify ::comment-threads-fetched
+(defn- comment-threads-stored
+  [threads gone]
+  (ptk/reify ::comment-threads-stored
     ptk/UpdateEvent
     (update [_ state]
-      (reduce (fn [state {:keys [id file-id page-id] :as thread}]
-                (-> state
-                    (update :comment-threads assoc id thread)
-                    (dsh/update-page file-id page-id
-                                     (fn [page]
-                                       (update-in page [:comment-thread-positions id]
-                                                  (fn [state]
-                                                    (-> state
-                                                        (assoc :position (:position thread))
-                                                        (assoc :frame-id (:frame-id thread)))))))))
-              state
-              threads))))
+      (let [state (reduce #(-> (remove-thread %1 %2) (bump-rev %2)) state gone)]
+        (reduce store-thread state threads)))))
+
+(defn- comment-threads-fetched
+  "Stores the answer of a read. `before` is the state when the read started.
+  `known` are the ids it asked for: the ones without an answer are gone. The
+  threads that changed here meanwhile are read again."
+  [before file-id known threads]
+  (ptk/reify ::comment-threads-fetched
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [fresh?  (partial fresh-read? state (:comments-revs before))
+            gone    (remove (into #{} (map :id) threads) known)
+            crossed (into [] (remove fresh?) (concat (map :id threads) gone))]
+        (rx/concat
+         (rx/of (comment-threads-stored (filterv (comp fresh? :id) threads)
+                                        (filterv fresh? gone)))
+         (->> (rx/from crossed)
+              (rx/map #(sync-comment-thread file-id %))))))))
 
 (defn retrieve-comment-threads
-  [file-id]
+  "Reads all the threads of the file. The ones already there stay until the
+  answer replaces them, so their bubbles do not blink. A `background` read
+  is one the user did not ask for, so its failure is only logged."
+  [file-id & {:keys [background]}]
   (ptk/reify ::retrieve-comment-threads
     ptk/UpdateEvent
     (update [_ state]
-      (dissoc state :comment-threads))
+      (d/update-when state :comment-threads
+                     (fn [threads]
+                       (into {} (filter #(= file-id (:file-id (val %)))) threads))))
 
     ptk/WatchEvent
-    (watch [_ state _]
-      (let [share-id (-> state :viewer-local :share-id)]
+    (watch [_ state stream]
+      (let [share-id (-> state :viewer-local :share-id)
+            known    (keys (:comment-threads state))]
         (rx/merge
          (->> (rp/cmd! :get-comment-threads {:file-id file-id :share-id share-id})
-              (rx/map comment-threads-fetched)
+              (rx/map #(comment-threads-fetched state file-id known %))
               ;; Without the backend the threads are fetched the next time
               (rx/catch (fn [cause]
-                          (if (rp/retryable-error? cause)
+                          (if (or background (rp/retryable-error? cause))
                             (do
                               (log/warn :hint "unable to fetch the comment threads"
                                         :file-id (str file-id))
                               (rx/empty))
-                            (rx/throw cause)))))
+                            (rx/throw cause))))
+              (rx/take-until (rx/filter (ptk/type? ::retrieve-comment-threads) stream)))
 
          (when (:workspace-local state)
            (rx/of (dtm/fetch-members))))))))
 
+(defn- comments-fetched
+  [thread-id comments]
+  (ptk/reify ::comments-fetched
+    ptk/UpdateEvent
+    (update [_ state]
+      (update state :comments assoc thread-id (d/index-by :id comments)))))
+
 (defn retrieve-comments
   [thread-id]
   (dm/assert! (uuid? thread-id))
-  (letfn [(fetched [comments state]
-            (update state :comments assoc thread-id (d/index-by :id comments)))]
-    (ptk/reify ::retrieve-comments
-      ptk/WatchEvent
-      (watch [_ state _]
-        (let [share-id (-> state :viewer-local :share-id)]
-          (->> (rp/cmd! :get-comments {:thread-id thread-id :share-id share-id})
-               (rx/map #(partial fetched %))
-               (rx/catch #(rx/throw {:type :comment-error}))))))))
+  (ptk/reify ::retrieve-comments
+    ptk/WatchEvent
+    (watch [_ state _]
+      (let [share-id (-> state :viewer-local :share-id)]
+        (->> (rp/cmd! :get-comments {:thread-id thread-id :share-id share-id})
+             (rx/map #(comments-fetched thread-id %))
+             (rx/catch #(rx/throw {:type :comment-error})))))))
 
+(defn- open-thread-id
+  [state]
+  (dm/get-in state [:comments-local :open]))
+
+(defn- comments-synced
+  "Stores the comments of a thread, or reads it again when it changed here
+  since the read started."
+  [before file-id thread-id comments]
+  (ptk/reify ::comments-synced
+    ptk/WatchEvent
+    (watch [_ state _]
+      (rx/of (if (fresh-read? state (:comments-revs before) thread-id)
+               (comments-fetched thread-id comments)
+               (sync-comment-thread file-id thread-id))))))
+
+(defn sync-comment-thread
+  "Reads again a thread that another session changed, with its comments when
+  it is open. Only the answer to the last read is used. While this session
+  writes the thread, it waits for the end of the write."
+  [file-id thread-id]
+  (ptk/reify ::sync-comment-thread
+    IDeref
+    (-deref [_] {:thread-id thread-id})
+
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc-in state [:comments-revs thread-id :stale] (pending-write? state thread-id)))
+
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (if (pending-write? state thread-id)
+        (rx/empty)
+        (let [share-id (-> state :viewer-local :share-id)]
+          (->> (rp/cmd! :get-comment-thread {:file-id file-id :id thread-id :share-id share-id})
+               (rx/mapcat
+                (fn [thread]
+                  (rx/concat
+                   (if (and (some? thread) (= thread-id (open-thread-id state)))
+                     (->> (rp/cmd! :get-comments {:thread-id thread-id :share-id share-id})
+                          (rx/map #(comments-synced state file-id thread-id %)))
+                     (rx/empty))
+                   (rx/of (comment-threads-fetched state file-id [thread-id]
+                                                   (if (some? thread) [thread] []))))))
+               ;; The user did not ask for this read, so a failure shows
+               ;; nothing. A reconnection reads all the threads again.
+               (rx/catch (fn [cause]
+                           (log/wrn :hint "unable to sync the comment thread"
+                                    :thread-id (dm/str thread-id)
+                                    :cause cause)
+                           (rx/empty)))
+               (rx/take-until (->> stream
+                                   (rx/filter (ptk/type? ::sync-comment-thread))
+                                   (rx/filter #(= thread-id (:thread-id (deref %))))))))))))
+
+(defn- sync-open-comments
+  "Reads again the comments of the open thread, if there is one."
+  [file-id]
+  (ptk/reify ::sync-open-comments
+    ptk/WatchEvent
+    (watch [_ state _]
+      (if-let [thread-id (open-thread-id state)]
+        (->> (rp/cmd! :get-comments {:thread-id thread-id})
+             (rx/map #(comments-synced state file-id thread-id %))
+             (rx/catch (fn [cause]
+                         (log/wrn :hint "unable to sync the open comment thread"
+                                  :thread-id (dm/str thread-id)
+                                  :cause cause)
+                         (rx/empty))))
+        (rx/empty)))))
+
+(defn resync-comments
+  "Reads again the threads of the file and then the comments of the open one,
+  which by then is closed if it was deleted."
+  [file-id]
+  (ptk/reify ::resync-comments
+    ptk/WatchEvent
+    (watch [_ _ stream]
+      (rx/merge
+       (->> stream
+            (rx/filter (ptk/type? ::comment-threads-stored))
+            (rx/take 1)
+            (rx/map (fn [_] (sync-open-comments file-id)))
+            (rx/take-until (rx/filter (ptk/type? ::resync-comments) stream)))
+       (rx/of (retrieve-comment-threads file-id :background true))))))
+
+(defn handle-comment-change
+  "Notes a thread that another session changed. The changes that arrive
+  together, as when a board with many threads moves, are read at once by
+  `sync-changed-threads`."
+  [{:keys [thread-id]}]
+  (ptk/reify ::handle-comment-change
+    ptk/UpdateEvent
+    (update [_ state]
+      (update state :comments-changed (fnil conj #{}) thread-id))))
+
+(defn sync-changed-threads
+  [file-id]
+  (let [changed (volatile! nil)]
+    (ptk/reify ::sync-changed-threads
+      ptk/UpdateEvent
+      (update [_ state]
+        (vreset! changed (:comments-changed state))
+        (dissoc state :comments-changed))
+
+      ptk/WatchEvent
+      (watch [_ _ _]
+        (case (count @changed)
+          0 (rx/empty)
+          1 (rx/of (sync-comment-thread file-id (first @changed)))
+          (rx/of (resync-comments file-id)))))))
 
 (defn retrieve-unread-comment-threads
   "A event used mainly in dashboard for retrieve all unread threads of a team."
@@ -736,7 +935,8 @@
        (let [thread-id (:id thread)]
          (->> (rp/cmd! :update-comment-thread-frame {:id thread-id  :frame-id frame-id})
               (rx/catch #(rx/throw {:type :comment-error :code :update-comment-thread-frame}))
-              (rx/ignore)))))))
+              (rx/ignore)
+              (track-write thread-id)))))))
 
 (defn detach-comment-thread
   "Detach comment threads that are inside a frame when that frame is deleted"

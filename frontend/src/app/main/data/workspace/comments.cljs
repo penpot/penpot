@@ -191,7 +191,8 @@
                                                          :position position
                                                          :frame-id frame-id})
                (rx/catch #(rx/throw {:type :update-comment-thread-position}))
-               (rx/ignore))))))))
+               (rx/ignore)
+               (dcmt/track-write thread-id))))))))
 
 (def ^:private undo-origins
   #{:app.main.data.workspace.undo/undo
@@ -206,18 +207,20 @@
     (update [_ state]
       (cond-> state
         (and position frame-id)
-        (update-in [:comment-threads comment-thread-id]
-                   (fn [thread]
-                     (some-> thread (assoc :position position :frame-id frame-id))))))
+        (d/update-in-when [:comment-threads comment-thread-id]
+                          assoc :position position :frame-id frame-id)))
 
     ptk/WatchEvent
-    (watch [_ _ _]
-      (if (and position frame-id)
+    (watch [_ state _]
+      ;; The thread is not there when a peer deleted it
+      (if (and position frame-id
+               (dm/get-in state [:comment-threads comment-thread-id]))
         (->> (rp/cmd! :update-comment-thread-position {:id comment-thread-id
                                                        :position position
                                                        :frame-id frame-id})
              (rx/catch #(rx/throw {:type :update-comment-thread-position}))
-             (rx/ignore))
+             (rx/ignore)
+             (dcmt/track-write comment-thread-id))
         (rx/empty)))))
 
 (defn- restore-rolled-back-threads

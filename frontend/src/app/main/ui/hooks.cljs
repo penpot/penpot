@@ -42,6 +42,16 @@
      #js [ob])
     state))
 
+(defn use-document-visible
+  "Whether the tab is on screen; it renders again when that changes."
+  []
+  (let [visible* (mf/use-state #(not (.-hidden js/document)))]
+    (mf/with-effect []
+      (let [on-change #(reset! visible* (not (.-hidden js/document)))]
+        (.addEventListener js/document "visibilitychange" on-change)
+        #(.removeEventListener js/document "visibilitychange" on-change)))
+    (deref visible*)))
+
 (defn use-shortcuts
   [key shortcuts group-key]
   (mf/use-effect

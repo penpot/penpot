@@ -152,6 +152,7 @@
         sent     (atom [])
         timers   (atom [])
         requests (atom [])
+        comment-reads (atom [])
         response (rx/subject)
         open     (atom connected)
         socket   (reify websocket/IWebSocket
@@ -174,9 +175,17 @@
         dws/ws-conn  (volatile! socket)
         st/ongoing-tasks (atom #{})
         rp/cmd!      (mock/stub (fn [command params]
-                                  ;; Reconnect refreshes team permissions independently.
-                                  (if (= :get-team command)
+                                  ;; Reconnect refreshes team permissions and
+                                  ;; comment threads independently.
+                                  (case command
+                                    :get-team
                                     (rx/of {:permissions {}})
+
+                                    :get-comment-threads
+                                    (do
+                                      (swap! comment-reads conj params)
+                                      (rx/of []))
+
                                     (do
                                       (swap! requests conj [command params])
                                       (rx/observe-on :async response)))))
@@ -192,7 +201,8 @@
          (await (async/settle))
          (await (scenario {:store store :file-id file-id :team-id team-id
                            :page-id page-id :shape-id shape-id :response response
-                           :sent sent :timers timers :open open :requests requests}))
+                           :sent sent :timers timers :open open :requests requests
+                           :comment-reads comment-reads}))
          (finally
            (rx/dispose! store)
            (rx/end! response)))))))
@@ -274,6 +284,24 @@
                     @seen))
            (finally
              (rx/dispose! sub))))))))
+
+(t/deftest ^:async reconnect-reads-the-missed-comments-once-subscribed
+  (await
+   (with-reconnect-subscription
+     {}
+     (^:async fn [{:keys [store file-id sent comment-reads] :as fixture}]
+       (await (open-websocket fixture))
+       (t/is (= [] @comment-reads) "a change before the subscription could still be missed")
+       (await (deliver-ready store file-id (:subscription-id (peek (file-subscriptions sent)))))
+       (t/is (= [file-id] (mapv :file-id @comment-reads)))))))
+
+(t/deftest ^:async reconnect-with-catch-up-disabled-reads-the-missed-comments
+  (await
+   (with-reconnect-subscription
+     {:flags #{}}
+     (^:async fn [{:keys [file-id comment-reads] :as fixture}]
+       (await (open-websocket fixture))
+       (t/is (= [file-id] (mapv :file-id @comment-reads)))))))
 
 (t/deftest ^:async reconnect-recovers-a-missed-restore-with-pending-edits
   (await

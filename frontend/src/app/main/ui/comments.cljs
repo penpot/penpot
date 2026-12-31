@@ -1067,6 +1067,10 @@
 
         first-comment (first comments)
 
+        visible?      (h/use-document-visible)
+        unread        (:count-unread-comments thread 0)
+        marked-ref    (mf/use-ref nil)
+
         on-submit
         (mf/use-fn
          (mf/deps thread)
@@ -1089,8 +1093,15 @@
     (mf/with-effect [thread-id]
       (st/emit! (dcm/retrieve-comments thread-id)))
 
-    (mf/with-effect [thread-id]
-      (st/emit! (dcm/update-comment-thread-status thread-id)))
+    ;; Opening the thread marks it as read, and so does a reply that arrives
+    ;; while it is open. In a tab that is not on screen it waits until the
+    ;; user comes back.
+    (mf/with-effect [thread-id unread visible?]
+      (when (and visible?
+                 (or (pos? unread)
+                     (not= thread-id (mf/ref-val marked-ref))))
+        (mf/set-ref-val! marked-ref thread-id)
+        (st/emit! (dcm/update-comment-thread-status thread-id))))
 
     (mf/with-layout-effect [thread-pos comments-map]
       (when-let [node (mf/ref-val ref)]
