@@ -83,8 +83,7 @@
   ;; (`app.graph.relation-overlay.console/check-query!`), so rule renames pass
   ;; automatically: the default query proves `instance-of`, and these
   ;; hold the door open for `descendant-of` (with rows) and `uses-token`
-  ;; (the fixture defines no tokens, so the gate acceptance is the
-  ;; point).
+  ;; (the fixture defines no tokens, so passing the gate is the point).
   (let [db (fixture-db)]
     (let [{:keys [rows]} (console/run-query
                           db
@@ -95,22 +94,21 @@
                           "[:find ?name :in $ % :where (uses-token ?s ?tok ?a) [?tok :token/name ?name]]")]
       (t/is (empty? rows)))))
 
-(t/deftest the-old-rule-name-is-rejected
-  ;; The vocabulary is closed: `is-instance-of` is gone, renamed
-  ;; `instance-of`, and the old name must not pass the gate — the
-  ;; allowlist derives from the rule set, not from a hardcoded list.
+(t/deftest an-unknown-rule-name-is-rejected
+  ;; The vocabulary is closed: the rule is `instance-of`, so a name close
+  ;; to it must not pass the gate. The allowlist derives from the rule set,
+  ;; not from a hardcoded list.
   (let [data (thrown-data
               #(console/run-query
                 (fixture-db)
                 "[:find ?s :in $ % :where (is-instance-of ?s ?c)]"))]
     (t/is (= :graph-query-not-read-only (:code data)))
     (t/is (str/includes? (:hint data) "is-instance-of")
-          "the error must name the old rule")))
+          "the error must name the unknown rule")))
 
 (t/deftest the-default-query-runs-through-the-console
-  ;; The shipped default invokes the shared `instance-of` rule (renamed
-  ;; from `is-instance-of` by the retrofit) with `%`; a rule invocation
-  ;; must pass the gate and return rows.
+  ;; The shipped default invokes the shared `instance-of` rule with `%`; a
+  ;; rule invocation must pass the gate and return rows.
   (let [{:keys [columns rows truncated? row-count]}
         (console/run-query (fixture-db) debug/default-query)]
     (t/is (= ["component" "instance" "page" "filter_src_id" "filter_tgt_id"]

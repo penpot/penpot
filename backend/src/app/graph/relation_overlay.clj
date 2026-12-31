@@ -12,8 +12,7 @@
   `app.common.types.container/get-parent-heads`,
   `app.common.types.file/find-ref-shape` and their relatives stay the
   correctness oracle; the overlay's job is to make the questions those
-  helpers answer by scanning cheap to reach at scale
-  (docs.local/graph/20260819-report-graph-overlay-datascript.md).
+  helpers answer by scanning cheap to reach at scale.
 
   Entity identity is the (container, shape) pair, never the shape id
   alone. Shape ids are stable but repeat across containers: `uuid/zero`
@@ -24,8 +23,7 @@
   parent links are datascript entity references, so topology is interned
   by construction.
 
-  Three results of the 2026-08-20 study are structural here
-  (docs.local/graph/20260820-report-graph-overlay-datascript.md):
+  Three choices shape the index:
 
   - **Subtle helpers run in the builder, never in a query.**
     `ctf/find-ref-shape` is called once per copy shape at build time and
@@ -43,9 +41,8 @@
     `uses-token` rule in `app.graph.relation-overlay.queries` hides the encoding,
     so the choice stays reversible.
 
-  The namespace is deliberately JVM-free (no imports, no interop): the
-  same code moves to the browser worker as a `.cljc` rename when the
-  mirror experiment lands, which is the point of choosing datascript."
+  The namespace is deliberately JVM-free (no imports, no interop), so the
+  same code can run in the browser."
   (:require
    [app.common.files.tokens :as cfo]
    [app.common.types.container :as ctn]
@@ -117,7 +114,7 @@
    ;; global Euler-tour containment intervals
    :shape/enter        {:db/index true}
    :shape/exit         {:db/index true}
-   ;; asset links (the beadpot ledger's asset link transforms)
+   ;; asset links: the library assets a shape uses
    :shape/fill-color   {:db/valueType :db.type/ref
                         :db/cardinality :db.cardinality/many}
    :shape/stroke-color {:db/valueType :db.type/ref

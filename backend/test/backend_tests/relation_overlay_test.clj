@@ -5,16 +5,10 @@
 ;; Copyright (c) KALEIDOS INC Sucursal en España SL
 
 (ns backend-tests.relation-overlay-test
-  "The semantic suite of the datascript graph overlay: the beadpot graph
-  test suite (beadpot:tests/graph/transform) ported from Cypher to
-  Datalog, one fixture file.
+  "The semantic suite of the relation overlay, over one fixture file.
 
-  Every deftest names the beadpot test it ports and the Penpot helper
-  that is the correctness oracle. A backported assertion that disagrees
-  with a helper is a beadpot bug: the helper's answer is asserted and the
-  divergence is noted in the docstring. Beadpot's idempotency tests have
-  no port here: `app.graph.relation-overlay/build` is a pure function of the
-  document, so linking twice cannot duplicate an edge by construction.
+  Every deftest names its oracle: the Penpot helper, or the part of the
+  document, that gives the same answer without the overlay.
 
   The fixture is built exclusively with the common test helpers
   (`app.common.test-helpers.*`), so it stays a legal file
@@ -254,7 +248,6 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest component-inventory-matches-the-component-record-map
-  ;; beadpot:tests/graph/transform/test_components.py::test_component_nodes_created
   ;; Oracle: the `:components` map of the data, and `ctkl/get-component`
   ;; include-deleted behaviour. The overlay indexes every record, deleted
   ;; ones included; the Ladybug projection drops deleted components, so the
@@ -314,7 +307,6 @@
              (dissoc (queries/stats db) :datoms)))))
 
 (t/deftest components-are-children-of-the-document
-  ;; beadpot:tests/graph/transform/test_components.py::test_component_nodes_are_children_of_document
   ;; Oracle: the document entity of the overlay. Every component record,
   ;; deleted ones included, is a child of the one document entity.
   (let [{:keys [data db]} (semantic-fixture)
@@ -327,14 +319,11 @@
     (t/is (every? #(= doc-eid (second %)) attached))))
 
 (t/deftest refers-to-pairs-match-find-ref-shape
-  ;; beadpot:tests/graph/transform/test_components.py::test_refers_to_edges_match_shape_refs
   ;; One RefersTo per copy shape the helper resolves, each pointing at the
   ;; shape `ctf/find-ref-shape` names. Oracle: `ctf/find-ref-shape` with
   ;; `:include-deleted? true` and `:with-context? true`, per copy shape,
-  ;; per container. The builder-resolution retrofit replaced the id-join
-  ;; encoding (`:shape/shape-ref` joined on `:shape/id`) with the helper's
-  ;; answer materialised at build time; the consumer texts (`queries/refers-to-pairs`
-  ;; and the `refers-to` rule) did not move.
+  ;; per container. A join of `:shape/shape-ref` on `:shape/id` would not
+  ;; do: the same shape id can stand in several containers.
   (let [{:keys [data db]} (semantic-fixture)
         pairs (set (queries/refers-to-pairs db))]
 
@@ -346,7 +335,6 @@
     (t/is (= 6 (count pairs)))))
 
 (t/deftest instance-heads-link-only-to-live-components
-  ;; beadpot:tests/graph/transform/test_components.py::test_all_instance_heads_linked_to_their_component
   ;; Oracle: `ctk/instance-of?`. The `instance-of` rule scoped to page
   ;; shapes must equal a scan of the predicate over the live component
   ;; records. The deleted component contributes nothing, even though its
@@ -387,7 +375,6 @@
       (t/is (ctk/instance-of? main-root (:id data) deleted-id)))))
 
 (t/deftest main-instance-frames-are-among-the-linked-heads
-  ;; beadpot:tests/graph/transform/test_components.py::test_main_instances_are_linked
   ;; Oracle: the component records' :main-instance-page/:main-instance-id.
   ;; One main instance per live component, and each of those frames is an
   ;; instance head linked through `queries/instances-of`.
@@ -405,9 +392,9 @@
                        [pid mid])))))
 
 (t/deftest parent-heads-match-the-container-walk
-  ;; No beadpot counterpart: this is the overlay's own pin that its parent
-  ;; topology equals the document's. Oracle: `ctn/get-parent-heads` over the
-  ;; page objects, order included (top-down), for every shape on every page.
+  ;; The overlay's parent topology equals the document's. Oracle:
+  ;; `ctn/get-parent-heads` over the page objects, order included
+  ;; (top-down), for every shape on every page.
   (let [{:keys [data db]} (semantic-fixture)]
     (doseq [[pid page] (:pages-index data)
             [sid shape] (:objects page)]
@@ -426,8 +413,6 @@
              (queries/parent-heads db (thi/id :main-page) (thi/id :nested-a))))))
 
 (t/deftest instances-of-matches-an-instance-of-scan
-  ;; beadpot:tests/graph/transform/test_components.py::test_all_instance_heads_linked_to_their_component
-  ;; (the exhaustive complement: the query against the scan)
   ;; Oracle: `ctk/instance-of?` over every page's objects. The standing
   ;; query traverses the `instance-of` rule, whose live-component guard
   ;; is the rule's business, so the scan runs over the live component
@@ -455,12 +440,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest descendants-and-shape-identity-match-the-document
-  ;; beadpot:tests/graph/transform/test_denormalization.py, the page_id and
-  ;; component_id denormalization suite, mapped onto the overlay's identity
-  ;; claim: shape ids are not unique, the (container, shape) pair is, so
+  ;; Shape ids are not unique, the (container, shape) pair is, so
   ;; every page object, the uuid/zero root frame of every page included,
   ;; must resolve through `queries/shape-eid`. The overlay does NOT
-  ;; denormalize component-id downward (beadpot and Ladybug do): the
+  ;; copy component-id down to the children (the Ladybug export does): the
   ;; [?a :shape/component-id _] datom must equal `ctk/instance-head?`
   ;; exactly, or the `instance-of` rule stops answering `ctk/instance-of?`.
   ;; Oracle: `cfh/get-children-ids` and `ctk/instance-head?`.
@@ -516,14 +499,14 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest euler-intervals-equal-the-walk-and-are-globally-disjoint-or-nested
-  ;; No beadpot counterpart. The Euler-tour retrofit's two invariants:
+  ;; The two invariants of the Euler-tour numbering:
   ;; (1) the interval form answers the recursive form, and both equal
   ;; `cfh/get-children-ids` (the oracle) for every frame of every
   ;; container; (2) one global counter numbers every container
   ;; (`app.graph.relation-overlay/euler-numbering` threads it file-wide), so
   ;; [enter exit] intervals across the whole file are pairwise
   ;; disjoint-or-nested — a partial overlap is the signature of the
-  ;; per-container-counter bug the 20260820 report guards against.
+  ;; numbering bug where each container has its own counter.
   (let [{:keys [data db]} (semantic-fixture)]
     (doseq [[cid objects] (document-containers data)
             shape (vals objects)
@@ -580,8 +563,6 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest token-inventory-matches-the-tokens-lib
-  ;; beadpot:tests/graph/transform/test_tokens.py::test_graph_round_trip_preserves_token_inventory
-  ;; and ::test_graph_all_tokens_present
   ;; Oracle: the tokens lib itself. The overlay stores identity, type and
   ;; set membership; values and themes stay in the lib.
   (let [{:keys [data db]} (semantic-fixture)
@@ -613,14 +594,8 @@
                  (:token-set/name (d/entity db set-eid))))))))
 
 (t/deftest applied-tokens-produce-exactly-the-resolvable-uses
-  ;; beadpot:tests/graph/transform/test_tokens.py::test_link_applied_tokens_creates_exact_edge_set
-  ;; plus ::test_shared_token_has_multiple_incoming_edges and
-  ;; ::test_same_token_two_attributes_yields_two_edges
   ;; Oracle: a scan of every container's :applied-tokens, restricted to
-  ;; names the lib defines. The consumer texts are unchanged; underneath,
-  ;; the token-use entities are gone and the `uses-token` rule reads the
-  ;; folded token attributes instead. beadpot's enum-key parsing test is a
-  ;; document-format concern that Clojure keywords make moot.
+  ;; names the lib defines.
   (let [{:keys [data db]} (semantic-fixture)
         lib-names (into #{} (map :name) (ctob/get-all-tokens (:tokens-lib data)))
         expected  (set (for [[cid objects] (document-containers data)
@@ -663,12 +638,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (t/deftest used-colors-and-typographies-match-the-raw-refs
-  ;; beadpot's LinkUsedColors and LinkUsedTypographies transforms, verified
-  ;; against the raw shape maps. Oracle: the shapes whose fills, strokes, or
-  ;; text-content fills carry the color's ref id, and the shapes whose text
-  ;; content carries the typography's ref id, read straight off the maps.
-  ;; Unresolvable refs (id not in the library) produce no edge, mirroring
-  ;; beadpot's node_exists guard.
+  ;; Oracle: the shapes whose fills, strokes, or text-content fills carry
+  ;; the color's ref id, and the shapes whose text content carries the
+  ;; typography's ref id, read straight off the maps. Unresolvable refs (id
+  ;; not in the library) produce no edge.
   (let [{:keys [data db]} (semantic-fixture)
         containers      (document-containers data)
         fill-refs       (fn [fills] (into #{} (keep :fill-color-ref-id) fills))
@@ -717,7 +690,7 @@
     (t/is (empty? (queries/shapes-using-typography db (thi/id :typo-ghost))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; the R1 invariance pin
+;; queries go through the shared rules
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def ^:private control-symbols
@@ -755,14 +728,10 @@
     :else []))
 
 (t/deftest consumer-query-texts-invoke-only-shared-rules
-  ;; The R1 invariance claim. The 20260820 report verified the same
-  ;; consumer query texts across the pre-retrofit and post-retrofit
-  ;; encodings (docs.local/graph/20260820-report-graph-overlay-datascript.md);
-  ;; this test holds two of them — instances inside a subtree, shapes
-  ;; using a token — written once, runs them against the current
-  ;; encoding, and pins that their call positions name only shared rules
-  ;; and datascript built-ins. A text that cannot see an encoding cannot
-  ;; break when the encoding changes.
+  ;; A query written against the rules alone does not break when an
+  ;; encoding changes. This test runs two such queries, instances inside a
+  ;; subtree and shapes using a token, and pins that their call positions
+  ;; name only shared rules and datascript built-ins.
   (let [{:keys [data db]} (semantic-fixture)
         lib-names (into #{} (map :name) (ctob/get-all-tokens (:tokens-lib data)))
         instances-in-subtree
@@ -815,13 +784,10 @@
   ;; so the parity fn itself is pinned: page shapes minus root frames,
   ;; pages, and live components. 22 page shapes + 2 pages + 4 live
   ;; components = 28 IsChildOf; 8 on-page instance heads against live
-  ;; components. `:refers-to` now counts the
-  ;; builder-resolved page->page references (the `refers-to` rule scoped
-  ;; to page shapes on both sides), not id-join pairs: the derivation
-  ;; below reads `ctf/find-ref-shape`'s answer per copy shape and keeps
-  ;; the page->page ones. On this fixture every copy resolves to a live
-  ;; main on a page, so the count is still 6 — the encoding changed, the
-  ;; number did not.
+  ;; components. `:refers-to` counts the references from a page shape to a
+  ;; page shape: the derivation below reads `ctf/find-ref-shape`'s answer
+  ;; per copy shape and keeps those. On this fixture every one of the 6
+  ;; copies resolves to a live main on a page.
   (let [{:keys [data db]} (semantic-fixture)
         pages       (vals (:pages-index data))
         page-shapes (remove #(= uuid/zero (:id %))

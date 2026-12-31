@@ -1196,7 +1196,7 @@
   document decides that rename by map position (`ctob/update-token-`
   moves the renamed token with `d/oassoc-before` and the later entry of
   the destination name survives), and the index keeps no token order, so
-  this mirror takes the entry's reading: the holder goes, the renamed
+  this mirror takes one of the two outcomes: the holder goes, the renamed
   token stays."
   [db {:keys [set-id token-id attrs]}]
   (let [set-eid (d/entid db [:token-set/id set-id])

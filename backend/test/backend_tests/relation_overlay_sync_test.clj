@@ -305,13 +305,13 @@
                                         :component-file file-id}}]}
 
    ;; `:set-remote-synced` on a shape inside a copy: the classification
-   ;; table calls it a no-op for this tier, and the round trip is what
-   ;; proves it, because no overlay attribute carries `:remote-synced`
+   ;; table calls it a no-op, and the round trip is what proves it, because
+   ;; no overlay attribute carries `:remote-synced`
    {:type :mod-obj :page-id page-id :id copy-child-id
     :operations [{:type :set-remote-synced :remote-synced true}]}
 
-   ;; override groups on a shape inside the copy: a no-op for this tier,
-   ;; because no overlay attribute carries `:touched`
+   ;; override groups on a shape inside the copy: a no-op, because no
+   ;; overlay attribute carries `:touched`
    {:type :mod-obj :page-id page-id :id copy-root-id
     :operations [{:type :set-touched :touched #{:name-group}}]}
 
@@ -334,7 +334,7 @@
    ;; a fill on rect naming a colour the library does not hold yet: the raw
    ;; id lands in the index and no reference does, because a rebuild
    ;; resolves a reference only for the ids the library carries. The add
-   ;; below has to link this shape, which is the repair the round closes.
+   ;; below has to link this shape.
    ;; The editor emits the asset first, so this order arrives from a save
    ;; that carries only the use, with the asset in an earlier save.
    {:type :mod-obj :page-id page-id :id rect-id
@@ -683,22 +683,9 @@
    :set-token-values  {:coverage :no-op
                        :why "it writes `:token-values`, the values the applied tokens last resolved to, and the overlay indexes the token names alone"}
    :set-touched       {:coverage :no-op
-                       :why "it writes `:touched`, and no overlay attribute carries that name; the Ladybug shape tables do carry the column"}
+                       :why "it writes `:touched`, and no overlay attribute carries that name"}
    :set-remote-synced {:coverage :no-op
-                       :why "it writes `:remote-synced`, and no overlay attribute carries that name; the Ladybug shape tables do carry the column"}})
-
-(def ^:private ladybug-only-gaps
-  "The change types that corrupt the Ladybug mirror, because
-  `app.graph.schema.nodes` gives that projection a column for every key of
-  the Penpot schema: the nine this tier still skips, plus
-  `:reorder-children`, which this tier covers and that mirror still drops
-  (the `IsChildOf` edge position and the container's `shapes` column keep
-  the old order). They are the `overlays-worker` branch's work, not this
-  one's, and this set exists so the two lists cannot drift apart in
-  silence."
-  #{:reorder-children :fix-obj :reg-objects :mov-page :set-plugin-data
-    :set-comment-thread-position :set-guide :set-flow :set-default-grid
-    :set-base-font-size})
+                       :why "it writes `:remote-synced`, and no overlay attribute carries that name"}})
 
 (defn- types-with
   [table & coverages]
@@ -719,10 +706,9 @@
 ;; writes the identity and topology edges and `:shape/type`. The comparison
 ;; asks whether every attribute `app.graph.relation-overlay/schema` declares over
 ;; shape entities, plus the folded token vocabulary, has a writer, and
-;; names its kind. An attribute nothing can write fails by name rather than passing
-;; as derived, which is the failure mode the operation filter had before
-;; the table closed it: the batch reports applied, the fold holds no datom
-;; for the attribute, and a rebuild holds one.
+;; names its kind. An attribute that no operation writes fails here by
+;; name. Without the check, the batch reports applied, the fold holds no
+;; datom for the attribute, and a rebuild holds one.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (def ^:private writer-kinds
@@ -1063,7 +1049,7 @@
         (:components data)))
 
 (t/deftest the-sibling-ordinal-recovers-each-shape-position
-  ;; The ordinal's acceptance, against the document's own vector: for every
+  ;; The ordinal equals the document's own vector: for every
   ;; container, parent and child, the child at index i of `:shapes` carries
   ;; ordinal i in the index. Both paths are checked, because the builder
   ;; derives the ordinal from the vector and the fold maintains it from the
@@ -1085,12 +1071,9 @@
                    " reads ordinal " (pr-str (:shape/order e))))))))
 
 (t/deftest an-insertion-rewrites-no-siblings-ordinal
-  ;; The blast radius the acceptance asks for: applying one insertion
-  ;; through the sync path adds a datom for the appended child and rewrites
-  ;; the ordinal of no shape that was already present. The
-  ;; five-thousand-object measurement is the entry's own; this is the same
-  ;; claim at fixture size, where a regression fails here rather than in a
-  ;; script nobody runs.
+  ;; Applying one insertion through the sync path adds a datom for the
+  ;; appended child and rewrites the ordinal of no shape that was already
+  ;; present, so the cost does not grow with the number of siblings.
   (let [data0  (base-data)
         prefix (subvec changes 0 6)
         db     (-> (overlay/build data0) (sync/apply-changes prefix) :db)
@@ -1198,10 +1181,9 @@
      :skipped  (:skipped result)}))
 
 (t/deftest a-move-the-gate-refuses-leaves-the-parent-edges-alone
-  ;; What this fixture measured before the fix: the destination is a
-  ;; component copy, so the document refuses to move the main instance's
-  ;; child into it, and the fold used to follow the move anyway, leaving
-  ;; the fold with a parent edge the document never had.
+  ;; The destination is a component copy, so the document refuses to move
+  ;; the main instance's child into it. A fold that followed the move would
+  ;; hold a parent edge the document never had.
   (let [change (conj with-a-copy-on-the-page
                      {:type :mov-objects :page-id page-id
                       :parent-id copy-root-id :shapes [comp-child-id]})
@@ -1298,9 +1280,8 @@
     (t/is (= (normal-form (:folded control)) (normal-form (:rebuilt control))))))
 
 (t/deftest a-move-under-its-own-descendant-returns-and-folds-to-the-rebuild
-  ;; The second measurement: the mirror followed this move, closed a cycle in
-  ;; its parent edges, and walked `subtree-eids` for ever — eight seconds in,
-  ;; the stack still bore it. The gate refuses the move, so there is no cycle
+  ;; A fold that followed this move would close a cycle in its parent edges
+  ;; and walk it for ever. The gate refuses the move, so there is no cycle
   ;; to enter and the change lands as an applied change.
   (let [change (conj before-circ-leaves
                      {:type :mov-objects :page-id page-id
@@ -1561,14 +1542,7 @@
   (t/is (= sync/supported-change-types (types-with change-coverage :covered :partial))
         "the applier's dispatch and the table's verdict are one list")
   (t/is (= sync/ignored-change-types (types-with change-coverage :no-op))
-        "the types the applier ignores are the ones the table calls no-op")
-  (t/is (set/subset? (set/difference ladybug-only-gaps sync/supported-change-types)
-                     (types-with change-coverage :no-op))
-        "the Ladybug residue this tier does not cover is a subset of this tier's no-ops")
-  (t/is (contains? ladybug-only-gaps :reorder-children)
-        "a reorder stays a named gap on the Ladybug mirror")
-  (t/is (contains? (types-with change-coverage :covered) :reorder-children)
-        "and it is covered here, which is what the ordinal bought"))
+        "the types the applier ignores are the ones the table calls no-op"))
 
 (def ^:private one-change-of-every-ignored-type
   "A change of each type the applier ignores, plus the page that `:mov-page`

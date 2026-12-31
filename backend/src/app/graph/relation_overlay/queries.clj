@@ -7,16 +7,10 @@
 (ns app.graph.relation-overlay.queries
   "The relation vocabulary and the standing question set over the overlay.
 
-  **The relation vocabulary is a rule set, not raw clauses**
-  (docs.local/graph/20260820-report-graph-overlay-datascript.md).
-  `child-of`, `descendant-of`, `instance-of`, `refers-to`
-  and `uses-token` are named once here, implemented per
-  engine and per encoding, and every consumer query and every backported
-  beadpot assertion is written against the rules only. The encodings can
-  change under a rule without a consumer noticing: `refers-to` reads a
-  builder-resolved reference today and read an id join before,
-  `uses-token` reads folded token attributes today and read relation
-  entities before, and the consumer texts did not move.
+  **The relation vocabulary is a rule set, not raw clauses.** `child-of`,
+  `descendant-of`, `instance-of`, `refers-to` and `uses-token` are named
+  once here, and every query is written against the rules only, so an
+  encoding can change under a rule without a change in the queries.
 
   Rule signatures are subject first: `(child-of ?c ?p)` reads \"?c is a
   child of ?p\", `(descendant-of ?d ?a)` reads \"?d is a descendant of
@@ -46,8 +40,7 @@
   `descendant-of` is implemented over the global Euler-tour intervals the
   builder assigns: two comparisons instead of a recursive walk (14.89 ms
   against 93.98 ms on an 808-child frame). `descendant-of-walk` keeps the
-  recursive form: it is the invariant check for the numbering and the
-  slow side of that measurement, never a consumer surface.
+  recursive form as the check of the numbering. Do not query through it.
 
   `uses-token` hides the folded token encoding: an attribute-variable
   clause over the closed vocabulary of `app.common.types.token/all-keys`,
@@ -69,8 +62,8 @@
       [(< ?e0 ?de)]
       [(< ?de ?e1)]]
 
-     ;; containment, transitive: the recursive form, kept as the
-     ;; numbering's invariant check and the measured slow side
+     ;; containment, transitive: the recursive form, kept as the check of
+     ;; the numbering
      [(descendant-of-walk ?d ?a)
       (child-of ?d ?a)]
      [(descendant-of-walk ?d ?a)
@@ -169,10 +162,9 @@
   "Component heads that are ancestors of (container, shape), self
   included, top-down: the overlay formulation of `ctn/get-parent-heads`.
 
-  Adoption note: a caller holding the page objects should call the helper
-  directly; the pointer chain beats the rule walk by three orders of
-  magnitude. This exists for index-only callers and as the semantic pin
-  that the overlay's topology equals the document's."
+  A caller holding the page objects should call the helper directly: the
+  pointer chain beats the rule walk by three orders of magnitude. This
+  exists for callers that hold only the index."
   [db container-id shape-id]
   (let [heads (d/q '[:find [?a ...]
                      :in $ % ?cid ?sid
@@ -224,8 +216,8 @@
             db rules container-id shape-id)))
 
 (defn descendant-ids-walk
-  "The recursive-rule form of `descendant-ids`: the numbering invariant's
-  slow side, kept for the A/B measurement, never a consumer surface."
+  "The recursive-rule form of `descendant-ids`: the tests compare the two
+  to check the numbering."
   [db container-id shape-id]
   (set (d/q '[:find [?id ...]
               :in $ % ?cid ?sid
@@ -238,9 +230,7 @@
             db rules container-id shape-id)))
 
 (defn descendant-ids-of-type
-  "Descendants of (container, shape) whose `:shape/type` is `type`: the
-  composition the report names as the overlay's advantage — a predicate
-  is one more clause, not one more function."
+  "Descendants of (container, shape) whose `:shape/type` is `type`."
   [db container-id shape-id type]
   (set (d/q '[:find [?id ...]
               :in $ % ?cid ?sid ?type
@@ -296,7 +286,7 @@
 
 (defn shapes-using-color
   "Shapes referencing library color `color-id`, as [container-id shape-id]
-  pairs (the LinkUsedColors question)."
+  pairs."
   [db color-id]
   (d/q '[:find ?cid ?id
          :in $ % ?colid
@@ -309,8 +299,7 @@
        db rules color-id))
 
 (defn shapes-using-typography
-  "Shapes referencing `typography-id`, as [container-id shape-id] pairs
-  (the LinkUsedTypographies question)."
+  "Shapes referencing `typography-id`, as [container-id shape-id] pairs."
   [db typography-id]
   (d/q '[:find ?cid ?id
          :in $ ?tid
@@ -324,10 +313,9 @@
 
 (defn shapes-using-token
   "Applied-token uses of the token named `token-name`, as
-  [container-id shape-id property] triples (the LinkAppliedTokens
-  question). The whole answer comes from the three-place `uses-token`
-  rule; the property is the third rule variable, translated back from
-  the folded attribute."
+  [container-id shape-id property] triples. The property is the third
+  variable of the `uses-token` rule, translated back from the folded
+  attribute."
   [db token-name]
   (into #{}
         (map (fn [[cid id attr]]
@@ -389,17 +377,14 @@
    :uses-token      (token-application-count db)})
 
 (defn ladybug-parity-counts
-  "Edge counts under the Ladybug projection's own conventions, for the
-  roadmap's structure check: page shapes only (component containers are
-  an overlay extension), root frames excluded (the projection skips
-  them), live components only.
+  "Edge counts under the Ladybug projection's own conventions, to compare
+  the two: page shapes only (component containers are an overlay
+  extension), root frames excluded (the projection skips them), live
+  components only.
 
-  `refers-to` diverges by construction since the builder-resolution
-  retrofit: the projection's RefersTo is an id join over page shapes,
-  the overlay's is `ctf/find-ref-shape`'s answer, and the two differ
-  exactly where the id join is ambiguous or the helper's fallbacks
-  apply. The difference is a semantics upgrade, recorded rather than
-  reconciled."
+  `refers-to` can still differ: the projection's RefersTo is an id join
+  over page shapes, the overlay's is `ctf/find-ref-shape`'s answer, and
+  the two differ where one id names several shapes."
   [db]
   (let [zero      uuid/zero
         page-shapes (d/q '[:find [?s ...]
@@ -433,8 +418,7 @@
 
 (defn component-main-instances
   "[component-id main-instance-page main-instance-id] for every live
-  component that declares a main instance (the beadpot main-instance
-  linkage claim)."
+  component that declares a main instance."
   [db]
   (d/q '[:find ?id ?pid ?mid
          :where
