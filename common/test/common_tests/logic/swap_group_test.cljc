@@ -1301,6 +1301,43 @@
     (t/is (= (thn/normalize-file (tm/file edited))
              (thn/normalize-file (tm/file (r/step updated (n/undo))))))))
 
+(t/deftest pushing-a-swap-back-authors-the-layout-item-values-that-differ
+  ;; the card gives the item of its row a maximum width and a margin; the page
+  ;; swaps that row, and its copy swaps it back to a row without them. Pushed,
+  ;; the row stands for the card's again, and keeps the values the copy shows
+  (let [file    (-> (thf/sample-file :file1)
+                    (tho/add-simple-component :heart :heart-main :heart-rect)
+                    (tho/add-frame :row-main {:layout :flex :layout-flex-dir :row})
+                    (tho/add-rect :row-item :parent-label :row-main)
+                    (thc/make-component :row :row-main)
+                    (tho/add-frame :card-main)
+                    (thc/instantiate-component :row :card-row :parent-label :card-main :children-labels [:card-item])
+                    (thc/make-component :card :card-main)
+                    (tho/add-frame :page-main)
+                    (thc/instantiate-component :card :inner-copy :parent-label :page-main :children-labels [:inner-row])
+                    (thc/make-component :page :page-main)
+                    (thc/instantiate-component :page :outer-copy :children-labels [:outer-inner :outer-row]))
+        margin  {:m1 5 :m2 5 :m3 5 :m4 5}
+        edited  (-> (tm/make-situation file)
+                    (r/step (n/swap-shape :inner-row :heart)) r/settle
+                    (r/step (n/change-property :card-item :layout-item-max-w 96)) r/settle
+                    (r/step (n/change-property :card-item :layout-item-margin margin)) r/settle
+                    (r/step (n/swap-shape :outer-row :row)) r/settle)
+        updated (-> edited (r/step (n/update-main :outer-copy)) r/settle)
+        head    (tm/resolve-shape updated :outer-row)
+        main    (tm/shape-by-id updated (:shape-ref head))
+        items   (mapv #(tm/shape-by-id updated (first (:shapes %))) [main head])
+        shown   (juxt :layout-item-max-w :layout-item-margin)
+        file    (tm/file updated)
+        full    (:file (r/sync-cascade file {} (keys (get-in file [:data :components]))))]
+    (t/is (= [96 margin] (shown (tm/resolve-shape edited :card-item))))
+    (t/is (= (thi/id :card-row) (:shape-ref main)))
+    (t/is (= [[nil nil] [nil nil]] (mapv shown items)))
+    (t/is (= [#{:layout-item-max-w :layout-item-margin} nil] (mapv (comp not-empty :touched) items)))
+    (t/is (= [[nil nil] [nil nil]] (mapv #(shown (ths/get-shape-by-id full (:id %))) items)))
+    (t/is (= (thn/normalize-file (tm/file edited))
+             (thn/normalize-file (tm/file (r/step updated (n/undo))))))))
+
 (t/deftest pushing-a-text-authors-no-typography-its-own-styles-drop
   (let [_         (thi/new-id! :title)
         reference {:type :text :content (thtx/content [[["Hello" {:typography :title :size 22}]]])}

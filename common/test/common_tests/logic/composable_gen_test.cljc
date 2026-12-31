@@ -4755,3 +4755,11 @@
   (t/is (map? (cg/run {:world [2 2 {:variants true :layout :grid :layout-item-margins false :grid-square false :rich-variants true :layout-children false :grid-empty true :layout-copies true :text true}]
                        :ops [[:delete 0] [:restore 0] [:style 4 35 1] [:nest 7 0 0 0] [:detach 1 0 0 0] [:grid-track 0 3 0 0]
                              [:duplicate 0 0 0 0] [:grid-track 0 3 0 0] [:edit 13 1 1 :copy-head] [:reset 13]]}))))
+
+(t/deftest ^:generative generated-a-swap-back-pushed-to-the-main-keeps-the-layout-item-values-it-shows
+  ;; the pushed board stands for the main's first one again, whose rectangle
+  ;; authors its margin: the values the copy showed become overrides
+  (t/is (map? (cg/run {:world [2 1 {:variants true :rich-variants true :text true :layout :grid :layout-copies true :layout-children true}]
+                       :ops [[:switch 4 0 0 0] [:edit 14 23 0 0] [:delete 17] [:restore 17] [:nest 20 0 0 0] [:style 6 27 1]
+                             [:switch 3 0 0 0] [:style 21 5 1] [:paste 12 0 0 0] [:duplicate 13 0 0 0] [:transform 11 0 0 3]
+                             [:edit 10 0 1 1] [:update-main 10]]}))))

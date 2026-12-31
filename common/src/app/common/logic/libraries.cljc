@@ -1701,6 +1701,19 @@
          (not-every? #(ctk/attr-equal? % reference shape) [:constraints-h :constraints-v :fixed-scroll]))
     (update :touched ctk/set-touched-group :constraints-group)))
 
+(defn- author-pushed-items
+  "A shape pushed below its head keeps the layout item values the copy
+   showed, authored when they differ from those of its new `reference`. Only
+   a `parent` with a layout gives them to its children."
+  [shape parent reference]
+  (cond-> shape
+    (and reference (ctsl/any-layout? parent))
+    (as-> $ (reduce (fn [shape attr]
+                      (cond-> shape
+                        (not= (get shape attr) (get reference attr))
+                        (update :touched ctk/set-touched-group (ctk/resolve-sync-group (:type shape) attr))))
+                    $ layout-child-attrs))))
+
 (defn- rehead-pushed-swap
   "A pushed swap becomes a plain nested copy. Its old position's
    orientation and constraints become authored when they differ from its
@@ -1891,7 +1904,9 @@
                                   (update :touched (fnil into #{}) placement))]
                       (cond-> (author-pushed-content shape (get position-objects (:shape-ref shape)))
                         (not= (:id shape) (:id new-head))
-                        (author-pushed-constraints (get position-objects (:shape-ref shape))))))
+                        (-> (author-pushed-constraints (get position-objects (:shape-ref shape)))
+                            (author-pushed-items (get by-id (:parent-id shape))
+                                                 (get position-objects (:shape-ref shape)))))))
                   positioned))
           new-shapes)
 
