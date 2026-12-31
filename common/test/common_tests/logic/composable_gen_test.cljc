@@ -4733,3 +4733,10 @@
   ;; author no geometry
   (t/is (map? (cg/run {:world [2 0 {:variants true :rich-variants true :text true :layout :flex :layout-copies true :layout-children true}]
                        :ops [[:structure 2 4 3 0] [:transform 5 16 0 12]]}))))
+
+(t/deftest ^:generative generated-update-main-pushes-the-flip-of-a-shape-its-constraint-keeps
+  ;; a child that authors a scale constraint keeps the size sync leaves it, and
+  ;; the main its own, but the flip the child authors goes to the main
+  (t/is (map? (cg/run {:world [3 1 {:text true :text-styles true :layout :flex :layout-children false :layout-item-margins false :grid-square false :grid-empty false :pages false}]
+                       :ops [[:resize 5 0 0 0] [:duplicate 5 0 0 0] [:remove-child 0 0 0 0] [:style 16 8 1] [:text 3 0 1]
+                             [:edit 2 0 1 1] [:update-main 2] [:transform 0 4 0 12] [:update-main 22 0 0 0]]}))))

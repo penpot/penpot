@@ -1262,13 +1262,19 @@
   (and (not (ctk/touched-group? shape-inst :geometry-group))
        (or kept? (constraint-kept? container shape-inst shape-main))))
 
-(defn- with-main-geometry
-  "`shape-inst` with the geometry of `shape-main`, its main shape, placed in
-   the copy's frame."
-  [shape-inst shape-main root-inst root-main]
-  (let [attrs (cond-> placement-geometry-attrs
-                (= :path (:type shape-inst)) (conj :content))]
-    (merge shape-inst (select-keys (ctk/reposition-shape shape-main root-main root-inst) attrs))))
+(defn- pushed-placement
+  "The placement that an update main gives to `shape-main`, in the frame of
+   the main: what the copy shape `shape-inst` shows, or for a geometry that
+   sync kept (`kept?`) the main's own, as `placed` has it, with the flips
+   the copy authors. `placed` is `shape-main` where its pushed parent takes
+   it."
+  [{:keys [root-inst root-main inherited-turn kept?]} shape-inst placed]
+  (let [turn  (or inherited-turn identity)
+        shown (ctk/reposition-shape (turn shape-inst) (turn root-inst) root-main)]
+    (if kept?
+      (let [[x? y?] (when (ctk/touched-group? shape-inst :flip-group) (flip-difference shown placed))]
+        (cond-> placed (or x? y?) (mirrored-on-own-axes x? y?)))
+      shown)))
 
 (defn- set-sizing
   "Set the layout `sizing` of `shape` of `container`, with its undo."
@@ -1357,18 +1363,18 @@
   keeps its own values in the other groups (`with-main-values`), and the
   touched groups move there (the copy keeps a swap). A geometry that
   sync kept for the copy (`:kept?`) is not the copy's, so the main keeps
-  its own. Only a layout parent pushes the layout child attributes of its
-  children; under any other parent, the copy keeps those it authored."
-  [changes {:keys [container main-container root-inst root-main remote-synced inherited-turn kept? keep-name?]} shape-inst shape-main]
+  its own, where its parent takes it (`:pushed`, `pushed-placement`). Only
+  a layout parent pushes the layout child attributes of its children; under
+  any other parent, the copy keeps those it authored."
+  [changes {:keys [container main-container root-inst root-main remote-synced inherited-turn kept? pushed keep-name?]} shape-inst shape-main]
   (let [;; the root of a variant keeps its name, and the copy its override of it
         keep-name? (and keep-name? (= (:id shape-inst) (:id root-inst)))
         inst-touched (cond-> (:touched shape-inst) keep-name? (disj :name-group))
         source (cond-> (with-main-values shape-inst shape-main)
                  keep-name? (assoc :name (:name shape-main))
                  (some? inherited-turn) inherited-turn
-                 kept? (with-main-geometry shape-main
-                         (cond-> root-inst (some? inherited-turn) inherited-turn)
-                         root-main))
+                 kept? (merge (select-keys @pushed (cond-> placement-geometry-attrs
+                                                     (= :path (:type shape-inst)) (conj :content)))))
         ;; the axes a layout sized that take the pushed size, fixed as a resize fixes them
         fixed (when-not kept? (pushed-size-sizing (:objects main-container) shape-main
                                                   (:objects container) shape-inst source))
@@ -1382,7 +1388,11 @@
                 (update-attrs shape-main
                               source
                               root-main
-                              (cond-> root-inst (some? inherited-turn) inherited-turn)
+                              ;; the pushed placement is in the main's frame
+                              (cond
+                                kept?                  root-main
+                                (some? inherited-turn) (inherited-turn root-inst)
+                                :else                  root-inst)
                               main-container false)
                 ;; the copy keeps the sizing it pushed
                 (cond-> (seq fixed)
@@ -1431,7 +1441,24 @@
           ;; the main shapes added for copy children, by copy child id
           added         (volatile! {})
           kept?         (kept-geometry? container shape-inst shape-main (:kept? ctx))
-          ctx           (assoc ctx :kept? kept?)]
+          ctx           (assoc ctx :kept? kept?)
+          ;; the main shapes where the push takes them: a shape that authors its
+          ;; geometry or its flips carries its subtree. Only a kept geometry
+          ;; below reads them
+          placed        (or (:placed ctx) (delay (:objects main-container)))
+          pushed        (delay (pushed-placement ctx shape-inst (get @placed (:id shape-main))))
+          ctx           (assoc ctx
+                               :pushed pushed
+                               :placed (if (or (ctk/touched-group? shape-inst :geometry-group)
+                                               (ctk/touched-group? shape-inst :flip-group))
+                                         (delay (let [placed-main (get @placed (:id shape-main))]
+                                                  (cond-> @placed
+                                                    (not (close-geometry? @pushed placed-main))
+                                                    (placed-like placed-main @pushed
+                                                                 (authored-constraints
+                                                                  (:objects container)
+                                                                  (cfh/get-children-ids (:objects container) (:id shape-inst)))))))
+                                         placed))]
       (vswap! synced-ids conj (:id shape-inst))
       (cond-> (-> changes
                   (update-main-shape ctx shape-inst shape-main)

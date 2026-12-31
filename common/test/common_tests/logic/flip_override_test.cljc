@@ -387,3 +387,45 @@
     (t/is (= #{:flip-group} (:touched (ths/get-shape flipped :copy-root))))
     (doseq [label [:copy-a :copy-b :copy-c]]
       (t/is (empty? (:touched (ths/get-shape flipped label)))))))
+
+(defn- setup-kept-child
+  "A board `:main-root` with `:main-board` in it, which holds `:main-child`
+   and `:main-other`, made a component, and its copy, where the shape `label`
+   authors a constraint: a sync keeps the size it shows."
+  [label]
+  (-> (thf/sample-file :file1)
+      (tho/add-frame :main-root :width 200 :height 100)
+      (tho/add-frame :main-board :parent-label :main-root :x 20 :y 20 :width 100 :height 50)
+      (tho/add-rect :main-child :parent-label :main-board :x 30 :y 30 :width 20 :height 20)
+      (tho/add-rect :main-other :parent-label :main-board :x 90 :y 30 :width 20 :height 20)
+      (thc/make-component :component1 :main-root)
+      (thc/instantiate-component :component1 :copy-root
+                                 :children-labels [:copy-board :copy-child :copy-other])
+      (ths/update-shape label :constraints-h :scale)))
+
+(t/deftest update-main-takes-a-shape-its-constraint-keeps-to-its-place-in-the-copy
+  ;; the main keeps the size of such a shape, but the shape goes where its
+  ;; pushed parent takes it, with the flip it authors
+  (doseq [[kept target action value flipped]
+          [[:copy-child :copy-child :flip-x nil #{:main-child}]
+           [:copy-board :copy-board :flip-x nil #{:main-board :main-child :main-other}]
+           [:copy-board :copy-child :flip-x nil #{:main-child}]
+           [:copy-child :copy-board :flip-x nil #{:main-board :main-child :main-other}]
+           [:copy-child :copy-root :flip-x nil #{:main-root :main-board :main-child :main-other}]
+           [:copy-child :copy-board :move [10 0] #{}]
+           [:copy-child :copy-board :rotate 90 #{}]
+           [:copy-child :copy-board :width 150 #{}]]]
+    (t/testing (str kept " kept, " action " of " target)
+      (let [file    (transform (setup-kept-child kept) target action value)
+            updated (update-main file :copy-root)
+            pairs   {:main-board :copy-board :main-child :copy-child :main-other :copy-other}
+            shape   #(ths/get-shape updated %)]
+        (doseq [label [:main-root :main-board :main-child :main-other]]
+          (t/is (= (contains? flipped label) (boolean (:flip-x (shape label)))) (str label " flip")))
+        ;; the main shows what the copy shows
+        (doseq [[main copy] pairs]
+          (t/is (gpt/close? (offset (shape :main-root) (shape main))
+                            (offset (ths/get-shape file :copy-root) (ths/get-shape file copy)))
+                (str main " place"))
+          (t/is (close-axes? (axes (shape main)) (axes (ths/get-shape file copy))) (str main " axes")))
+        (t/is (= :scale (:constraints-h (shape (get {:copy-child :main-child :copy-board :main-board} kept)))))))))
