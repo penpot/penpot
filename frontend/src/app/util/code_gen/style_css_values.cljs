@@ -284,15 +284,18 @@
   (when (and r2 (not= r2 0))
     [r2]))
 
+;; Stored corners run clockwise from the top-left: r1, r2, r3 is the
+;; bottom-right corner and r4 the bottom-left one. The logical end-start
+;; corner is the bottom-left in left-to-right text, so it reads r4.
 (defn- get-border-end-start-radius
-  [{:keys [_ _ _ r3 _] :as shape}]
-  (when (and r3 (not= r3 0))
-    [r3]))
-
-(defn- get-border-end-end-radius
   [{:keys [_ _ _ _ r4] :as shape}]
   (when (and r4 (not= r4 0))
     [r4]))
+
+(defn- get-border-end-end-radius
+  [{:keys [_ _ _ r3 _] :as shape}]
+  (when (and r3 (not= r3 0))
+    [r3]))
 
 (defn- get-border-style
   [stroke]

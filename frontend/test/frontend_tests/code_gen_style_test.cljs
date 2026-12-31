@@ -493,3 +493,35 @@
 (deftest rounded-solid-color-stroke-stays-in-css
   (let [[_ shape] (stroked-shape {:stroke-color "#ff0000"} :r1 8 :r2 8 :r3 8 :r4 8)]
     (is (false? (cgc/svg-markup? shape)))))
+
+;; --- Border radius ------------------------------------------------------
+
+(deftest bottom-corner-radii-are-not-swapped
+  (testing "the bottom-left radius is end-start and bottom-right is end-end"
+    (let [pid   (uuid/next)
+          cid   (uuid/next)
+          ;; r3 is the bottom-right corner, r4 the bottom-left one.
+          shape (child cid pid :r1 10 :r2 20 :r3 40 :r4 30)
+          objs  (objects (frame pid) shape)]
+      (is (= "10px" (css/get-css-value objs shape :border-start-start-radius)))
+      (is (= "20px" (css/get-css-value objs shape :border-start-end-radius)))
+      (is (= "30px" (css/get-css-value objs shape :border-end-start-radius)))
+      (is (= "40px" (css/get-css-value objs shape :border-end-end-radius))))))
+
+(deftest ellipse-css-has-a-border-radius
+  (testing "copied CSS for an ellipse keeps it round instead of square"
+    (let [pid   (uuid/next)
+          cid   (uuid/next)
+          shape (child cid pid :type :circle)
+          out   (css/get-shape-css-selector (objects (frame pid) shape) shape)]
+      (is (str/includes? out "border-radius: 50%;")))))
+
+(deftest rectangle-css-has-no-border-radius-shorthand
+  (testing "a rectangle emits only the four corner properties"
+    (let [pid   (uuid/next)
+          cid   (uuid/next)
+          shape (child cid pid :r1 10 :r2 20 :r3 40 :r4 30)
+          out   (css/get-shape-css-selector (objects (frame pid) shape) shape)]
+      (is (not (str/includes? out "border-radius:")))
+      (is (str/includes? out "border-end-start-radius: 30px;"))
+      (is (str/includes? out "border-end-end-radius: 40px;")))))

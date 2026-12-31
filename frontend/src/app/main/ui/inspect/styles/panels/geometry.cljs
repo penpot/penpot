@@ -27,8 +27,8 @@
 (def ^:private shape-prop->border-radius-prop
   {:border-start-start-radius :r1
    :border-start-end-radius :r2
-   :border-end-start-radius :r3
-   :border-end-end-radius :r4})
+   :border-end-start-radius :r4
+   :border-end-end-radius :r3})
 
 (defn- has-border-radius?
   "Returns true if the shape has any non-zero border radius values."

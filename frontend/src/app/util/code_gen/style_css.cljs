@@ -83,6 +83,7 @@ body {
    :border-inline-end-width
    :border-block-end-width
    :border-inline-start-width
+   :border-radius
    :border-start-start-radius
    :border-start-end-radius
    :border-end-start-radius
@@ -184,6 +185,11 @@ body {
   "Given a shape extract the CSS properties in the format of list [property value]"
   [shape objects properties options]
   (->> properties
+       ;; The border-radius shorthand is only for ellipses, which have no
+       ;; corner radii. Other shapes emit the four corner properties, and
+       ;; a shorthand next to them would repeat the same values.
+       (remove #(and (= % :border-radius)
+                     (not (cfh/circle-shape? shape))))
        (keep (fn [property]
                (when-let [value (get-value property shape objects options)]
                  [property value])))))
