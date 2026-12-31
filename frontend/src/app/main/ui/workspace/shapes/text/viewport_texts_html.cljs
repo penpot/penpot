@@ -18,6 +18,7 @@
    [app.common.types.modifiers :as ctm]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.texts :as dwt]
    [app.main.fonts :as fonts]
@@ -91,8 +92,10 @@
   not written back on every open. A text with no position-data that did not
   drift gets its position-data only. A heal records no undo step. A resize
   makes the text be measured again at its new box, in the `:settle` phase,
-  which is part of the heal too. Without a phase the text is committed as
-  usual.
+  which is part of the heal too. The `:position` phase commits only the
+  position-data, which the renderer needs to draw a text changed by a peer:
+  its size is the one its author measures. Without a phase the text is
+  committed as usual.
   Known limit: the WebGL and SVG renderers can measure the same text
   differently. When they differ by more than 1px, each page open by a user
   of the other renderer writes the size back. Two browsers on the SVG
@@ -106,6 +109,7 @@
                 (cond-> {:opts {:save-undo? false}}
                   drifted? (assoc :resize? true :next :settle))))
     :settle {:opts {:save-undo? false} :resize? true}
+    :position {:opts {:save-undo? false}}
     {:resize? true}))
 
 (defn- update-text-shape
@@ -197,16 +201,39 @@
            (mth/close? (dm/get-prop shape :width) (dm/get-prop other :width))
            (mth/close? (dm/get-prop shape :height) (dm/get-prop other :height)))))
 
+(defn- unmeasured-by-peer?
+  "True when `new-shape`, a text changed by a peer, came without its
+  measurement: it has no position-data, or new content or geometry with the
+  old one. This browser may also have put back its own, not saved yet."
+  [old-shape new-shape]
+  (or (nil? (:position-data new-shape))
+      (and (not (text-properties-equal? old-shape new-shape))
+           (= (:position-data old-shape) (:position-data new-shape)))))
+
+(defn- measured-by-peer?
+  "True when the size of `new-shape` is up to the peer who changed it, whose
+  browser sends it now or soon. It is not when the text has no position-data
+  because the peer cleared it, as for the texts of a page they do not have
+  open, or because it was already missing when this page opened."
+  [old-shape new-shape]
+  (and (dch/remote-text? new-shape)
+       (or (some? (:position-data new-shape))
+           (not (or (identical? old-shape new-shape)
+                    (some? (:position-data old-shape)))))))
+
 (defn text-changed?
   "True when `new-shape` must be measured, given its previous version and its
-  heal `phase`."
+  heal `phase`.
+  A change that arrives already measured by its author is not measured again:
+  two browsers can measure the same text differently, and each would overwrite
+  the size of the other."
   [old-shape new-shape phase]
-  (let [remote? (some? (-> new-shape meta :session-id))]
-    (or (and (not remote?) ;; changes caused by a remote peer are not re-calculated
-             (not (text-properties-equal? old-shape new-shape)))
-        ;; When the position data is nil we force to recalculate
-        (nil? (:position-data new-shape))
-        (= :check phase))))
+  (or (= :check phase)
+      (if (dch/remote-text? new-shape)
+        (unmeasured-by-peer? old-shape new-shape)
+        (or (not (text-properties-equal? old-shape new-shape))
+            ;; When the position data is nil we force to recalculate
+            (nil? (:position-data new-shape))))))
 
 (defn copy-heal-phases
   "Auto-grow texts inside a component copy, each in the `:check` heal phase:
@@ -283,7 +310,9 @@
      (for [{:keys [id] :as shape} changed-texts]
        [:& text-container {:key (dm/str "text-container-" id)
                            :shape shape
-                           :phase (get phases id)
+                           :phase (or (get phases id)
+                                      (when (measured-by-peer? (get prev-text-shapes id) shape)
+                                        :position))
                            :on-update handle-update-shape}])]))
 
 (mf/defc text-modifiers-renderer

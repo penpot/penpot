@@ -12,9 +12,16 @@
    ["react-dom" :as rd]
    ["react-dom/client" :as rdc]
    [app.common.geom.point :as gpt]
+   [app.common.test-helpers.files :as cthf]
+   [app.common.test-helpers.ids-map :as cthi]
+   [app.common.test-helpers.shapes :as cths]
+   [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
+   [app.main.data.changes :as dch]
+   [app.main.data.workspace.notifications :as dwntf]
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.texts :as dwt]
+   [app.main.data.workspace.undo :as dwu]
    [app.main.store :as st]
    [app.main.ui.shapes.text.html-text :as html]
    [app.main.ui.workspace.shapes.text.viewport-texts-html :as vth]
@@ -23,6 +30,8 @@
    [cljs.test :as t :include-macros true]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.state :as ths]
+   [frontend-tests.tokens.helpers.state :as tohs]
    [potok.v2.core :as ptk]
    [promesa.core :as p]
    [rumext.v2 :as mf]))
@@ -363,3 +372,286 @@
          (t/is (= 1 (:measures (counts)))
                "once checked, the copy is not measured again")
          (t/is (empty? (errors))))))))
+
+(def ^:private measured
+  "The position-data a browser saves for a text."
+  [(assoc fragment :fills [])])
+
+;; Which client measures a text two of them have open. Each browser may lay
+;; the same text out at another size, so a change that arrives already measured
+;; by its author is not measured again: each would overwrite the other.
+
+(defn- file-with-text
+  "A file whose page holds the auto-width text `:label`, already measured."
+  []
+  (-> (cthf/sample-file :file1)
+      (cths/add-sample-shape :label
+                             :type :text
+                             :grow-type :auto-width
+                             :content (txt/change-text nil "label")
+                             :position-data measured)))
+
+(defn- open-file
+  [file]
+  (ths/setup-store (assoc file :revn 0 :vern 0) {:renderer :svg}))
+
+(defn- commit
+  "An event that applies `changes` to the open file: an edit of the user when
+  `source` is `:local`, the message with the edit of a peer when `:remote`."
+  [store source changes]
+  (let [file (ths/get-file-from-state @store)]
+    (if (= :local source)
+      (dch/commit {:file-id (:id file)
+                   :file-revn (:revn file)
+                   :file-vern (:vern file)
+                   :save-undo? false
+                   :redo-changes changes
+                   :undo-changes []})
+      (dwntf/handle-file-change {:type :file-change
+                                 :profile-id (uuid/next)
+                                 :file-id (:id file)
+                                 :session-id (uuid/next)
+                                 :revn (inc (:revn file))
+                                 :vern (:vern file)
+                                 :changes changes}))))
+
+(defn- commit-attrs
+  "The `commit` that sets `attrs` of the text `:label`."
+  [store source attrs]
+  (commit store source [{:type :mod-obj
+                         :page-id (:current-page-id @store)
+                         :id (cthi/id :label)
+                         :operations (mapv (fn [[attr val]]
+                                             {:type :set :attr attr :val val})
+                                           attrs)}]))
+
+(defn- get-label
+  [store]
+  (cths/get-shape (ths/get-file-from-state @store) :label))
+
+(defn- ^:async measured-after?
+  "Whether the text `:label` must be measured once `event` runs on `store`."
+  [store event]
+  (let [before (get-label store)]
+    (await (ths/run-store-promise store [event]))
+    (vth/text-changed? before (get-label store) nil)))
+
+(t/deftest ^:async a-text-changed-by-a-peer-is-not-measured
+  (let [file  (file-with-text)
+        store (open-file file)]
+    (t/is (false? (await (measured-after? store (commit-attrs store :remote
+                                                              {:width 300
+                                                               :position-data (assoc-in measured [0 :width] 300)})))))
+    (t/is (= 300 (:width (get-label store)))
+          "the size its author measured is kept")))
+
+(t/deftest ^:async a-text-changed-by-a-peer-and-then-by-the-user-is-measured
+  (let [file  (file-with-text)
+        store (open-file file)]
+    (await (measured-after? store (commit-attrs store :remote {:width 300})))
+    (t/is (true? (await (measured-after? store (commit-attrs store :local {:width 200})))))))
+
+;; Scenario: the user resizes a text and, before the viewport renders it and
+;; the change is saved, a peer moves the same text.
+(t/deftest ^:async an-unsaved-text-change-is-measured-when-a-peer-changes-the-text-too
+  (let [file   (file-with-text)
+        store  (open-file file)
+        before (get-label store)
+        local  (commit-attrs store :local {:width 200})]
+    (await (ths/run-store-promise store [local
+                                         #(assoc % :persistence {:buffer [@local]})
+                                         (commit-attrs store :remote {:y 50})]))
+    (t/is (= [200 50] ((juxt :width :y) (get-label store))))
+    (t/is (true? (vth/text-changed? before (get-label store) nil)))))
+
+(defn- add-label
+  "The edit of a peer that adds the text `:label` with `position-data` to the
+  open file, which does not have it."
+  [store position-data]
+  (let [added (-> (file-with-text)
+                  (cths/get-shape :label)
+                  (assoc :position-data position-data
+                         :parent-id uuid/zero
+                         :frame-id uuid/zero))]
+    (commit store :remote [{:type :add-obj
+                            :page-id (:current-page-id @store)
+                            :id (:id added)
+                            :parent-id uuid/zero
+                            :frame-id uuid/zero
+                            :obj added}])))
+
+(t/deftest ^:async a-text-added-and-measured-by-a-peer-is-not-measured
+  (let [file  (cthf/sample-file :file1)
+        store (open-file file)]
+    (t/is (false? (await (measured-after? store (add-label store measured)))))
+    (t/is (some? (get-label store)) "the text is on the page")))
+
+;; The SVG renderer draws nothing for a text without position-data, so when
+;; its author left before measuring it, somebody else has to.
+(t/deftest ^:async a-text-a-peer-added-but-did-not-measure-is-measured
+  (let [file  (cthf/sample-file :file1)
+        store (open-file file)]
+    (t/is (true? (await (measured-after? store (add-label store nil)))))
+    (t/is (true? (vth/text-changed? (get-label store) (get-label store) nil))
+          "also when its page is opened later")))
+
+;; The SVG renderer draws the text from its position-data, so without a new
+;; one it would keep showing the old text.
+(t/deftest ^:async new-content-a-peer-did-not-measure-is-measured
+  (let [file  (file-with-text)
+        store (open-file file)]
+    (t/is (true? (await (measured-after?
+                         store
+                         (commit-attrs store :remote {:content (txt/change-text nil "longer label")})))))))
+
+(t/deftest ^:async new-content-a-peer-measured-is-not-measured
+  (let [file  (file-with-text)
+        store (open-file file)
+        event (commit-attrs store :remote
+                            {:content       (txt/change-text nil "longer label")
+                             :width         300
+                             :position-data (assoc-in measured [0 :text] "longer label")})]
+    (t/is (false? (await (measured-after? store event))))))
+
+;; Scenario: the author saves new content before measuring it, as the edits of
+;; a plugin do. This browser draws the text meanwhile, but the size stays the
+;; one of its author.
+(t/deftest ^:async new-content-a-peer-did-not-measure-keeps-the-size-of-its-author
+  (let [file    (file-with-text)
+        store   (open-file file)
+        before  (get-label store)
+        content (txt/change-text nil "longer label")]
+    (await (ths/run-store-promise store [(commit-attrs store :remote {:content content})]))
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render measuring errors]} counts]
+         (render (by-id before))
+         (render (by-id (get-label store)))
+         (await (async/wait-for #(zero? (measuring)) "the measurement ends"))
+         (t/is (= {:measures 1 :resizes []} (counts)))
+         (t/is (empty? (errors))))))))
+
+;; Scenario: as above, and the author moves the text while the position-data this
+;; browser wrote is not saved yet. That one is put back on top of the change, so
+;; the text would be drawn, and saved, where it no longer is.
+(t/deftest ^:async unsaved-position-data-is-written-again-when-the-author-moves-the-text
+  (let [file    (file-with-text)
+        store   (open-file file)
+        derived (commit-attrs store :local {:position-data (assoc-in measured [0 :width] 120)})
+        _       (await (measured-after? store (commit-attrs store :remote {:content (txt/change-text nil "longer label")})))
+        _       (await (measured-after? store derived))
+        _       (await (ths/run-store-promise store [#(assoc % :persistence {:buffer [@derived]})]))
+        before  (get-label store)
+        moved   {:x 50 :width 300 :position-data (assoc-in measured [0 :x] 50)}
+        _       (await (measured-after? store (commit-attrs store :remote moved)))
+        after   (get-label store)]
+    (t/is (= [50 300] ((juxt :x :width) after)))
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render measuring errors]} counts]
+         (render (by-id before))
+         (render (by-id after))
+         (await (async/wait-for #(zero? (measuring)) "the measurement ends"))
+         (t/is (= {:measures 1 :resizes []} (counts))
+               "it is drawn again where it is now, with the size of its author")
+         (t/is (empty? (errors))))))))
+
+;; Scenario: as above, and the size measured by the author arrives while this
+;; browser is still measuring the position-data.
+(t/deftest ^:async the-size-of-the-author-arriving-during-a-measurement-is-kept
+  (let [file    (file-with-text)
+        store   (open-file file)
+        before  (get-label store)
+        _       (await (measured-after? store (commit-attrs store :remote {:content (txt/change-text nil "longer label")})))
+        content (get-label store)
+        _       (await (measured-after? store (commit-attrs store :remote {:width 300})))
+        sized   (get-label store)]
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render measuring errors]} counts]
+         (render (by-id before))
+         (render (by-id content))
+         (render (by-id sized))
+         (await (async/wait-for #(zero? (measuring)) "the measurements end"))
+         (t/is (= [] (:resizes (counts))))
+         (t/is (empty? (errors))))))))
+
+;; Scenario: a peer changes a style used by the texts of a page they do not have
+;; open. That clears the position-data of those texts, and leaves the
+;; measurement to whoever has the page open.
+(t/deftest ^:async a-measurement-cleared-by-a-peer-is-made-again-with-its-size
+  (let [file    (file-with-text)
+        store   (open-file file)
+        before  (get-label store)
+        _       (await (measured-after? store (commit-attrs store :remote {:content (txt/change-text nil "longer label")
+                                                                           :position-data nil})))
+        cleared (get-label store)]
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render errors]} counts]
+         (render (by-id before))
+         (render (by-id cleared))
+         (await (async/wait-for #(pos? (:measures (counts))) "the text is measured"))
+         (await (async/settle))
+         (t/is (= 1 (count (:resizes (counts)))))
+         (t/is (empty? (errors))))))))
+
+(t/deftest ^:async a-text-of-a-peer-still-unmeasured-when-its-page-opens-gets-its-size
+  (let [file  (cthf/sample-file :file1)
+        store (open-file file)]
+    (await (measured-after? store (add-label store nil)))
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render errors]} counts]
+         (render (by-id (get-label store)))
+         (await (async/wait-for #(pos? (:measures (counts))) "the text is measured"))
+         (await (async/settle))
+         (t/is (= 1 (count (:resizes (counts)))))
+         (t/is (empty? (errors))))))))
+
+;; Scenario: a plugin of a peer adds a text, which is saved before it is
+;; measured, on the page this browser shows.
+(t/deftest ^:async a-text-a-peer-just-added-keeps-the-size-of-its-author
+  (let [file  (cthf/sample-file :file1)
+        store (open-file file)]
+    (await (measured-after? store (add-label store nil)))
+    (await
+     (with-text-changes
+       34
+       (^:async fn [{:keys [render errors]} counts]
+         (render {})
+         (render (by-id (get-label store)))
+         (await (async/wait-for #(pos? (:measures (counts))) "the text is measured"))
+         (await (async/settle))
+         (t/is (= {:measures 1 :resizes []} (counts)))
+         (t/is (empty? (errors))))))))
+
+;; Scenario: the user edits a text without changing its size, a peer writes a
+;; longer one, and the user undoes. The undo brings the short text back, but its
+;; entry holds no size.
+(t/deftest ^:async a-text-the-user-restores-over-the-one-of-a-peer-is-measured
+  (let [file  (file-with-text)
+        store (open-file file)
+        edit  (fn [content position-data]
+                [{:type :mod-obj
+                  :page-id (cthf/current-page-id file)
+                  :id (cthi/id :label)
+                  :operations [{:type :set :attr :content :val content}
+                               {:type :set :attr :position-data :val position-data}]}])
+        short (:content (get-label store))]
+    (ptk/emit! store (tohs/watch-undo-stack))
+    (await (measured-after? store (dch/commit-changes
+                                   {:redo-changes (edit (txt/change-text nil "LABEL")
+                                                        (assoc-in measured [0 :text] "LABEL"))
+                                    :undo-changes (edit short measured)})))
+    (await (measured-after? store (commit-attrs store :remote
+                                                {:content       (txt/change-text nil "longer label")
+                                                 :width         300
+                                                 :position-data (assoc-in measured [0 :text] "longer label")})))
+    (t/is (true? (await (measured-after? store dwu/undo))))
+    (t/is (= short (:content (get-label store))) "the undo was applied")))

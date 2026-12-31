@@ -11,6 +11,7 @@
    [app.common.files.changes :as cpc]
    [app.common.files.changes-merge :as mch]
    [app.common.files.component-index :as cfci]
+   [app.common.files.helpers :as cfh]
    ;; Registers the frontend :validate-shapes change.
    ^{:clj-kondo/ignore [:unused-namespace]}
    [app.common.files.validate]
@@ -155,31 +156,65 @@
       (cfci/advance-page pid old-objects new-objects changes)))
   after)
 
+(defn remote-text?
+  "True when the last edit of the text `shape` came from a peer."
+  [shape]
+  (true? (-> shape meta ::remote)))
+
+(defn- only-position-data?
+  "True when `change` only writes the position-data of a text. The renderer
+  derives it, also for the texts of other users, so it is not an edit."
+  [{:keys [type operations]}]
+  (and (= :mod-obj type)
+       (every? #(= :position-data (:attr %))
+               (filter #(= :set (:type %)) operations))
+       (not-any? #(= :assign (:type %)) operations)))
+
+(defn- mark-text-source
+  "Records on the texts that `changes` add or edit whether the changes came
+  from a peer."
+  [data [changes remote?]]
+  (reduce (fn [data {:keys [type page-id id] :as change}]
+            (if (and (contains? #{:add-obj :mod-obj} type)
+                     page-id
+                     (not (only-position-data? change)))
+              (d/update-in-when data [:pages-index page-id :objects id]
+                                (fn [shape]
+                                  (cond-> shape
+                                    (cfh/text-shape? shape)
+                                    (vary-meta assoc ::remote remote?))))
+              data))
+          data
+          changes))
+
 (defn- apply-change-steps
-  [data steps observe-step libraries]
+  "Apply `steps` to the file data. `text-sources` lists the changes among
+  them that are edits, oldest first, each as `[changes remote?]`."
+  [data steps {:keys [observe-step text-sources]} libraries]
   (let [updated (reduce-kv (fn [data index changes]
                              (let [updated (cpc/process-changes data changes false libraries)]
                                (when observe-step
                                  (observe-step index data updated))
                                updated))
                            data steps)
+        updated (reduce mark-text-source updated text-sources)
         pids (into #{} (comp cat xf:map-page-id) steps)]
     (advance-page-indexes data (reduce ctst/update-object-indices updated pids)
                           pids (mapcat identity steps))))
 
 (defn- apply-model-changes
-  [state {:keys [file-id ignore-wasm? observe-step]} steps libraries]
+  [state {:keys [file-id ignore-wasm?] :as commit} steps libraries]
   (let [path [:files file-id :data]]
     (if (and (= file-id (:current-file-id state))
              (not ignore-wasm?)
              (features/active-feature? state "render-wasm/v1"))
       (let [shape-changes (js/Map.)
             state         (binding [cts/*shape-changes* shape-changes]
-                            (update-in state path apply-change-steps steps observe-step libraries))
+                            (update-in state path apply-change-steps steps commit libraries))
             objects       (dsh/lookup-page-objects state)]
         (wasm.shape/process-shape-changes! objects (es6-iterator-seq (.entries shape-changes)))
         state)
-      (update-in state path apply-change-steps steps observe-step libraries))))
+      (update-in state path apply-change-steps steps commit libraries))))
 
 (declare get-undo-footprint)
 
@@ -211,12 +246,20 @@
 
                        (and save-undo? (seq undo-changes))
                        (assoc ::undo-footprint (get-undo-footprint data commit undo-dependencies targets))))
-            (apply-model-changes state commit [changes] (dsh/lookup-libraries state)))
+            (apply-model-changes state
+                                 (assoc commit :text-sources [[redo-changes false]])
+                                 [changes]
+                                 (dsh/lookup-libraries state)))
           (let [edits (pcm/pending-commits (:persistence state) file-id)
                 undo  (->> edits reverse (mapcat :undo-changes) cpc/skip-validate-changes vec)
                 redo  (->> edits (mapcat :redo-changes) (into redo-changes) cpc/skip-validate-changes vec)]
             (vreset! pending (vec edits))
-            (apply-model-changes state commit [undo redo] nil))))
+            (apply-model-changes state
+                                 (assoc commit :text-sources
+                                        [[redo-changes true]
+                                         [(mapcat :redo-changes edits) false]])
+                                 [undo redo]
+                                 nil))))
 
       ptk/WatchEvent
       (watch [_ state _]
@@ -543,7 +586,9 @@
                     changes      (into [] cat steps)
                     commit       (cond-> {:file-id file-id
                                           :redo-changes changes
-                                          :change-steps (if separate-steps steps [changes])}
+                                          :change-steps (if separate-steps steps [changes])
+                                          :text-sources [[(mapcat identity remote-steps) true]
+                                                         [(mapcat :redo-changes redo) false]]}
                                    (and separate-steps observe-remote-step)
                                    (assoc :observe-step (fn [index before after]
                                                           (when (<= start index (dec end))
@@ -684,7 +729,9 @@
   [data changes]
   (let [changes (cpc/skip-validate-changes changes)]
     (when-let [updated (cpc/process-changes data changes false nil valid-replay-target?)]
-      (reduce ctst/update-object-indices updated (into #{} xf:map-page-id changes)))))
+      (reduce ctst/update-object-indices
+              (mark-text-source updated [changes false])
+              (into #{} xf:map-page-id changes)))))
 
 (defn- prepare-undo-replay
   [state steps bases {:keys [origin undo-group undo-index translation]}]
