@@ -995,8 +995,6 @@
       (d/update-in-when data [:components component-id :objects] reg-objects))))
 
 (defn- calculate-invalid-targets
-  "The shapes `shape-id` may not be moved into: itself and its whole
-  subtree, read off the objects map's own child lists."
   [objects shape-id]
   (let [reduce-fn #(into %1 (calculate-invalid-targets objects %2))]
     (->> (get-in objects [shape-id :shapes])
@@ -1009,16 +1007,7 @@
   (or the deprecated `syncing`) is set, neither the origin nor the target
   is inside a component copy. With `restore-component-nesting`, an undo may
   restore a component nesting that was already there before the move. The
-  worker replays this on trimmed shapes: see `app.worker.trim`.
-
-  `objects` is the view the answer takes rather than a container, because
-  the decision walks the moved shape's subtree down `:shapes` and the
-  destination's chain up `:parent-id`, reading `:component-id` and
-  `:shape-ref` off every shape it meets: a caller holding those four facts
-  per shape can ask this without a document. It is public because
-  `app.graph.relation-overlay.sync` is that caller, and the incremental overlay
-  refuses a move the document refuses by asking this predicate rather than
-  by answering the same question a second time."
+  worker replays this on trimmed shapes: see `app.worker.trim`."
   [objects parent-id shape-id & {:keys [allow-altering-copies restore-component-nesting syncing]}]
   (let [shape  (get objects shape-id)
         parent (get objects parent-id)]
