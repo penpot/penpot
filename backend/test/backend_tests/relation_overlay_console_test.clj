@@ -146,3 +146,45 @@
         {:keys [rows]} (console/run-query db
                                           "[:find (count ?s) :where [?s :shape/id _]]")]
     (t/is (= [[expected]] rows))))
+
+(t/deftest a-query-that-multiplies-its-rows-is-refused-before-it-builds-them
+  (let [db    (fixture-db)
+        n     (count (d/datoms db :avet :shape/id))
+        run   (fn [limit text]
+                (with-redefs [console/max-joined-rows limit]
+                  (console/run-query db text)))
+        limit (dec (* n n))]
+    (doseq [text [;; joined while the result is collected
+                  "[:find ?x ?y :where [?x :shape/id _] [?y :shape/id _]]"
+                  ;; joined by a predicate over both sides
+                  "[:find ?x :where [?x :shape/enter ?a] [?y :shape/enter ?b] [(!= ?a ?b)]]"
+                  ;; joined by `not`, which names one side only
+                  "[:find ?x :where [?x :shape/id _] [?y :shape/id _] (not [?x :shape/name \"none\"])]"]]
+      (let [data (thrown-data #(run limit text))]
+        (t/is (= :graph-query-too-broad (:code data)) text)
+        (t/is (= (* n n) (:rows data)) text)
+        (t/is (str/includes? (str (:hint data)) (str "?x (" n " rows)"))
+              "the error must name the variables and their rows")))
+
+    (t/testing "a shared value multiplies rows too"
+      (let [pairs (->> (d/datoms db :aevt :shape/container)
+                       (map :v)
+                       (frequencies)
+                       (vals)
+                       (map #(* % %))
+                       (reduce +))
+            data  (thrown-data #(run (dec pairs) "[:find ?x ?y :where [?x :shape/container ?c] [?y :shape/container ?c]]"))]
+        (t/is (= pairs (:rows data)))))
+
+    (t/testing "the limit counts the rows of all the steps together"
+      (let [text "[:find ?x ?n :where [?x :shape/id _] [?x :shape/name ?n]]"]
+        (t/is (= n (:row-count (run (* 2 n) text))))
+        (t/is (= :graph-query-too-broad (:code (thrown-data #(run (dec (* 2 n)) text)))))))
+
+    (t/testing "datascript has no limit outside the console"
+      (t/is (= (* n n) (count (d/q '[:find ?x ?y :where [?x :shape/id _] [?y :shape/id _]] db)))))))
+
+(t/deftest a-function-that-makes-rows-out-of-nothing-is-rejected
+  (let [data (thrown-data
+              #(console/run-query (fixture-db) "[:find ?i :where [(range) [?i ...]]]"))]
+    (t/is (= :graph-query-not-read-only (:code data)))))

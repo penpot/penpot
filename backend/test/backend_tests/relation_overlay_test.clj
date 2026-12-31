@@ -30,8 +30,10 @@
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
    [app.graph.relation-overlay :as overlay]
+   [app.graph.relation-overlay.budget :as budget]
    [app.graph.relation-overlay.queries :as queries]
    [clojure.test :as t]
+   [clojure.walk :as walk]
    [datascript.built-ins :as bi]
    [datascript.core :as d]))
 
@@ -535,6 +537,82 @@
                    (pr-str (nth intervals j)) " partially overlap"))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; the cost of the rules
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(t/deftest both-containment-rules-answer-the-walk-whatever-is-bound
+  ;; `descendant-of` climbs, `descendant-of-down` descends, and
+  ;; `queries/plan` swaps one for the other, so the three must agree for
+  ;; every set of variables a query can bind first. Oracle: the recursive
+  ;; rule. It also climbs to the container, which is no shape, hence the
+  ;; `:shape/id` clause.
+  (let [{:keys [db]} (semantic-fixture)
+        rules  (conj queries/rules
+                     '[(oracle ?d ?a)
+                       (descendant-of-walk ?d ?a)
+                       [?a :shape/id _]])
+        answer (fn [rule body]
+                 (let [clauses (walk/postwalk-replace {'contained rule} body)]
+                   (into '[:find ?d ?a :in $ % :where] clauses)))]
+    (doseq [body '[[(contained ?d ?a)]
+                   [[?a :shape/type :frame] (contained ?d ?a)]
+                   [[?d :shape/type :rect] (contained ?d ?a)]
+                   [[?a :shape/type :frame] [?d :shape/type :rect] (contained ?d ?a)]
+                   [(child-of ?d ?a) (contained ?d ?a)]
+                   [(contained ?d ?x) (contained ?x ?a)]
+                   [(child-of ?d ?p) (child-of ?p ?a) (not (contained ?a ?d))]
+                   [[?a :shape/type :frame] (or (contained ?d ?a) (child-of ?d ?a))]]]
+      (let [expected (d/q (answer 'oracle body) db rules)]
+        (t/is (seq expected) (pr-str body))
+        (t/is (= expected (d/q (answer 'descendant-of body) db rules))
+              (str "from the descendant: " (pr-str body)))
+        (t/is (= expected (d/q (answer 'descendant-of-down body) db rules))
+              (str "from the ancestor: " (pr-str body)))
+        (t/is (= expected (d/q (queries/plan (answer 'descendant-of body)) db rules))
+              (str "planned: " (pr-str body)))))))
+
+(t/deftest containment-never-pairs-every-ancestor-with-every-shape
+  ;; 1,000 filler intervals that contain nothing: a rule that compares each
+  ;; ancestor with each shape builds a million rows from them.
+  (let [{:keys [db]} (semantic-fixture)
+        answers (d/q '[:find ?d ?a :in $ % :where (descendant-of ?d ?a)] db queries/rules)
+        start   (inc (apply max (map :v (d/datoms db :aevt :shape/exit))))
+        db      (d/db-with db (map (fn [i]
+                                     {:db/id       (- (inc i))
+                                      :shape/enter (+ start (* 2 i))
+                                      :shape/exit  (+ start (* 2 i) 1)})
+                                   (range 1000)))]
+    (t/is (seq answers))
+    (doseq [query '[[:find ?d ?a :in $ % :where (descendant-of ?d ?a)]
+                    [:find ?d ?a :in $ % :where (descendant-of-down ?d ?a)]
+                    [:find ?d ?a :in $ % :where
+                     [?a :shape/enter _] [?d :shape/exit _] (descendant-of ?d ?a)]]]
+      (t/is (= answers (budget/with-budget 20000 (d/q query db queries/rules)))
+            (pr-str query)))))
+
+(t/deftest no-rule-multiplies-by-a-relation-it-does-not-name
+  ;; The query holds 2,000 filler rows when it reaches the rule. A rule that
+  ;; pairs them with its own rows builds 2,000 for each of them, so two of
+  ;; its rows are enough to pass the limit.
+  (let [{:keys [db]} (semantic-fixture)
+        db (d/db-with db (map (fn [i] {:db/id (- (inc i)) :filler/n i}) (range 2000)))]
+    (doseq [[vars clause] '{[?s ?c]     (instance-of ?s ?c)
+                            [?s ?t ?at] (uses-token ?s ?t ?at)
+                            [?s ?t]     (refers-to ?s ?t)
+                            [?s ?col]   (uses-color ?s ?col)
+                            [?s]        (on-page ?s)
+                            [?s ?p]     (child-of ?s ?p)
+                            [?d ?a]     (descendant-of ?d ?a)}]
+      (let [run (fn [where]
+                  (d/q (-> [:find] (into vars) (into '[:in $ % :where]) (into where))
+                       db queries/rules))
+            alone (run [clause])]
+        (t/is (< 1 (count alone)) (pr-str clause))
+        (t/is (= alone (budget/with-budget 4000
+                         (run ['[?z :filler/n _] clause])))
+              (pr-str clause))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; swapped heads
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
@@ -706,7 +784,7 @@
   query fns and aggregates, and the control forms — exactly the set the
   console gate admits."
   (-> #{}
-      (into (keys bi/query-fns))
+      (into (remove #{'range}) (keys bi/query-fns))
       (into (keys bi/aggregates))
       (into control-symbols)
       (into rule-names)))

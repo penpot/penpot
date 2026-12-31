@@ -21,8 +21,7 @@
   walk (`ctn/get-parent-heads` over `cfh/get-parents-with-self`) runs
   about three orders of magnitude faster than any datalog formulation
   because the document already encodes it as a pointer chain, and even
-  the interval form of containment loses to `cfh/get-children-ids` by an
-  order of magnitude (14.89 ms against 1.09 ms on an 808-child frame).
+  the interval form of containment loses to `cfh/get-children-ids`.
   The functions here exist for the reverse and cross-container questions
   the document cannot answer without a full scan, and for callers that
   hold only the index. Where a function mirrors a helper, its docstring
@@ -30,16 +29,60 @@
   stays the oracle and is never reimplemented here."
   (:require
    [app.graph.relation-overlay :as overlay]
-   [datascript.core :as d]))
+   [datascript.core :as d]
+   [datascript.parser :as dp]))
+
+(defn- shape-value
+  [db eid attr]
+  (:v (first (d/datoms db :eavt eid attr))))
+
+(defn- shape-at
+  "The entity id of the shape whose interval opens at `enter`."
+  [db enter]
+  (:e (first (d/datoms db :avet :shape/enter enter))))
+
+(defn enters-inside
+  "The `:shape/enter` of every descendant of the shape that opens at
+  `enter`: one slice of the interval index. Called by the
+  `descendant-of-down` rule."
+  [db enter]
+  (let [exit (shape-value db (shape-at db enter) :shape/exit)]
+    (mapv :v (d/index-range db :shape/enter (inc enter) (dec exit)))))
+
+(defn enters-around
+  "The `:shape/enter` of every ancestor of the shape that opens at
+  `enter`: the parent chain, for as long as the intervals enclose
+  `enter`. Called by the `descendant-of` rule."
+  [db enter]
+  (loop [eid (shape-at db enter)
+         acc []]
+    (let [parent       (shape-value db eid :shape/parent)
+          parent-enter (when parent (shape-value db parent :shape/enter))]
+      (if (and (some? parent-enter)
+               (< parent-enter enter (shape-value db parent :shape/exit)))
+        (recur parent (conj acc parent-enter))
+        acc))))
 
 (def rules
   "The relation vocabulary, plus the helper fragments the standing set
   composes (`anc-or-self`, `uses-color`, `on-page`).
 
-  `descendant-of` is implemented over the global Euler-tour intervals the
-  builder assigns: two comparisons instead of a recursive walk (14.89 ms
-  against 93.98 ms on an 808-child frame). `descendant-of-walk` keeps the
-  recursive form as the check of the numbering. Do not query through it.
+  `descendant-of` reads the global Euler-tour intervals the builder
+  assigns, through a function that lists the shapes on the other side of
+  one shape. Predicates over the intervals would first pair every
+  candidate ancestor with every shape, because datascript has no range
+  join. The rule climbs from each `?d`, or from every shape when nothing
+  binds `?d`, so its cost is the depth of the shapes it starts from.
+  `descendant-of-down` gives the same answers and starts at `?a`. It is
+  the faster one when nothing binds `?d`, and the slow one when each `?d`
+  already has its `?a`. `plan` picks between the two.
+  `descendant-of-walk` keeps the recursive form as the check of the
+  numbering. Do not query through it.
+
+  A rule body tests for an absent attribute with `missing?` and never with
+  `not`. Datascript evaluates `not` over the product of all the relations
+  the query holds at that point, and the caller of the rule can hold
+  relations the rule does not name.
 
   `uses-token` hides the folded token encoding: an attribute-variable
   clause over the closed vocabulary of `app.common.types.token/all-keys`,
@@ -53,13 +96,17 @@
      [(child-of ?c ?p)
       [?c :shape/parent ?p]]
 
-     ;; containment, transitive: the Euler-tour interval form
+     ;; containment, transitive, from the descendant up
      [(descendant-of ?d ?a)
-      [?a :shape/enter ?e0]
-      [?a :shape/exit ?e1]
       [?d :shape/enter ?de]
-      [(< ?e0 ?de)]
-      [(< ?de ?e1)]]
+      [(app.graph.relation-overlay.queries/enters-around $ ?de) [?ae ...]]
+      [?a :shape/enter ?ae]]
+
+     ;; containment, transitive, from the ancestor down
+     [(descendant-of-down ?d ?a)
+      [?a :shape/enter ?ae]
+      [(app.graph.relation-overlay.queries/enters-inside $ ?ae) [?de ...]]
+      [?d :shape/enter ?de]]
 
      ;; containment, transitive: the recursive form, kept as the check of
      ;; the numbering
@@ -82,7 +129,7 @@
       [?s :shape/component-id ?cid]
       [?s :shape/component-file _]
       [?c :component/id ?cid]
-      (not [?c :component/deleted true])]
+      [(missing? $ ?c :component/deleted)]]
 
      ;; RefersTo: the reference ctf/find-ref-shape resolved at build time.
      ;; A swapped copy head refers to the main shape whose place it takes
@@ -113,7 +160,28 @@
             '[?tok :token/name ?n]
             '[?tok :token/set ?set]
             '[?set :token-set/document ?doc]
-            '(not [?doc :document/tokens-source _]))]))
+            '[(missing? $ ?doc :document/tokens-source)])]))
+
+(defn plan
+  "Rewrite each top-level `(descendant-of ?d ?a)` whose `?d` no earlier
+  clause or input names into `descendant-of-down`. The answers are the
+  same. A clause this misses, inside an `or` for example, only runs
+  slower."
+  [query]
+  (let [query   (cond-> query (sequential? query) dp/query->map)
+        symbols (fn [form] (filter symbol? (tree-seq coll? seq form)))
+        step    (fn [[seen where] clause]
+                  (let [[head d a] (when (seq? clause) clause)]
+                    [(into seen (symbols clause))
+                     (conj where
+                           (if (and (= 'descendant-of head)
+                                    (symbol? d)
+                                    (not (contains? seen d)))
+                             (list 'descendant-of-down d a)
+                             clause))]))]
+    (assoc query :where (second (reduce step
+                                        [(set (symbols (:in query))) []]
+                                        (:where query))))))
 
 (defn external-tokens-source
   "The id of the library the file takes its tokens from, or nil when the
@@ -210,7 +278,7 @@
               [?c :container/id ?cid]
               [?s :shape/container ?c]
               [?s :shape/id ?sid]
-              (descendant-of ?d ?s)
+              (descendant-of-down ?d ?s)
               [?d :shape/id ?id]]
             db rules container-id shape-id)))
 
@@ -237,7 +305,7 @@
               [?c :container/id ?cid]
               [?s :shape/container ?c]
               [?s :shape/id ?sid]
-              (descendant-of ?d ?s)
+              (descendant-of-down ?d ?s)
               [?d :shape/type ?type]
               [?d :shape/id ?id]]
             db rules container-id shape-id type)))

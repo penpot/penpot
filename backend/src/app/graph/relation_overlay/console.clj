@@ -19,6 +19,7 @@
   error names the symbol."
   (:require
    [app.common.exceptions :as ex]
+   [app.graph.relation-overlay.budget :as budget]
    [app.graph.relation-overlay.queries :as queries]
    [clojure.edn :as edn]
    [datascript.built-ins :as bi]
@@ -27,6 +28,13 @@
 (def max-rows
   "Row cap for console query results; far above expected per-file counts."
   10000)
+
+(def max-joined-rows
+  "Limit on the rows the joins of one console query may build in total.
+  Every ancestor pair of a 22,000-shape file with its names, types and
+  containers takes 1.4 million. Three million rows of seven values fit a
+  1 GB heap beside the overlay of that file."
+  3000000)
 
 (def ^:private control-symbols
   "Clause heads that structure a query rather than call a function."
@@ -37,7 +45,9 @@
 
 (def ^:private allowed-call-symbols
   (-> #{}
-      (into (keys bi/query-fns))
+      ;; `range` makes rows out of nothing, and without arguments it never
+      ;; ends. `[(ground [0 1 2]) [?i ...]]` binds a short list.
+      (into (remove #{'range}) (keys bi/query-fns))
       (into (keys bi/aggregates))
       (into control-symbols)
       (into rule-names)))
@@ -88,7 +98,7 @@
                 :code :graph-query-not-read-only
                 :hint (str "unknown function(s) in query: "
                            (pr-str (vec unknown))
-                           " — the console runs datascript built-ins and the shared rules only")))
+                           " — the console runs the shared rules and the datascript built-ins, without `range`")))
     query))
 
 (defn- query-sections
@@ -121,15 +131,18 @@
 (defn- normalize-rows
   "d/q returns a relation (set of tuples), a scalar, a collection, or a
   single tuple depending on the find spec; the console table always wants
-  rows of cells."
+  rows of cells. Reads one row past `max-rows` and no further, because a
+  result with a `pull` builds each row as it is read."
   [result]
-  (cond
-    (set? result)        (mapv vec result)
-    (sequential? result) (if (and (seq result) (sequential? (first result)))
-                           (mapv vec result)
-                           (mapv vector result))
-    (nil? result)        []
-    :else                [[result]]))
+  (let [rows (fn [->row]
+               (into [] (comp (take (inc max-rows)) (map ->row)) result))]
+    (cond
+      (set? result)        (rows vec)
+      (sequential? result) (if (sequential? (first result))
+                             (rows vec)
+                             (rows vector))
+      (nil? result)        []
+      :else                [[result]])))
 
 (defn run-query
   "Parse, gate, and run `text` against overlay `db`.
@@ -137,13 +150,18 @@
   `$` is always supplied; `%` (the shared rule set of
   `app.graph.relation-overlay.queries`) is supplied when the query's :in asks for
   it. Returns {:columns [...] :rows [...] :truncated? bool :row-count n}
-  in the shape the console template renders."
+  in the shape the console template renders.
+
+  Raises `:graph-query-too-broad` when the joins would build more than
+  `max-joined-rows` rows: `max-rows` cuts a finished result, and a query
+  can exhaust the heap before it has one."
   [db text]
   (let [query   (-> text parse-query check-query!)
         rows    (normalize-rows
-                 (if (wants-rules? query)
-                   (d/q query db queries/rules)
-                   (d/q query db)))
+                 (budget/with-budget max-joined-rows
+                   (if (wants-rules? query)
+                     (d/q (queries/plan query) db queries/rules)
+                     (d/q query db))))
         over?   (> (count rows) max-rows)
         rows    (if over? (into [] (take max-rows) rows) rows)
         columns (find-columns query)]
