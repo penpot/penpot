@@ -5,14 +5,13 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.graph.projection.document
-  "Project a Penpot file-data map into Ladybug nodes and structural edges.
+  "Project a Penpot file-data map into node rows and structural edges.
 
   Projects Document, Page, Component, the full shape tree (skipping the root
   frame), and `IsChildOf` edges from shapes/pages/components to their parent.
 
   Two denormalizations happen here rather than in a later pass, because the
-  walk already has both answers in hand and a post-ingest statement would have
-  to rediscover them:
+  walk already has both answers in hand:
 
   - `page-id` on every shape, from the page the walk is currently in;
   - `component-id` propagated from an instance head down to its descendants,
@@ -109,11 +108,13 @@
         acc'     (-> acc
                      (update-in [:nodes table] (fnil conj [])
                                 (shape-node-attrs table shape page-id component-ctx))
-                     (update :edges conj {:from-table table
-                                          :from-id    shape-id
-                                          :to-table   parent-table
-                                          :to-id      parent-id
-                                          :position   position})
+                     (update :edges conj {:from-table   table
+                                          :from-page-id page-id
+                                          :from-id      shape-id
+                                          :to-table     parent-table
+                                          :to-page-id   (when-not (= parent-table "Page") page-id)
+                                          :to-id        parent-id
+                                          :position     position})
                      (update-in [:stats :shapes] inc))]
     (if-let [child-ids (when (container-table? table)
                          (child-shape-ids shape))]
@@ -182,7 +183,7 @@
           (map-indexed vector components)))
 
 (defn projection-data
-  "Build node/edge rows for projecting `data` into Ladybug.
+  "Build the node and edge rows of `data`.
 
   Returns `{:nodes {table [attrs ...]} :edges [...] :stats {...}}`."
   [data file]

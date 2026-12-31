@@ -541,23 +541,13 @@
         stmt          "MATCH (n:Document) RETURN count(n) AS Document_c;"]
     (query-scalar! db-path stmt)))
 
-(defn ingest-file-to-graph!
-  "Project a Penpot file into a per-file Ladybug database.
-
-  Loads and realizes the file from the database, ensures the slice schema,
-  projects Document/Page/shape nodes, and returns graph stats.
-
-  Options:
-  - `:db-path` path or `:memory:`
-  - `:reset-db?` delete any existing db first (default true)
-  - `:skip-stats?` skip post-export MATCH count queries (default false)"
-  [file-id & opts]
-  (let [export-file!  (requiring-resolve 'app.graph.export/export-file!)
-        print-ingest! (requiring-resolve 'app.graph.report/print-ingest!)
-        result        (apply export-file! sys/system file-id opts)]
-    (print-ingest! result)
-    result))
-
+(defn export-file-relations
+  "Write the relations of a file to `path`, as a zip of Parquet tables (see
+  `app.graph.export`). Returns the number of rows per table."
+  [file-id path]
+  (let [export-file (requiring-resolve 'app.graph.export/export-file)]
+    (with-open [output (io/output-stream path)]
+      (export-file sys/system (h/parse-uuid file-id) output))))
 
 (defn repair-file!
   "Repair the list of errors detected by validation."

@@ -16,8 +16,6 @@
   widening afterwards. Every divergence between a Penpot key and its column
   is recorded in `app.graph.schema.contract`."
   (:require
-   [app.common.exceptions :as ex]
-   [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
@@ -182,38 +180,6 @@
   [table]
   (mapv #(column-name table %) (column-keys table)))
 
-(def ^:private validate-node-fn
-  (memoize
-   (fn [table]
-     (let [{:keys [schema]} (node-entry table)]
-       (sm/check-fn schema
-                    :type :validation
-                    :code (keyword "graph-node-projection" (str/lower-case table))
-                    :hint (str "invalid graph node projection for " table))))))
-
-(defn- projection-error-hint
-  [table explain]
-  (str "invalid graph node projection for " table
-       (when explain
-         (str "\n" (sm/humanize-explain explain)))))
-
-(defn validate-node
-  "Validate and return projected node attrs for `table`."
-  [table value]
-  (let [{:keys [schema]} (node-entry table)]
-    (try
-      ((validate-node-fn table) value)
-      (catch clojure.lang.ExceptionInfo e
-        (let [data    (ex-data e)
-              explain (or (::sm/explain data)
-                          (sm/explain schema value))]
-          (ex/raise :type :validation
-                    :code (keyword "graph-node-projection" (str/lower-case table))
-                    :hint (projection-error-hint table explain)
-                    :table table
-                    ::sm/explain explain
-                    :cause e))))))
-
 (defn- get-projected-attr
   "The attribute under `k`, keyword or string key.
 
@@ -224,28 +190,20 @@
     v
     (when (keyword? k) (get attrs (name k)))))
 
-(defn- raise-empty-projection!
-  [table attrs]
-  (ex/raise :type :validation
-            :code (keyword "graph-node-projection" (str/lower-case table))
-            :hint (str "empty graph node projection for " table
-                       "; columns=" (count (column-keys table))
-                       " shape-keys=" (vec (keys attrs)))))
-
 (defn project-attrs
-  "Select and validate the projected columns for `table` from `attrs`."
+  "Select the projected columns of `table` from `attrs`.
+
+  A key without a value has no entry, whether `attrs` omits the key or holds
+  nil under it. The result is therefore a row, not a document of the source
+  schema: that schema requires `:x` of a path, and its value there is nil.
+  Validate the file, never a row."
   [table attrs]
-  ;; `some?`, not truthiness: `false` and `0` are values. Dropping them sent
-  ;; `opacity 0` to the column default of 1.0 — a fully transparent shape
-  ;; projected as opaque.
-  (let [projected (into {}
-                        (keep (fn [k]
-                                (let [v (get-projected-attr attrs k)]
-                                  (when (some? v) [k v])))
-                              (column-keys table)))]
-    (when (empty? projected)
-      (raise-empty-projection! table attrs))
-    (validate-node table projected)))
+  (into {}
+        (keep (fn [k]
+                (let [v (get-projected-attr attrs k)]
+                  ;; `some?`, not truthiness: `false` and `0` are values.
+                  (when (some? v) [k v]))))
+        (column-keys table)))
 
 (defn match-label
   "Cypher node label for MATCH; backtick-wrapped when required by Ladybug."

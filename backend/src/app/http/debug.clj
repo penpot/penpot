@@ -41,7 +41,6 @@
    [app.storage.tmp :as tmp]
    [app.util.template :as tmpl]
    [cuerdas.core :as str]
-   [datoteka.fs :as fs]
    [datoteka.io :as io]
    [emoji.core :as emj]
    [integrant.core :as ig]
@@ -397,59 +396,30 @@
 ;; GRAPH (flag: :graph)
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; `app.graph.*` resolves at call time, never at the top of this namespace.
-;; `app.graph.debug` (the console session tier) is a pure datascript overlay
-;; and no longer touches Ladybug, but `app.graph.export` still projects
-;; through `app.graph.ladybug`, which imports `com.ladybugdb.*` and links the
-;; native library into the JVM; this namespace loads on every backend boot.
-;; The routes below are registered only under the `:graph` flag, so with the
-;; flag off nothing resolves and no native code loads.
-
-(defn- graph-export-file
-  "Path of a freshly projected graph for `file-id`."
-  [cfg file-id]
-  (let [export-file!       (requiring-resolve 'app.graph.export/export-file!)
-        {:keys [db-path]} (export-file! cfg file-id :skip-stats? true)]
-    (when-not (fs/exists? db-path)
-      (ex/raise :type :internal
-                :code :graph-file-not-found
-                :hint "graph database file missing after export"
-                :file-id (str file-id)
-                :db-path db-path))
-    db-path))
+;; `app.graph.*` resolves at call time, never at the top of this namespace,
+;; because this namespace loads on every backend boot. The routes below are
+;; registered only under the `:graph` flag, so with the flag off nothing
+;; resolves.
 
 (defn graph-export-handler
-  "Stream a Ladybug `.lbug` database for a file, projected afresh from the
-  database by `app.graph.export/export-file!` — the reproducible artifact.
-
-  `source=session` is retired: a console session is a datascript overlay
-  with no database file to stream, so it raises
-  `:graph-session-export-retired`. Synchronous on each request."
+  "Download the relations of a file as a zip of Parquet tables, read afresh
+  from the database by `app.graph.export/export-file`."
   [cfg {:keys [params]}]
-  (let [file-id (some-> params :file-id parse-uuid)
-        source  (or (some-> params :source str/lower) "file")]
+  (let [export-file (requiring-resolve 'app.graph.export/export-file)
+        file-id     (some-> params :file-id parse-uuid)]
     (when-not file-id
       (ex/raise :type :validation
                 :code :missing-arguments
                 :hint "missing file-id"))
-    (when (= "session" source)
-      (ex/raise :type :validation
-                :code :graph-session-export-retired
-                :hint "the overlay session has no database file; use source=file for a fresh projection"))
-    (when-not (contains? #{"file" "session"} source)
-      (ex/raise :type :validation
-                :code :invalid-arguments
-                :hint "source must be 'file' or 'session'"
-                :source source))
 
-    (let [db-path (graph-export-file cfg file-id)]
+    (let [path (tmp/tempfile :prefix "penpot.graph-export." :min-age "30m")]
+      (with-open [output (io/output-stream path)]
+        (export-file cfg file-id output))
       {::yres/status  200
-       ;; The file export is the canonical per-file database and is meant
-       ;; to persist.
-       ::yres/body    (io/input-stream db-path)
-       ::yres/headers {"content-type" "application/octet-stream"
+       ::yres/body    (io/input-stream path)
+       ::yres/headers {"content-type" "application/zip"
                        "content-disposition"
-                       (str "attachment; filename=" file-id ".lbug")}})))
+                       (str "attachment; filename=" file-id ".zip")}})))
 
 (defn- graph-console-response
   [data]
@@ -964,9 +934,8 @@
                          actions]
                   graph? (conj ["/graph" {:handler (partial graph-console-handler cfg)}]))]
     (when graph?
-      ;; With the flag on, the Ladybug native library belongs to this process,
-      ;; so load it here. A missing or unusable library then fails the boot
-      ;; instead of the first console request.
+      ;; Load the graph with the flag on, so that a namespace that does not
+      ;; load fails the boot instead of the first console request.
       (require 'app.graph.debug 'app.graph.export))
 
     [["/readyz" {:handler (partial health-handler cfg)}]

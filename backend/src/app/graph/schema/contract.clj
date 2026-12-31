@@ -126,9 +126,9 @@
   {"applied_tokens" json/write-camel-key})
 
 (defn map-key-fn
-  "Key renderer for a MAP column. `name` unless the column says otherwise."
+  "Key renderer for a map column, or nil when the keys are written as they are."
   [column]
-  (get map-key-fns column name))
+  (get map-key-fns column))
 
 (defn column-name
   "The graph column name for Penpot key `k`.

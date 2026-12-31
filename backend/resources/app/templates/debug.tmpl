@@ -238,16 +238,16 @@ Debug Main Page
     </fieldset>
     {% if graph-enabled %}
     <fieldset>
-      <legend>Export graph (Ladybug):</legend>
-      <desc>Given a FILE-ID, builds the graph projection and downloads
-      the `.lbug` database file.</desc>
+      <legend>Export graph (Parquet):</legend>
+      <desc>Given a FILE-ID, downloads the relations of the file as a zip
+      of Parquet tables.</desc>
 
       <form method="get" action="/dbg/actions/graph-export">
         <div class="row">
           <input type="text" style="width:300px" name="file-id" placeholder="file-id" />
         </div>
         <div class="row">
-          <input type="submit" value="Download .lbug" />
+          <input type="submit" value="Download .zip" />
           <a href="/dbg/graph">Open graph console</a>
         </div>
       </form>
