@@ -53,14 +53,27 @@
    [datascript.core :as d]))
 
 (def supported-change-types
-  #{:add-obj :mod-obj :del-obj :mov-objects :reorder-children
+  "The change types the applier mirrors."
+  #{:add-obj :mod-obj :del-obj :mov-objects :reorder-children :fix-obj
     :add-page :del-page :mod-page
     :add-component :mod-component :del-component
     :restore-component :purge-component
     :add-color :mod-color :del-color
     :add-typography :mod-typography :del-typography
-    :set-tokens-lib :set-token :set-token-set
+    :set-tokens-lib :set-token :set-token-set :set-tokens-source
     :rename-token-set-group :move-token-set :move-token-set-group})
+
+(def ignored-change-types
+  "The change types that write nothing the overlay stores. The overlay
+  after one of them equals a rebuild of the changed document, so the
+  applier leaves the index alone and the index stays fresh. A type in
+  neither set is unknown, and the applier skips it."
+  #{:reg-objects :mov-page
+    :set-plugin-data :set-comment-thread-position
+    :set-guide :set-flow :set-default-grid
+    :add-media :mod-media :del-media
+    :set-token-theme :set-tokens-status :set-own-tokens-status
+    :set-base-font-size :validate-shapes})
 
 (defn supported-change?
   [change]
@@ -632,6 +645,21 @@
                                    (comp first first))
             reordered (mapv eid-of (sort-by #(get id->idx % -1) < ids))]
         (ok (with-order db reordered))))))
+
+(defn- apply-fix-obj
+  "Mirror of `process-change :fix-obj` -> `ctst/fix-broken-children`, which
+  drops from a parent's `:shapes` the ids that name no shape. The index
+  holds no entity for such an id, and the ordinals of the children after
+  it close the gap. A child that the vector does not name carries no
+  ordinal and gets none here."
+  [db {:keys [id] :as change}]
+  (let [ceid (queries/container-eid db (change-container-id change))
+        eid  (when ceid (queries/shape-eid db ceid id))]
+    (if-not eid
+      (skip db :missing-shape)
+      (ok (with-order db (into []
+                               (filter #(:shape/order (d/entity db %)))
+                               (children-in-order db eid)))))))
 
 (defn- apply-add-page
   "Mirror of `process-change :add-page`: id+name means a fresh empty page
@@ -1272,6 +1300,15 @@
         (ok (cond-> db (seq tx) (d/db-with tx)))
         (skip db :token-set-name-taken)))))
 
+(defn- apply-set-tokens-source
+  "Mirror of `process-change :set-tokens-source` -> `cfo/set-tokens-source`:
+  nil and the file's own id both mean that the file uses its own tokens."
+  [db {:keys [library-id]}]
+  (let [eid      (doc-eid db)
+        external (when (not= library-id (:document/id (d/entity db eid)))
+                   library-id)]
+    (ok (d/db-with db (replace-attr-tx eid :document/tokens-source external)))))
+
 (defn- apply-change
   [db change]
   (case (:type change)
@@ -1280,6 +1317,7 @@
     :del-obj           (apply-del-obj db change)
     :mov-objects       (apply-mov-objects db change)
     :reorder-children  (apply-reorder-children db change)
+    :fix-obj           (apply-fix-obj db change)
     :add-page          (apply-add-page db change)
     :del-page          (apply-del-page db change)
     :mod-page          (apply-mod-page db change)
@@ -1297,25 +1335,28 @@
     :set-tokens-lib    (apply-set-tokens-lib db change)
     :set-token-set     (apply-set-token-set db change)
     :set-token         (apply-set-token db change)
+    :set-tokens-source (apply-set-tokens-source db change)
     :rename-token-set-group (apply-rename-token-set-group db change)
     :move-token-set         (apply-move-token-set db change)
     :move-token-set-group   (apply-move-token-set-group db change)
-    (skip db :unsupported-type)))
+    (skip db :unknown-type)))
 
 (defn apply-changes
   "Apply Penpot `changes` to overlay `db`. Pure.
 
-  Returns `{:db db' :applied [types...] :skipped [{:type .. :reason ..}]}`."
+  Returns `{:db db' :applied [types...] :ignored [types...]
+  :skipped [{:type .. :reason ..}]}`. An ignored change writes nothing the
+  overlay stores (`ignored-change-types`). A skipped one may have, so it
+  makes the index stale."
   [db changes]
-  (reduce (fn [acc change]
-            (let [{:keys [db applied? reason]} (apply-change (:db acc) change)]
-              (-> acc
-                  (assoc :db db)
-                  (cond->
-                   applied?       (update :applied conj (:type change))
-                   (not applied?) (update :skipped conj {:type   (:type change)
-                                                         :reason reason})))))
-          {:db db :applied [] :skipped []}
+  (reduce (fn [acc {:keys [type] :as change}]
+            (if (contains? ignored-change-types type)
+              (update acc :ignored conj type)
+              (let [{:keys [db applied? reason]} (apply-change (:db acc) change)]
+                (if applied?
+                  (-> acc (assoc :db db) (update :applied conj type))
+                  (update acc :skipped conj {:type type :reason reason})))))
+          {:db db :applied [] :ignored [] :skipped []}
           changes))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -1344,8 +1385,10 @@
     `app.graph.debug/start-sync-loop!` produces, a redelivery, which
     would fold a batch twice, or two saves whose messages crossed, because
     each save publishes after its own commit.
-  - `:skipped` when the applier had no mirror for a change. The types are
-    named, because which type diverged is where a repair starts.
+  - `:skipped` when the applier could not mirror a change: its type is
+    unknown, or it names something the index does not hold. The types are
+    named, because which type diverged is where a repair starts. An
+    ignored change is not a skip.
 
   Every case is permanent: a later batch folds onto a state no rebuild
   produces, so only a rebuild clears the verdict. `result` is

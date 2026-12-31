@@ -52,7 +52,10 @@
   `uses-token` hides the folded token encoding: an attribute-variable
   clause over the closed vocabulary of `app.common.types.token/all-keys`,
   joined to the token entity by name, so the encoding stays reversible
-  behind the rule."
+  behind the rule. A file can take its tokens from a library. Its own
+  tokens then stay in the file but no shape resolves to them, and the
+  tokens of the library are in no overlay of this file, so the rule
+  answers nothing."
   (into
    '[;; containment, one edge
      [(child-of ?c ?p)
@@ -115,7 +118,16 @@
    [(vector '(uses-token ?s ?tok ?attr)
             '[?s ?attr ?n]
             [(list 'contains? overlay/token-attrs '?attr)]
-            '[?tok :token/name ?n])]))
+            '[?tok :token/name ?n]
+            '[?tok :token/set ?set]
+            '[?set :token-set/document ?doc]
+            '(not [?doc :document/tokens-source _]))]))
+
+(defn external-tokens-source
+  "The id of the library the file takes its tokens from, or nil when the
+  file uses its own tokens."
+  [db]
+  (:v (first (d/datoms db :aevt :document/tokens-source))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; entity resolution

@@ -23,6 +23,7 @@
   (:require
    [app.common.features :as ffeat]
    [app.common.files.changes :as cp]
+   [app.common.geom.point :as gpt]
    [app.common.test-helpers.shapes :as ths]
    [app.common.time :as ct]
    [app.common.types.file :as ctf]
@@ -67,6 +68,7 @@
 (def ^:private token-set2-id #uuid "00000000-0000-0000-0000-0000000000d6")
 (def ^:private token2-id     #uuid "00000000-0000-0000-0000-0000000000d7")
 (def ^:private token3-id     #uuid "00000000-0000-0000-0000-0000000000d8")
+(def ^:private library-id    #uuid "00000000-0000-0000-0000-0000000000d9")
 
 (defn- shape
   "A valid shape for an `:add-obj` payload, from
@@ -205,6 +207,10 @@
    ;; (`app.graph.relation-overlay.sync/apply-reorder-children`).
    {:type :reorder-children :page-id page-id :parent-id frame-id
     :shapes [circ-id rect2-id]}
+
+   ;; a repair of a healthy child list changes nothing on either path;
+   ;; `fix-obj-closes-the-gap-of-a-missing-child` covers a broken one
+   {:type :fix-obj :page-id page-id :id frame-id :fix :broken-children}
 
    ;; delete with survivors: circ and its subtree go, the frame's other
    ;; children stay and close the gap circ left
@@ -403,6 +409,11 @@
    {:type :move-token-set-group :from-path ["Grouped"] :to-path ["Nested" "Grouped"]
     :before-path nil :before-group nil}
 
+   ;; the tokens come from a library, then from the file again
+   {:type :set-tokens-source :library-id library-id}
+
+   {:type :set-tokens-source :library-id nil}
+
    ;; the two delete branches: a token by id, then the set that held it
    {:type :set-token :set-id token-set2-id :token-id token2-id :attrs nil}
 
@@ -474,8 +485,9 @@
   [keymap ent]
   (cond
     (some? (:document/id ent))
-    {:document/id   (:document/id ent)
-     :document/name (:document/name ent)}
+    {:document/id            (:document/id ent)
+     :document/name          (:document/name ent)
+     :document/tokens-source (:document/tokens-source ent)}
 
     (some? (:component/id ent))
     {:component/id                 (:component/id ent)
@@ -595,6 +607,8 @@
                  :why "the parent edge and the child list, the container renumber and the re-resolution of the moved subtrees, for the moves `app.common.files.changes/valid-move?` accepts; a change the gate refuses moves none of its shapes, which is the document's own answer and rewrites no datom here"}
    :reorder-children {:coverage :covered
                       :why "the sibling ordinals, from the parent's own list sorted as `process-children-reordering` sorts it: a partial order over the children, the unnamed ones first, and a parent inside a component copy left alone unless the change allows altering copies"}
+   :fix-obj     {:coverage :covered
+                 :why "the sibling ordinals, which close the gap of an id that named no shape"}
    :add-page    {:coverage :covered
                  :why "a container entity and every shape the page carries"}
    :del-page    {:coverage :covered
@@ -633,6 +647,8 @@
                             :why "add, rename, displace and delete; the identity is the payload's own `:id`, which `changes_builder.cljc::set-token` builds from the token it names, and a taken name is one retraction"}
    :set-token-set          {:coverage :covered
                             :why "add, total replacement, displace and delete, with the set's tokens reconciled; a taken name retracts the set standing there, with its tokens"}
+   :set-tokens-source      {:coverage :covered
+                            :why "the library the file takes its tokens from, which decides whether an applied token resolves to a token of this file"}
    :rename-token-set-group {:coverage :partial
                             :why "the prefix rewrite over every set under the group; a new name held by a set outside the group refuses"}
    :move-token-set         {:coverage :partial
@@ -641,7 +657,6 @@
                             :why "the prefix rewrite and the reorder; a destination that already holds sets refuses, because the move drops them from the library"}
 
    ;; the residue: nothing these write reaches a stored datom
-   :fix-obj                     {:coverage :no-op :why "it repairs a parent's `:shapes` vector, which the overlay does not store"}
    :reg-objects                 {:coverage :no-op :why "it writes geometry, which stays in the document"}
    :mov-page                    {:coverage :no-op :why "it reorders the page list, and the overlay stores no page order"}
    :set-plugin-data             {:coverage :no-op :why "plugin data is not indexed"}
@@ -656,7 +671,6 @@
    :set-tokens-status           {:coverage :no-op :why "the active theme and set status is not indexed"}
    :set-own-tokens-status       {:coverage :no-op :why "the status a file keeps aside for its own tokens-lib is not indexed"}
    :set-base-font-size          {:coverage :no-op :why "file options are not indexed"}
-   :set-tokens-source           {:coverage :no-op :why "the builder reads the file's own `:tokens-lib` whatever the source, so pointing the file at a library writes no datom"}
    :validate-shapes             {:coverage :no-op :why "the backend applies it as the identity, and the save strips it from the file message"}})
 
 (def ^:private operation-coverage
@@ -1376,11 +1390,8 @@
 (def ^:private clean-change
   {:type :mod-page :id page-id :name "Renamed by the sync loop"})
 
-(def ^:private unsupported-change
-  "A change type this tier has no mirror for, which is what the staleness
-  gate catches: plugin data reaches no overlay attribute. It was
-  `:reorder-children` until the sibling ordinal landed and that type
-  became mirrorable."
+(def ^:private ignored-change
+  "A change that writes nothing the overlay stores."
   {:type :set-plugin-data
    :object-type :shape
    :object-id rect-id
@@ -1388,6 +1399,11 @@
    :namespace :fixture
    :key "the-plugin"
    :value "{:anything true}"})
+
+(def ^:private unknown-change
+  "A change type the applier does not know, as a later version of Penpot
+  could add."
+  {:type :a-type-from-a-later-version})
 
 (defn- with-session
   "Call `f` with one session registered in `app.graph.debug`: the fixture
@@ -1429,11 +1445,13 @@
   (t/is (= {:reason :revision-gap :graph-revn 41 :revn 43}
            (sync/staleness 41 43 {:applied [:mod-obj] :skipped []}))
         "a revision that skips a number is a message this index never saw")
-  (t/is (= {:reason :skipped :types [:set-plugin-data]}
+  (t/is (= {:reason :skipped :types [:an-unknown-type]}
            (sync/staleness 41 42 {:applied []
-                                  :skipped [{:type :set-plugin-data
-                                             :reason :unsupported-type}]}))
+                                  :skipped [{:type :an-unknown-type
+                                             :reason :unknown-type}]}))
         "a skipped change names its type")
+  (t/is (nil? (sync/staleness 41 42 {:applied [] :ignored [:set-guide] :skipped []}))
+        "an ignored change is not stale")
   (t/is (= :apply-failed (:reason (sync/staleness 41 42 {:error "boom"}))))
   (t/is (= {:reason :file-restored :graph-revn 41 :revn 42}
            (sync/staleness 41 42 {:restored true}))
@@ -1441,7 +1459,7 @@
   (t/is (= sync/stale-reasons
            (into #{} (keep :reason)
                  [(sync/staleness 41 43 {})
-                  (sync/staleness 41 42 {:skipped [{:type :set-plugin-data}]})
+                  (sync/staleness 41 42 {:skipped [{:type :an-unknown-type}]})
                   (sync/staleness 41 42 {:error "boom"})
                   (sync/staleness 41 42 {:restored true})]))
         "the cases are the ones the namespace names"))
@@ -1456,13 +1474,27 @@
         (t/is (nil? (:stale status)))
         (t/is (nil? (:reason status)))))))
 
-(t/deftest a-skipped-change-marks-the-session-stale-for-good
+(t/deftest an-ignored-change-leaves-the-session-fresh
   (with-session
     (fn [profile]
-      (deliver-batch! profile 2 [unsupported-change])
+      (deliver-batch! profile 2 [ignored-change clean-change])
+      (let [status (graph.debug/sync-status profile)]
+        (t/is (nil? (:stale status)))
+        (t/is (= 2 (:graph-revn status)))
+        (t/is (= [:set-plugin-data] (get-in status [:sync :last-ignored]))
+              "the status still names the change the index ignored")
+        (t/is (= [:mod-page] (get-in status [:sync :last-applied])))
+        (t/is (empty? (get-in status [:sync :last-skipped]))))
+      (t/is (some? (:rows (graph.debug/query-session! profile a-query)))
+            "and the console still answers"))))
+
+(t/deftest an-unknown-change-marks-the-session-stale-for-good
+  (with-session
+    (fn [profile]
+      (deliver-batch! profile 2 [unknown-change])
       (let [status (graph.debug/sync-status profile)]
         (t/is (= :skipped (:reason status)))
-        (t/is (= [:set-plugin-data] (get-in status [:stale :types])))
+        (t/is (= [(:type unknown-change)] (get-in status [:stale :types])))
         (t/is (= 2 (:graph-revn status))
               "a batch that applied nothing still advanced the file"))
       (deliver-batch! profile 3 [clean-change])
@@ -1504,7 +1536,7 @@
             "a fresh session answers")
       (t/is (some? (:nodes (graph.debug/export-graph-data! profile))))
 
-      (deliver-batch! profile 2 [unsupported-change])
+      (deliver-batch! profile 2 [unknown-change])
 
       (let [data (refusal #(graph.debug/query-session! profile a-query))]
         (t/is (= :graph-index-stale (:code data)))
@@ -1528,9 +1560,8 @@
         "every row carries its reason")
   (t/is (= sync/supported-change-types (types-with change-coverage :covered :partial))
         "the applier's dispatch and the table's verdict are one list")
-  (t/is (empty? (set/intersection (types-with change-coverage :no-op)
-                                  sync/supported-change-types))
-        "a type that cannot reach a datom must not claim support")
+  (t/is (= sync/ignored-change-types (types-with change-coverage :no-op))
+        "the types the applier ignores are the ones the table calls no-op")
   (t/is (set/subset? (set/difference ladybug-only-gaps sync/supported-change-types)
                      (types-with change-coverage :no-op))
         "the Ladybug residue this tier does not cover is a subset of this tier's no-ops")
@@ -1538,6 +1569,97 @@
         "a reorder stays a named gap on the Ladybug mirror")
   (t/is (contains? (types-with change-coverage :covered) :reorder-children)
         "and it is covered here, which is what the ordinal bought"))
+
+(def ^:private one-change-of-every-ignored-type
+  "A change of each type the applier ignores, plus the page that `:mov-page`
+  moves."
+  (let [media {:id (uuid/next) :name "Image" :width 10 :height 10 :mtype "image/png"}]
+    [ignored-change
+     {:type :add-page :id page2-id :name "Page two"}
+     {:type :mov-page :id page2-id :index 0}
+     {:type :reg-objects :page-id page-id :shapes [rect-id]}
+     {:type :set-comment-thread-position :page-id page-id
+      :comment-thread-id (uuid/next) :frame-id frame-id :position (gpt/point 10 10)}
+     (let [id (uuid/next)]
+       {:type :set-guide :page-id page-id :id id
+        :params {:id id :axis :x :position 10}})
+     (let [id (uuid/next)]
+       {:type :set-flow :page-id page-id :id id
+        :params {:id id :name "Flow" :starting-frame frame-id}})
+     {:type :set-default-grid :page-id page-id :grid-type :square
+      :params {:size 8 :color {:color "#000000" :opacity 1}}}
+     {:type :add-media :object media}
+     {:type :mod-media :object (assoc media :name "Renamed")}
+     {:type :del-media :id (:id media)}
+     (let [id (uuid/next)]
+       {:type :set-token-theme :id id
+        :attrs {:id id :name "Dark" :group "" :sets #{"Brand"}}})
+     {:type :set-tokens-status :theme-ids #{} :set-ids #{}}
+     {:type :set-own-tokens-status :theme-ids #{} :set-ids #{}}
+     {:type :set-base-font-size :base-font-size "20px"}
+     {:type :validate-shapes :page-id page-id :shape-ids [rect-id] :context "test"}]))
+
+(t/deftest an-ignored-change-equals-a-rebuild
+  ;; The proof behind `sync/ignored-change-types`: the document changes and
+  ;; the overlay a rebuild gives does not. Each prefix is compared, so a
+  ;; type that wrote a stored attribute fails here by position.
+  (let [ignored (filter #(contains? sync/ignored-change-types (:type %))
+                        one-change-of-every-ignored-type)]
+    (t/is (= sync/ignored-change-types (into #{} (map :type) ignored))
+          "every ignored type is exercised")
+    (doseq [n (range 1 (inc (count one-change-of-every-ignored-type)))]
+      (let [change-list (into with-a-copy-on-the-page
+                              (take n)
+                              one-change-of-every-ignored-type)
+            type        (:type (peek change-list))
+            {:keys [document folded rebuilt skipped]} (fold-and-rebuild change-list)]
+        (t/is (empty? skipped))
+        ;; the rect has no group to refit, and the backend applies
+        ;; :validate-shapes as the identity
+        (when-not (contains? #{:reg-objects :validate-shapes} type)
+          (t/is (not= document (:document (fold-and-rebuild (pop change-list))))
+                (str type " must change the document, or it proves nothing")))
+        (t/is (= (normal-form folded) (normal-form rebuilt))
+              (str type " writes something the overlay stores"))))))
+
+(t/deftest fix-obj-closes-the-gap-of-a-missing-child
+  ;; A child list that names a missing shape gives the children after it a
+  ;; higher ordinal. The repair drops the missing id on both paths.
+  (let [data0  (-> (cp/process-changes (base-data) (subvec changes 0 3) false)
+                   (update-in [:pages-index page-id :objects frame-id :shapes]
+                              #(into [(uuid/next)] %)))
+        fix    [{:type :fix-obj :page-id page-id :id frame-id}]
+        before (overlay/build data0)
+        {folded :db :keys [skipped]} (sync/apply-changes before fix)]
+    (t/is (= {rect-id 1 circ-id 2} (select-keys (ordinals before) [rect-id circ-id])))
+    (t/is (empty? skipped))
+    (t/is (= {rect-id 0 circ-id 1} (select-keys (ordinals folded) [rect-id circ-id])))
+    (t/is (= (normal-form folded)
+             (normal-form (overlay/build (cp/process-changes data0 fix false)))))))
+
+(t/deftest tokens-from-a-library-resolve-to-no-token-of-the-file
+  ;; The file keeps its own tokens while a library is its source, and one of
+  ;; them has the name that rect2 applies. Matching the two by name would
+  ;; give a use that the editor does not resolve.
+  (let [apply-token  {:type :mod-obj :page-id page-id :id rect2-id
+                      :operations [{:type :set :attr :applied-tokens
+                                    :val {:fill "brand.primary"}}]}
+        base         (conj (subvec changes 0 6) apply-token)
+        from-library (conj base {:type :set-tokens-source :library-id library-id})
+        from-file    (conj from-library {:type :set-tokens-source :library-id file-id})
+        uses         #(queries/shapes-using-token % "brand.primary")]
+    (doseq [[change-list expected-uses expected-source]
+            [[base         #{[page-id rect2-id :fill]} nil]
+             [from-library #{}                         library-id]
+             [from-file    #{[page-id rect2-id :fill]} nil]]]
+      (let [{:keys [folded rebuilt skipped]} (fold-and-rebuild change-list)]
+        (t/is (empty? skipped))
+        (t/is (= (normal-form folded) (normal-form rebuilt)))
+        (doseq [db [folded rebuilt]]
+          (t/is (= expected-uses (uses db)))
+          (t/is (= expected-source (queries/external-tokens-source db)))
+          (t/is (= (count expected-uses) (count (#'graph.debug/token-use-edges db)))
+                "the graph view draws the same uses"))))))
 
 (t/deftest the-mov-objects-row-names-the-gate-it-covers
   ;; The row is the table's claim about which moves the mirror covers, and

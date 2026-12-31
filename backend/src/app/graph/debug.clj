@@ -105,7 +105,7 @@
   "Session metadata after one applied batch.
 
   The revision is stamped for every message, not only for a batch that
-  applied something: a batch whose every change was skipped still
+  applied something: a batch whose every change was ignored still
   advanced the file, and stamping only the productive ones leaves
   `:graph-revn` reading like a caught-up index. `:graph-revn` is
   therefore the revision this session has *seen*, and the staleness mark
@@ -117,6 +117,7 @@
                          (dissoc :error)
                          (assoc :last-at      sync-at
                                 :last-applied (:applied result)
+                                :last-ignored (:ignored result)
                                 :last-skipped (:skipped result))
                          (mark-stale verdict)))))
 
@@ -168,7 +169,7 @@
       (let [verdict (overlay.sync/staleness (get-in current [:meta :graph-revn])
                                             revn {:restored true})]
         (swap! sessions update-in [key :meta]
-               applied-meta revn (ct/now) {:applied [] :skipped []} verdict)
+               applied-meta revn (ct/now) {:applied [] :ignored [] :skipped []} verdict)
         (l/wrn :hint "graph index is stale"
                :file-id (str file-id)
                :revn revn
@@ -378,14 +379,16 @@
 (defn- token-use-edges
   "UsesToken edges from the folded token attributes, joined to token
   entities by name (one edge per matching token when names repeat across
-  sets, the same join the `uses-token` rule performs)."
+  sets, the same join the `uses-token` rule performs). None when the file
+  takes its tokens from a library, as in the rule."
   [db]
-  (for [attr  overlay/token-attrs
-        dtm   (d/datoms db :aevt attr)
-        token (map :e (d/datoms db :avet :token/name (:v dtm)))]
-    {:source (str (:e dtm))
-     :target (str token)
-     :rel    "UsesToken"}))
+  (when-not (queries/external-tokens-source db)
+    (for [attr  overlay/token-attrs
+          dtm   (d/datoms db :aevt attr)
+          token (map :e (d/datoms db :avet :token/name (:v dtm)))]
+      {:source (str (:e dtm))
+       :target (str token)
+       :rel    "UsesToken"})))
 
 (defn export-graph-data!
   "Export the node/edge inventory of the overlay for `profile-id` as plain

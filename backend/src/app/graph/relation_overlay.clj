@@ -47,6 +47,7 @@
   same code moves to the browser worker as a `.cljc` rename when the
   mirror experiment lands, which is the point of choosing datascript."
   (:require
+   [app.common.files.tokens :as cfo]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.text :as txt]
@@ -481,9 +482,12 @@
   pages after, so every interval in the file is disjoint."
   [data file]
   (let [doc-id (or (:id data) (:id file))
+        source (cfo/get-tokens-source data)
         assets (build-asset-maps data)
         head   (-> [(cond-> {:db/id doc-tempid :document/id doc-id}
-                      (some? (:name file)) (assoc :document/name (:name file)))]
+                      (some? (:name file)) (assoc :document/name (:name file))
+                      (and (some? source) (not= source doc-id))
+                      (assoc :document/tokens-source source))]
                    (into (map (fn [[id color]]
                                 (cond-> {:db/id (color-tempid id)
                                          :color/id id
