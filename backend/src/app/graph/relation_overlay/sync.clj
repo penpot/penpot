@@ -442,20 +442,18 @@
           modifications)))
 
 (defn- set-op-tx
-  "Transaction data for one operation on `eid`, over the four members of
+  "Transaction data for one operation on `eid`, over the members of
   `app.common.files.changes/schema:operation`.
 
-  `:set` and `:assign` write attributes. `:set-touched` and
-  `:set-remote-synced` are no-ops here: they write `:touched` and
-  `:remote-synced` on a shape inside a component copy, and no overlay
-  attribute carries either name. The Ladybug shape tables do carry the
-  columns, because `app.graph.schema.nodes` derives one per key of the
-  shape schema, so the same operations are a real gap on that tier and
-  none on this one."
+  `:set` and `:assign` write attributes. `:set-token-values`,
+  `:set-touched` and `:set-remote-synced` are no-ops here: they write
+  `:token-values`, `:touched` and `:remote-synced`, and no overlay
+  attribute carries those names."
   [db eid ctx {:keys [type attr val value]}]
   (case type
     :set               (set-attr-tx eid ctx attr val)
     :assign            (assign-op-tx db eid ctx value)
+    :set-token-values  nil
     :set-touched       nil
     :set-remote-synced nil
     nil))

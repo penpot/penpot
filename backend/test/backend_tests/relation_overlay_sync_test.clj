@@ -641,7 +641,8 @@
    :set-tokens-status           {:coverage :no-op :why "the active theme and set status is not indexed"}
    :set-own-tokens-status       {:coverage :no-op :why "the status a file keeps aside for its own tokens-lib is not indexed"}
    :set-base-font-size          {:coverage :no-op :why "file options are not indexed"}
-   :set-tokens-source           {:coverage :no-op :why "the builder reads the file's own `:tokens-lib` whatever the source, so pointing the file at a library writes no datom"}})
+   :set-tokens-source           {:coverage :no-op :why "the builder reads the file's own `:tokens-lib` whatever the source, so pointing the file at a library writes no datom"}
+   :validate-shapes             {:coverage :no-op :why "the backend applies it as the identity, and the save strips it from the file message"}})
 
 (def ^:private operation-coverage
   "One row per member of `app.common.files.changes/schema:operation`, the
@@ -650,6 +651,8 @@
                        :why "the attributes the overlay indexes, and nil for the rest by design"}
    :assign            {:coverage :covered
                        :why "decoded against the shape's stored `:shape/type` and replayed as one `:set` per attribute"}
+   :set-token-values  {:coverage :no-op
+                       :why "it writes `:token-values`, the values the applied tokens last resolved to, and the overlay indexes the token names alone"}
    :set-touched       {:coverage :no-op
                        :why "it writes `:touched`, and no overlay attribute carries that name; the Ladybug shape tables do carry the column"}
    :set-remote-synced {:coverage :no-op
@@ -1524,7 +1527,8 @@
   (t/is (every? (comp string? :why val) operation-coverage))
   (t/is (= #{:set :assign} (types-with operation-coverage :covered))
         "the two operations that reach an overlay attribute")
-  (t/is (= #{:set-touched :set-remote-synced} (types-with operation-coverage :no-op))))
+  (t/is (= #{:set-token-values :set-touched :set-remote-synced}
+           (types-with operation-coverage :no-op))))
 
 (t/deftest every-declared-shape-attribute-names-its-writer
   ;; The third filter, and the one that fails by name: a shape attribute
