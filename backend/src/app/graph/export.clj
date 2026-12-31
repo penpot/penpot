@@ -28,8 +28,6 @@
   key-value metadata of the Parquet file."
   (:require
    [app.binfile.common :as bfc]
-   [app.common.json :as json]
-   [app.common.time :as ct]
    [app.common.types.file :as ctf]
    [app.config :as cf]
    [app.graph.parquet :as parquet]
@@ -38,7 +36,6 @@
    [app.graph.relation-overlay.queries :as queries]
    [app.graph.schema.nodes :as nodes]
    [app.graph.schema.values :as values]
-   [cuerdas.core :as str]
    [datascript.core :as d])
   (:import
    java.io.OutputStream
@@ -49,56 +46,17 @@
 
 ;; --- Node tables
 
-(defn- column-type
-  "The `app.graph.parquet` type of a column type of the registry."
-  [type]
-  (if-let [element (values/list-element type)]
-    [:list (column-type element)]
-    (if-let [[key-type value-type] (values/map-types type)]
-      [:map (column-type key-type) (column-type value-type)]
-      (if-let [fields (seq (values/struct-fields type))]
-        [:struct (mapv (fn [[name type]] [name (column-type type)]) fields)]
-        (keyword (str/lower type))))))
-
-(defn- column-value
-  "A value shaped by `values/coerce`, as the Parquet writer takes it."
-  [type v]
-  (when (some? v)
-    (if (keyword? type)
-      (case type
-        :json      (json/encode v)
-        :string    (if (keyword? v) (name v) (str v))
-        :uuid      (str v)
-        :timestamp (ct/inst v)
-        v)
-      (let [[kind a b] type]
-        (case kind
-          :list   (mapv (partial column-value a) v)
-          :map    (into {}
-                        (map (fn [[k v]] [(column-value a k) (column-value b v)]))
-                        v)
-          :struct (into {}
-                        (map (fn [[name type]] [name (column-value type (get v name))]))
-                        a))))))
-
 (defn- get-node-table
   [table attrs]
-  (let [columns (mapv (fn [k]
-                        (let [type (nodes/column-ladybug-type table k)]
-                          {:key     k
-                           :name    (nodes/column-name table k)
-                           :source  type
-                           :type    (column-type type)
-                           :map-key (nodes/column-map-key-fn table k)}))
-                      (nodes/column-keys table))]
+  (let [columns (nodes/get-columns table)]
     {:path    (str "nodes/" table)
      :columns (mapv (juxt :name :type) columns)
      :rows    (mapv (fn [attrs]
                       (into {}
-                            (map (fn [{:keys [key name source type map-key]}]
+                            (map (fn [{:keys [key name type map-key]}]
                                    (let [v (get attrs key)
                                          v (if (and v map-key) (update-keys v map-key) v)]
-                                     [name (column-value type (values/coerce source v))])))
+                                     [name (values/coerce type v)])))
                             columns))
                     attrs)}))
 

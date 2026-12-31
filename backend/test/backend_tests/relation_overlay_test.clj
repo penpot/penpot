@@ -250,7 +250,7 @@
 (t/deftest component-inventory-matches-the-component-record-map
   ;; Oracle: the `:components` map of the data, and `ctkl/get-component`
   ;; include-deleted behaviour. The overlay indexes every record, deleted
-  ;; ones included; the Ladybug projection drops deleted components, so the
+  ;; ones included; the export drops deleted components, so the
   ;; two counts diverge on this fixture by design.
   (let [{:keys [data db]} (semantic-fixture)
         records    (:components data)
@@ -443,7 +443,7 @@
   ;; Shape ids are not unique, the (container, shape) pair is, so
   ;; every page object, the uuid/zero root frame of every page included,
   ;; must resolve through `queries/shape-eid`. The overlay does NOT
-  ;; copy component-id down to the children (the Ladybug export does): the
+  ;; copy component-id down to the children (the export does): the
   ;; [?a :shape/component-id _] datom must equal `ctk/instance-head?`
   ;; exactly, or the `instance-of` rule stops answering `ctk/instance-of?`.
   ;; Oracle: `cfh/get-children-ids` and `ctk/instance-head?`.
@@ -774,43 +774,6 @@
       (doseq [sym (query-call-symbols q)]
         (t/is (contains? allowed-query-symbols sym)
               (str "call symbol " sym " in " (pr-str q)))))))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; parity counting
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
-(t/deftest ladybug-parity-counts-pin-the-fixture
-  ;; Hand-computed expectations under the Ladybug projection's conventions,
-  ;; so the parity fn itself is pinned: page shapes minus root frames,
-  ;; pages, and live components. 22 page shapes + 2 pages + 4 live
-  ;; components = 28 IsChildOf; 8 on-page instance heads against live
-  ;; components. `:refers-to` counts the references from a page shape to a
-  ;; page shape: the derivation below reads `ctf/find-ref-shape`'s answer
-  ;; per copy shape and keeps those. On this fixture every one of the 6
-  ;; copies resolves to a live main on a page.
-  (let [{:keys [data db]} (semantic-fixture)
-        pages       (vals (:pages-index data))
-        page-shapes (remove #(= uuid/zero (:id %))
-                            (mapcat #(vals (:objects %)) pages))
-        live-comps  (ctkl/components-seq data)
-        page-container? (fn [cid] (contains? (:pages-index data) cid))
-        live-head?  (fn [shape]
-                      (some (fn [component]
-                              (ctk/instance-of? shape (:id data) (:id component)))
-                            live-comps))
-        derived     {:is-child-of     (+ (count page-shapes)
-                                         (count pages)
-                                         (count live-comps))
-                     :is-instance-of  (count (filter live-head? page-shapes))
-                     :refers-to       (count (filter (fn [[_scid _sid tcid _tid]]
-                                                       (page-container? tcid))
-                                                     (oracle-refs data)))}]
-
-    (t/is (= derived (queries/ladybug-parity-counts db)))
-    (t/is (= {:is-child-of     28
-              :is-instance-of  8
-              :refers-to       6}
-             (queries/ladybug-parity-counts db)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; the build path

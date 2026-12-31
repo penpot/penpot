@@ -97,8 +97,7 @@
 (defn- initial-acc
   []
   {:nodes {}
-   :edges []
-   :stats {:documents 0 :pages 0 :components 0 :shapes 0}})
+   :edges []})
 
 (declare project-shape-ids)
 
@@ -114,8 +113,7 @@
                                           :to-table     parent-table
                                           :to-page-id   (when-not (= parent-table "Page") page-id)
                                           :to-id        parent-id
-                                          :position     position})
-                     (update-in [:stats :shapes] inc))]
+                                          :position     position}))]
     (if-let [child-ids (when (container-table? table)
                          (child-shape-ids shape))]
       (project-shape-ids objects acc' table shape-id child-ids page-id
@@ -154,8 +152,7 @@
                                              :from-id    page-id
                                              :to-table   "Document"
                                              :to-id      doc-id
-                                             :position   position})
-                        (update-in [:stats :pages] inc))]
+                                             :position   position}))]
     (if-let [top-level-ids (child-shape-ids root)]
       (project-shape-ids objects acc' "Page" page-id top-level-ids page-id nil)
       acc')))
@@ -172,8 +169,7 @@
                                :from-id    comp-id
                                :to-table   "Document"
                                :to-id      doc-id
-                               :position   position})
-          (update-in [:stats :components] inc)))))
+                               :position   position})))))
 
 (defn- project-components
   [acc doc-id components]
@@ -185,7 +181,7 @@
 (defn projection-data
   "Build the node and edge rows of `data`.
 
-  Returns `{:nodes {table [attrs ...]} :edges [...] :stats {...}}`."
+  Returns `{:nodes {table [attrs ...]} :edges [...]}`."
   [data file]
   (let [doc-id   (or (:id data) (:id file))
         doc-node (nodes/project-attrs "Document" (document-attrs file data))
@@ -193,23 +189,19 @@
         ;; page's `IsChildOf.position` are that order. Child shapes are
         ;; reversed on the way in (`child-shape-ids`) because their stored
         ;; list runs bottom to top; pages have no such second ordering.
-        pages    (seq (:pages data))
+        pages    (:pages data)
         comps    (seq (:components data))
         acc0     (-> (initial-acc)
-                     (update-in [:nodes "Document"] (fnil conj []) doc-node)
-                     (assoc-in [:stats :documents] 1))
+                     (update-in [:nodes "Document"] (fnil conj []) doc-node))
         acc      (cond-> acc0
                    (seq comps)
-                   (project-components doc-id comps))
-        acc      (if (empty? pages)
-                   acc
-                   (reduce (fn [acc [position page-id]]
-                             (if-let [page (get-in data [:pages-index page-id])]
-                               (project-page acc doc-id page position)
-                               (do
-                                 (l/wrn :hint "missing page in pages-index"
-                                        :page-id (str page-id))
-                                 acc)))
-                           acc
-                           (map-indexed vector pages)))]
-    (select-keys acc [:nodes :edges :stats])))
+                   (project-components doc-id comps))]
+    (reduce (fn [acc [position page-id]]
+              (if-let [page (get-in data [:pages-index page-id])]
+                (project-page acc doc-id page position)
+                (do
+                  (l/wrn :hint "missing page in pages-index"
+                         :page-id (str page-id))
+                  acc)))
+            acc
+            (map-indexed vector pages))))

@@ -8,17 +8,15 @@
   "Free-form Datalog for the debug graph console: parse, gate, run,
   format.
 
-  The gate replaces the Cypher binder gate
-  (`app.graph.ladybug/validate-on-connection!`) with the equivalent
-  guarantee for datascript: a console query can read anything and execute
+  The gate guarantees that a console query can read anything and execute
   nothing. `d/q` cannot transact, so mutation is off the table by
   construction; what remains is function clauses. Datascript resolves a
   namespace-qualified symbol in call position through `resolve`, which
   would hand the console arbitrary code execution
   (`[(clojure.core/eval ...)]`), so every symbol in call position must be
   a datascript built-in, a built-in aggregate, or a rule from the shared
-  rule set. Unknown symbols are rejected before the query runs, with the
-  binder's own courtesy: the error names the symbol."
+  rule set. Unknown symbols are rejected before the query runs, and the
+  error names the symbol."
   (:require
    [app.common.exceptions :as ex]
    [app.graph.relation-overlay.queries :as queries]

@@ -18,8 +18,7 @@
   and the same list to the file data, rebuild the result into B, and
   compare A against B in an entity-id-independent normal form.
   `app.common.files.changes/process-changes` is the document oracle. No
-  Ladybug, no Postgres, no session: two datascript database values and
-  pure functions."
+  Postgres, no session: two datascript database values and pure functions."
   (:require
    [app.common.features :as ffeat]
    [app.common.files.changes :as cp]

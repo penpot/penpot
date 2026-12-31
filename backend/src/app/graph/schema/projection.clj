@@ -5,7 +5,7 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.graph.schema.projection
-  "Derive Ladybug node column schemas from Penpot Malli sources.
+  "Derive the column schemas of a node table from Penpot Malli sources.
 
   Start from the canonical schema and remove the keys that must not become
   graph columns."

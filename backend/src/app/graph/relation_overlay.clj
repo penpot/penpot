@@ -149,8 +149,8 @@
    :token/set          {:db/valueType :db.type/ref}})
 
 (def shape-type->table
-  "The Ladybug projection's node table names, kept for parity counting and
-  for console labels (`app.graph.schema.nodes/shape-node-types`)."
+  "The label of a shape type in the console: the name of its node table in
+  the export (`app.graph.schema.nodes/table-for-type`)."
   {:frame   "Frame"
    :group   "Group"
    :bool    "Boolean"
@@ -380,7 +380,7 @@
 
   The whole map is indexed, not the tree walk from the root: a shape the
   tree cannot reach is a document defect the index should expose to
-  queries rather than hide (the Ladybug projection walks and drops such
+  queries rather than hide (the export walks the tree and drops such
   shapes with a warning; this is a recorded divergence)."
   [container-ref container-id objects ctx]
   (into []

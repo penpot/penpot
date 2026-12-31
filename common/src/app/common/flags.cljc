@@ -114,9 +114,8 @@
     :account-lockout
     ;; If enabled, it makes the Google Fonts available.
     :google-fonts-provider
-    ;; Enables the Ladybug graph subsystem: the `/dbg` graph console and its
-    ;; actions. Off by default. With the flag off, `app.graph.*` never loads,
-    ;; so the Ladybug native library never enters the JVM.
+    ;; Enables the graph subsystem: the `/dbg` graph console and its actions.
+    ;; Off by default. With the flag off, `app.graph.*` never loads.
     :graph
     ;; Only for development.
     :nrepl-server

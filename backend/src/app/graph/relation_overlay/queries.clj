@@ -29,7 +29,6 @@
   names that helper, and the semantic suite pins the equality; the helper
   stays the oracle and is never reimplemented here."
   (:require
-   [app.common.uuid :as uuid]
    [app.graph.relation-overlay :as overlay]
    [datascript.core :as d]))
 
@@ -375,46 +374,6 @@
                        (attr-count db :shape/text-color))
    :uses-typography (attr-count db :shape/uses-typography)
    :uses-token      (token-application-count db)})
-
-(defn ladybug-parity-counts
-  "Edge counts under the Ladybug projection's own conventions, to compare
-  the two: page shapes only (component containers are an overlay
-  extension), root frames excluded (the projection skips them), live
-  components only.
-
-  `refers-to` can still differ: the projection's RefersTo is an id join
-  over page shapes, the overlay's is `ctf/find-ref-shape`'s answer, and
-  the two differ where one id names several shapes."
-  [db]
-  (let [zero      uuid/zero
-        page-shapes (d/q '[:find [?s ...]
-                           :in $ % ?zero
-                           :where
-                           (on-page ?s)
-                           (not [?s :shape/id ?zero])]
-                         db rules zero)
-        pages     (count (d/q '[:find [?c ...]
-                                :where [?c :container/kind :page]]
-                              db))
-        live-comps (count (d/q '[:find [?c ...]
-                                 :where
-                                 [?c :component/id _]
-                                 (not [?c :component/deleted true])]
-                               db))]
-    {:is-child-of    (+ (count page-shapes) pages live-comps)
-     :is-instance-of (count (d/q '[:find ?s ?c
-                                   :in $ %
-                                   :where
-                                   (on-page ?s)
-                                   (instance-of ?s ?c)]
-                                 db rules))
-     :refers-to      (count (d/q '[:find ?s ?t
-                                   :in $ %
-                                   :where
-                                   (on-page ?s)
-                                   (refers-to ?s ?t)
-                                   (on-page ?t)]
-                                 db rules))}))
 
 (defn component-main-instances
   "[component-id main-instance-page main-instance-id] for every live

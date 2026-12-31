@@ -5,26 +5,20 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.graph.schema.nodes
-  "Single source of truth for graph node tables.
+  "Single source of truth for the node tables of `app.graph.export`.
 
   Each registry entry declares Penpot Malli sources plus projection
-  options (`:drop`, optional `:extra`). Derived artifacts — Ladybug
-  DDL, Arrow fields, validation, type dispatch — all flow from that.
-
-  This registry is the single source of the graph schema. A Ladybug column
-  gets its name and its type once, at table creation, and there is no
-  widening afterwards. Every divergence between a Penpot key and its column
-  is recorded in `app.graph.schema.contract`."
+  options (`:drop`, optional `:extra`). The columns, their types and the
+  table of a shape type all follow from that. Every divergence between a
+  Penpot key and its column is recorded in `app.graph.schema.contract`."
   (:require
    [app.common.time :as ct]
    [app.common.types.component :as ctk]
    [app.common.types.file :as ctf]
    [app.common.types.page :as ctp]
-   [app.graph.ladybug :as ladybug]
    [app.graph.schema.contract :as contract]
    [app.graph.schema.projection :as projection]
-   [app.graph.schema.types :as types]
-   [clojure.string :as str]))
+   [app.graph.schema.types :as types]))
 
 (def schema-version
   "penpot-graph-slice-5")
@@ -93,7 +87,6 @@
                        (merge (:projection entry))
                        (assoc :penpot-type penpot-type))]
     {:table       table
-     :pk          :id
      :penpot-type penpot-type
      :container?  container?
      :projection  projection
@@ -102,15 +95,12 @@
 (def node-types
   "Ordered node registry."
   (into [{:table "Document"
-          :pk    :id
           :projection document-projection
           :schema (resolve-schema document-projection)}
          {:table "Page"
-          :pk    :id
           :projection page-projection
           :schema (resolve-schema page-projection)}
          {:table "Component"
-          :pk    :id
           :projection component-projection
           :schema (resolve-schema component-projection)}]
         (map shape-node-entry shape-node-types)))
@@ -130,18 +120,9 @@
   (into [] (comp (filter :penpot-type) (map :table)) node-types))
 
 (defn table-for-type
-  "Map a Penpot shape `:type` keyword to a Ladybug node table name."
+  "Map a Penpot shape `:type` keyword to a node table name."
   [penpot-type]
   (get by-penpot-type (keyword penpot-type)))
-
-(defn node-entry
-  [table]
-  (get by-table table))
-
-(defn projection-for
-  "Return the projection options map for `table`."
-  [table]
-  (:projection (node-entry table)))
 
 (defn- entry-child-schema
   "Return the value schema from a Malli map entry (`[k s]` or `[k props s]`)."
@@ -150,45 +131,33 @@
     (nth entry 2)
     (nth entry 1)))
 
-(defn column-name
-  "Graph column name for projected key `k` on `table`."
-  [_table k]
-  (contract/column-name k))
-
-(defn column-ladybug-type
-  "Ladybug column type for projected key `k` on `table`."
-  [table k]
-  (some (fn [entry]
-          (when (= k (first entry))
-            (contract/ladybug-type (column-name table k)
-                                   (types/ladybug-type (entry-child-schema entry)))))
-        (projection/schema-map-entries (:schema (node-entry table)))))
-
-(defn column-keys
-  "Projected column keys for `table`, in registry order.
-
-  Keys the contract drops on this table are omitted, so the column order, the
-  Arrow batch, and the DDL cannot disagree about what exists."
-  [table]
-  (into []
-        (comp (map first)
-              (remove #(contract/drop-key? table %)))
-        (projection/schema-map-entries (:schema (node-entry table)))))
-
-(defn columns
-  "Projected column names for `table`, in registry order."
-  [table]
-  (mapv #(column-name table %) (column-keys table)))
+(def get-columns
+  "The columns of `table`, in registry order, without the keys the contract
+  drops on this table. Each is a map of `:key` (the Penpot key), `:name`,
+  `:type` (see `app.graph.parquet`) and `:map-key` (see `contract/map-key-fn`)."
+  (memoize
+   (fn [table]
+     (into []
+           (comp (remove #(contract/drop-key? table (first %)))
+                 (map (fn [entry]
+                        (let [k      (first entry)
+                              column (contract/column-name k)]
+                          {:key     k
+                           :name    column
+                           :type    (contract/column-type
+                                     column
+                                     (types/column-type (entry-child-schema entry)))
+                           :map-key (contract/map-key-fn column)}))))
+           (projection/schema-map-entries (:schema (get by-table table)))))))
 
 (defn- get-projected-attr
   "The attribute under `k`, keyword or string key.
 
-  `if-some`, not `or`: `false` and `0` are values, and falling through on them
-  is how `opacity 0` became `nil` and then the column default."
+  `if-some`, not `or`: `false` and `0` are values."
   [attrs k]
   (if-some [v (get attrs k)]
     v
-    (when (keyword? k) (get attrs (name k)))))
+    (get attrs (name k))))
 
 (defn project-attrs
   "Select the projected columns of `table` from `attrs`.
@@ -199,97 +168,8 @@
   Validate the file, never a row."
   [table attrs]
   (into {}
-        (keep (fn [k]
-                (let [v (get-projected-attr attrs k)]
+        (keep (fn [{:keys [key]}]
+                (let [v (get-projected-attr attrs key)]
                   ;; `some?`, not truthiness: `false` and `0` are values.
-                  (when (some? v) [k v]))))
-        (column-keys table)))
-
-(defn match-label
-  "Cypher node label for MATCH; backtick-wrapped when required by Ladybug."
-  [table]
-  (if (#{"Group" "Boolean"} table)
-    (str "`" table "`")
-    table))
-
-(defn cypher-property-key
-  "Backtick-wrapped column name for inline Cypher literals."
-  [table k]
-  (str "`" (column-name table k) "`"))
-
-(defn column-map-key-fn
-  "How a MAP column of `table` renders its keys.
-
-  A MAP's keys are values, not schema, so they keep the spelling their consumer
-  parsed — `applied_tokens` is keyed in camelCase. Both writers need this, so it
-  lives next to the column's type rather than in either of them."
-  [table k]
-  (contract/map-key-fn (column-name table k)))
-
-(defn format-column-value
-  "Cypher literal for `v` in column `k` of `table`.
-
-  The single place that knows both the column's Ladybug type and the contract
-  detail that a MAP column may render its keys differently from `name` — used
-  by the bulk loader's post-COPY fixups and by the incremental sync alike, so
-  the two cannot disagree about a value's shape."
-  [table k v]
-  (ladybug/format-typed-value (column-ladybug-type table k)
-                              v
-                              (column-map-key-fn table k)))
-
-(defn- create-node-table-ddl
-  [{:keys [table pk]}]
-  (let [cols (for [k (column-keys table)]
-               (str "`" (column-name table k) "` " (column-ladybug-type table k)))]
-    (str "CREATE NODE TABLE `" table "` ("
-         (str/join ", " (concat cols
-                                [(str "PRIMARY KEY (`" (column-name table pk) "`)")]))
-         ");")))
-
-(defn is-child-of-ddl
-  []
-  (str "CREATE REL TABLE `IsChildOf` ("
-       "FROM `Page` TO `Document`, "
-       "FROM `Component` TO `Document`, "
-       (str/join ", "
-                 (concat
-                  (map (fn [shape]
-                         (str "FROM `" shape "` TO `Page`"))
-                       shape-tables)
-                  (for [shape shape-tables
-                        container container-tables]
-                    (str "FROM `" shape "` TO `" container "`"))))
-       ", `position` INT64);"))
-
-(defn is-instance-of-ddl
-  "Frame instance heads → Component."
-  []
-  "CREATE REL TABLE `IsInstanceOf` (FROM `Frame` TO `Component`);")
-
-(defn- shape-to-shape-rel-ddl
-  "A rel table over the full shape × shape product.
-
-  Created up-front rather than on demand: the bulk loader must never race on
-  lazy table creation, and a consumer can then tell \"this producer cannot
-  emit that pair\" from \"this document happens to have none\"."
-  [rel props]
-  (str "CREATE REL TABLE `" rel "` ("
-       (str/join ", " (for [from shape-tables
-                            to   shape-tables]
-                        (str "FROM `" from "` TO `" to "`")))
-       (when (seq props) (str ", " (str/join ", " props)))
-       ");"))
-
-(defn refers-to-ddl
-  "Instance shape → its homologue in the component main instance, resolved
-  from `shape-ref`."
-  []
-  (shape-to-shape-rel-ddl "RefersTo" nil))
-
-(defn ddl-statements
-  []
-  (-> (mapv create-node-table-ddl node-types)
-      (conj (is-child-of-ddl))
-      (conj (is-instance-of-ddl))
-      (conj (refers-to-ddl))))
+                  (when (some? v) [key v]))))
+        (get-columns table)))
