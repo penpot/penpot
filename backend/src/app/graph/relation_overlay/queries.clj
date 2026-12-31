@@ -136,31 +136,31 @@
      [(refers-to ?s ?t)
       [?s :shape/refers-to ?t]]
 
-     ;; UsesColor: the per-source attributes reunited
-     [(uses-color ?s ?col)
-      [?s :shape/fill-color ?col]]
-     [(uses-color ?s ?col)
-      [?s :shape/stroke-color ?col]]
-     [(uses-color ?s ?col)
-      [?s :shape/text-color ?col]]
-
      ;; scope helper: shapes living on a page (component containers hold
      ;; bookkeeping copies, ctf/load-component-objects)
      [(on-page ?s)
       [?s :shape/container ?c]
       [?c :container/kind :page]]]
 
-   ;; UsesToken over the folded encoding, the vocabulary's one
-   ;; three-place relation: ?attr carries the applying property's folded
-   ;; attribute. The closed vocabulary is embedded as data so the rule
-   ;; stays engine-portable.
-   [(vector '(uses-token ?s ?tok ?attr)
+   (conj
+    ;; UsesColor: the per-source attributes reunited, one branch each
+    (into []
+          (comp (filter #(= :colors (:asset %)))
+                (map (fn [{:keys [ref-attr]}]
+                       ['(uses-color ?s ?col) ['?s ref-attr '?col]])))
+          overlay/asset-sources)
+
+    ;; UsesToken over the folded encoding, the vocabulary's one
+    ;; three-place relation: ?attr carries the applying property's folded
+    ;; attribute. The closed vocabulary is embedded as data so the rule
+    ;; stays engine-portable.
+    (vector '(uses-token ?s ?tok ?attr)
             '[?s ?attr ?n]
             [(list 'contains? overlay/token-attrs '?attr)]
             '[?tok :token/name ?n]
             '[?tok :token/set ?set]
             '[?set :token-set/document ?doc]
-            '[(missing? $ ?doc :document/tokens-source)])]))
+            '[(missing? $ ?doc :document/tokens-source)]))))
 
 (defn plan
   "Rewrite each top-level `(descendant-of ?d ?a)` whose `?d` no earlier
@@ -426,6 +426,14 @@
    :refs-resolved (attr-count db :shape/refers-to)
    :refs-carried  (attr-count db :shape/shape-ref)})
 
+(defn- asset-use-count
+  "Asset references across the shape attributes that can name an asset of
+  the library `asset`."
+  [db asset]
+  (transduce (comp (filter #(= asset (:asset %)))
+                   (map #(attr-count db (:ref-attr %))))
+             + 0 overlay/asset-sources))
+
 (defn edge-counts
   "Count of every edge kind under the overlay's own conventions (all
   containers, deleted components included where a rule does not exclude
@@ -437,10 +445,8 @@
    :is-instance-of  (count (d/q '[:find ?s ?c :in $ % :where (instance-of ?s ?c)]
                                 db rules))
    :refers-to       (attr-count db :shape/refers-to)
-   :uses-color      (+ (attr-count db :shape/fill-color)
-                       (attr-count db :shape/stroke-color)
-                       (attr-count db :shape/text-color))
-   :uses-typography (attr-count db :shape/uses-typography)
+   :uses-color      (asset-use-count db :colors)
+   :uses-typography (asset-use-count db :typographies)
    :uses-token      (token-application-count db)})
 
 (defn component-main-instances

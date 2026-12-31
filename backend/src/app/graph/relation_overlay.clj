@@ -53,7 +53,7 @@
    [datascript.core :as d]))
 
 (def schema-version
-  "penpot-relation-overlay-3")
+  "penpot-relation-overlay-4")
 
 (def token-attr
   "The overlay attribute carrying one applied-token property:
@@ -75,8 +75,8 @@
   asked for. Heavy attributes (geometry, style payloads) stay in the
   document, which the holder of the overlay already has.
 
-  Color references are stored per source (`fill`, `stroke`, text content)
-  rather than as one union, because the sync path receives `:set` ops one
+  Color references are stored per source (`asset-sources`) rather than as
+  one union, because the sync path receives `:set` ops one
   attribute at a time and must be able to rebuild each contribution
   independently. The `uses-color` rule in `app.graph.relation-overlay.queries`
   reunites them. Each source also keeps the raw id it resolved from, as a
@@ -121,9 +121,13 @@
                         :db/cardinality :db.cardinality/many}
    :shape/text-color   {:db/valueType :db.type/ref
                         :db/cardinality :db.cardinality/many}
+   :shape/shadow-color {:db/valueType :db.type/ref
+                        :db/cardinality :db.cardinality/many}
+   :shape/grid-color   {:db/valueType :db.type/ref
+                        :db/cardinality :db.cardinality/many}
    :shape/uses-typography {:db/valueType :db.type/ref
                            :db/cardinality :db.cardinality/many}
-   ;; the raw ids those four resolved from, one attribute per source,
+   ;; the raw ids those six resolved from, one attribute per source,
    ;; indexed because `app.graph.relation-overlay.sync/apply-add-asset` reads the
    ;; shapes waiting on an id
    :shape/fill-color-ref-id   {:db/index true
@@ -131,6 +135,10 @@
    :shape/stroke-color-ref-id {:db/index true
                                :db/cardinality :db.cardinality/many}
    :shape/text-color-ref-id   {:db/index true
+                               :db/cardinality :db.cardinality/many}
+   :shape/shadow-color-ref-id {:db/index true
+                               :db/cardinality :db.cardinality/many}
+   :shape/grid-color-ref-id   {:db/index true
                                :db/cardinality :db.cardinality/many}
    :shape/typography-ref-id   {:db/index true
                                :db/cardinality :db.cardinality/many}
@@ -183,11 +191,10 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; reference extraction
 ;;
-;; These read exactly the attributes Penpot's own code reads: fill and
-;; stroke color refs as `app.common.types.color/stroke->color` does,
-;; typography refs from text content nodes as
-;; `app.common.types.typography` does via `txt/node-seq`. None of the
-;; predicates is reimplemented.
+;; The color sources are the ones `app.common.types.shape/get-all-colors`
+;; walks, and typography refs come from text content nodes as in
+;; `app.common.types.typography`. The one difference is a grid color: see
+;; `grid-color-ref-ids`.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn fill-color-ref-ids
@@ -201,16 +208,75 @@
   (into #{} (keep :stroke-color-ref-id) strokes))
 
 (defn content-color-ref-ids
-  "Library color ids referenced by fills inside text `content` nodes."
+  "Library color ids referenced by the fills and strokes of text `content`
+  nodes."
   [content]
   (into #{}
-        (comp (mapcat :fills) (keep :fill-color-ref-id))
+        (mapcat (fn [{:keys [fills strokes]}]
+                  (concat (fill-color-ref-ids fills)
+                          (stroke-color-ref-ids strokes))))
         (some-> content txt/node-seq)))
+
+(defn shadow-color-ref-ids
+  "Library color ids referenced by a `:shadow` vector."
+  [shadows]
+  (into #{} (keep (comp :ref-id :color)) shadows))
+
+(defn grid-color-ref-ids
+  "Library color ids referenced by a board's `:grids` vector.
+
+  The editor writes the id as `:ref-id`. Older files hold it as `:id`,
+  which no migration renames and which is the only key
+  `app.common.types.color/grid->color` reads."
+  [grids]
+  (into #{}
+        (keep (fn [grid]
+                (let [color (-> grid :params :color)]
+                  (or (:ref-id color) (:id color)))))
+        grids))
 
 (defn content-typography-ref-ids
   "Typography ids referenced by text `content` nodes."
   [content]
   (into #{} (keep :typography-ref-id) (some-> content txt/node-seq)))
+
+(def asset-sources
+  "Every shape attribute that can name a library asset. The builder, the
+  sync path, the `uses-color` rule and the graph view all read this table.
+
+  `:ref-ids` extracts the asset ids from the value of the shape attribute
+  `:attr`. `:raw-attr` stores those ids, and `:ref-attr` stores references
+  to the assets that the library `:asset` of the file holds."
+  [{:attr     :fills
+    :asset    :colors
+    :raw-attr :shape/fill-color-ref-id
+    :ref-attr :shape/fill-color
+    :ref-ids  fill-color-ref-ids}
+   {:attr     :strokes
+    :asset    :colors
+    :raw-attr :shape/stroke-color-ref-id
+    :ref-attr :shape/stroke-color
+    :ref-ids  stroke-color-ref-ids}
+   {:attr     :content
+    :asset    :colors
+    :raw-attr :shape/text-color-ref-id
+    :ref-attr :shape/text-color
+    :ref-ids  content-color-ref-ids}
+   {:attr     :shadow
+    :asset    :colors
+    :raw-attr :shape/shadow-color-ref-id
+    :ref-attr :shape/shadow-color
+    :ref-ids  shadow-color-ref-ids}
+   {:attr     :grids
+    :asset    :colors
+    :raw-attr :shape/grid-color-ref-id
+    :ref-attr :shape/grid-color
+    :ref-ids  grid-color-ref-ids}
+   {:attr     :content
+    :asset    :typographies
+    :raw-attr :shape/typography-ref-id
+    :ref-attr :shape/uses-typography
+    :ref-ids  content-typography-ref-ids}])
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Euler-tour numbering
@@ -310,22 +376,18 @@
   reference, which is what `app.graph.relation-overlay.sync/apply-add-asset` reads
   when the asset finally arrives; a reference is written only for an id
   the ctx resolves."
-  [shape {:keys [colors typographies]}]
-  (let [ref-vals   (fn [m ids] (into [] (keep m) ids))
-        fill-ids   (fill-color-ref-ids (:fills shape))
-        stroke-ids (stroke-color-ref-ids (:strokes shape))
-        content    (when (= :text (:type shape)) (:content shape))
-        text-ids   (content-color-ref-ids content)
-        typ-ids    (content-typography-ref-ids content)]
-    (cond-> {}
-      (seq fill-ids)   (assoc :shape/fill-color-ref-id fill-ids)
-      (seq stroke-ids) (assoc :shape/stroke-color-ref-id stroke-ids)
-      (seq text-ids)   (assoc :shape/text-color-ref-id text-ids)
-      (seq typ-ids)    (assoc :shape/typography-ref-id typ-ids)
-      (seq (ref-vals colors fill-ids))      (assoc :shape/fill-color (ref-vals colors fill-ids))
-      (seq (ref-vals colors stroke-ids))    (assoc :shape/stroke-color (ref-vals colors stroke-ids))
-      (seq (ref-vals colors text-ids))      (assoc :shape/text-color (ref-vals colors text-ids))
-      (seq (ref-vals typographies typ-ids)) (assoc :shape/uses-typography (ref-vals typographies typ-ids)))))
+  [shape ctx]
+  (let [text? (= :text (:type shape))]
+    (reduce (fn [acc {:keys [attr asset raw-attr ref-attr ref-ids]}]
+              ;; the `:content` of a path is its geometry
+              (let [ids  (when (or text? (not= :content attr))
+                           (ref-ids (get shape attr)))
+                    refs (into [] (keep (get ctx asset)) ids)]
+                (cond-> acc
+                  (seq ids)  (assoc raw-attr ids)
+                  (seq refs) (assoc ref-attr refs))))
+            {}
+            asset-sources)))
 
 (defn shape-token-attrs
   "The folded applied-token attributes of one shape: one datom per applied

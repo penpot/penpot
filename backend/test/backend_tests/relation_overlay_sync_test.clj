@@ -103,12 +103,32 @@
 (def ^:private typography
   (ctt/make-typography {:id typ-id :name "Fixture heading"}))
 
+(defn- shadow
+  "A shadow whose colour is linked to the library colour `color-id`."
+  [color-id]
+  {:id nil :style :drop-shadow :offset-x 0 :offset-y 4 :blur 4 :spread 0 :hidden false
+   :color {:color "#00FF00" :opacity 1 :ref-id color-id :ref-file file-id}})
+
+(defn- grid
+  "A column grid whose colour is linked to the library colour `color-id`."
+  [color-id]
+  {:type :column :display true
+   :params {:size 12 :type :stretch
+            :color {:color "#00FF00" :opacity 0.1 :ref-id color-id :ref-file file-id}}})
+
 (def ^:private text-content
-  "A text tree naming the typography, in the shape `txt/node-seq` walks."
+  "A text tree naming the typography, and one colour in a fill and one in a
+  stroke, in the shape `txt/node-seq` walks."
   {:type "root"
    :children [{:type "paragraph-set"
                :children [{:type "paragraph"
                            :children [{:text "Label"
+                                       :fills [{:fill-color "#0000FF" :fill-opacity 1
+                                                :fill-color-ref-id color2-id
+                                                :fill-color-ref-file file-id}]
+                                       :strokes [{:stroke-color "#00FF00" :stroke-opacity 1
+                                                  :stroke-color-ref-id color-id
+                                                  :stroke-color-ref-file file-id}]
                                        :typography-ref-id typ-id
                                        :typography-ref-file file-id}]}]}]})
 
@@ -316,6 +336,14 @@
 
    {:type :mod-component :id comp-id :name "Fixture component, renamed"}
 
+   ;; a grid on the main root and a shadow on its child, both naming a
+   ;; library colour: the copy the soft delete below stores carries them
+   {:type :mod-obj :page-id page-id :id comp-root-id
+    :operations [{:type :set :attr :grids :val [(grid color-id)]}]}
+
+   {:type :mod-obj :page-id page-id :id comp-child-id
+    :operations [{:type :assign :value {:shadow [(shadow color-id)]}}]}
+
    ;; soft delete: the component keeps the main-instance subtree as its
    ;; own container copy (`ctf/load-component-objects`), in the rebuilt
    ;; overlay and the synced one alike
@@ -340,6 +368,13 @@
     :operations [{:type :set :attr :fills
                   :val [(assoc (ths/sample-fill-color :fill-color "#0000FF" :fill-opacity 1)
                                :fill-color-ref-id color2-id)]}]}
+
+   ;; the same for a shadow and for a grid
+   {:type :mod-obj :page-id page-id :id rect-id
+    :operations [{:type :set :attr :shadow :val [(shadow color2-id)]}]}
+
+   {:type :mod-obj :page-id page-id :id frame-id
+    :operations [{:type :set :attr :grids :val [(grid color2-id)]}]}
 
    {:type :add-color :color {:id color2-id :name "Fixture blue"
                              :color "#0000FF" :opacity 1}}
@@ -381,6 +416,13 @@
    {:type :mod-typography :typography {:id typ-id :name "Fixture heading, renamed"}}
 
    {:type :del-typography :id typ-id}
+
+   ;; a shadow and a grid that go take their references with them
+   {:type :mod-obj :page-id page-id :id rect-id
+    :operations [{:type :set :attr :shadow :val nil}]}
+
+   {:type :mod-obj :page-id page-id :id frame-id
+    :operations [{:type :assign :value {:grids []}}]}
 
    ;; ---- design tokens
 
@@ -520,12 +562,16 @@
             :shape/fill-color      (ref-keys keymap (:shape/fill-color ent))
             :shape/stroke-color    (ref-keys keymap (:shape/stroke-color ent))
             :shape/text-color      (ref-keys keymap (:shape/text-color ent))
+            :shape/shadow-color    (ref-keys keymap (:shape/shadow-color ent))
+            :shape/grid-color      (ref-keys keymap (:shape/grid-color ent))
             :shape/uses-typography (ref-keys keymap (:shape/uses-typography ent))
             ;; the raw ids beside the references, as sets: the extractors
             ;; return sets, so the stored order is not the document's
             :shape/fill-color-ref-id   (into #{} (:shape/fill-color-ref-id ent))
             :shape/stroke-color-ref-id (into #{} (:shape/stroke-color-ref-id ent))
             :shape/text-color-ref-id   (into #{} (:shape/text-color-ref-id ent))
+            :shape/shadow-color-ref-id (into #{} (:shape/shadow-color-ref-id ent))
+            :shape/grid-color-ref-id   (into #{} (:shape/grid-color-ref-id ent))
             :shape/typography-ref-id   (into #{} (:shape/typography-ref-id ent))}
            ;; folded token attributes: plain strings, presence-checked
            (into {} (map (fn [a] [a (get ent a)])) overlay/token-attrs))
@@ -729,10 +775,14 @@
     :shape/fill-color          [[:operation :fills]]
     :shape/stroke-color        [[:operation :strokes]]
     :shape/text-color          [[:operation :content]]
+    :shape/shadow-color        [[:operation :shadow]]
+    :shape/grid-color          [[:operation :grids]]
     :shape/uses-typography     [[:operation :content]]
     :shape/fill-color-ref-id   [[:operation :fills]]
     :shape/stroke-color-ref-id [[:operation :strokes]]
     :shape/text-color-ref-id   [[:operation :content]]
+    :shape/shadow-color-ref-id [[:operation :shadow]]
+    :shape/grid-color-ref-id   [[:operation :grids]]
     :shape/typography-ref-id   [[:operation :content]]}
    ;; written by a structural pass, never by one operation
    {:shape/refers-to [[:pass "reresolve-refs-tx"]]
@@ -857,12 +907,13 @@
 
 (t/deftest the-standing-queries-answer-the-same-from-the-fold-and-the-rebuild
   ;; The raw ids ride beside the resolved references, and the standing
-  ;; queries read the references: `uses-color` reunites the three colour
+  ;; queries read the references: `uses-color` reunites the five colour
   ;; sources, `shapes-using-typography` reads the ref, and `uses-token`
   ;; keys off the folded name. The prefix ends before the typography and
   ;; colour deletions so each query has an answer to compare, and the
-  ;; colour answer names both sources the repair fills in: rect's fill,
-  ;; which landed before the colour existed, and rect2's stroke.
+  ;; colour answer names what the repair fills in, rect's fill and shadow
+  ;; and frame's grid, which landed before the colour existed, and also
+  ;; rect2's stroke and the text's fill.
   (let [n       (inc (first (keep-indexed
                              (fn [i ch] (when (= :mod-typography (:type ch)) i))
                              changes)))
@@ -870,7 +921,7 @@
         data0   (base-data)
         synced  (:db (sync/apply-changes (overlay/build data0) prefix))
         rebuilt (overlay/build (cp/process-changes data0 prefix false))]
-    (t/is (= #{[page-id rect-id] [page-id rect2-id]}
+    (t/is (= #{[page-id rect-id] [page-id rect2-id] [page-id frame-id] [page-id text-id]}
              (queries/shapes-using-color synced color2-id)))
     (t/is (= (queries/shapes-using-color synced color2-id)
              (queries/shapes-using-color rebuilt color2-id)))
@@ -882,6 +933,35 @@
              (queries/shapes-using-token synced "brand.primary")))
     (t/is (= (queries/shapes-using-token synced "brand.primary")
              (queries/shapes-using-token rebuilt "brand.primary")))))
+
+(t/deftest a-shadow-and-a-grid-link-their-library-colour
+  ;; Each step holds the document's answer, so the fold can neither miss a
+  ;; use nor keep one. The colour exists from the start or arrives last.
+  (let [board  {:type :add-obj :page-id page-id :id frame-id
+                :parent-id uuid/zero :frame-id uuid/zero
+                :obj (shape frame-id :frame {:name "Board" :width 400 :height 300
+                                             :shadow [(shadow color-id)]
+                                             :grids [(grid color2-id)]})}
+        blue   {:type :add-color :color {:id color2-id :name "Fixture blue"
+                                         :color "#0000FF" :opacity 1}}
+        set-op (fn [attr val]
+                 {:type :mod-obj :page-id page-id :id frame-id
+                  :operations [{:type :set :attr attr :val val}]})
+        board? #{[page-id frame-id]}]
+    (doseq [[label change-list green-uses blue-uses]
+            [["added with both" [board] board? #{}]
+             ["the grid's colour arrives" [board blue] board? board?]
+             ["the shadow changes colour" [board blue (set-op :shadow [(shadow color2-id)])]
+              #{} board?]
+             ["the grid goes" [board blue (set-op :grids nil)] board? #{}]
+             ["a colour goes" [board blue {:type :del-color :id color-id}] #{} board?]]]
+      (let [data0   (base-data)
+            folded  (:db (sync/apply-changes (overlay/build data0) change-list))
+            rebuilt (overlay/build (cp/process-changes data0 change-list false))]
+        (t/is (= (normal-form rebuilt) (normal-form folded)) label)
+        (doseq [db [folded rebuilt]]
+          (t/is (= green-uses (queries/shapes-using-color db color-id)) label)
+          (t/is (= blue-uses (queries/shapes-using-color db color2-id)) label))))))
 
 (t/deftest soft-delete-keeps-the-component-container-copy
   ;; `ctf/delete-component` without `skip-undelete?` stores the

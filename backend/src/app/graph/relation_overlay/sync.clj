@@ -395,7 +395,7 @@
 
 (defn- set-attr-tx
   "Transaction data for one attribute a `:set` operation writes on `eid`.
-  Attributes the overlay does not index yield nil (a designed no-op),
+  Attributes the overlay does not index yield nothing (a designed no-op),
   mirroring `ctn/set-shape-attr` only for the indexed slice.
 
   The asset attributes come in pairs: the raw ids the payload names and
@@ -407,29 +407,18 @@
     (contains? plain-attr->overlay attr)
     (replace-attr-tx eid (plain-attr->overlay attr) val)
 
-    (= :fills attr)
-    (let [ids (overlay/fill-color-ref-ids val)]
-      (concat (replace-many-tx eid :shape/fill-color-ref-id ids)
-              (replace-many-tx eid :shape/fill-color (keep (:colors ctx) ids))))
-
-    (= :strokes attr)
-    (let [ids (overlay/stroke-color-ref-ids val)]
-      (concat (replace-many-tx eid :shape/stroke-color-ref-id ids)
-              (replace-many-tx eid :shape/stroke-color (keep (:colors ctx) ids))))
-
-    (= :content attr)
-    (let [col-ids (overlay/content-color-ref-ids val)
-          typ-ids (overlay/content-typography-ref-ids val)]
-      (concat (replace-many-tx eid :shape/text-color-ref-id col-ids)
-              (replace-many-tx eid :shape/text-color (keep (:colors ctx) col-ids))
-              (replace-many-tx eid :shape/typography-ref-id typ-ids)
-              (replace-many-tx eid :shape/uses-typography
-                               (keep (:typographies ctx) typ-ids))))
-
     (= :applied-tokens attr)
     (applied-tokens-tx eid val)
 
-    :else nil))
+    :else
+    (into []
+          (comp (filter #(= attr (:attr %)))
+                (mapcat (fn [{:keys [asset raw-attr ref-attr ref-ids]}]
+                          (let [ids (ref-ids val)]
+                            (into (replace-many-tx eid raw-attr ids)
+                                  (replace-many-tx eid ref-attr
+                                                   (keep (get ctx asset) ids)))))))
+          overlay/asset-sources)))
 
 (defn- assign-op-tx
   "Transaction data for one `:assign` operation, mirroring
@@ -775,31 +764,23 @@
   references flattened to eids; Euler intervals excluded, the copy is
   renumbered; the resolved reference excluded, the copy is re-resolved)."
   [ent]
-  (let [many-ids #(into [] (map :db/id) %)]
-    (cond-> (reduce (fn [acc attr]
-                      (if-some [v (get ent attr)]
-                        (assoc acc attr v)
-                        acc))
-                    {:shape/type (:shape/type ent)}
-                    overlay/token-attrs)
-      (some? (:shape/name ent))           (assoc :shape/name (:shape/name ent))
-      (some? (:shape/component-id ent))   (assoc :shape/component-id (:shape/component-id ent))
-      (some? (:shape/component-file ent)) (assoc :shape/component-file (:shape/component-file ent))
-      (some? (:shape/shape-ref ent))      (assoc :shape/shape-ref (:shape/shape-ref ent))
-      (seq (:shape/fill-color ent))       (assoc :shape/fill-color (many-ids (:shape/fill-color ent)))
-      (seq (:shape/stroke-color ent))     (assoc :shape/stroke-color (many-ids (:shape/stroke-color ent)))
-      (seq (:shape/text-color ent))       (assoc :shape/text-color (many-ids (:shape/text-color ent)))
-      (seq (:shape/uses-typography ent))  (assoc :shape/uses-typography (many-ids (:shape/uses-typography ent)))
-      ;; the raw ids ride along: the builder projects them for the copy
-      ;; too, and a reference copied without its id could not be repaired
-      (seq (:shape/fill-color-ref-id ent))
-      (assoc :shape/fill-color-ref-id (vec (:shape/fill-color-ref-id ent)))
-      (seq (:shape/stroke-color-ref-id ent))
-      (assoc :shape/stroke-color-ref-id (vec (:shape/stroke-color-ref-id ent)))
-      (seq (:shape/text-color-ref-id ent))
-      (assoc :shape/text-color-ref-id (vec (:shape/text-color-ref-id ent)))
-      (seq (:shape/typography-ref-id ent))
-      (assoc :shape/typography-ref-id (vec (:shape/typography-ref-id ent))))))
+  (let [plain (reduce (fn [acc attr]
+                        (if-some [v (get ent attr)]
+                          (assoc acc attr v)
+                          acc))
+                      {:shape/type (:shape/type ent)}
+                      (concat (vals plain-attr->overlay) overlay/token-attrs))]
+    (reduce (fn [acc {:keys [raw-attr ref-attr]}]
+              (let [ids  (get ent raw-attr)
+                    refs (get ent ref-attr)]
+                (cond-> acc
+                  ;; the raw ids ride along: the builder projects them for
+                  ;; the copy too, and a reference copied without its id
+                  ;; could not be repaired
+                  (seq ids)  (assoc raw-attr (vec ids))
+                  (seq refs) (assoc ref-attr (mapv :db/id refs)))))
+            plain
+            overlay/asset-sources)))
 
 (defn- snapshot-component-tx
   "Mirror of `ctf/load-component-objects`: copy the main-instance subtree
@@ -904,14 +885,12 @@
 (def ^:private color-asset
   {:id-attr :color/id :doc-attr :color/document :name-attr :color/name
    :tempid  overlay/color-tempid
-   :sources [{:raw-attr :shape/fill-color-ref-id   :ref-attr :shape/fill-color}
-             {:raw-attr :shape/stroke-color-ref-id :ref-attr :shape/stroke-color}
-             {:raw-attr :shape/text-color-ref-id   :ref-attr :shape/text-color}]})
+   :sources (filterv #(= :colors (:asset %)) overlay/asset-sources)})
 
 (def ^:private typography-asset
   {:id-attr :typography/id :doc-attr :typography/document
    :name-attr :typography/name :tempid overlay/typography-tempid
-   :sources [{:raw-attr :shape/typography-ref-id :ref-attr :shape/uses-typography}]})
+   :sources (filterv #(= :typographies (:asset %)) overlay/asset-sources)})
 
 (defn- waiting-shape-ref-tx
   "Reference assertions for every shape that named asset `id` through one of
@@ -985,8 +964,8 @@
   One retraction produces exactly that. Datascript's
   `:db.fn/retractEntity` retracts the entity's own datoms and every
   reference datom whose value is the entity, which here is every
-  `:shape/fill-color`, `:shape/stroke-color`, `:shape/text-color` and
-  `:shape/uses-typography` pointing at the asset. Measured on Penpot's
+  `:ref-attr` of `overlay/asset-sources` pointing at the asset. Measured
+  on Penpot's
   design-system file of 21,219 objects, one skipped `:del-color` left up
   to 10,304 of those ref datoms behind."
   [db id-attr id]

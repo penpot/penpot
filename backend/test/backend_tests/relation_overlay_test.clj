@@ -767,6 +767,67 @@
     (t/is (empty? (queries/shapes-using-color db (thi/id :color-ghost))))
     (t/is (empty? (queries/shapes-using-typography db (thi/id :typo-ghost))))))
 
+(t/deftest every-colour-source-matches-get-all-colors
+  ;; Oracle: `cts/get-all-colors`, one shape per place that can name a
+  ;; library colour. The helper reads a grid colour from `:id` alone, while
+  ;; the editor writes `:ref-id`, so that one shape is pinned by hand.
+  (let [file      (thf/sample-file :colour-file :page-label :colour-page)
+        file      (reduce (fn [file label]
+                            (ths/add-sample-library-color file label
+                                                          :name (name label) :color "#ff0000"))
+                          file
+                          [:in-fill :in-stroke :in-text-fill :in-text-stroke
+                           :in-shadow :in-grid :in-old-grid :in-nothing])
+        grid      (fn [color]
+                    {:type :square :display true
+                     :params {:size 8 :color (merge {:color "#ff0000" :opacity 0.4} color)}})
+        text      (update (refs-text-shape nil (thi/id :in-text-fill)) :content
+                          #(txt/transform-nodes
+                            txt/is-text-node?
+                            (fn [node]
+                              (assoc node :strokes [(sample-stroke (thi/id :in-text-stroke))]))
+                            %))
+        file      (-> file
+                      (ths/add-sample-shape :fill-rect
+                                            {:type :rect :fills [(sample-fill (thi/id :in-fill))]})
+                      (ths/add-sample-shape :stroke-rect
+                                            {:type :rect :strokes [(sample-stroke (thi/id :in-stroke))]})
+                      (ths/add-sample-shape :text text)
+                      (ths/add-sample-shape :shadow-rect
+                                            {:type :rect
+                                             :shadow [{:id nil :style :inner-shadow
+                                                       :offset-x 0 :offset-y 1 :blur 2 :spread 0
+                                                       :hidden false
+                                                       :color {:color "#ff0000" :opacity 1
+                                                               :ref-id (thi/id :in-shadow)}}]})
+                      (ths/add-sample-shape :grid-board
+                                            {:type :frame :grids [(grid {:ref-id (thi/id :in-grid)})]})
+                      (ths/add-sample-shape :old-grid-board
+                                            {:type :frame :grids [(grid {:id (thi/id :in-old-grid)})]}))
+        _         (thf/validate-file! file)
+        data      (:data file)
+        db        (overlay/build data file)
+        by-helper (set (for [[cid objects] (document-containers data)
+                             shape         (vals objects)
+                             color-id      (keep :ref-id (cts/get-all-colors shape))]
+                         [cid (:id shape) color-id]))
+        by-rule   (set (for [color-id  (keys (:colors data))
+                             [cid sid] (queries/shapes-using-color db color-id)]
+                         [cid sid color-id]))]
+
+    (t/is (= (into #{}
+                   (map (fn [[shape color]] [(thi/id :colour-page) (thi/id shape) (thi/id color)]))
+                   [[:fill-rect :in-fill]
+                    [:stroke-rect :in-stroke]
+                    [:text :in-text-fill]
+                    [:text :in-text-stroke]
+                    [:shadow-rect :in-shadow]
+                    [:old-grid-board :in-old-grid]])
+             by-helper))
+    (t/is (= (conj by-helper [(thi/id :colour-page) (thi/id :grid-board) (thi/id :in-grid)])
+             by-rule))
+    (t/is (= 7 (:uses-color (queries/edge-counts db))))))
+
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; queries go through the shared rules
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

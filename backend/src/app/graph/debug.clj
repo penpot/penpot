@@ -408,10 +408,11 @@
                     (into (ref-edges db :token/set "IsChildOf"))
                     (into (rule-edges db 'instance-of "IsInstanceOf"))
                     (into (rule-edges db 'refers-to "RefersTo"))
-                    (into (ref-edges db :shape/fill-color "UsesColor"))
-                    (into (ref-edges db :shape/stroke-color "UsesColor"))
-                    (into (ref-edges db :shape/text-color "UsesColor"))
-                    (into (ref-edges db :shape/uses-typography "UsesTypography"))
+                    (into (mapcat (fn [{:keys [asset ref-attr]}]
+                                    (ref-edges db ref-attr (case asset
+                                                             :colors       "UsesColor"
+                                                             :typographies "UsesTypography"))))
+                          overlay/asset-sources)
                     (into (token-use-edges db)))
           ;; component containers appear in both the component and the
           ;; container eid sweeps; the sorted set already deduplicates,
