@@ -1437,6 +1437,48 @@
     (t/is (not= (geometry copy-group) (geometry copy-group')))
     (t/is (= (geometry copy-group) (geometry copy-group'')))))
 
+(t/deftest test-sync-a-turned-group-fits-the-groups-around-it
+  ;; the turn of a group makes the one around it larger: the copy of that one
+  ;; takes its new bounds in the same sync
+  (doseq [kind [:group :bool]]
+    (t/testing (name kind)
+      (let [wrap      (fn [situation targets]
+                        (let [before (:objects (thf/current-page (tm/file situation)))
+                              after  (-> situation
+                                         (r/step (n/edit-structure kind targets :bool-type :union))
+                                         (r/settle))
+                              added  (remove #(contains? before %) (keys (:objects (thf/current-page (tm/file after)))))]
+                          [after (first added)]))
+            base      (tm/make-situation
+                       (-> (thf/sample-file :file1)
+                           (tho/add-frame :main-root :width 200 :height 200)
+                           (tho/add-rect :main-a :parent-label :main-root :x 50 :y 50 :width 50 :height 50)
+                           (tho/add-rect :main-b :parent-label :main-root :x 60 :y 60 :width 20 :height 20)
+                           (tho/add-rect :main-c :parent-label :main-root :x 70 :y 70 :width 10 :height 10)))
+            [inner-world inner] (wrap base [:main-a :main-b])
+            [world outer] (wrap inner-world [(constantly inner) :main-c])
+            file      (-> (tm/file world)
+                          (thc/make-component :component1 :main-root)
+                          (thc/instantiate-component :component1 :copy-root))
+            page      (thf/current-page file)
+            changes1  (n/transform-changes page (get-in page [:objects inner])
+                                           (n/geometry-modifiers (get-in page [:objects inner]) :rotate 45)
+                                           {:file file :libraries {(:id file) file}})
+            turned    (thf/apply-changes file changes1)
+            changes2  (sync-file-changes turned)
+            synced    (thf/apply-changes turned changes2)
+            undone    (thf/apply-undo-changes synced changes2)
+            size      (fn [file id]
+                        ((juxt :width :height) (get-in (thf/current-page file) [:objects id :selrect])))
+            copy-id   (fn [file main-id]
+                        (some (fn [[id shape]] (when (= main-id (:shape-ref shape)) id))
+                              (:objects (thf/current-page file))))
+            close?    (fn [a b] (every? true? (map #(mth/close? %1 %2 0.01) a b)))]
+        (t/is (< 70 (first (size turned outer))))
+        (t/is (close? (size turned outer) (size synced (copy-id synced outer))))
+        (t/is (close? (size file (copy-id file outer)) (size undone (copy-id file outer))))
+        (t/is (close? (size file (copy-id file inner)) (size undone (copy-id file inner))))))))
+
 (t/deftest test-sync-undo-group-after-add-and-update
   ;; This group follows the main's bounds; its children keep their geometry.
   ;; The next case checks a group that keeps its own frame instead.

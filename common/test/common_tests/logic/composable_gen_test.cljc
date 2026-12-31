@@ -4740,3 +4740,11 @@
   (t/is (map? (cg/run {:world [3 1 {:text true :text-styles true :layout :flex :layout-children false :layout-item-margins false :grid-square false :grid-empty false :pages false}]
                        :ops [[:resize 5 0 0 0] [:duplicate 5 0 0 0] [:remove-child 0 0 0 0] [:style 16 8 1] [:text 3 0 1]
                              [:edit 2 0 1 1] [:update-main 2] [:transform 0 4 0 12] [:update-main 22 0 0 0]]}))))
+
+(t/deftest ^:generative generated-a-turned-bool-fits-the-bool-around-it-in-its-copies
+  ;; the turn of a union makes the one around it larger, and one sync takes
+  ;; its new bounds to the copies
+  (t/is (map? (cg/run {:world [3 0 {:variants true :rich-variants true :text true :layout nil :layout-copies true :layout-children false}]
+                       :ops [[:add-child 0] [:structure 0 2 0] [:swap 23 0 0 0] [:add-child 0] [:structure 0 0 0] [:add-child 0]
+                             [:structure 0 0 0] [:add-child 9] [:structure 0 0 0] [:add-child 0] [:structure 13 4 0]
+                             [:duplicate 12 0 0 0] [:add-child 0] [:structure 11 4 1] [:transform 6 21 0 17]]}))))

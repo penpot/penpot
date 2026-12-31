@@ -924,14 +924,22 @@
                                                 (some? moved)
                                                 (not (and (mth/close? (:width shape) (:width moved))
                                                           (mth/close? (:height shape) (:height moved)))))))
-                                ids))]
-        (pcb/update-shapes changes ids
-                           (if resized?
-                             #(cond-> (get placed (:id %) %)
-                                (contains? scaled (:id %))
-                                (update :touched ctk/set-touched-group :geometry-group))
-                             #(cond-> % (some? turn) turn :always (gsh/move delta)))
-                           {:ignore-touched true}))
+                                ids))
+            ;; the groups around a group or bool fit the children it carries,
+            ;; once they are in their place: undone, once they are back
+            refit       (when (and (#{:group :bool} (:type before))
+                                   (#{:group :bool} (:type (get (:objects container) (:parent-id before)))))
+                          [{:type :reg-objects :shapes [(:parent-id before)]}])]
+        (cond-> changes
+          (some? refit) (pcb/add-changes container [] refit)
+          :always       (pcb/update-shapes ids
+                                           (if resized?
+                                             #(cond-> (get placed (:id %) %)
+                                                (contains? scaled (:id %))
+                                                (update :touched ctk/set-touched-group :geometry-group))
+                                             #(cond-> % (some? turn) turn :always (gsh/move delta)))
+                                           {:ignore-touched true})
+          (some? refit) (pcb/add-changes container refit [])))
 
       :else
       changes)))
