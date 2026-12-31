@@ -236,16 +236,23 @@
     :main-instance-id comp-root-id :main-instance-page page-id}
 
    ;; the component membership ops the editor emits next to :add-component
+   ;; (`pcb/add-component`): the main root links to its component and file
+   ;; (`ctn/convert-shape-in-component`), and its children carry no link
    {:type :mod-obj :page-id page-id :id comp-root-id
     :operations [{:type :set :attr :component-id :val comp-id}
-                 {:type :set :attr :component-file :val nil}
+                 {:type :set :attr :component-file :val file-id}
                  {:type :set :attr :component-root :val true}
                  {:type :set :attr :main-instance :val true}
-                 {:type :set :attr :shape-ref :val nil}]}
+                 {:type :set :attr :shape-ref :val nil}
+                 {:type :set-touched :touched nil}]}
 
    {:type :mod-obj :page-id page-id :id comp-child-id
-    :operations [{:type :set :attr :component-id :val comp-id}
-                 {:type :set :attr :main-instance :val false}]}
+    :operations [{:type :set :attr :component-id :val nil}
+                 {:type :set :attr :component-file :val nil}
+                 {:type :set :attr :component-root :val nil}
+                 {:type :set :attr :main-instance :val nil}
+                 {:type :set :attr :shape-ref :val nil}
+                 {:type :set-touched :touched nil}]}
 
    ;; a copy of the component on the same page: `shape-ref` marks the
    ;; homologue, which is what makes `ctk/in-component-copy?` true. The
@@ -265,8 +272,7 @@
     :parent-id copy-root-id :frame-id copy-root-id
     :obj (shape copy-child-id :rect {:name "Copy child" :parent-id copy-root-id
                                      :frame-id copy-root-id :width 60 :height 40
-                                     :shape-ref comp-child-id
-                                     :component-id comp-id})}
+                                     :shape-ref comp-child-id})}
 
    ;; repoint a copy child at a different main shape: the resolved
    ;; reference must follow on both paths (`:shape/refers-to` re-resolves
@@ -276,11 +282,20 @@
 
    ;; an `:assign` operation, the one the applier has to decode itself:
    ;; `process-operation :assign` decodes the map against the shape's own
-   ;; `:type` and replays it as one `:set` per changed attribute, so a
-   ;; head attribute arriving this way must move the resolution too
+   ;; `:type` and replays it as one `:set` per changed attribute
    {:type :mod-obj :page-id page-id :id copy-child-id
     :operations [{:type :assign :value {:name "Copy child, assigned"
-                                        :shape-ref comp-child-id
+                                        :shape-ref comp-child-id}}]}
+
+   ;; the copy root loses its component link, which leaves its child with
+   ;; no head to resolve through, and gets it back in an `:assign`: a head
+   ;; attribute arriving either way must move the resolution of the subtree
+   {:type :mod-obj :page-id page-id :id copy-root-id
+    :operations [{:type :set :attr :component-id :val nil}
+                 {:type :set :attr :component-file :val nil}]}
+
+   {:type :mod-obj :page-id page-id :id copy-root-id
+    :operations [{:type :assign :value {:component-id comp-id
                                         :component-file file-id}}]}
 
    ;; `:set-remote-synced` on a shape inside a copy: the classification
