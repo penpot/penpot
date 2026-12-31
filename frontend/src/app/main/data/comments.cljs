@@ -87,11 +87,50 @@
   [{:keys [content] :as props}]
   (assoc props :mentions (extract-mentions content)))
 
+;; The text of the replies and editions that were not sent yet, by the id of
+;; the thread or the comment. It is kept out of the components because they go
+;; away when the thread closes, and a drag of its bubble closes it.
+
+(defn update-unsent
+  [id content]
+  (ptk/reify ::update-unsent
+    ptk/UpdateEvent
+    (update [_ state]
+      (assoc-in state [:comments-unsent id] content))))
+
+(defn- drop-unsent
+  [state id]
+  (d/update-when state :comments-unsent dissoc id))
+
+(defn discard-unsent
+  [id]
+  (ptk/reify ::discard-unsent
+    ptk/UpdateEvent
+    (update [_ state]
+      (drop-unsent state id))))
+
+(defn- restore-unsent
+  "Puts back a text that could not be sent, unless the user wrote another one
+  meanwhile."
+  [id content]
+  (ptk/reify ::restore-unsent
+    ptk/UpdateEvent
+    (update [_ state]
+      (update-in state [:comments-unsent id]
+                 #(if (valid-comment-content? %) % content)))))
+
+(defn- drop-blank-unsent
+  [state]
+  (d/update-when state :comments-unsent
+                 (fn [unsent]
+                   (into {} (filter #(valid-comment-content? (val %))) unsent))))
+
 (defn- remove-thread
   "Takes a thread away with everything that depends on it."
   [state thread-id]
-  (let [{:keys [file-id page-id]} (dm/get-in state [:comment-threads thread-id])]
-    (-> state
+  (let [{:keys [file-id page-id]} (dm/get-in state [:comment-threads thread-id])
+        comment-ids (keys (dm/get-in state [:comments thread-id]))]
+    (-> (reduce drop-unsent state (cons thread-id comment-ids))
         (d/update-when :comments dissoc thread-id)
         (d/update-when :comment-threads dissoc thread-id)
         (dsh/update-page (or file-id (:current-file-id state))
@@ -333,6 +372,10 @@
        :file-id (:file-id thread)
        :content-size (count content)})
 
+    ptk/UpdateEvent
+    (update [_ state]
+      (drop-unsent state (:id thread)))
+
     ptk/WatchEvent
     (watch [_ state _]
       (let [share-id (-> state :viewer-local :share-id)
@@ -348,10 +391,12 @@
          (->> (rp/cmd! :create-comment params)
               (rx/map (fn [comment] (partial created comment)))
               (rx/catch (fn [{:keys [type code] :as cause}]
-                          (if (and (= type :restriction)
-                                   (= code :max-quote-reached))
-                            (rx/throw cause)
-                            (rx/throw {:type :comment-error}))))
+                          (rx/concat
+                           (rx/of (restore-unsent (:id thread) content))
+                           (if (and (= type :restriction)
+                                    (= code :max-quote-reached))
+                             (rx/throw cause)
+                             (rx/throw {:type :comment-error})))))
               (track-write (:id thread)))
          (rx/of (sync-comment-thread (:file-id thread) (:id thread))))))))
 
@@ -370,7 +415,9 @@
 
     ptk/UpdateEvent
     (update [_ state]
-      (d/update-in-when state [:comments thread-id id] assoc :content content))
+      (-> state
+          (drop-unsent id)
+          (d/update-in-when [:comments thread-id id] assoc :content content)))
 
     ptk/WatchEvent
     (watch [_ state _]
@@ -379,7 +426,9 @@
             params   (update-mentions params)]
         (->> (rp/cmd! :update-comment params)
              (rx/map #(retrieve-comment-threads file-id))
-             (rx/catch #(rx/throw {:type :comment-error}))
+             (rx/catch #(rx/concat
+                         (rx/of (restore-unsent id content))
+                         (rx/throw {:type :comment-error})))
              (track-write thread-id))))))
 
 (defn delete-comment-thread-on-workspace
@@ -445,6 +494,7 @@
     ptk/UpdateEvent
     (update [_ state]
       (-> state
+          (drop-unsent id)
           (d/update-in-when [:comments thread-id] dissoc id)
           (d/update-in-when [:comment-threads thread-id :count-comments] dec)))
 
@@ -732,6 +782,7 @@
     ptk/UpdateEvent
     (update [_ state]
       (-> state
+          (drop-blank-unsent)
           (update :comments-local assoc :open id)
           (update :comments-local assoc :options nil)
           (update :comments-local dissoc :draft :expanded)))))

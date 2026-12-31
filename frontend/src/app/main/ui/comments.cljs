@@ -224,6 +224,15 @@
                   :comment-mention (= type :mention))}
          content]))))
 
+(defn- fill-input
+  [node value]
+  (doseq [{:keys [type content data]} (parse-comment value)]
+    (case type
+      :text     (dom/append-child! node (create-text-node content))
+      :url      (dom/append-child! node (create-text-node content))
+      :mention  (dom/append-child! node (create-mention-node (:id data) content))
+      nil)))
+
 ;; Input text for comments with mentions
 (mf/defc comment-input*
   {::mf/private true}
@@ -244,12 +253,7 @@
          (fn [node]
            (mf/set-ref-val! local-ref node)
            (when node
-             (doseq [{:keys [type content data]} (parse-comment value)]
-               (case type
-                 :text     (dom/append-child! node (create-text-node content))
-                 :url      (dom/append-child! node (create-text-node content))
-                 :mention  (dom/append-child! node (create-mention-node (:id data) content))
-                 nil)))))
+             (fill-input node value))))
 
         handle-input
         (mf/use-fn
@@ -476,6 +480,14 @@
               (dom/append-child! node (create-text-node))
               (dom/set-css-property! node "--placeholder" "")
               (dom/focus! node))
+
+          ;; The text came from outside: a send that failed gives it back
+          (and (blank-content? prev-value)
+               (not (blank-content? value))
+               (blank-content? (parse-nodes node)))
+          (do (dom/set-html! node "")
+              (fill-input node value)
+              (dom/set-css-property! node "--placeholder" ""))
 
           (and (some? node) (empty? value) (not (dom/focus? node)))
           (dom/set-css-property! node "--placeholder" (dm/str "\"" placeholder "\""))
@@ -712,43 +724,49 @@
   [content]
   (> (count content) 750))
 
+(defn- use-unsent
+  "The text not sent yet of the thread or comment with that id, or nil."
+  [id]
+  (mf/deref (mf/with-memo [id]
+              (l/derived (l/in [:comments-unsent id]) st/state))))
+
 (mf/defc comment-reply-form*
   {::mf/private true}
-  [{:keys [on-submit on-cancel]}]
-  (let [content       (mf/use-state "")
+  [{:keys [thread-id on-submit on-cancel]}]
+  (let [content   (d/nilv (use-unsent thread-id) "")
 
-        disabled? (or (blank-content? @content)
-                      (exceeds-length? @content))
+        disabled? (or (blank-content? content)
+                      (exceeds-length? content))
 
         ;; Contexts without a global interrupt handler (e.g. the viewer) pass an
         ;; explicit cancel; otherwise fall back to the interrupt cycle.
         on-cancel
         (mf/use-fn
-         (mf/deps on-cancel)
+         (mf/deps thread-id on-cancel)
          (fn []
+           (st/emit! (dcm/discard-unsent thread-id))
            (if (fn? on-cancel)
              (on-cancel)
              (st/emit! :interrupt))))
 
         on-change
         (mf/use-fn
-         #(reset! content %))
+         (mf/deps thread-id)
+         #(st/emit! (dcm/update-unsent thread-id %)))
 
         on-submit*
         (mf/use-fn
-         (mf/deps @content)
-         (fn []
-           (on-submit @content)
-           (reset! content "")))]
+         (mf/deps content on-submit)
+         #(on-submit content))]
 
     [:div {:class (stl/css :form)}
      [:> comment-input*
-      {:value @content
+      {:value content
        :placeholder (tr "labels.reply.thread")
        :autofocus true
        :on-ctrl-enter on-submit*
        :on-change on-change}]
-     (when (exceeds-length? @content)
+     (when (exceeds-length? content)
        [:div {:class (stl/css :error-text)}
         (tr "errors.character-limit-exceeded")])
      [:> comment-form-buttons* {:on-submit on-submit*
@@ -757,28 +775,22 @@
 
 (mf/defc comment-edit-form*
   {::mf/private true}
-  [{:keys [content on-submit on-cancel]}]
-  (let [content   (mf/use-state content)
-
-        disabled? (or (blank-content? @content)
-                      (exceeds-length? @content))
-
-        on-change
-        (mf/use-fn
-         #(reset! content %))
+  [{:keys [content on-change on-submit on-cancel]}]
+  (let [disabled? (or (blank-content? content)
+                      (exceeds-length? content))
 
         on-submit*
         (mf/use-fn
-         (mf/deps @content)
-         (fn [] (on-submit @content)))]
+         (mf/deps content on-submit)
+         #(on-submit content))]
 
     [:div {:class (stl/css :form)}
      [:> comment-input*
-      {:value @content
+      {:value content
        :autofocus true
        :on-ctrl-enter on-submit*
        :on-change on-change}]
-     (when (exceeds-length? @content)
+     (when (exceeds-length? content)
        [:div {:class (stl/css :error-text)}
         (tr "errors.character-limit-exceeded")])
      [:> comment-form-buttons* {:on-submit on-submit*
@@ -958,7 +970,7 @@
   (let [owner    (dcm/get-owner comment)
         profile  (mf/deref refs/profile)
         options  (mf/deref ref:comments-local-options)
-        edition? (mf/use-state false)
+        unsent   (use-unsent (:id comment))
 
         on-toggle-options
         (mf/use-fn
@@ -976,10 +988,10 @@
 
         on-edit-clicked
         (mf/use-fn
-         (mf/deps options)
+         (mf/deps comment)
          (fn []
-           (st/emit! (dcm/hide-comment-options))
-           (reset! edition? true)))
+           (st/emit! (dcm/hide-comment-options)
+                     (dcm/update-unsent (:id comment) (:content comment)))))
 
         on-delete-comment
         (mf/use-fn
@@ -990,11 +1002,17 @@
         (mf/use-fn
          (mf/deps comment thread)
          (fn [content]
-           (reset! edition? false)
            (st/emit! (dcm/update-comment (assoc comment :content content)))))
 
+        on-change
+        (mf/use-fn
+         (mf/deps comment)
+         #(st/emit! (dcm/update-unsent (:id comment) %)))
+
         on-cancel
-        (mf/use-fn #(reset! edition? false))]
+        (mf/use-fn
+         (mf/deps comment)
+         #(st/emit! (dcm/discard-unsent (:id comment))))]
 
     [:div {:class (stl/css :floating-thread-item-wrapper)}
      [:div {:class (stl/css :floating-thread-item)}
@@ -1012,8 +1030,10 @@
                            :icon i/menu}])]
 
       [:div {:class (stl/css :item)}
-       (if @edition?
-         [:> comment-edit-form* {:content (:content comment)
+       (if (some? unsent)
+         [:> comment-edit-form* {:key (dm/str (:id comment))
+                                 :content unsent
+                                 :on-change on-change
                                  :on-submit on-submit
                                  :on-cancel on-cancel}]
          [:span {:class (stl/css :text)}
@@ -1131,7 +1151,9 @@
            [:* {:key (dm/str (:id item))}
             [:> comment-floating-thread-item* {:comment item}]])]
 
-        [:> comment-reply-form* {:on-submit on-submit
+        [:> comment-reply-form* {:key (dm/str thread-id)
+                                 :thread-id thread-id
+                                 :on-submit on-submit
                                  :on-cancel (when (= origin :viewer) on-cancel)}]
 
         [:> mentions-panel*]])]))
