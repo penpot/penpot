@@ -19,7 +19,6 @@
    [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.time :as ct]
-   [app.db :as db]
    [app.graph.relation-overlay :as overlay]
    [app.graph.relation-overlay.console :as console]
    [app.graph.relation-overlay.queries :as queries]
@@ -247,12 +246,9 @@
 (defn- fetch-file!
   [system file-id]
   (let [file-id (h/parse-uuid file-id)
-        file    (db/run! system #(bfc/get-file % file-id :realize? true))]
-    (when-not file
-      (ex/raise :type :not-found
-                :code :file-not-found
-                :hint "file not found"
-                :file-id (str file-id)))
+        ;; `:read-only?` applies pending migrations in memory only: opening a
+        ;; debug session must not write to the file.
+        file    (bfc/get-file system file-id :realize? true :read-only? true)]
     (when-not (:data file)
       (ex/raise :type :internal
                 :code :file-without-data
