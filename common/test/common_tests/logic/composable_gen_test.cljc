@@ -4763,3 +4763,10 @@
                        :ops [[:switch 4 0 0 0] [:edit 14 23 0 0] [:delete 17] [:restore 17] [:nest 20 0 0 0] [:style 6 27 1]
                              [:switch 3 0 0 0] [:style 21 5 1] [:paste 12 0 0 0] [:duplicate 13 0 0 0] [:transform 11 0 0 3]
                              [:edit 10 0 1 1] [:update-main 10]]}))))
+
+(t/deftest ^:generative generated-a-swap-pushed-to-a-nested-grid-fills-the-cell-it-replaces
+  ;; the copies of the updated main take its new child in the cell of the one
+  ;; it replaces, and the cells after it stay automatic
+  (t/is (map? (cg/run {:world [2 2 {:variants true :text-styles true :layout :grid :variant-diff false :layout-item-margins false :grid-square false :pages false :rich-variants true :layout-children false :grid-empty false :layout-copies true :text true}]
+                       :ops [[:nest 6 0 0 0] [:switch 6 0 0 0] [:duplicate 4 0 0 0] [:duplicate 7 0 0 0] [:resize 0 0 0 0]
+                             [:grid-direction 4 0 0 1] [:grid-cell 4 0 0 1] [:update-main 2 0 0 0]]}))))

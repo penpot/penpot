@@ -2878,16 +2878,47 @@
                                    (or (> (:row cell) rows) (> (:column cell) cols)))))
                     cells)))))
 
+(defn- children-in-main-order
+  "The children of the copy `shape` in the order of the main shapes they
+   refer to in `shape-main`."
+  [shape objects shape-main]
+  (let [rank (into {} (map-indexed (fn [index id] [id index])) (:shapes shape-main))]
+    (vec (sort-by #(get rank (:shape-ref (get objects %)) ##Inf) (:shapes shape)))))
+
 (defn- assign-in-main-order
   "`shape` with its children without a cell assigned free cells in the order
    of the main shapes they refer to in `shape-main`, as sync adds them."
   [shape objects shape-main]
-  (let [rank (into {} (map-indexed (fn [index id] [id index])) (:shapes shape-main))
-        main-order (vec (sort-by #(get rank (:shape-ref (get objects %)) ##Inf) (:shapes shape)))]
-    (-> shape
-        (assoc :shapes main-order)
-        (ctsl/assign-cells objects)
-        (assoc :shapes (:shapes shape)))))
+  (-> shape
+      (assoc :shapes (children-in-main-order shape objects shape-main))
+      (ctsl/assign-cells objects)
+      (assoc :shapes (:shapes shape))))
+
+(defn- fill-replaced-cells
+  "`shape` with the copies that its main `shape-main` puts in place of other
+   children in the cells those leave, before the cells after them become
+   manual for the gap. `cells-before` are its cells with the children gone.
+   Nothing changes unless the children gone leave the only empty cells and
+   the new ones, all copies, fill them."
+  [shape cells-before objects shape-main]
+  (let [in-flow?   (into #{} (remove #(ctsl/position-absolute? objects %)) (:shapes shape))
+        occupied?  (fn [cell] (boolean (some in-flow? (:shapes cell))))
+        empty-ids  (into #{} (comp (remove occupied?) (map :id)) (vals (:layout-grid-cells shape)))
+        vacated    (filterv #(and (contains? empty-ids (:id %)) (seq (:shapes %))) (vals cells-before))
+        placed     (into #{} (mapcat :shapes) (vals (:layout-grid-cells shape)))
+        added      (filterv #(and (in-flow? %) (not (contains? placed %)))
+                            (children-in-main-order shape objects shape-main))]
+    (if (and (seq vacated)
+             (= (count vacated) (count empty-ids))
+             (<= (count vacated) (count added))
+             (every? #(ctk/instance-head? (get objects %)) added))
+      (reduce (fn [shape [cell-id child-id]]
+                (update-in shape [:layout-grid-cells cell-id] assoc :shapes [child-id] :position :auto))
+              shape
+              (map vector
+                   (filter empty-ids (map :id (ctsl/cells-seq shape :sort? true)))
+                   added))
+      shape)))
 
 (defn- grow-for-children
   "`shape` with the default tracks its grid adds along its flow until each
@@ -3051,6 +3082,7 @@
            (if keep-cells?
              (-> shape-copy
                  (assoc :layout-grid-cells copy-cells)
+                 (fill-replaced-cells (:layout-grid-cells shape-copy) objects shape-main)
                  (add-inherited-grid-cells shape-before)
                  (assign-inherited-grid-cells shape-before objects shape-main))
              ;; Take cells from main and remap the shapes to assign it to the copy

@@ -348,3 +348,36 @@
         (t/is (= [[1 1 :auto 0] [1 2 :manual 1]] (cells out :copy)))
         (t/is (not (contains? (:touched (tm/resolve-shape in :copy)) :layout-grid-cells)))
         (t/is (= (cells in :main-root) (cells in :copy)))))))
+
+(t/deftest a-swap-pushed-to-a-main-grid-leaves-no-gap-in-a-copy-with-its-own-cells
+  ;; the copy aligns its first cell, so it keeps its own cells; the child that
+  ;; an update of the main puts in place of another takes its cell, and the
+  ;; cell after it stays automatic
+  (let [file   (-> (thf/sample-file :file1)
+                   (tho/add-simple-component :inner :inner-main :inner-child)
+                   (tho/add-simple-component :other :other-main :other-child)
+                   (tho/add-grid-frame :main-root)
+                   (tho/add-rect :main-a :parent-label :main-root)
+                   (thc/instantiate-component :inner :main-nested :parent-label :main-root)
+                   (tho/add-rect :main-b :parent-label :main-root)
+                   (tho/place-in-grid-columns :main-root 3 {1 :main-a 2 :main-nested 3 :main-b})
+                   (thc/make-component :grid :main-root)
+                   (thc/instantiate-component :grid :copy :children-labels [:copy-a :copy-nested :copy-b])
+                   (thc/instantiate-component :grid :pushed :children-labels [:pushed-a :pushed-nested :pushed-b]))
+        cells  (fn [situation]
+                 (->> (:layout-grid-cells (tm/resolve-shape situation :copy))
+                      (vals)
+                      (sort-by :column)
+                      (mapv (juxt :column :position :align-self (comp count :shapes)))))
+        before (-> (tm/make-situation file)
+                   (r/step (n/edit-grid :copy :cell {:row 1 :column 1 :props {:align-self :end}})) r/settle)
+        after  (-> before
+                   (r/step (n/swap-shape :pushed-nested :other)) r/settle
+                   (r/step (n/update-main :pushed)) r/settle)
+        copy   (tm/resolve-shape after :copy)
+        middle (tm/shape-by-id after (first (:shapes (ctsl/cell-by-row-column copy 1 2))))]
+    (t/is (= #{:layout-grid-cells} (:touched copy)))
+    (t/is (= [[1 :auto :end 1] [2 :auto :auto 1] [3 :auto :auto 1]] (cells before) (cells after)))
+    (t/is (= (thi/id :other) (:component-id middle)))
+    (t/is (= [(thi/id :copy-b)] (:shapes (ctsl/cell-by-row-column copy 1 3))))
+    (t/is (= (cells before) (cells (r/step after (n/undo)))))))
