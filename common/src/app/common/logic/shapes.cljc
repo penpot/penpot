@@ -140,7 +140,11 @@
     shape))
 
 (defn generate-update-shapes
-  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context derived?]}]
+  "Add to `changes` the update of the shapes `ids` by `update-fn`, and what
+  follows from it. `flow-cells` gives a grid its cells when the update hides
+  or shows a child (`cll/flow-grid-cells` for one that may be a copy)."
+  [changes ids update-fn objects {:keys [attrs changed-sub-attr changed-item-index ignore-tree ignore-touched with-objects? translation? skip-grid-reassignment? skip-validation? extra-context derived? flow-cells]
+                                  :or {flow-cells ctl/assign-cells}}]
   (let [redo-count (count (:redo-changes changes))
         before    (or objects (pcb/lookup-objects changes))
         changes   (reduce
@@ -189,7 +193,7 @@
                     (pcb/reorder-grid-children changes ids))
 
                   (seq hidden-grid-ids)
-                  (-> (pcb/update-shapes hidden-grid-ids ctl/assign-cells
+                  (-> (pcb/update-shapes hidden-grid-ids flow-cells
                                          {:with-objects? true :ignore-touched true})
                       (pcb/reorder-grid-children hidden-grid-ids))
 

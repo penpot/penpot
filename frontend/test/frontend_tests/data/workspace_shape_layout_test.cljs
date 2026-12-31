@@ -10,6 +10,7 @@
    [app.common.geom.point :as gpt]
    [app.common.logic.shapes :as cls]
    [app.common.schema :as sm]
+   [app.common.test-helpers.components :as cthc]
    [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
@@ -187,6 +188,44 @@
          (let [file'  (ths/get-file-from-state new-state)
                frame  (cths/get-shape file' :frame)]
            (t/is (= :auto (:layout-item-h-sizing frame)))))))))
+
+(defn- check-child-back-in-copy-grid
+  "Takes the first child of a grid copy out of the grid and back with the
+  events `out` and `in`: the copy has again the cells of its main."
+  [out in]
+  (t/async
+    done
+    (let [file  (-> (cthf/sample-file :file1)
+                    (ctho/add-grid-frame :main-root)
+                    (ctho/add-rect :main-a :parent-label :main-root)
+                    (ctho/add-rect :main-b :parent-label :main-root)
+                    (ctho/place-in-grid-columns :main-root 2 {1 :main-a 2 :main-b})
+                    (cthc/make-component :grid :main-root)
+                    (cthc/instantiate-component :grid :copy :children-labels [:copy-a :copy-b]))
+          store (ths/setup-store file)
+          cells (fn [file label]
+                  (->> (:layout-grid-cells (cths/get-shape file label))
+                       (vals)
+                       (sort-by :column)
+                       (mapv (juxt :column :position (comp count :shapes)))))]
+      (ths/run-store
+       store done [(out) (in)]
+       (fn [new-state]
+         (let [file' (ths/get-file-from-state new-state)
+               copy  (cths/get-shape file' :copy)]
+           (t/is (= [[1 :auto 1] [2 :auto 1]] (cells file' :main-root) (cells file' :copy)))
+           (t/is (= [(cthi/id :copy-b)] (:shapes (ctl/cell-by-row-column copy 1 2))))
+           (t/is (not (contains? (:touched copy) :layout-grid-cells)))))))))
+
+(t/deftest update-layout-child-back-from-absolute-restores-the-cells-of-a-copy
+  (check-child-back-in-copy-grid
+   #(dwsl/update-layout-child [(cthi/id :copy-a)] {:layout-item-absolute true})
+   #(dwsl/update-layout-child [(cthi/id :copy-a)] {:layout-item-absolute false})))
+
+(t/deftest showing-a-hidden-child-restores-the-cells-of-a-copy
+  (check-child-back-in-copy-grid
+   #(dwsh/update-shapes [(cthi/id :copy-a)] (fn [shape] (assoc shape :hidden true)))
+   #(dwsh/update-shapes [(cthi/id :copy-a)] (fn [shape] (assoc shape :hidden false)))))
 
 (defn- setup-hug-grid-file
   "A grid board hugging its width, with one fix child. `extra-attrs` are

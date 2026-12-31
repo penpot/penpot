@@ -207,6 +207,14 @@
           (update :revision-tags (fnil into #{}) (:revision-tags props))))
       after)))
 
+(defn flow-grid-cells
+  "The update that gives a grid of the page its cells once a child enters or
+  leaves its flow."
+  [state file-id page-id]
+  (cll/flow-grid-cells (dsh/lookup-file state file-id)
+                       (dsh/lookup-page state file-id page-id)
+                       (dsh/lookup-libraries state)))
+
 ;; Accumulates the update shapes changes into a single commit-changes
 ;; The accumulation is marked between the events `start` and `stop` in between
 ;; those events all the `update-shapes` will be agregated together with this event.
@@ -276,6 +284,7 @@
                                 :ignore-touched ignore-touched
                                 :with-objects? with-objects?
                                 :skip-grid-reassignment? skip-grid-reassignment?
+                                :flow-cells (flow-grid-cells state (:current-file-id state) page-id)
                                 :derived? derived?
                                 :skip-validation? skip-validation?})
                               (cond-> reg-objects? (pcb/resize-parents (or resize-ids ids) moved-bool-ids))
@@ -388,6 +397,7 @@
                                                   :with-objects? with-objects?
                                                   :translation? translation?
                                                   :skip-grid-reassignment? skip-grid-reassignment?
+                                                  :flow-cells (flow-grid-cells state file-id page-id)
                                                   :skip-validation? skip-validation?
                                                   :derived? derived?
                                                   :extra-context extra-context})

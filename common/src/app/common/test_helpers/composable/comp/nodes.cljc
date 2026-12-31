@@ -227,7 +227,7 @@
                              #{shape-id}
                              (fn [shape] (set-property shape property value'))
                              (:objects page)
-                             {})
+                             {:flow-cells (cll/flow-grid-cells the-file page (cf/libraries situation))})
                       ;; as the frontend's update-shapes: a copy shape keeps the place
                       ;; its old constraint gave it
                       :always
@@ -252,7 +252,7 @@
                                                               {:with-objects? true :skip-grid-reassignment? true}))))
                       (and (= :layout-item-absolute property)
                            (ctl/grid-layout? (get-in page [:objects layout-id])))
-                      (pcb/update-shapes [layout-id] ctl/assign-cells
+                      (pcb/update-shapes [layout-id] (cll/flow-grid-cells the-file page (cf/libraries situation))
                                          {:with-objects? true :ignore-touched true})
 
                       layout-id

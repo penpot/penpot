@@ -4748,3 +4748,10 @@
                        :ops [[:add-child 0] [:structure 0 2 0] [:swap 23 0 0 0] [:add-child 0] [:structure 0 0 0] [:add-child 0]
                              [:structure 0 0 0] [:add-child 9] [:structure 0 0 0] [:add-child 0] [:structure 13 4 0]
                              [:duplicate 12 0 0 0] [:add-child 0] [:structure 11 4 1] [:transform 6 21 0 17]]}))))
+
+(t/deftest ^:generative generated-a-reset-that-puts-a-head-back-in-the-grid-restores-the-cells-of-its-copy
+  ;; the reset head was absolute: back in the grid, the copy around it, which
+  ;; has no cells of its own, takes its main's again
+  (t/is (map? (cg/run {:world [2 2 {:variants true :layout :grid :layout-item-margins false :grid-square false :rich-variants true :layout-children false :grid-empty true :layout-copies true :text true}]
+                       :ops [[:delete 0] [:restore 0] [:style 4 35 1] [:nest 7 0 0 0] [:detach 1 0 0 0] [:grid-track 0 3 0 0]
+                             [:duplicate 0 0 0 0] [:grid-track 0 3 0 0] [:edit 13 1 1 :copy-head] [:reset 13]]}))))

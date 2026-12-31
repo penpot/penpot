@@ -780,7 +780,7 @@
                  (merge options {:with-objects? true :skip-grid-reassignment? true}))
                 (dwsh/update-shapes
                  (filterv #(ctl/grid-layout? objects %) parent-ids)
-                 ctl/assign-cells
+                 (dwsh/flow-grid-cells state (:current-file-id state) page-id)
                  (merge options {:with-objects? true :ignore-touched true}))
                 (ptk/data-event :layout/update
                                 (merge {:ids ids} (select-keys options [:revision-undo-group])))

@@ -131,6 +131,7 @@
 (declare update-attrs)
 (declare update-grid-main-attrs)
 (declare update-grid-copy-attrs)
+(declare flow-grid-cells)
 (declare update-layout-children)
 (declare update-swapped-placement)
 (declare token-attrs-by-sync-attr)
@@ -426,8 +427,8 @@
 (defn reassign-parent-grid-cells
   "`changes` with the cells of the grid that holds the copy head `id`
    assigned again when they take the head in or out of the grid's flow, as
-   showing or hiding a child does."
-  [changes container id]
+   `flow-grid-cells` gives them."
+  [changes file libraries container id]
   (let [before    (:objects container)
         parent-id (:parent-id (get before id))]
     (if (ctsl/grid-layout? before parent-id)
@@ -436,7 +437,8 @@
         (if (and (contains? after id)
                  (not= (ctsl/position-absolute? before id) (ctsl/position-absolute? after id)))
           (-> changes
-              (pcb/update-shapes [parent-id] ctsl/assign-cells {:with-objects? true :ignore-touched true})
+              (pcb/update-shapes [parent-id] (flow-grid-cells file container libraries)
+                                 {:with-objects? true :ignore-touched true})
               (pcb/reorder-grid-children [parent-id]))
           changes))
       changes)))
@@ -489,7 +491,7 @@
                                                              (cfh/get-parent-ids (:objects container) subtree-id)))}
                                     shape-inst
                                     shape-main)
-               (cond-> (nil? subtree-id) (reassign-parent-grid-cells container shape-id))))
+               (cond-> (nil? subtree-id) (reassign-parent-grid-cells file libraries container shape-id))))
 
          ;; If the component is not found, because the master component has been
          ;; deleted or the library unlinked, do nothing.
@@ -2957,6 +2959,33 @@
               (keep-cell-ids shape-copy shape-main)))
         (ctsl/assign-cells objects))))
 
+(defn- take-main-grid-cells
+  "The grid copy `shape-copy` with the cells of its main `shape-main`, and
+  the main's track lists, but for those it overrides when `omit-touched?`."
+  [shape-copy shape-main objects omit-touched?]
+  (-> shape-copy
+      ;; the tracks it does not override are its main's, which the
+      ;; children sync adds before removing others may have grown
+      (cond-> (or (not omit-touched?) (not (ctk/touched-group? shape-copy :layout-grid-rows)))
+        (assoc :layout-grid-rows (:layout-grid-rows shape-main)))
+      (cond-> (or (not omit-touched?) (not (ctk/touched-group? shape-copy :layout-grid-columns)))
+        (assoc :layout-grid-columns (:layout-grid-columns shape-main)))
+      (copy-grid-cells shape-main objects)))
+
+(defn flow-grid-cells
+  "The update that gives a grid of `container` its cells once a child enters
+   or leaves its flow. A copy without cell overrides takes its main's cells
+   again, as sync gives them; any other grid keeps its own, and assigns or
+   frees that of the child."
+  [file container libraries]
+  (fn [shape objects]
+    (let [main (when (and (:shape-ref shape)
+                          (not (ctk/touched-group? shape :layout-grid-cells)))
+                 (ctf/find-content-ref-shape file container libraries shape :include-deleted? true))]
+      (if (= :grid (:layout main))
+        (take-main-grid-cells shape main objects true)
+        (ctsl/assign-cells shape objects)))))
+
 (defn grid-direction-cells
   "The update that gives a grid shape of `page` the cells it has once its
    direction changes to `dir`: its single-span auto cells reflow in the new
@@ -3010,14 +3039,7 @@
                  (add-inherited-grid-cells shape-before)
                  (assign-inherited-grid-cells shape-before objects shape-main))
              ;; Take cells from main and remap the shapes to assign it to the copy
-             (-> shape-copy
-                 ;; the tracks it does not override are its main's, which the
-                 ;; children sync adds before removing others may have grown
-                 (cond-> (or (not omit-touched?) (not (ctk/touched-group? shape-copy :layout-grid-rows)))
-                   (assoc :layout-grid-rows (:layout-grid-rows shape-main)))
-                 (cond-> (or (not omit-touched?) (not (ctk/touched-group? shape-copy :layout-grid-columns)))
-                   (assoc :layout-grid-columns (:layout-grid-columns shape-main)))
-                 (copy-grid-cells shape-main objects)))))
+             (take-main-grid-cells shape-copy shape-main objects omit-touched?))))
        {:ignore-touched true :with-objects? true})))
 
 (defn- update-grid-main-attrs
@@ -3384,4 +3406,4 @@
       (generate-sync-shape-direct file-full libraries container id true)
       (settle-reset-placement file-full libraries container id)
       (reset-layout-item file-full libraries container id)
-      (reassign-parent-grid-cells container id)))
+      (reassign-parent-grid-cells file-full libraries container id)))

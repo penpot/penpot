@@ -227,3 +227,35 @@
     (t/is (nil? (ctl/get-cell-by-shape-id (ths/get-shape file :board) (thi/id :copy01))))
     (t/is (not (:hidden new-shape)))
     (t/is (= 2 (:column cell')))))
+
+(t/deftest switching-a-grid-child-back-from-a-hidden-variant-restores-the-cells-of-its-copy
+  ;; the hidden variant leaves its cell empty, which makes the next one manual;
+  ;; switched back, a copy without cells of its own has its main's again
+  (let [file    (-> (thf/sample-file :file1)
+                    (thv/add-variant :v01 :c01 :m01 :c02 :m02 :variant2-params {:hidden true})
+                    (tho/add-grid-frame :board)
+                    (thc/instantiate-component :c01 :nested :parent-label :board)
+                    (ths/add-sample-shape :second :parent-label :board)
+                    (tho/place-in-grid-columns :board 2 {1 :nested 2 :second})
+                    (thc/make-component :grid :board)
+                    (thc/instantiate-component :grid :copy :children-labels [:copy-nested :copy-second]))
+        switch  (fn [file shape-id component]
+                  (let [page (thf/current-page file)
+                        [new-shape changes _]
+                        (clv/generate-component-swap-in-place (pcb/empty-changes nil (:id page))
+                                                              page
+                                                              (libraries file)
+                                                              (:data file)
+                                                              (ths/get-shape-by-id file shape-id)
+                                                              (thi/id component)
+                                                              true)]
+                    [(thf/apply-changes file changes) (:id new-shape)]))
+        cells   (fn [file label]
+                  (->> (:layout-grid-cells (ths/get-shape file label))
+                       (vals)
+                       (sort-by :column)
+                       (mapv (juxt :column :position (comp count :shapes)))))
+        [hidden id] (switch file (thi/id :copy-nested) :c02)
+        [shown _]   (switch hidden id :c01)]
+    (t/is (= [[1 :auto 0] [2 :manual 1]] (cells hidden :copy)))
+    (t/is (= [[1 :auto 1] [2 :auto 1]] (cells shown :board) (cells shown :copy)))))

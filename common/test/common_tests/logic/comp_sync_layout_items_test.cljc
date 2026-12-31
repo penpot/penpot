@@ -319,3 +319,32 @@
     (t/is (= [(thi/id :copy-a)] (:shapes (tm/resolve-shape after :copy))))
     (t/is (= (cell before 1) (cell after 1)))
     (t/is (= (cell before 2) (cell after 2)))))
+
+(t/deftest a-copy-child-back-in-the-grid-leaves-its-copy-with-the-cells-of-the-main
+  ;; the absolute first child leaves its cell empty, which makes the next one
+  ;; manual; back in the grid, a copy without cells of its own has again the
+  ;; cells its main gives it
+  (doseq [[way property back] [["reset" :layout-item-absolute (n/reset :copy-nested)]
+                               ["toggle" :layout-item-absolute (n/change-property :copy-nested :layout-item-absolute false)]
+                               ["reset hidden" :hidden (n/reset :copy-nested)]
+                               ["show" :hidden (n/change-property :copy-nested :hidden false)]]]
+    (t/testing way
+      (let [file      (-> (thf/sample-file :file1)
+                          (tho/add-simple-component :inner :inner-main :inner-child)
+                          (tho/add-grid-frame :main-root)
+                          (thc/instantiate-component :inner :main-nested :parent-label :main-root)
+                          (tho/add-rect :main-b :parent-label :main-root)
+                          (tho/place-in-grid-columns :main-root 2 {1 :main-nested 2 :main-b})
+                          (thc/make-component :grid :main-root)
+                          (thc/instantiate-component :grid :copy :children-labels [:copy-nested :copy-b]))
+            cells     (fn [situation label]
+                        (->> (:layout-grid-cells (tm/resolve-shape situation label))
+                             (vals)
+                             (sort-by (juxt :row :column))
+                             (mapv (juxt :row :column :position (comp count :shapes)))))
+            situation (tm/make-situation file)
+            out       (-> situation (r/step (n/change-property :copy-nested property true)) r/settle)
+            in        (-> out (r/step back) r/settle)]
+        (t/is (= [[1 1 :auto 0] [1 2 :manual 1]] (cells out :copy)))
+        (t/is (not (contains? (:touched (tm/resolve-shape in :copy)) :layout-grid-cells)))
+        (t/is (= (cells in :main-root) (cells in :copy)))))))
