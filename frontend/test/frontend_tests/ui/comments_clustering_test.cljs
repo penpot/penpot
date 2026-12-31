@@ -142,3 +142,12 @@
       (t/is (nil? (:draft local)))
       (t/is (nil? (:expanded local)))
       (t/is (nil? (:options local))))))
+
+;; --- thread-variant --------------------------------------------------------
+
+(t/deftest thread-variant-shows-unread-replies-also-when-resolved
+  (t/is (= "read" (cmt/thread-variant {:count-unread-comments 0})))
+  (t/is (= "read" (cmt/thread-variant {})))
+  (t/is (= "unread" (cmt/thread-variant {:count-unread-comments 2})))
+  (t/is (= "solved" (cmt/thread-variant {:is-resolved true :count-unread-comments 0})))
+  (t/is (= "solved-unread" (cmt/thread-variant {:is-resolved true :count-unread-comments 1}))))

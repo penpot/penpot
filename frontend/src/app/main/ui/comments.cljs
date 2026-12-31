@@ -648,15 +648,28 @@
    [:class {:optional true} :string]
    [:image {:optional true} :string]
    [:variant {:optional true}
-    [:maybe [:enum "read" "unread" "solved"]]]])
+    [:maybe [:enum "read" "unread" "solved" "solved-unread"]]]])
+
+(defn thread-variant
+  "The avatar variant of a thread. A resolved thread with unread comments
+  stays dimmed as resolved, with the border of the unread ones."
+  [{:keys [is-resolved count-unread-comments]}]
+  (let [unread? (pos? (d/nilv count-unread-comments 0))]
+    (cond
+      (and is-resolved unread?) "solved-unread"
+      is-resolved               "solved"
+      unread?                   "unread"
+      :else                     "read")))
 
 (mf/defc comment-avatar*
   {::mf/schema schema:comment-avatar}
   [{:keys [image variant class children] :rest props}]
   (let [variant (or variant "read")
+        solved? (or (= variant "solved") (= variant "solved-unread"))
+        unread? (or (= variant "unread") (= variant "solved-unread"))
         class   (dm/str class " " (stl/css-case :avatar true
                                                 :avatar-read (= variant "read")
-                                                :avatar-unread (= variant "unread")
+                                                :avatar-unread unread?
                                                 :avatar-solved (= variant "solved")))
         props   (mf/spread-props props {:class class})]
 
@@ -666,7 +679,7 @@
               :class (stl/css :avatar-image)}]
        [:div {:class (stl/css :avatar-text)} children])
      [:div {:class (stl/css-case :avatar-mask true
-                                 :avatar-darken (= variant "solved"))}]]))
+                                 :avatar-darken solved?)}]]))
 
 (mf/defc comment-info*
   {::mf/private true}
@@ -675,9 +688,7 @@
    [:div {:class (stl/css :author)}
     [:> comment-avatar* {:image (cfg/resolve-profile-photo-url profile)
                          :class (stl/css :avatar-lg)
-                         :variant (cond (:is-resolved item) "solved"
-                                        (pos? (:count-unread-comments item)) "unread"
-                                        :else "read")}]
+                         :variant (thread-variant item)}]
     [:div {:class (stl/css :author-identity)}
      [:div {:class (stl/css :author-fullname)} (:fullname profile)]
      [:div {:class (stl/css :author-timeago)}
@@ -1438,10 +1449,7 @@
        {:image (cfg/resolve-profile-photo-url owner)
         :class (stl/css :avatar-lg)
         :data-testid (dm/str "floating-thread-bubble-" (:seqn thread))
-        :variant (cond
-                   (:is-resolved thread) "solved"
-                   (pos? (:count-unread-comments thread)) "unread"
-                   :else "read")}]]
+        :variant (thread-variant thread)}]]
 
      (when (:is-hover @state)
        [:div {:class (stl/css :floating-thread-wrapper
