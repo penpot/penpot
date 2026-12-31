@@ -45,7 +45,6 @@
    [app.common.data :as ctd]
    [app.common.files.changes :as cp]
    [app.common.files.helpers :as cfh]
-   [app.common.types.component :as ctk]
    [app.common.types.page :as ctp]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
@@ -371,16 +370,6 @@
         (map (fn [r] [:db/add eid attr r]))
         refs))
 
-(defn- swap-slot-tx
-  "Mirror of `process-operation :set-touched`: `touched` only sticks on a
-  shape inside a component copy, and the overlay only indexes the swap
-  slot `ctk/get-swap-slot` extracts from it."
-  [db eid touched]
-  (let [in-copy? (some? (:shape/shape-ref (d/entity db eid)))
-        slot     (when (and in-copy? (seq touched))
-                   (ctk/get-swap-slot {:touched touched}))]
-    (replace-attr-tx eid :shape/swap-slot slot)))
-
 (defn- applied-tokens-tx
   "Replace the folded token attributes from a fresh `:applied-tokens`
   value: retract the closed vocabulary, assert the new applications."
@@ -400,13 +389,10 @@
   the references the ctx resolves from them. A raw id is written even
   when the ctx has no asset for it, which is the state
   `apply-add-asset` repairs later."
-  [db eid ctx attr val]
+  [eid ctx attr val]
   (cond
     (contains? plain-attr->overlay attr)
     (replace-attr-tx eid (plain-attr->overlay attr) val)
-
-    (= :touched attr)
-    (swap-slot-tx db eid val)
 
     (= :fills attr)
     (let [ids (overlay/fill-color-ref-ids val)]
@@ -452,25 +438,25 @@
                           (cp/decode-shape-attrs)
                           (dissoc :type))]
     (into []
-          (mapcat (fn [[attr val]] (set-attr-tx db eid ctx attr val)))
+          (mapcat (fn [[attr val]] (set-attr-tx eid ctx attr val)))
           modifications)))
 
 (defn- set-op-tx
   "Transaction data for one operation on `eid`, over the four members of
   `app.common.files.changes/schema:operation`.
 
-  `:set` and `:assign` write attributes and `:set-touched` writes the
-  swap slot the overlay indexes. `:set-remote-synced` is a no-op here:
-  it writes `:remote-synced` on a shape inside a component copy, and no
-  overlay attribute carries that name. The Ladybug shape tables do carry
-  the column, because `app.graph.schema.nodes` derives one per key of
-  the shape schema, so the same operation is a real gap on that tier and
+  `:set` and `:assign` write attributes. `:set-touched` and
+  `:set-remote-synced` are no-ops here: they write `:touched` and
+  `:remote-synced` on a shape inside a component copy, and no overlay
+  attribute carries either name. The Ladybug shape tables do carry the
+  columns, because `app.graph.schema.nodes` derives one per key of the
+  shape schema, so the same operations are a real gap on that tier and
   none on this one."
-  [db eid ctx {:keys [type attr val touched value]}]
+  [db eid ctx {:keys [type attr val value]}]
   (case type
-    :set               (set-attr-tx db eid ctx attr val)
+    :set               (set-attr-tx eid ctx attr val)
     :assign            (assign-op-tx db eid ctx value)
-    :set-touched       (swap-slot-tx db eid touched)
+    :set-touched       nil
     :set-remote-synced nil
     nil))
 
@@ -571,13 +557,15 @@
   is an applied change rather than a skip, because the fold still equals a
   rebuild of the changed document, and a skip would mark the index stale
   for good."
-  [db {:keys [parent-id shapes index after-shape allow-altering-copies syncing] :as change}]
+  [db {:keys [parent-id shapes index after-shape allow-altering-copies
+              restore-component-nesting syncing] :as change}]
   (let [ceid (queries/container-eid db (change-container-id change))
         peid (when ceid (queries/shape-eid db ceid parent-id))]
     (if-not peid
       (skip db :missing-parent)
       (let [objects (container-objects db ceid)
             flags   {:allow-altering-copies allow-altering-copies
+                     :restore-component-nesting restore-component-nesting
                      :syncing syncing}]
         (if-not (and (seq shapes)
                      (every? #(cp/valid-move? objects parent-id % flags) shapes))
@@ -728,20 +716,33 @@
           (overlay/container-entities eid component-id objects ctx))))
 
 (defn- apply-mod-component
-  "Mirror of `ctkl/mod-component`, including its sharpest edge: a
-  `:mod-component` without `:objects` dissocs the component's own copy,
-  so the overlay drops the component container either way and rebuilds it
-  only when the change carries objects."
-  [db {:keys [id objects] :as change}]
-  (if-let [eid (d/entid db [:component/id id])]
-    (let [tx  (-> (component-attrs-tx eid change)
+  "Mirror of `process-change :mod-component` -> `ctkl/mod-component`. An
+  absent `:objects` key leaves the component's own copy alone. An explicit
+  `nil` drops the copy, and a map replaces it.
+
+  With `:only-modified-at`, the document ignores every other field the
+  change carries, and the overlay does not index `:modified-at`, so the
+  change writes no datom. `:removed-attrs` names annotation and variant
+  attributes, which the overlay does not index either."
+  [db {:keys [id objects only-modified-at] :as change}]
+  (let [eid (d/entid db [:component/id id])]
+    (cond
+      (nil? eid)
+      (skip db :missing-component)
+
+      only-modified-at
+      (ok db)
+
+      :else
+      (let [tx  (cond-> (component-attrs-tx eid change)
+                  (contains? change :objects)
                   (into (clear-component-container-tx db eid))
-                  (cond-> (some? objects)
-                    (into (component-container-tx db eid id objects))))
-          db' (cond-> db (seq tx) (d/db-with tx))
-          db' (cond-> db' (some? objects) (with-renumber eid))]
-      (ok (with-component-reresolved db' id)))
-    (skip db :missing-component)))
+
+                  (some? objects)
+                  (into (component-container-tx db eid id objects)))
+            db' (cond-> db (seq tx) (d/db-with tx))
+            db' (cond-> db' (some? objects) (with-renumber eid))]
+        (ok (with-component-reresolved db' id))))))
 
 (defn- entity-shape-attrs
   "The indexed attrs of a live shape entity, as assertable values (asset
@@ -759,7 +760,6 @@
       (some? (:shape/component-id ent))   (assoc :shape/component-id (:shape/component-id ent))
       (some? (:shape/component-file ent)) (assoc :shape/component-file (:shape/component-file ent))
       (some? (:shape/shape-ref ent))      (assoc :shape/shape-ref (:shape/shape-ref ent))
-      (some? (:shape/swap-slot ent))      (assoc :shape/swap-slot (:shape/swap-slot ent))
       (seq (:shape/fill-color ent))       (assoc :shape/fill-color (many-ids (:shape/fill-color ent)))
       (seq (:shape/stroke-color ent))     (assoc :shape/stroke-color (many-ids (:shape/stroke-color ent)))
       (seq (:shape/text-color ent))       (assoc :shape/text-color (many-ids (:shape/text-color ent)))

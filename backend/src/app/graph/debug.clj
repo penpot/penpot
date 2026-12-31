@@ -387,7 +387,6 @@
                     (into (ref-edges db :token/set "IsChildOf"))
                     (into (rule-edges db 'instance-of "IsInstanceOf"))
                     (into (rule-edges db 'refers-to "RefersTo"))
-                    (into (rule-edges db 'fills-swap-slot "FillsSwapSlot"))
                     (into (ref-edges db :shape/fill-color "UsesColor"))
                     (into (ref-edges db :shape/stroke-color "UsesColor"))
                     (into (ref-edges db :shape/text-color "UsesColor"))

@@ -135,8 +135,8 @@
   - :comp-2 is deleted through a raw :del-component change, so its record
     keeps the main-instance subtree in its own :objects;
   - :comp-a/:comp-b/:comp-c model a variant swap: the copy of :comp-c
-    carries a nested instance of :comp-a which is swapped for :comp-b,
-    seeding the swapped-in head with a swap slot;
+    carries a nested instance of :comp-a which is swapped for :comp-b, so
+    the swapped-in head refers to the main shape whose place it takes;
   - two token sets hold four tokens; three are applied to shapes, one of
     them under two attributes, and one applied name the lib never defines;
   - page 2 holds one rect referencing a library colour.
@@ -552,48 +552,28 @@
                    (pr-str (nth intervals j)) " partially overlap"))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-;; swap slots
+;; swapped heads
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(t/deftest fills-swap-slot-matches-swap-slot-entries
-  ;; beadpot:tests/graph/transform/test_variants.py::test_fills_swap_slot_count_matches_fixture
-  ;; and ::test_fills_swap_slot_id_matches_touched_entry
-  ;; Oracle: `ctk/get-swap-slot` over the document. The swapped-in nested
-  ;; copy root carries the replaced shape's id as its swap slot; the overlay
-  ;; surfaces exactly one FillsSwapSlot per document swap-slot entry whose
-  ;; target resolves. beadpot's test_swap_slot_entries_stripped_from_touched
-  ;; is vacuous here: the overlay never stores :touched, so there is nothing
-  ;; to strip.
+(t/deftest a-swapped-head-refers-to-the-main-shape-it-replaces
+  ;; Oracle: `ctk/swapped?` over the document. A swap marks the head with
+  ;; an override group and keeps the position it takes in `:shape-ref`, so
+  ;; the `refers-to` rule answers which main shape the head replaces.
   (let [{:keys [data db]} (semantic-fixture)
-        pairs (d/q '[:find ?sid ?sslot ?tid
-                     :in $ %
-                     :where
-                     (on-page ?s)
-                     (fills-swap-slot ?s ?t)
-                     (on-page ?t)
-                     [?s :shape/id ?sid]
-                     [?s :shape/swap-slot ?sslot]
-                     [?t :shape/id ?tid]]
-                   db queries/rules)
-        slots (for [[_cid objects] (document-containers data)
-                    shape (vals objects)
-                    :let [slot (ctk/get-swap-slot shape)]
-                    :when (some? slot)]
-                [(:id shape) slot])]
-
-    ;; the count matches the swap-slot entries the helper finds
-    (t/is (= (count slots) (count pairs)))
-
-    ;; one swapped-in head, one slot, one edge
-    (t/is (= 1 (count pairs)))
-
-    (doseq [[sid sslot tid] pairs]
-      ;; the slot names the replaced shape: source and target differ, and
-      ;; the target is a shape on a page
-      (t/is (= sslot tid))
-      (t/is (not= sid tid))
-      (t/is (= (thi/id :swapped-b) sid))
-      (t/is (= (thi/id :nested-a) tid)))))
+        swapped (into #{}
+                      (comp (mapcat (fn [[_cid objects]] (vals objects)))
+                            (filter ctk/swapped?)
+                            (map :id))
+                      (document-containers data))
+        targets (d/q '[:find [?tid ...]
+                       :in $ % ?sid
+                       :where
+                       [?s :shape/id ?sid]
+                       (refers-to ?s ?t)
+                       [?t :shape/id ?tid]]
+                     db queries/rules (thi/id :swapped-b))]
+    (t/is (= #{(thi/id :swapped-b)} swapped))
+    (t/is (= [(thi/id :nested-a)] targets))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; tokens
@@ -835,7 +815,7 @@
   ;; so the parity fn itself is pinned: page shapes minus root frames,
   ;; pages, and live components. 22 page shapes + 2 pages + 4 live
   ;; components = 28 IsChildOf; 8 on-page instance heads against live
-  ;; components; 1 on-page swap slot. `:refers-to` now counts the
+  ;; components. `:refers-to` now counts the
   ;; builder-resolved page->page references (the `refers-to` rule scoped
   ;; to page shapes on both sides), not id-join pairs: the derivation
   ;; below reads `ctf/find-ref-shape`'s answer per copy shape and keeps
@@ -847,7 +827,6 @@
         page-shapes (remove #(= uuid/zero (:id %))
                             (mapcat #(vals (:objects %)) pages))
         live-comps  (ctkl/components-seq data)
-        shape-on-page? (fn [id] (some #(contains? (:objects %) id) pages))
         page-container? (fn [cid] (contains? (:pages-index data) cid))
         live-head?  (fn [shape]
                       (some (fn [component]
@@ -859,16 +838,12 @@
                      :is-instance-of  (count (filter live-head? page-shapes))
                      :refers-to       (count (filter (fn [[_scid _sid tcid _tid]]
                                                        (page-container? tcid))
-                                                     (oracle-refs data)))
-                     :fills-swap-slot (count (filter #(let [slot (ctk/get-swap-slot %)]
-                                                        (and slot (shape-on-page? slot)))
-                                                     page-shapes))}]
+                                                     (oracle-refs data)))}]
 
     (t/is (= derived (queries/ladybug-parity-counts db)))
     (t/is (= {:is-child-of     28
               :is-instance-of  8
-              :refers-to       6
-              :fills-swap-slot 1}
+              :refers-to       6}
              (queries/ladybug-parity-counts db)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

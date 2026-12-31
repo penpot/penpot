@@ -47,7 +47,6 @@
   same code moves to the browser worker as a `.cljc` rename when the
   mirror experiment lands, which is the point of choosing datascript."
   (:require
-   [app.common.types.component :as ctk]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
    [app.common.types.text :as txt]
@@ -56,7 +55,7 @@
    [datascript.core :as d]))
 
 (def schema-version
-  "penpot-relation-overlay-2")
+  "penpot-relation-overlay-3")
 
 (def token-attr
   "The overlay attribute carrying one applied-token property:
@@ -107,7 +106,6 @@
    :shape/component-id   {:db/index true}
    :shape/component-file {:db/index true}
    :shape/shape-ref    {:db/index true}
-   :shape/swap-slot    {:db/index true}
    ;; the builder-resolved reference edge: ctf/find-ref-shape's answer
    :shape/refers-to    {:db/valueType :db.type/ref}
    ;; the sibling ordinal: each shape's position in its parent's `:shapes`
@@ -190,8 +188,8 @@
 ;; These read exactly the attributes Penpot's own code reads: fill and
 ;; stroke color refs as `app.common.types.color/stroke->color` does,
 ;; typography refs from text content nodes as
-;; `app.common.types.typography` does via `txt/node-seq`, swap slots via
-;; `ctk/get-swap-slot`. None of the predicates is reimplemented.
+;; `app.common.types.typography` does via `txt/node-seq`. None of the
+;; predicates is reimplemented.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn fill-color-ref-ids
@@ -347,14 +345,12 @@
 (defn shape-attrs
   "The plain indexed attributes of one shape (no identity, no topology)."
   [shape]
-  (let [swap-slot (ctk/get-swap-slot shape)]
-    (cond-> (merge {:shape/type (:type shape)}
-                   (shape-token-attrs (:applied-tokens shape)))
-      (some? (:name shape))           (assoc :shape/name (:name shape))
-      (some? (:component-id shape))   (assoc :shape/component-id (:component-id shape))
-      (some? (:component-file shape)) (assoc :shape/component-file (:component-file shape))
-      (some? (:shape-ref shape))      (assoc :shape/shape-ref (:shape-ref shape))
-      (some? swap-slot)               (assoc :shape/swap-slot swap-slot))))
+  (cond-> (merge {:shape/type (:type shape)}
+                 (shape-token-attrs (:applied-tokens shape)))
+    (some? (:name shape))           (assoc :shape/name (:name shape))
+    (some? (:component-id shape))   (assoc :shape/component-id (:component-id shape))
+    (some? (:component-file shape)) (assoc :shape/component-file (:component-file shape))
+    (some? (:shape-ref shape))      (assoc :shape/shape-ref (:shape-ref shape))))
 
 (defn shape-entity
   "Entity map for one shape of one container.

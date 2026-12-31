@@ -9,8 +9,8 @@
 
   **The relation vocabulary is a rule set, not raw clauses**
   (docs.local/graph/20260820-report-graph-overlay-datascript.md).
-  `child-of`, `descendant-of`, `instance-of`, `refers-to`,
-  `fills-swap-slot` and `uses-token` are named once here, implemented per
+  `child-of`, `descendant-of`, `instance-of`, `refers-to`
+  and `uses-token` are named once here, implemented per
   engine and per encoding, and every consumer query and every backported
   beadpot assertion is written against the rules only. The encodings can
   change under a rule without a consumer noticing: `refers-to` reads a
@@ -89,16 +89,10 @@
       [?c :component/id ?cid]
       (not [?c :component/deleted true])]
 
-     ;; RefersTo: the reference ctf/find-ref-shape resolved at build time
+     ;; RefersTo: the reference ctf/find-ref-shape resolved at build time.
+     ;; A swapped copy head refers to the main shape whose place it takes
      [(refers-to ?s ?t)
       [?s :shape/refers-to ?t]]
-
-     ;; FillsSwapSlot: the swapped-in shape names the replaced slot
-     [(fills-swap-slot ?s ?t)
-      [?s :shape/swap-slot ?slot]
-      [?t :shape/id ?slot]
-      [?s :shape/id ?sid]
-      [(not= ?sid ?slot)]]
 
      ;; UsesColor: the per-source attributes reunited
      [(uses-color ?s ?col)
@@ -376,8 +370,6 @@
    :is-instance-of  (count (d/q '[:find ?s ?c :in $ % :where (instance-of ?s ?c)]
                                 db rules))
    :refers-to       (attr-count db :shape/refers-to)
-   :fills-swap-slot (count (d/q '[:find ?s ?t :in $ % :where (fills-swap-slot ?s ?t)]
-                                db rules))
    :uses-color      (+ (attr-count db :shape/fill-color)
                        (attr-count db :shape/stroke-color)
                        (attr-count db :shape/text-color))
@@ -425,14 +417,7 @@
                                    (on-page ?s)
                                    (refers-to ?s ?t)
                                    (on-page ?t)]
-                                 db rules))
-     :fills-swap-slot (count (d/q '[:find ?s ?t
-                                    :in $ %
-                                    :where
-                                    (on-page ?s)
-                                    (fills-swap-slot ?s ?t)
-                                    (on-page ?t)]
-                                  db rules))}))
+                                 db rules))}))
 
 (defn component-main-instances
   "[component-id main-instance-page main-instance-id] for every live

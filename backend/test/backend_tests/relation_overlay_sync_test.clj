@@ -62,7 +62,6 @@
 (def ^:private color-id      #uuid "00000000-0000-0000-0000-0000000000d1")
 (def ^:private token-set-id  #uuid "00000000-0000-0000-0000-0000000000d2")
 (def ^:private token-id      #uuid "00000000-0000-0000-0000-0000000000d3")
-(def ^:private swap-slot-id  #uuid "00000000-0000-0000-0000-000000005571")
 (def ^:private color2-id     #uuid "00000000-0000-0000-0000-0000000000d4")
 (def ^:private typ-id        #uuid "00000000-0000-0000-0000-0000000000d5")
 (def ^:private token-set2-id #uuid "00000000-0000-0000-0000-0000000000d6")
@@ -127,16 +126,12 @@
                                     :type :border-radius
                                     :value "4")}))))
 
-(def ^:private swap-slot-kw
-  (keyword (str "swap-slot-" swap-slot-id)))
-
 (def ^:private changes
   "One change of every type the sync path claims to support, in the order
   an editing session would emit them, and every indexed attribute at least
   once: topology (add, reparent, reorder, delete a subtree), the
   `:mod-obj` set ops
-  with their asset refs (`app.graph.relation-overlay.sync/set-attr-tx`), a touched
-  swap slot on a shape inside a copy (`ctk/get-swap-slot`), a copy
+  with their asset refs (`app.graph.relation-overlay.sync/set-attr-tx`), a copy
   child's `:shape-ref` repointed at another main shape (the resolved
   `:shape/refers-to` must follow), the whole component lifecycle from add
   to purge, and then the library tiers: colour, typography and the six
@@ -294,10 +289,10 @@
    {:type :mod-obj :page-id page-id :id copy-child-id
     :operations [{:type :set-remote-synced :remote-synced true}]}
 
-   ;; a swap slot on a shape inside the copy: only the slot is indexed,
-   ;; and only because `ctk/get-swap-slot` extracts it
+   ;; override groups on a shape inside the copy: a no-op for this tier,
+   ;; because no overlay attribute carries `:touched`
    {:type :mod-obj :page-id page-id :id copy-root-id
-    :operations [{:type :set-touched :touched #{swap-slot-kw}}]}
+    :operations [{:type :set-touched :touched #{:name-group}}]}
 
    {:type :mod-component :id comp-id :name "Fixture component, renamed"}
 
@@ -492,7 +487,6 @@
             :shape/component-file  (:shape/component-file ent)
             :shape/shape-ref       (:shape/shape-ref ent)
             :shape/refers-to       (ref-key keymap (:shape/refers-to ent))
-            :shape/swap-slot       (:shape/swap-slot ent)
             :shape/parent          (ref-key keymap (:shape/parent ent))
             ;; the sibling ordinal is authored and comparable between the
             ;; two paths, unlike the intervals below, so it is compared
@@ -596,7 +590,7 @@
    ;; components
    :add-component     {:coverage :covered :why "the component record"}
    :mod-component     {:coverage :covered
-                       :why "the record, and the component's own container copy when the change carries objects"}
+                       :why "the record, and the component's own container copy when the change carries an `:objects` key; a change marked `:only-modified-at` writes no datom"}
    :del-component     {:coverage :covered
                        :why "the deleted flag and the main-instance snapshot a soft delete stores"}
    :restore-component {:coverage :covered
@@ -656,8 +650,8 @@
                        :why "the attributes the overlay indexes, and nil for the rest by design"}
    :assign            {:coverage :covered
                        :why "decoded against the shape's stored `:shape/type` and replayed as one `:set` per attribute"}
-   :set-touched       {:coverage :covered
-                       :why "only the swap slot `ctk/get-swap-slot` extracts is indexed, and the mirror writes it"}
+   :set-touched       {:coverage :no-op
+                       :why "it writes `:touched`, and no overlay attribute carries that name; the Ladybug shape tables do carry the column"}
    :set-remote-synced {:coverage :no-op
                        :why "it writes `:remote-synced`, and no overlay attribute carries that name; the Ladybug shape tables do carry the column"}})
 
@@ -715,7 +709,6 @@
     :shape/component-id        [[:operation :component-id]]
     :shape/component-file      [[:operation :component-file]]
     :shape/shape-ref           [[:operation :shape-ref]]
-    :shape/swap-slot           [[:operation :touched]]
     :shape/fill-color          [[:operation :fills]]
     :shape/stroke-color        [[:operation :strokes]]
     :shape/text-color          [[:operation :content]]
@@ -1218,6 +1211,29 @@
           "and with it both indexes follow the move the document makes")
     (t/is (= (normal-form (:folded allowed)) (normal-form (:rebuilt allowed))))))
 
+(t/deftest a-move-that-restores-a-component-nesting-follows-its-flag
+  ;; `restore-component-nesting` is what an undo carries to put back a
+  ;; nesting the document already had. The copy under its own main is such
+  ;; a nesting: refused without the flag, followed with it, on both paths.
+  (let [change  (fn [flags]
+                  (conj with-a-copy-on-the-page
+                        (merge {:type :mov-objects :page-id page-id
+                                :parent-id comp-root-id :shapes [copy-root-id]
+                                :allow-altering-copies true}
+                               flags)))
+        refused (fold-and-rebuild (change {}))
+        allowed (fold-and-rebuild (change {:restore-component-nesting true}))]
+    (t/is (= [uuid/zero uuid/zero]
+             [(parent-shape-id (:folded refused) page-id copy-root-id)
+              (parent-shape-id (:rebuilt refused) page-id copy-root-id)])
+          "without the flag the nesting loop refuses the move")
+    (t/is (= (normal-form (:folded refused)) (normal-form (:rebuilt refused))))
+    (t/is (= [comp-root-id comp-root-id]
+             [(parent-shape-id (:folded allowed) page-id copy-root-id)
+              (parent-shape-id (:rebuilt allowed) page-id copy-root-id)])
+          "and with it both indexes follow the move the document makes")
+    (t/is (= (normal-form (:folded allowed)) (normal-form (:rebuilt allowed))))))
+
 (t/deftest one-invalid-shape-moves-none-of-the-shapes-with-it
   ;; The half a per-shape mirror cannot see: the gate is all-or-nothing for
   ;; the change, so the frame that may not land under its own descendant
@@ -1293,6 +1309,39 @@
           "the walk must return on a cyclic index")
     (t/is (= [circ sub] walked)
           "and name each shape of the cycle once")))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+;; component records
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(t/deftest mod-component-only-modified-at-ignores-the-other-fields
+  ;; A stale session touches a main with the fields it still holds. The
+  ;; document applies `:modified-at` alone, so the name must survive.
+  (let [touch  {:type :mod-component
+                :id comp-id
+                :modified-at (ct/inst "2026-01-03T00:00:00Z")
+                :only-modified-at true
+                :name "Outdated"}
+        {:keys [folded rebuilt skipped]}
+        (fold-and-rebuild (conj with-a-copy-on-the-page touch))]
+    (t/is (empty? skipped))
+    (t/is (= "Fixture component"
+             (:component/name (d/entity folded [:component/id comp-id]))))
+    (t/is (= (normal-form folded) (normal-form rebuilt)))))
+
+(t/deftest mod-component-without-objects-keeps-the-copy-of-a-deleted-component
+  ;; `ctkl/mod-component` reads an absent `:objects` key as "leave the
+  ;; stored shapes alone", so a rename of a deleted component must keep
+  ;; the main-instance copy the deletion stored.
+  (let [{:keys [folded rebuilt skipped]}
+        (fold-and-rebuild (conj with-a-copy-on-the-page
+                                {:type :del-component :id comp-id}
+                                {:type :mod-component :id comp-id :name "Renamed"}))]
+    (t/is (empty? skipped))
+    (t/is (some? (queries/shape-eid folded
+                                    (queries/container-eid folded comp-id)
+                                    comp-root-id)))
+    (t/is (= (normal-form folded) (normal-form rebuilt)))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; the staleness gate
@@ -1473,9 +1522,9 @@
           (str "operations with no row: " (pr-str (set/difference dispatched rows))
                "; rows naming no operation: " (pr-str (set/difference rows dispatched)))))
   (t/is (every? (comp string? :why val) operation-coverage))
-  (t/is (= #{:set :assign :set-touched} (types-with operation-coverage :covered))
-        "the three operations that reach an overlay attribute")
-  (t/is (= #{:set-remote-synced} (types-with operation-coverage :no-op))))
+  (t/is (= #{:set :assign} (types-with operation-coverage :covered))
+        "the two operations that reach an overlay attribute")
+  (t/is (= #{:set-touched :set-remote-synced} (types-with operation-coverage :no-op))))
 
 (t/deftest every-declared-shape-attribute-names-its-writer
   ;; The third filter, and the one that fails by name: a shape attribute
