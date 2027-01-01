@@ -53,7 +53,8 @@
   each object change)"
   [page-id]
   (l/derived (fn [fdata]
-               (let [page (dsh/get-page fdata page-id)]
+               ;; nil while the page is still downloading
+               (when-let [page (dsh/get-page fdata page-id)]
                  (-> page
                      (assoc :empty? (ctp/is-empty? page))
                      (dissoc :objects))))
@@ -250,6 +251,22 @@
 
 ;; --- Page Item Wrapper
 
+(mf/defc pending-page-item*
+  "Placeholder for a page that has not arrived yet; selecting it opens the
+  page as soon as it does."
+  {::mf/private true}
+  [{:keys [page-id]}]
+  (let [on-click (mf/use-fn
+                  (mf/deps page-id)
+                  #(st/emit! (dcm/go-to-workspace :page-id page-id)))]
+    [:li {:class (stl/css :page-item)
+          :on-click on-click}
+     [:div {:class (stl/css :page-item-body)
+            :data-testid (dm/str "page-" page-id)}
+      [:div {:class (stl/css :page-item-icon)}
+       [:> icon* {:icon-id i/document :size "s"}]]
+      [:span {:class (stl/css :page-item-label)} (tr "labels.loading")]]]))
+
 (mf/defc page-item-wrapper*
   {::mf/private true
    ::mf/wrap-props false}
@@ -257,12 +274,14 @@
   (let [page-ref (mf/with-memo [page-id]
                    (make-page-ref page-id))
         page     (mf/deref page-ref)]
-    [:> page-item* {:page page
-                    :index index
-                    :current-page-id current-page-id
-                    :is-deletable is-deletable
-                    :is-selected is-selected
-                    :is-editing is-editing}]))
+    (if (some? page)
+      [:> page-item* {:page page
+                      :index index
+                      :current-page-id current-page-id
+                      :is-deletable is-deletable
+                      :is-selected is-selected
+                      :is-editing is-editing}]
+      [:> pending-page-item* {:page-id page-id}])))
 
 ;; --- Pages List
 

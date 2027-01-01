@@ -14,6 +14,7 @@
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.repo :as rp]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.store :as st]
    [app.util.object :as obj]
    [beicon.v2.core :as rx]
@@ -347,6 +348,9 @@
 
       (not (dm/get-in state [:permissions :can-edit]))
       "because you cannot edit this file"
+
+      (dwpp/loading? state (:current-file-id state))
+      "while the file is still loading"
 
       (some? (:preview-id wglobal))
       "while a version is being previewed"

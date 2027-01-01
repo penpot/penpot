@@ -27,6 +27,7 @@
    [app.main.data.workspace.fix-deleted-fonts :as fdf]
    [app.main.data.workspace.layout :as layout]
    [app.main.data.workspace.libraries :as dwl]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.thumbnails :as dwth]
    [app.main.errors]
    [app.main.features :as features]
@@ -113,8 +114,19 @@
 
   (ptk/reify ::initialize-page
     ptk/WatchEvent
-    (watch [_ state _]
-      (if (dsh/lookup-page state file-id page-id)
+    (watch [_ state stream]
+      (cond
+        ;; The page is still downloading: initialize it when it arrives
+        (dwpp/pending-page? state file-id page-id)
+        (->> stream
+             (rx/filter (ptk/type? ::dwpp/page-loaded))
+             (rx/filter #(= page-id (deref %)))
+             (rx/take 1)
+             (rx/observe-on :async)
+             (rx/map (fn [_] (initialize-page file-id page-id :wait-paint? wait-paint?)))
+             (rx/take-until (rx/filter (ptk/type? ::finalize-page) stream)))
+
+        (dsh/lookup-page state file-id page-id)
         (rx/concat
          (rx/of (initialize-page* file-id page-id)
                 (fdf/fix-deleted-fonts-for-page file-id page-id
@@ -132,6 +144,7 @@
            (when (not (:workspace-visited props))
              (rx/of (select-frame-tool file-id page-id)))))
 
+        :else
         ;; NOTE: this redirect is necessary for cases where user
         ;; explicitly passes an non-existing page-id on the url
         ;; params, so on check it we can detect that there are no data

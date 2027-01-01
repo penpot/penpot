@@ -24,6 +24,7 @@
    [app.main.data.workspace.reflow :as wrf]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.tokens.correction :as-alias dwtc]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.repo :as rp]
@@ -524,6 +525,7 @@
       ptk/UpdateEvent
       (update [_ state]
         (if-let [file (and (nil? (get-active-session state :restore))
+                           (not (dwpp/loading? state (:current-file-id state)))
                            (dsh/lookup-file state))]
           (let [versions (:workspace-versions state)
                 current  (get-active-session state :preview)

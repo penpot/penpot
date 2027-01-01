@@ -10,6 +10,7 @@
    [app.common.logging :as log]
    [app.main.data.profile :as du]
    [app.main.data.workspace.layout :as dwl]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [beicon.v2.core :as rx]
    [potok.v2.core :as ptk]))
 
@@ -79,7 +80,10 @@
     (update [_ state]
       (if (dm/get-in state [:workspace-global :persistence-lock])
         (assoc-in state [:workspace-global :persistence-lock :read-only?] read-only?)
-        (update state :workspace-global assoc :read-only? read-only?)))
+        ;; Edits stay refused while pages are still downloading
+        (update state :workspace-global assoc :read-only?
+                (or read-only?
+                    (dwpp/loading? state (:current-file-id state))))))
 
     ptk/WatchEvent
     (watch [_ _ _]

@@ -32,7 +32,8 @@
                      (dwc/set-workspace-read-only false))))
         render-context-lost? (mf/deref refs/render-context-lost?)
         save-locked?         (some? (mf/deref refs/persistence-lock))
-        persistence          (mf/deref refs/persistence)]
+        persistence          (mf/deref refs/persistence)
+        pages-pending?       (mf/deref refs/workspace-pages-pending?)]
     [:div {:class (stl/css-case :viewport-actions true
                                 :viewport-actions-save-failed save-locked?)}
      [:div {:class (stl/css :viewport-actions-container)}
@@ -59,7 +60,7 @@
         [:> button* {:variant "primary" :on-click (fn [] (js/location.reload))}
          (tr "workspace.top-bar.webgl-context-lost.reload")]
 
-        :else
+        (not pages-pending?)
         [:> button* {:on-click on-close}
          (tr "workspace.top-bar.read-only.done")])]]))
 

@@ -7,6 +7,7 @@
 (ns app.main.features.pointer-map
   "A frontend specific helpers for work with pointer-map feature"
   (:require
+   [app.common.data :as d]
    [app.common.logging :as log]
    [app.common.transit :as t]
    [app.main.repo :as rp]
@@ -40,21 +41,42 @@
                         (rx/throw cause)))))
      (rx/of kv))))
 
-(defn resolve-file
-  [{:keys [id data] :as file}]
-  (letfn [(resolve-pointers [coll]
-            (->> (rx/from (seq coll))
-                 (rx/merge-map (partial resolve-pointer id))
-                 (rx/reduce conj {})))]
+(defn resolve-pages
+  "Resolves the pages of a pages index one after another, emitting a
+  `[page-id page]` pair for each. The `gap-ms` pause before every page
+  lets the browser paint and handle input between two decodes."
+  [file-id pages-index gap-ms]
+  (->> (seq pages-index)
+       (map (fn [page]
+              (->> (rx/of page)
+                   (rx/delay gap-ms)
+                   (rx/merge-map (partial resolve-pointer file-id)))))
+       (apply rx/concat)))
 
-    (->> (rx/zip (resolve-pointers data)
-                 (resolve-pointers (:pages-index data)))
-         (rx/take 1)
-         (rx/map (fn [[data pages-index]]
-                   (let [data (assoc data :pages-index pages-index)
-                         pending (concat (unresolved-pointers data)
-                                         (unresolved-pointers pages-index))]
-                     (when (seq pending)
-                       (throw (ex-info "unresolved file fragments after resolve"
-                                       {:file-id id :keys pending})))
-                     (assoc file :data data)))))))
+(defn resolve-file
+  "Resolves every pointer of the file data. When `page-ids` is given only
+  those pages are resolved and the other unresolved ones are left out of
+  the pages index."
+  ([file]
+   (resolve-file file nil))
+  ([{:keys [id data] :as file} page-ids]
+   (letfn [(resolve-pointers [coll]
+             (->> (rx/from (seq coll))
+                  (rx/merge-map (partial resolve-pointer id))
+                  (rx/reduce conj {})))]
+     (let [pages-index (:pages-index data)
+           wanted      (if page-ids
+                         (into (d/removem (comp t/pointer? val) pages-index)
+                               (select-keys pages-index page-ids))
+                         pages-index)]
+       (->> (rx/zip (resolve-pointers data)
+                    (resolve-pointers wanted))
+            (rx/take 1)
+            (rx/map (fn [[data resolved]]
+                      (let [data    (assoc data :pages-index resolved)
+                            pending (concat (unresolved-pointers (dissoc data :pages-index))
+                                            (unresolved-pointers resolved))]
+                        (when (seq pending)
+                          (throw (ex-info "unresolved file fragments after resolve"
+                                          {:file-id id :keys pending})))
+                        (assoc file :data data)))))))))

@@ -77,6 +77,7 @@
    [frontend-tests.data.workspace-nudge-test]
    [frontend-tests.data.workspace-pages-test]
    [frontend-tests.data.workspace-path-edition-test]
+   [frontend-tests.data.workspace-pending-pages-test]
    [frontend-tests.data.workspace-position-data-test]
    [frontend-tests.data.workspace-reflow-test]
    [frontend-tests.data.workspace-remote-cascade-test]
@@ -449,6 +450,7 @@
    'frontend-tests.data.workspace-nudge-test
    'frontend-tests.data.workspace-pages-test
    'frontend-tests.data.workspace-path-edition-test
+   'frontend-tests.data.workspace-pending-pages-test
    'frontend-tests.data.workspace-position-data-test
    'frontend-tests.data.workspace-reflow-test
    'frontend-tests.data.workspace-remote-cascade-test

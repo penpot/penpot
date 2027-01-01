@@ -26,6 +26,7 @@
    [app.main.data.workspace.layout :as dwly]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.pages :as-alias dwpg]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.tokens.application :as dwta]
    [app.main.repo :as rp]
@@ -490,7 +491,11 @@
                          (if library-change
                            (library-effects previous file-id changes (not repaired))
                            (rx/empty))))]
-          (rx/of (dps/apply-remote-message msg effects)))
+          ;; A change may touch a page that has not arrived yet, so it
+          ;; waits for the whole file
+          (if (dwpp/loading? state file-id)
+            (rx/of (dwpp/queue-change file-id msg))
+            (rx/of (dps/apply-remote-message msg effects))))
         (rx/empty)))))
 
 (defn handle-file-deleted

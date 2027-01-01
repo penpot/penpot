@@ -26,6 +26,7 @@
    [app.main.data.persistence.replay :as replay]
    [app.main.data.workspace :as-alias dw]
    [app.main.data.workspace.tokens.lookup :as tlookup]
+   [app.main.data.workspace.pending-pages :as dwpp]
    [app.main.features :as features]
    [app.main.worker :as mw]
    [app.render-wasm.api :as wasm.api]
@@ -617,6 +618,8 @@
   [state file-id {:keys [ignore-save-lock] :as params}]
   (and (get-in state [:permissions :can-edit])
        (not (get-in state [:workspace-global :preview-id]))
+       ;; Pages that are still loading would miss the edit
+       (not (dwpp/loading? state file-id))
        (or ignore-save-lock (not (plk/locked? state)))
        (restore-allows-commit? state file-id (::derived-from params))))
 

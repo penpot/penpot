@@ -332,6 +332,11 @@
 (def workspace-page-objects
   (l/derived dsh/lookup-page-objects st/state identical?))
 
+(def workspace-pages-pending?
+  (l/derived (fn [state]
+               (boolean (seq (get-in state [:workspace-pending-pages :ids]))))
+             st/state))
+
 (def workspace-read-only?
   (l/derived :read-only? workspace-global))
 
