@@ -111,11 +111,19 @@
                  (swap! mock/rpc-calls conj {:cmd cmd :params params})
                  (rx/of nil))))))
 
+(defn- synced-library-ids
+  "The libraries the server was told the file synced with, in order."
+  []
+  (->> @mock/rpc-calls
+       (filter #(= :update-file-library-sync-status (:cmd %)))
+       (mapv (comp :library-id :params))))
+
 (defn- await-sync-status-sent
   "Wait for the request that tells the server the file synced with the
    library, which `sync-file` sends after a delay."
-  []
-  (await-until #(contains? (rpc-commands) :update-file-library-sync-status)))
+  ([] (await-sync-status-sent (cthi/id :library)))
+  ([library-id]
+   (await-until #(some #{library-id} (synced-library-ids)))))
 
 ;; ----- Which libraries need a sync
 
@@ -173,6 +181,98 @@
        (await (await-until #(= new-color (copy-fill))))
        (rx/dispose! sub)
        (t/is (= [::dwl/sync-file ::dwtp/propagate-workspace-tokens] @events))))))
+
+(t/deftest ^:async sync-dialog-stays-open-after-updating-the-main-of-another-component
+  (await
+   (mock/with-mocks*
+     {rp/cmd!   rpc-on-subscribe
+      rx/timer  mock/timer-mock}
+     (let [[library file] (library-and-file true)
+           library        (ctho/add-simple-component library :other-c :other-main :other-main-child)
+           file           (cthc/instantiate-component file :other-c :other-copy
+                                                      :library library
+                                                      :children-labels [:other-copy-child])]
+       (ftm/install-situation (-> (tm/make-situation file)
+                                  (tm/with-aux-files {(:id library) library})))
+       (await (ftm/await-step [(dwl/notify-sync-file)] 1000 sync-dialog-shown?))
+       (await (ftm/await-step [(dwl/update-component-sync (cthi/id :other-copy) (:id library))]))
+       (t/is (sync-dialog-shown?))
+       (t/is (= old-color (copy-fill)))
+       (t/testing "accepting it applies the pending update"
+         ((-> (notification) :accept :callback))
+         (await (await-until #(= new-color (copy-fill))))
+         (t/is (= new-color (copy-fill)))
+         (t/is (not (sync-dialog-shown?)))
+         (t/is (= :settled (await (await-sync-status-sent)))))))))
+
+(defn- second-library-and-file
+  "Another changed library, whose component :second-c has the copy
+   :second-copy in the returned `file`."
+  [file]
+  (let [library (-> (cthf/sample-file :second-library :is-shared true)
+                    (ctho/add-simple-component :second-c :second-main :second-main-child
+                                               :child-params {:fills (cths/sample-fills-color
+                                                                      :fill-color old-color)})
+                    (ctf/update-file-data
+                     #(assoc-in % [:components (cthi/id :second-c) :modified-at] component-changed-at))
+                    (assoc :synced-at synced-at
+                           :modified-at library-changed-at))
+        file    (cthc/instantiate-component file :second-c :second-copy
+                                            :library library
+                                            :children-labels [:second-copy-child])]
+    [(cths/update-shape library :second-main-child :fills (cths/sample-fills-color :fill-color new-color))
+     file]))
+
+(defn- second-copy-fill
+  []
+  (-> (cths/get-shape (ftm/current-file) :second-copy-child) :fills first :fill-color))
+
+(defn- install-with-two-libraries
+  "Install a file with copies of two changed libraries, and wait for the
+   notice that offers both updates."
+  []
+  (let [[library file]        (library-and-file true)
+        [second-library file] (second-library-and-file file)]
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library)        library
+                                                   (:id second-library) second-library})))
+    (ftm/await-step [(dwl/notify-sync-file)] 1000 sync-dialog-shown?)))
+
+(defn- update-library
+  "Update a single library, as the updates tab of the libraries dialog does,
+   and wait until the server knows."
+  [label]
+  (-> (ftm/await-step [(dwl/update-libraries (:id (ftm/current-file)) [(cthi/id label)])])
+      (.then #(await-sync-status-sent (cthi/id label)))))
+
+(t/deftest ^:async sync-dialog-stays-open-while-another-library-has-updates
+  (await
+   (mock/with-mocks*
+     {rp/cmd!   rpc-on-subscribe
+      rx/timer  mock/timer-mock}
+     (t/is (= :settled (await (install-with-two-libraries))))
+     (t/is (= :settled (await (update-library :library))))
+     (t/is (= new-color (copy-fill)))
+     (t/is (= old-color (second-copy-fill)))
+     (t/is (sync-dialog-shown?))
+     (t/testing "accepting it updates only the library left"
+       ((-> (notification) :accept :callback))
+       (t/is (= :settled (await (await-sync-status-sent (cthi/id :second-library)))))
+       (t/is (= new-color (second-copy-fill)))
+       (t/is (= [(cthi/id :library) (cthi/id :second-library)] (synced-library-ids)))
+       (t/is (not (sync-dialog-shown?)))))))
+
+(t/deftest ^:async sync-dialog-closes-once-each-library-is-updated-on-its-own
+  (await
+   (mock/with-mocks*
+     {rp/cmd!   rpc-on-subscribe
+      rx/timer  mock/timer-mock}
+     (t/is (= :settled (await (install-with-two-libraries))))
+     (t/is (= :settled (await (update-library :library))))
+     (t/is (= :settled (await (update-library :second-library))))
+     (t/is (= new-color (copy-fill)))
+     (t/is (= new-color (second-copy-fill)))
+     (t/is (not (sync-dialog-shown?))))))
 
 (t/deftest ^:async sync-dialog-dismiss-ignores-the-changes
   (await

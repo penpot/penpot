@@ -1421,6 +1421,27 @@
                restore))))
          (rx/take-until stopper-s))))
 
+(defn- remove-library-from-notice
+  "Stops offering `library-id` in the notice of pending updates, and closes
+  the notice when it offers no other library."
+  [library-id]
+  (letfn [(notice? [state]
+            (= :sync-dialog (dm/get-in state [:notification :tag])))]
+    (ptk/reify ::remove-library-from-notice
+      ptk/UpdateEvent
+      (update [_ state]
+        (cond-> state
+          (notice? state)
+          (update-in [:notification :data :library-ids]
+                     (fn [library-ids]
+                       (into [] (remove #{library-id}) library-ids)))))
+
+      ptk/WatchEvent
+      (watch [_ state _]
+        (when (and (notice? state)
+                   (empty? (dm/get-in state [:notification :data :library-ids])))
+          (rx/of (ntf/hide {:tag :sync-dialog})))))))
+
 (defn sync-file
   "Synchronize the given file from the given library. Walk through all
   shapes in all pages in the file that use some color, typography or
@@ -1430,8 +1451,9 @@
   If it's known that only one asset has changed, you can give its
   type and id, and only shapes that use it will be synced, thus avoiding
   a lot of unneeded checks. For components, the id can also be a set.
-  Only a sync of the whole library marks it as synced, so the updates of
-  its other assets are still offered."
+  Only a sync of the whole library marks it as synced and takes it off
+  the notice of pending updates, so the updates of its other assets are
+  still offered."
   ([file-id library-id]
    (sync-file file-id library-id nil nil))
   ([file-id library-id asset-type asset-id]
@@ -1447,14 +1469,15 @@
                    (uuid? asset-id)
                    (and (= :components asset-type)
                         (set? asset-id))))
-   (let [;; The sync date this sync replaced, if it replaced one
-         synced-at (volatile! ::unchanged)]
+   (let [whole-library? (and (not= file-id library-id)
+                             (nil? asset-type)
+                             (nil? asset-id))
+         ;; The sync date this sync replaced, if it replaced one
+         synced-at      (volatile! ::unchanged)]
      (ptk/reify ::sync-file
        ptk/UpdateEvent
        (update [_ state]
-         (if (and (not= file-id library-id)
-                  (nil? asset-type)
-                  (nil? asset-id)
+         (if (and whole-library?
                   (sync-source-current? state provenance)
                   (dch/restore-allows-commit? state file-id (::dch/derived-from provenance)))
            (do (vreset! synced-at (dm/get-in state [:files library-id :synced-at]))
@@ -1519,7 +1542,8 @@
                  refused         (volatile! false)
                  frontend-sync   (rx/of
                                   (set-updating-library false)
-                                  (ntf/hide {:tag :sync-dialog})
+                                  (when whole-library?
+                                    (remove-library-from-notice library-id))
                                   (when (seq (:redo-changes changes))
                                     (dwmp/commit-with-follow-up
                                      commit-changes
@@ -1546,7 +1570,7 @@
                                                                 (:redo-changes changes)
                                                                 ldata))
              (cond->> (wrf/with-pending :sync-file pending-ids frontend-sync)
-               (and (not= file-id library-id) (nil? asset-type) (nil? asset-id))
+               whole-library?
                ;; Subscribe to rejection before the sync emits any commits.
                ;; Start the flush timer only after those events are emitted.
                (rx/connect
@@ -1745,8 +1769,10 @@
                          (let [do-more-info
                                #(modal/show! :libraries-dialog {:starting-tab "updates" :file-id file-id})
 
+                               ;; The libraries updated one by one since
+                               ;; the notice opened are no longer in its data
                                do-update
-                               #(st/emit! (update-libraries file-id (map :id libraries-with-changes))
+                               #(st/emit! (update-libraries file-id (dm/get-in @st/state [:notification :data :library-ids]))
                                           (ntf/hide))
 
                                do-dismiss
@@ -1761,7 +1787,8 @@
                                      :callback do-dismiss}
                             :accept {:label (tr "workspace.updates.update")
                                      :callback do-update}
-                            :tag :sync-dialog))))))))))
+                            :tag :sync-dialog
+                            :data {:library-ids (mapv :id libraries-with-changes)}))))))))))
 
 (defn touch-components
   "Update the modified-at attribute of the components `ids` of the file
