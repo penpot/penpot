@@ -90,6 +90,7 @@
    [app.util.dom :as dom]
    [app.util.globals :as ug]
    [app.util.http :as http]
+   [app.util.i18n :refer [tr]]
    [app.util.perf :as perf]
    [app.util.storage :as storage]
    [app.util.timers :as tm]
@@ -528,10 +529,29 @@
               (dps/file-base-loaded file))))
 
       ptk/WatchEvent
-      (watch [_ _ _]
-        (if @compensation-skipped
-          (rx/of (dps/notify-kept-compensations))
-          (rx/empty))))))
+      (watch [_ state stream]
+        (rx/merge
+         (if @compensation-skipped
+           (rx/of (dps/notify-kept-compensations))
+           (rx/empty))
+         ;; The main bundle resolved; consume the metadata marker separately
+         ;; so notification failures cannot prevent the workspace from loading.
+         (if (and (= file-id (:current-file-id state))
+                  (get-in file [:metadata :tokens-source-fallback-notification]))
+           (->> (rp/cmd! :consume-tokens-source-fallback-notification {:file-id file-id})
+                (rx/mapcat
+                 (fn [{:keys [tokens-source-fallback-notification]}]
+                   (case tokens-source-fallback-notification
+                     :tokens-source-fallback-local
+                     (rx/of (ntf/info (tr "workspace.tokens.import-source-fallback-local")))
+                     :tokens-source-deactivated
+                     (rx/of (ntf/info (tr "workspace.tokens.import-source-deactivated")))
+                     (rx/empty))))
+                (rx/catch (constantly (rx/empty)))
+                (rx/take-until (rx/filter #(or (ptk/type? ::finalize-workspace %)
+                                               (ptk/type? ::initialize-workspace %))
+                                          stream)))
+           (rx/empty)))))))
 
 (declare clear-version-preview)
 (declare resume-plugin-restore)

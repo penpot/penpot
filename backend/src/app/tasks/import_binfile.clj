@@ -78,7 +78,11 @@
   [:map
    [:id         ::sm/uuid]
    [:name       :string]
-   [:candidates [:vector schema:candidate]]])
+   [:candidates [:vector schema:candidate]]
+   [:tokens-status-names {:optional true}
+    [:map {:closed true}
+     [:active-themes [:vector :string]]
+     [:active-sets [:vector :string]]]]])
 
 (def schema:resolution-entry
   "The libraries one imported file uses, split in the ones already linked

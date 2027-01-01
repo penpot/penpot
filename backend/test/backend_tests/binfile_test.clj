@@ -56,6 +56,7 @@
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
    [app.tasks.export-binfile :as export-job]
+   [app.tasks.import-binfile :as import-job]
    [app.util.events :as events]
    [backend-tests.helpers :as th]
    [backend-tests.storage-test :as stt]
@@ -6387,7 +6388,148 @@
 
     (let [result   (import-zip profile output)
           imported (bfc/get-file th/*system* (first (:file-ids result)))]
-      (t/is (nil? (cfo/get-tokens-source (:data imported)))))))
+      (t/is (nil? (cfo/get-tokens-source (:data imported))))
+      (t/is (ctos/tokens-status? (cfo/get-tokens-status (:data imported))))
+      (let [entry (first (get-in result [:resolution (:id imported) :pending]))]
+        (t/is (= (:id library) (:id entry)))
+        (t/is (= {:active-themes ["/test-theme"]
+                  :active-sets ["test-token-set"]}
+                 (:tokens-status-names entry)))))))
+
+
+
+(defn- prepare-manual-token-source-import
+  [profile & {:keys [own-tokens]}]
+  (let [{:keys [library file]} (prepare-file-with-tokens-lib profile)
+        output      (tmp/tempfile :suffix ".zip")
+        params      {:profile-id (:id profile)
+                     :project-id (:default-project-id profile)
+                     :is-shared true
+                     :name (:name library)}
+        provider    (th/create-file* 3 params)
+        tokenless   (th/create-file* 4 params)
+        set-id      (uuid/next)
+        theme-id    (uuid/next)
+        tokens-lib  (-> (ctob/make-tokens-lib)
+                        (ctob/add-set (ctob/make-token-set :id set-id :name "test-token-set"))
+                        (ctob/add-theme (ctob/make-token-theme :id theme-id
+                                                               :name "test-theme"
+                                                               :sets #{"test-token-set"}))
+                        (ctob/add-token set-id (ctob/make-token :id (uuid/next)
+                                                                :name "token-radius"
+                                                                :type :border-radius
+                                                                :value 10))
+                        (ctob/add-token set-id (ctob/make-token :id (uuid/next)
+                                                                :name "token-opacity"
+                                                                :type :opacity
+                                                                :value 0.7)))]
+    (when own-tokens
+      (update-file!
+       :file-id (:id file)
+       :profile-id (:id profile)
+       :changes [{:type :set-tokens-lib :tokens-lib tokens-lib}]))
+    (v3/export-files!
+     (assoc th/*system* ::bfc/file-ids #{(:id file)}
+            ::bfc/export-type :link-later
+            ::bfc/output (io/output-stream output)))
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+    (update-file!
+     :file-id (:id provider)
+     :profile-id (:id profile)
+     :changes (-> (pcb/empty-changes nil)
+                  (pcb/with-library-data (:data provider))
+                  (pcb/set-tokens-lib tokens-lib)
+                  :redo-changes))
+    (let [result  (import-zip profile output)
+          file-id (first (:file-ids result))
+          result  (->> (:resolution result)
+                       ((sm/encoder import-job/schema:resolution sm/json-transformer))
+                       (db/json)
+                       (db/decode-json-pgobject)
+                       ((sm/decoder import-job/schema:resolution sm/json-transformer)))
+          entry   (first (get-in result [file-id :pending]))]
+      {:file-id file-id
+       :provider-id (:id provider)
+       :tokenless-id (:id tokenless)
+       :set-id set-id
+       :theme-id theme-id
+       :names (:tokens-status-names entry)})))
+
+(t/deftest manual-import-restores-tokens-source-through-the-file-save
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id provider-id names set-id theme-id]}
+        (prepare-manual-token-source-import profile)
+        reply (th/command! {::th/type :resolve-import-token-source
+                            ::rpc/profile-id (:id profile)
+                            :file-id file-id
+                            :library-id provider-id
+                            :tokens-status-names names})
+        file  (bfc/get-file th/*system* file-id)
+        data  (:data file)]
+    (t/is (nil? (:error reply)))
+    (t/is (= provider-id (cfo/get-tokens-source data)))
+    (t/is (= #{set-id} (ctos/get-active-set-ids (cfo/get-tokens-status data))))
+    (t/is (= #{theme-id} (ctos/get-active-theme-ids (cfo/get-tokens-status data))))
+    (t/is (= 1 (:revn file)))
+    (t/is (nil? (get-in file [:metadata :tokens-source-fallback-notification])))
+    (t/is (some? (th/db-get :file-library-rel {:file-id file-id :library-file-id provider-id})))))
+
+(t/deftest manual-import-tokenless-source-leaves-a-one-time-notification
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id tokenless-id names]} (prepare-manual-token-source-import profile)
+        reply (th/command! {::th/type :resolve-import-token-source
+                            ::rpc/profile-id (:id profile)
+                            :file-id file-id
+                            :library-id tokenless-id
+                            :tokens-status-names names})
+        file  (bfc/get-file th/*system* file-id)
+        consume {::th/type :consume-tokens-source-fallback-notification
+                 ::rpc/profile-id (:id profile)
+                 :file-id file-id}]
+    (t/is (nil? (:error reply)))
+    (t/is (nil? (cfo/get-tokens-source (:data file))))
+    (t/is (ctos/tokens-status? (cfo/get-tokens-status (:data file))))
+    (t/is (= :tokens-source-deactivated
+             (get-in (th/command! consume) [:result :tokens-source-fallback-notification])))
+    (t/is (nil? (get-in (th/command! consume) [:result :tokens-source-fallback-notification])))
+    (let [after (bfc/get-file th/*system* file-id)]
+      (t/is (= (:revn file) (:revn after)))
+      (t/is (= (:modified-at file) (:modified-at after))))))
+
+(t/deftest manual-import-tokenless-source-keeps-local-tokens
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id tokenless-id names]}
+        (prepare-manual-token-source-import profile :own-tokens true)
+        reply (th/command! {::th/type :resolve-import-token-source
+                            ::rpc/profile-id (:id profile)
+                            :file-id file-id
+                            :library-id tokenless-id
+                            :tokens-status-names names})
+        file (bfc/get-file th/*system* file-id)
+        data (:data file)]
+    (t/is (nil? (:error reply)))
+    (t/is (nil? (cfo/get-tokens-source data)))
+    (t/is (cfo/has-own-tokens? data))
+    (t/is (ctos/tokens-status? (cfo/get-tokens-status data)))
+    (t/is (= :tokens-source-fallback-local
+             (get-in file [:metadata :tokens-source-fallback-notification])))))
+
+(t/deftest manual-import-does-not-overwrite-a-file-edited-after-import
+  (let [profile (th/create-profile* 1)
+        {:keys [file-id provider-id names]} (prepare-manual-token-source-import profile)
+        file (bfc/get-file th/*system* file-id)]
+    (update-file! :file-id file-id
+                  :profile-id (:id profile)
+                  :revn (:revn file)
+                  :changes [{:type :set-tokens-status :theme-ids #{} :set-ids #{}}])
+    (let [reply (th/command! {::th/type :resolve-import-token-source
+                              ::rpc/profile-id (:id profile)
+                              :file-id file-id
+                              :library-id provider-id
+                              :tokens-status-names names})]
+      (t/is (= :import-tokens-source-changed (th/ex-code (:error reply))))
+      (t/is (nil? (cfo/get-tokens-source (:data (bfc/get-file th/*system* file-id)))))
+      (t/is (nil? (th/db-get :file-library-rel {:file-id file-id :library-file-id provider-id}))))))
 
 (t/deftest import-binfile-v1-drops-unresolved-tokens-source
   (let [profile  (th/create-profile* 1)

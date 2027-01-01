@@ -1330,14 +1330,9 @@
    [:file-id ::sm/uuid]
    [:library-id ::sm/uuid]])
 
-(sv/defmethod ::link-file-to-library
-  "Link a file to a library. Returns the recursive list of libraries used by that library"
-  {::doc/added "1.17"
-   ::webhooks/event? true
-   ::sm/params schema:link-file-to-library
-   ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id library-id] :as params}]
-
+(defn validate-library-link
+  "Check that the caller can link the file to the library."
+  [{:keys [::db/conn] :as cfg} profile-id file-id library-id]
   (when (= file-id library-id)
     (ex/raise :type :validation
               :code :invalid-library
@@ -1350,9 +1345,48 @@
       (ex/raise :type :validation
                 :code :circular-library-reference
                 :hint "linking this library would create a circular dependency"))
+    team-id))
+
+(sv/defmethod ::link-file-to-library
+  "Link a file to a library. Returns the recursive list of libraries used by that library"
+  {::doc/added "1.17"
+   ::webhooks/event? true
+   ::sm/params schema:link-file-to-library
+   ::db/transaction true}
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id library-id] :as params}]
+  (let [team-id (validate-library-link cfg profile-id file-id library-id)]
     (link-file-to-library conn params)
     (rph/with-meta (bfc/get-libraries cfg [library-id])
       {::audit/props {:team-id team-id}})))
+
+(defn set-import-token-source-notification
+  "Update the fallback marker while holding the file row lock."
+  [conn file-id outcome]
+  (let [where    {:file-id file-id :id file-id :type "main"}
+        row      (db/get* conn :file-data where
+                          {::sql/columns [:metadata] ::db/for-update true})
+        metadata (feat.fdata/decode-metadata (:metadata row))
+        metadata (if outcome
+                   (assoc metadata :tokens-source-fallback-notification outcome)
+                   (dissoc metadata :tokens-source-fallback-notification))]
+    (db/update! conn :file-data {:metadata (db/json metadata)} where
+                {::db/return-keys false})))
+
+(sv/defmethod ::consume-tokens-source-fallback-notification
+  "Consume the import fallback notification once, without changing the file revision."
+  {::doc/added "2.22"
+   ::sm/params [:map {:closed true} [:file-id ::sm/uuid]]
+   ::db/transaction true}
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id]}]
+  (check-read-permissions! cfg profile-id file-id)
+  (db/get-by-id conn :file file-id {::sql/columns [:id] ::db/for-update true})
+  (let [row     (db/get* conn :file-data {:file-id file-id :id file-id :type "main"}
+                         {::sql/columns [:metadata] ::db/for-update true})
+        outcome (:tokens-source-fallback-notification
+                 (feat.fdata/decode-metadata (:metadata row)))]
+    (when outcome
+      (set-import-token-source-notification conn file-id nil))
+    {:tokens-source-fallback-notification outcome}))
 
 ;; --- MUTATION COMMAND: unlink-file-from-library
 

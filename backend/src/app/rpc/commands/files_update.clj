@@ -14,11 +14,13 @@
    [app.common.files.migrations :as fmg]
    [app.common.files.repair :as cfr]
    [app.common.files.revision-commits :as rc]
+   [app.common.files.tokens :as cfo]
    [app.common.files.validate :as val]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.types.file.revision :as revision]
+   [app.common.types.tokens-status :as ctos]
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
@@ -470,6 +472,75 @@
   ;; command this one replaces.
   (-> (update-file cfg (commit-params params))
       (rph/with-meta {::audit/name "update-file"})))
+
+(sv/defmethod ::resolve-import-token-source
+  "Link the selected import library and restore the original activation names.
+  Uses the standard save path so the file history remains consistent."
+  {::doc/module :files
+   ::doc/added "2.22"
+   ::webhooks/event? true
+   ::sm/params
+   [:map {:closed true}
+    [:file-id ::sm/uuid]
+    [:library-id ::sm/uuid]
+    [:tokens-status-names
+     [:map {:closed true}
+      [:active-themes [:vector :string]]
+      [:active-sets [:vector :string]]]]]
+   ::db/transaction true}
+  [{:keys [::db/conn] :as cfg}
+   {:keys [::rpc/profile-id file-id library-id tokens-status-names]}]
+  (files/validate-library-link cfg profile-id file-id library-id)
+  ;; A delayed wizard must never replace a source chosen after import.
+  (db/xact-lock! conn file-id)
+  (let [file (bfc/get-file cfg file-id :lock-for-update? true)
+        data (:data file)]
+    (when-not (and (zero? (:revn file))
+                   (zero? (:vern file))
+                   (nil? (cfo/get-tokens-source data))
+                   (get-in file [:metadata :tokens-source-fallback-notification]))
+      (ex/raise :type :validation
+                :code :import-tokens-source-changed
+                :hint "The imported file changed before its tokens source could be resolved"))
+    (let [library (bfc/get-file cfg library-id)
+          provider? (cfo/tokens-provider? (:data library))
+          names     {"activeThemes" (:active-themes tokens-status-names)
+                     "activeSets" (:active-sets tokens-status-names)}
+          ids       (cfo/names->ids (when provider? (cfo/get-tokens-lib (:data library))) names)
+          status    (cfo/get-tokens-status data)
+          changes   (cond-> [{:type :set-tokens-source
+                              :file-id file-id
+                              :library-id (when provider? library-id)}
+                             {:type :set-tokens-status
+                              :theme-ids (:active-theme-ids ids)
+                              :set-ids (:active-set-ids ids)}]
+                      (and provider? status)
+                      (conj {:type :set-own-tokens-status
+                             :theme-ids (ctos/get-active-theme-ids status)
+                             :set-ids (ctos/get-active-set-ids status)}))
+          outcome   (cond
+                      provider? nil
+                      (cfo/has-own-tokens? data) :tokens-source-fallback-local
+                      :else :tokens-source-deactivated)]
+      (files/link-file-to-library conn {:file-id file-id :library-id library-id})
+      (let [answer (update-file cfg
+                                (commit-params
+                                 {::rpc/profile-id profile-id
+                                  :id file-id
+                                  :session-id (uuid/next)
+                                  :revn (:revn file)
+                                  :vern (:vern file)
+                                  :commits [{:commit-id (uuid/next)
+                                             :base-revn (:revn file)
+                                             :undo-group nil
+                                             :tags []
+                                             :changes changes}]}))]
+        (when (or (:rejected answer) (empty? (:written answer)))
+          (ex/raise :type :validation
+                    :code :import-tokens-source-save-rejected
+                    :hint "The imported tokens source could not be saved"))
+        (files/set-import-token-source-notification conn file-id outcome)
+        (rph/with-meta {:tokens-source-fallback-notification outcome} (meta answer))))))
 
 (defn- encode-revision
   [commits]

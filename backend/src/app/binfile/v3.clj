@@ -1723,14 +1723,11 @@
         (vswap! bfc/*state* assoc-in [:tokens-libs file-id] tokens-lib)
         tokens-lib))))
 
-(defn- read-file-tokens-status
-  [{:keys [::bfc/input ::entries-index] :as cfg} file-id tokens-lib]
+(defn- read-file-tokens-status-names
+  [{:keys [::bfc/input ::entries-index] :as cfg} file-id]
   (when-let [{:keys [entry]} (first (get-in entries-index [:tokens-status (str file-id)]))]
     (tap-progress cfg {:section :tokens-status :file-id file-id})
-    (->> (read-entry cfg input entry nil)
-         (cfo/names->ids tokens-lib)
-         (decode-tokens-status)
-         (validate-tokens-status))))
+    (read-entry cfg input entry nil)))
 
 (defn- raise-invalid-shape-identity
   [file-id page-id reason hint]
@@ -2097,17 +2094,23 @@
                                       (not= tokens-source file-id))
                                (read-file-tokens-lib cfg tokens-source)
                                tokens-lib)
-        tokens-status        (read-file-tokens-status cfg file-id effective-tokens-lib)
+        status-names         (read-file-tokens-status-names cfg file-id)
+        tokens-status        (when (some? status-names)
+                               (->> status-names
+                                    (cfo/names->ids effective-tokens-lib)
+                                    (decode-tokens-status)
+                                    (validate-tokens-status)))
         components           (read-file-components cfg file-id)
         _                    (read-file-plugin-data cfg file-id)
         pages                (read-file-pages cfg file-id recover-legacy?)]
-    {:pages (-> pages keys vec)
-     :pages-index (into {} pages)
-     :colors colors
-     :typographies typographies
-     :tokens-lib tokens-lib
-     :tokens-status tokens-status
-     :components components}))
+    [{:pages (-> pages keys vec)
+      :pages-index (into {} pages)
+      :colors colors
+      :typographies typographies
+      :tokens-lib tokens-lib
+      :tokens-status tokens-status
+      :components components}
+     status-names]))
 
 (defn- read-storage-references
   "Pre-scan the bundle references and return a map that associates every
@@ -2141,6 +2144,14 @@
                                    (not= tokens-source file-id)
                                    (contains? tokens-sources tokens-source))
                           tokens-source)
+        pending-source  (when (and (some? tokens-source)
+                                   (not= tokens-source file-id)
+                                   (nil? source-id))
+                          (some (fn [entry]
+                                  (when (and (= tokens-source (:id entry))
+                                             (some #{file-id} (:used-by entry)))
+                                    tokens-source))
+                                (:external-libraries manifest)))
         recover-legacy? (fmg/legacy-page-flows-pending? file)
         media           (read-file-media cfg file-id)
         thumbnails      (read-file-thumbnails cfg file-id)]
@@ -2195,13 +2206,20 @@
         (db/insert! conn :file-tagged-object-thumbnail params
                     ::db/on-conflict-do-nothing? true)))
 
-    (let [data (-> (read-file-data cfg file-id source-id recover-legacy?)
+    (let [[data status-names] (read-file-data cfg file-id source-id recover-legacy?)
+          data (-> data
                    (d/without-nils)
                    (assoc :id file-id')
                    (cond-> (:options file)
                      (assoc :options (:options file)))
                    (bfc/normalize-imported-tokens-source
-                    file-id tokens-source tokens-sources))
+                    file-id tokens-source tokens-sources)
+                   (cond-> pending-source
+                     (assoc :tokens-status (ctos/make-tokens-status))))
+          fallback (when pending-source
+                     (if (cfo/has-own-tokens? data)
+                       :tokens-source-fallback-local
+                       :tokens-source-deactivated))
 
           file (-> (select-keys file bfc/file-attrs)
                    (dissoc :deleted-at)
@@ -2211,7 +2229,8 @@
                    (assoc :project-id project-id)
                    (assoc :metadata (d/without-nils
                                      {:generated-by (get manifest :generated-by)
-                                      :referer (or (get manifest :referer) (get manifest :refer))}))
+                                      :referer (or (get manifest :referer) (get manifest :refer))
+                                      :tokens-source-fallback-notification fallback}))
                    (dissoc :options)
                    (dissoc :tokens-source)
                    (bfc/check-components-v2)
@@ -2226,6 +2245,13 @@
 
       (bfm/register-pending-migrations! cfg file)
       (bfc/save-file! cfg file)
+
+      (when pending-source
+        (vswap! bfc/*state* assoc-in [:pending-tokens-sources file-id']
+                {:library-id pending-source
+                 :tokens-status-names
+                 {:active-themes (into [] (filter string?) (get status-names "activeThemes"))
+                  :active-sets (into [] (filter string?) (get status-names "activeSets"))}}))
 
       file-id')))
 
@@ -2479,7 +2505,11 @@
                             :name (:name ext-lib)
                             :candidates candidates}]
                  (reduce (fn [acc file-id]
-                           (add-to-file acc file-id (get files-info file-id) :pending entry))
+                           (let [pending (get-in @bfc/*state* [:pending-tokens-sources file-id])
+                                 entry   (cond-> entry
+                                           (= (:id ext-lib) (:library-id pending))
+                                           (assoc :tokens-status-names (:tokens-status-names pending)))]
+                             (add-to-file acc file-id (get files-info file-id) :pending entry)))
                          acc used-by)))))))
 
      {}

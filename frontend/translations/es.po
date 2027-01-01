@@ -10559,3 +10559,16 @@ msgstr "Los autoguardados duran %s días."
 #: src/app/main/ui/workspace/viewport.cljs:793
 msgid "workspace.viewport.deprecated-render"
 msgstr "Renderizado antiguo (obsoleto)"
+
+
+#: src/app/main/ui/dashboard/import.cljs
+msgid "dashboard.import.library-link-failed"
+msgstr "Los archivos se han importado, pero no se han podido conectar algunas bibliotecas. Revisa las conexiones en los archivos importados."
+
+#: src/app/main/data/workspace.cljs
+msgid "workspace.tokens.import-source-fallback-local"
+msgstr "El origen de tokens actual no contiene tokens, conjuntos ni temas. Se ha establecido el archivo local como origen de tokens."
+
+#: src/app/main/data/workspace.cljs
+msgid "workspace.tokens.import-source-deactivated"
+msgstr "No hay tokens en el archivo ni en las bibliotecas conectadas. Se ha desactivado el origen de tokens."
