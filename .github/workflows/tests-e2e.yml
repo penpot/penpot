@@ -173,8 +173,6 @@ jobs:
         - /var/cache/github-runner/m2:/root/.m2
         - /var/cache/github-runner/gitlib:/root/.gitlibs
         - /var/cache/github-runner/ms-playwright:/ms-playwright
-      env:
-        PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
 
     steps:
       - name: Checkout Repository
@@ -195,10 +193,15 @@ jobs:
         run: |
           pnpm install --frozen-lockfile;
 
-      # No-op once the shared volume is warm; keeps the first run working.
+      # Keep each Playwright version in its own directory under the shared
+      # volume. A job from another branch running a different version prunes
+      # anything not linked from its container, which would delete ours.
       - name: Install Playwright Chromium
         working-directory: ./frontend
-        run: pnpm exec playwright install chromium
+        run: |
+          version="$(pnpm exec playwright --version | awk '{print $2}')"
+          echo "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright/${version}" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="/ms-playwright/${version}" pnpm exec playwright install chromium
 
       # `strategy.job-total` is the matrix size, so the shard denominator
       # follows the `shards` input without being hardcoded.

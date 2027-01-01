@@ -81,7 +81,7 @@ PENPOT_PORT_BASE_STORYBOOK=${PENPOT_STORYBOOK_PORT:?missing in defaults.env}
 export CURRENT_USER_ID=$(id -u);
 export CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD);
 
-export IMAGEMAGICK_VERSION=7.1.2-32
+export IMAGEMAGICK_VERSION=7.1.2-39
 
 # Safe directory to avoid ownership errors with Git. --add appends on every
 # run, so only add it when missing, or ~/.config/git/config grows a duplicate

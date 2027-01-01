@@ -11,14 +11,14 @@
   },
   "type": "module",
   "devDependencies": {
-    "@playwright/mcp": "^0.0.83",
-    "@playwright/test": "^1.63.0",
-    "@types/node": "^26.6.3",
-    "commander": "^15.0.0",
-    "dotenv": "^18.0.4",
+    "@playwright/mcp": "^0.0.88",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "commander": "^15.1.0",
+    "dotenv": "^18.0.10",
     "esbuild": "^0.28.2",
-    "mdts": "^0.21.0",
+    "mdts": "^0.21.3",
     "nrepl-client": "^0.3.0",
-    "playwright": "^1.63.0"
+    "playwright": "^1.66.1"
   }
 }
