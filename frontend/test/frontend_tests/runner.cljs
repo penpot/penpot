@@ -308,6 +308,7 @@
    [frontend-tests.ui.stroke-menu-test]
    [frontend-tests.ui.subscription-dashboard-test]
    [frontend-tests.ui.subscription-test]
+   [frontend-tests.ui.svg-text-test]
    [frontend-tests.ui.team-container-test]
    [frontend-tests.ui.text-attrs-multiple-test]
    [frontend-tests.ui.text-editor-v3-input-test]
@@ -679,6 +680,7 @@
    'frontend-tests.ui.stroke-menu-test
    'frontend-tests.ui.subscription-dashboard-test
    'frontend-tests.ui.subscription-test
+   'frontend-tests.ui.svg-text-test
    'frontend-tests.ui.team-container-test
    'frontend-tests.ui.text-attrs-multiple-test
    'frontend-tests.ui.text-editor-v3-input-test
