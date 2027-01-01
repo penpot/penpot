@@ -260,19 +260,16 @@ function infra-compose {
 }
 
 function check-devenv-gpu-support {
-    local runtimes
-    if ! runtimes=$(env -i HOME="$HOME" PATH="$PATH" PWD="$PWD" \
-        docker info --format '{{range $name, $_ := .Runtimes}}{{$name}} {{end}}'); then
-        echo "run-devenv: cannot query Docker runtimes; check that Docker is running and accessible." >&2
+    local device="nvidia.com/gpu=all"
+    local devices
+    if ! devices=$(env -i HOME="$HOME" PATH="$PATH" PWD="$PWD" \
+        docker info --format '{{range .DiscoveredDevices}}{{if eq .Source "cdi"}}{{println .ID}}{{end}}{{end}}'); then
+        echo "run-devenv: cannot query Docker CDI devices; check that Docker is running and supports API 1.50 or later." >&2
         return 1
     fi
-    if [[ " $runtimes " != *" nvidia "* ]]; then
-        echo "run-devenv: --gpu requires Docker runtime 'nvidia'; install and configure NVIDIA Container Toolkit." >&2
-        return 1
-    fi
-    local icd=/usr/share/vulkan/icd.d/nvidia_icd.json
-    if [[ ! -f "$icd" || ! -r "$icd" ]]; then
-        echo "run-devenv: --gpu requires a readable $icd; install the host NVIDIA Vulkan driver." >&2
+    if ! grep -Fxq -- "$device" <<< "$devices"; then
+        echo "run-devenv: --gpu requires Docker CDI device '$device'." >&2
+        echo "Check 'docker version' for API 1.50 or later, then configure NVIDIA Container Toolkit for CDI." >&2
         return 1
     fi
 }
