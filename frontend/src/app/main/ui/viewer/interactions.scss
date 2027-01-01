@@ -4,12 +4,8 @@
 //
 // Copyright (c) KALEIDOS SUBSIDIARY SL
 
-// Only for the shared menu placeholders, which move to the DS with the
-// menus and dropdowns.
-@use "refactor/common-refactor.scss" as deprecated;
 @use "ds/_borders.scss" as *;
 @use "ds/_sizes.scss" as *;
-@use "ds/_utils.scss" as *;
 @use "ds/typography.scss" as *;
 
 .view-options-wrapper {
@@ -35,38 +31,6 @@
 
   flex-grow: 1;
   color: var(--color-foreground-primary);
-}
-
-.label {
-  flex-grow: 1;
-  color: var(--color-foreground-secondary);
-}
-
-.dropdown {
-  @extend %menu-dropdown;
-
-  inset-inline-end: px2rem(2);
-  inset-block-start: px2rem(50);
-  inline-size: px2rem(272);
-  padding: px2rem(6);
-  max-block-size: calc(100vh - #{px2rem(150)});
-  overflow: auto;
-}
-
-.dropdown-element {
-  @extend %dropdown-element-base;
-
-  min-block-size: $sz-32;
-
-  &:hover .label {
-    color: var(--color-foreground-primary);
-  }
-}
-
-.dropdown-element.selected {
-  .label {
-    color: var(--color-foreground-primary);
-  }
 }
 
 .icon,

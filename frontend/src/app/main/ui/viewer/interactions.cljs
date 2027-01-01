@@ -17,8 +17,8 @@
    [app.main.data.viewer :as dv]
    [app.main.features :as features]
    [app.main.store :as st]
-   [app.main.ui.components.dropdown :refer [dropdown]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
+   [app.main.ui.ds.layout.menu :refer [menu* menu-item*]]
    [app.main.ui.hooks :as h]
    [app.main.ui.viewer.shapes :as shapes]
    [app.main.ui.viewer.viewport-common :as vpc]
@@ -190,6 +190,49 @@
                          :delta delta
                          :is-fixed is-fixed}])))
 
+(mf/defc view-options-menu*
+  {::mf/private true}
+  [{:keys [label icon selected-key on-action children]}]
+  (let [selected-keys
+        (mf/with-memo [selected-key]
+          (when selected-key
+            #js [selected-key]))
+
+        show-dropdown?* (mf/use-state false)
+        show-dropdown?  (deref show-dropdown?*)
+
+        set-dropdown
+        (mf/use-fn
+         (fn [open?]
+           (reset! show-dropdown?* open?)))
+
+        toggle-dropdown
+        (mf/use-fn
+         (fn [event]
+           (dom/prevent-default event)
+           (swap! show-dropdown?* not)))]
+
+    [:div {:class (stl/css :view-options-wrapper)}
+     [:> menu* {:is-open show-dropdown?
+                :on-open-change set-dropdown
+                :selection-mode "single"
+                :selected-keys selected-keys
+                :on-action on-action
+                :trigger
+                (mf/html
+                 [:button {:type "button"
+                           :class (stl/css :view-options)
+                           :aria-expanded show-dropdown?
+                           :aria-haspopup "menu"
+                           :on-click toggle-dropdown}
+                  (when icon
+                    [:> icon* {:icon-id icon :size "s" :class (stl/css :icon)}])
+                  [:span {:class (stl/css :dropdown-title)} label]
+                  [:> icon* {:icon-id i/arrow-down
+                             :size "s"
+                             :class (stl/css :icon-dropdown)}]])}
+      children]]))
+
 (mf/defc flows-menu*
   {::mf/wrap [mf/memo]}
   [{:keys [page index]}]
@@ -202,104 +245,55 @@
 
         current-flow*    (mf/use-state #(ctp/get-frame-flow flows frame-id))
         current-flow     (deref current-flow*)
+        current-flow-name
+        (or (:name current-flow)
+            (tr "workspace.options.flows.flow-starts"))
 
-        show-dropdown?*  (mf/use-state false)
-        show-dropdown?   (deref show-dropdown?*)
-
-        toggle-dropdown  (mf/use-fn #(swap! show-dropdown?* not))
-        hide-dropdown    (mf/use-fn #(reset! show-dropdown?* false))
+        selected-flow-id
+        (mf/with-memo [current-flow]
+          (when current-flow
+            (dm/str (:id current-flow))))
 
         select-flow
         (mf/use-fn
-         (fn [event]
-           (let [flow (-> (dom/get-current-target event)
-                          (dom/get-data "value")
-                          (d/read-string))]
+         (mf/deps flows)
+         (fn [flow-id]
+           (let [flow (get flows (uuid/parse flow-id))]
              (reset! current-flow* flow)
              (st/emit! (dv/go-to-frame (:starting-frame flow))))))]
 
     (when flows
-      [:div {:class (stl/css :view-options-wrapper)}
-       [:button {:type "button"
-                 :class (stl/css :view-options)
-                 :aria-expanded show-dropdown?
-                 :aria-haspopup "menu"
-                 :on-click toggle-dropdown}
-        [:> icon* {:icon-id i/play :size "s" :class (stl/css :icon)}]
-        [:span {:class (stl/css :dropdown-title)} (:name current-flow)]
-        [:> icon* {:icon-id i/arrow-down
-                   :size "s"
-                   :class (stl/css :icon-dropdown)}]]
-       [:& dropdown {:show show-dropdown?
-                     :on-close hide-dropdown}
-        [:ul {:class (stl/css :dropdown)}
-         (for [[flow-id flow] ordered-flows]
-           [:li {:key (dm/str "flow-" flow-id)
-                 :class (stl/css-case :dropdown-element true
-                                      :selected (= flow-id (:id current-flow)))
-                 ;; WARN: This is not a best practise, is not very
-                 ;; performant DO NOT COPY
-                 :data-value (pr-str flow)
-                 :on-click select-flow}
-            [:span {:class (stl/css :label)} (:name flow)]
-            (when (= flow-id (:id current-flow))
-              [:> icon* {:icon-id i/tick :size "s" :class (stl/css :icon)}])])]]])))
+      [:> view-options-menu* {:label current-flow-name
+                              :icon i/play
+                              :selected-key selected-flow-id
+                              :on-action select-flow}
+       (for [[flow-id flow] ordered-flows]
+         [:> menu-item* {:key (dm/str "flow-" flow-id)
+                         :id (dm/str flow-id)
+                         :text-value (dm/str (:name flow))}
+          (dm/str (:name flow))])])))
 
 (mf/defc interactions-menu*
   [{:keys [interactions-mode]}]
-  (let [show-dropdown?  (mf/use-state false)
-        toggle-dropdown (mf/use-fn #(swap! show-dropdown? not))
-        hide-dropdown   (mf/use-fn #(reset! show-dropdown? false))
+  (let [selected-mode
+        (mf/with-memo [interactions-mode]
+          (when interactions-mode
+            (name interactions-mode)))
 
         select-mode
         (mf/use-fn
-         (fn [event]
-           (let [mode (some-> (dom/get-current-target event)
-                              (dom/get-data "mode")
-                              (keyword))]
-             (dom/stop-propagation event)
-             (st/emit! (dv/set-interactions-mode mode)))))]
+         (fn [mode]
+           (st/emit! (dv/set-interactions-mode (keyword mode)))))]
 
-    [:div {:class (stl/css :view-options-wrapper)}
-     [:button {:type "button"
-               :class (stl/css :view-options)
-               :aria-expanded (deref show-dropdown?)
-               :aria-haspopup "menu"
-               :on-click toggle-dropdown}
-      [:span {:class (stl/css :dropdown-title)} (tr "viewer.header.interactions")]
-      [:> icon* {:icon-id i/arrow-down
-                 :size "s"
-                 :class (stl/css :icon-dropdown)}]]
-     [:& dropdown {:show @show-dropdown?
-                   :on-close hide-dropdown}
-      [:ul {:class (stl/css :dropdown)}
-       [:li {:class (stl/css-case :dropdown-element true
-                                  :selected (= interactions-mode :hide))
-             :on-click select-mode
-             :data-mode "hide"}
-
-        [:span {:class (stl/css :label)} (tr "viewer.header.dont-show-interactions")]
-        (when (= interactions-mode :hide)
-          [:> icon* {:icon-id i/tick :size "s" :class (stl/css :icon)}])]
-
-       [:li {:class (stl/css-case :dropdown-element true
-                                  :selected (= interactions-mode :show))
-             :on-click select-mode
-             :data-mode "show"}
-        [:span {:class (stl/css :label)} (tr "viewer.header.show-interactions")]
-        (when (= interactions-mode :show)
-          [:> icon* {:icon-id i/tick :size "s" :class (stl/css :icon)}])]
-
-
-
-       [:li {:class (stl/css-case :dropdown-element true
-                                  :selected (= interactions-mode :show-on-click))
-             :on-click select-mode
-             :data-mode "show-on-click"}
-
-        [:span {:class (stl/css :label)} (tr "viewer.header.show-interactions-on-click")]
-        (when (= interactions-mode :show-on-click)
-          [:> icon* {:icon-id i/tick :size "s" :class (stl/css :icon)}])]]]]))
+    [:> view-options-menu* {:label (tr "viewer.header.interactions")
+                            :selected-key selected-mode
+                            :on-action select-mode}
+     [:> menu-item* {:id "hide"}
+      (tr "viewer.header.dont-show-interactions")]
+     [:> menu-item* {:id "show"}
+      (tr "viewer.header.show-interactions")]
+     [:> menu-item* {:id "show-on-click"}
+      (tr "viewer.header.show-interactions-on-click")]]))
 
 (defn animate-go-to-frame
   [animation current-viewport orig-viewport current-size orig-size wrapper-size]
