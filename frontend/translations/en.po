@@ -1047,7 +1047,11 @@ msgstr "Pinned projects will appear here"
 msgid "dashboard.notifications"
 msgstr "Notifications"
 
-#: src/app/main/ui/auth/verify_token.cljs:36
+#: src/app/main/ui/auth/verify_token.cljs:37
+msgid "dashboard.notifications.email-change-confirmation-sent"
+msgstr "We sent a confirmation link to %s to verify your new email address"
+
+#: src/app/main/ui/auth/verify_token.cljs:41
 msgid "dashboard.notifications.email-changed-successfully"
 msgstr "Your email address has been updated successfully"
 

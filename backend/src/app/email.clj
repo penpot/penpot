@@ -17,6 +17,8 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.email.blacklist :as email.blacklist]
+   [app.email.whitelist :as email.whitelist]
    [app.jobs :as jobs]
    [app.util.template :as tmpl]
    [clojure.java.io :as io]
@@ -50,6 +52,22 @@
   (let [email      (clean email)
         [_ domain] (str/split email "@" 2)]
     domain))
+
+(defn assert-email-domain-allowed
+  "Raises a restriction when the email domain is blacklisted or is not in
+  the configured whitelist."
+  [cfg email]
+  (when (and (email.blacklist/enabled? cfg)
+             (email.blacklist/contains? cfg email))
+    (ex/raise :type :restriction
+              :code :email-domain-is-not-allowed
+              :hint "email domain is in the blacklist"))
+
+  (when (and (email.whitelist/enabled? cfg)
+             (not (email.whitelist/contains? cfg email)))
+    (ex/raise :type :restriction
+              :code :email-domain-is-not-allowed
+              :hint "email domain is not in the whitelist")))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; EMAIL IMPL
@@ -456,6 +474,17 @@
    :id ::change-email
    :schema schema:change-email))
 
+(def ^:private schema:confirm-new-email
+  [:map
+   [:name ::sm/text]
+   [:token ::sm/text]])
+
+(def confirm-new-email
+  "Confirmation email sent to the pending new address."
+  (template-factory
+   :id ::confirm-new-email
+   :schema schema:confirm-new-email))
+
 (def ^:private schema:organization-data
   [:map
    [:name ::sm/text]
@@ -634,6 +663,7 @@
    "password-recovery"                   (template-entry password-recovery schema:password-recovery)
    "password-changed"                    (template-entry password-changed schema:password-changed)
    "change-email"                        (template-entry change-email schema:change-email)
+   "confirm-new-email"                   (template-entry confirm-new-email schema:confirm-new-email)
    "invite-to-team"                      (template-entry invite-to-team schema:invite-to-team)
    "invite-to-organization"              (template-entry invite-to-organization schema:invite-to-organization)
    "organization-setup-sso"              (template-entry organization-setup-sso schema:organization-setup-sso)

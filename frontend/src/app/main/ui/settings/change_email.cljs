@@ -31,6 +31,11 @@
                     (let [error {:message (tr "errors.email-already-exists")}]
                       (assoc-in data [:errors :email-1] error))))
 
+      :email-domain-is-not-allowed
+      (swap! form (fn [data]
+                    (assoc-in data [:errors :email-1]
+                              {:message (tr "errors.email-domain-not-allowed")})))
+
       :profile-is-muted
       (rx/of (ntf/error (tr "errors.profile-is-muted")))
 

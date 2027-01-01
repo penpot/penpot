@@ -55,6 +55,14 @@ in frontend, that is a hub for different kinds of tokens (registration email,
 email change and invitation link). This view uses <code class="language-clojure">:verify-token</code> RPC call and
 redirects to the corresponding page with the result.
 
+Email changes use a two-step confirmation. With SMTP enabled, <code class="language-clojure">:request-email-change</code>
+sends a <code class="language-clojure">:change-email</code> token with <code class="language-clojure">:step :confirm-old</code> to the current
+mailbox. Opening that link does not modify the profile: it sends a second
+<code class="language-clojure">:change-email</code> token with <code class="language-clojure">:step :confirm-new</code> to the new mailbox, and only
+the second link updates the profile email. Tokens without a valid step are rejected
+with <code class="language-clojure">:invalid-token</code>. Without SMTP the change is applied immediately. Both the request and the
+confirmation steps enforce the configured email domain whitelist and blacklist, as registration does.
+
 To login with the penpot backend, the user simply types the email and password
 and they are sent to <code class="language-clojure">:login</code> method to check and open session.
 

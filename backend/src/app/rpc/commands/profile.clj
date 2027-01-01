@@ -401,9 +401,11 @@
   (db/tx-run! cfg
               (fn [cfg]
                 (let [profile (db/get-by-id cfg :profile profile-id)
+                      email   (clean-email email)
                       params  (assoc params
                                      :profile profile
-                                     :email (clean-email email))]
+                                     :email email)]
+                  (eml/assert-email-domain-allowed cfg email)
                   (if (contains? cf/flags :smtp)
                     (request-email-change! cfg params)
                     (change-email-immediately! cfg params))))))
@@ -425,7 +427,8 @@
                                  {:iss :change-email
                                   :exp (ct/in-future "15m")
                                   :profile-id (:id profile)
-                                  :email email})
+                                  :email email
+                                  :step :confirm-old})
         ptoken  (tokens/generate cfg
                                  {:iss :profile-identity
                                   :profile-id (:id profile)
