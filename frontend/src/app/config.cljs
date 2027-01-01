@@ -286,6 +286,13 @@
   (let [f (obj/get global "externalNotifyRegisterSuccess")]
     (when (fn? f) (f (str profile-id)))))
 
+(defn show-cookie-settings
+  "Open the settings panel of the cookie banner that the SaaS host injects. It
+  does nothing when the banner is missing, for example if the browser blocks it."
+  []
+  (let [f (obj/get global "showCookieSettingsPanel")]
+    (when (fn? f) (f))))
+
 (defn initialize-external-context-info
   []
   (let [f (obj/get global "initializeExternalConfigInfo")]

@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.config :as cf]
    [app.main.data.modal :as modal]
    [app.main.data.shortcuts :as scd]
    [app.main.data.viewer :as dv]
@@ -279,6 +280,12 @@
                     :data-allow-click-modal "share-link"
                     :on-click toggle-share-dialog}
         (tr "labels.share")])
+
+     ;; Logged-in users have this option in the profile menu.
+     (when (and cf/saas? (not (:is-logged permissions)))
+       [:> button* {:variant "ghost"
+                    :on-click cf/show-cookie-settings}
+        (tr "labels.cookie-settings")])
 
      (when-not (:is-logged permissions)
        [:> button* {:variant "ghost"

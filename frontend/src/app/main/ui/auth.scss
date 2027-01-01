@@ -6,6 +6,7 @@
 
 @use "ds/_sizes.scss" as *;
 @use "ds/_utils.scss" as *;
+@use "ds/typography.scss" as *;
 @use "./ds/mixins.scss" as *;
 
 .auth-section {
@@ -78,4 +79,19 @@
   padding-block-end: var(--sp-s);
   position: relative;
   inline-size: 100%;
+}
+
+.cookie-settings {
+  @include use-typography("body-small");
+
+  justify-self: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--color-foreground-secondary);
+  cursor: pointer;
+
+  &:hover {
+    text-decoration: underline;
+  }
 }
