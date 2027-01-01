@@ -656,9 +656,13 @@ impl Surfaces {
 
         let s = viewbox.get_scale();
         let scale = self.atlas.scale.max(0.01);
+        // Snap the backdrop onto whole device pixels: a fractional translation
+        // lands every atlas pixel on fractional device pixels and the Linear
+        // sampling below smears the whole canvas (the blur that wanders while
+        // panning, #7751).
         canvas.translate((
-            (self.atlas.origin.x + viewbox.pan.x) * s,
-            (self.atlas.origin.y + viewbox.pan.y) * s,
+            ((self.atlas.origin.x + viewbox.pan.x) * s).round(),
+            ((self.atlas.origin.y + viewbox.pan.y) * s).round(),
         ));
         canvas.scale((s / scale, s / scale));
 

@@ -51,8 +51,25 @@ impl Viewbox {
     }
 
     pub fn set_all(&mut self, zoom: f32, pan_x: f32, pan_y: f32) {
-        self.pan.set(pan_x, pan_y);
         self.zoom = zoom;
+        self.set_pan(pan_x, pan_y);
+    }
+
+    /// Sets pan, snapped so the device-space offset (`-pan × zoom × dpr`)
+    /// lands on whole device pixels. A fractional offset puts every edge on
+    /// fractional device pixels, which paints an antialiased fringe that
+    /// wanders while the user pans (#7751). The snap moves pan by at most
+    /// half a device pixel, invisible in document space.
+    pub fn set_pan(&mut self, pan_x: f32, pan_y: f32) {
+        let scale = self.zoom * self.dpr;
+        if scale.is_finite() && scale > 0.0 {
+            self.pan.set(
+                (pan_x * scale).round() / scale,
+                (pan_y * scale).round() / scale,
+            );
+        } else {
+            self.pan.set(pan_x, pan_y);
+        }
         self.area.set_xywh(
             -self.pan.x,
             -self.pan.y,
@@ -69,6 +86,9 @@ impl Viewbox {
 
     pub fn set_dpr(&mut self, dpr: f32) {
         self.dpr = dpr;
+        // The device-pixel grid changed: re-snap pan onto it.
+        let (pan_x, pan_y) = (self.pan.x, self.pan.y);
+        self.set_pan(pan_x, pan_y);
     }
 
     pub fn get_scale(&self) -> f32 {
@@ -111,7 +131,61 @@ pub fn clamp_dpr_for_surface(css_w: f32, css_h: f32, dpr: f32, max_dim: i32) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_dpr_for_surface;
+    use super::{clamp_dpr_for_surface, Viewbox};
+
+    #[test]
+    fn set_all_snaps_pan_to_whole_device_pixels() {
+        // The reported #7751 case: fractional pan (0.25 doc units) at dpr 2
+        // lands the device offset on a half pixel (worst case for AA).
+        let mut view = Viewbox::new(1256.0, 1289.0);
+        view.set_dpr(2.0);
+        view.set_all(1.0, -2979.25, -1103.25);
+
+        let offset = view.get_offset();
+        // f32 division in the snap leaves sub-milli-pixel error; anything
+        // below 0.5 would mean the half-pixel case is not actually fixed.
+        assert!((offset.x - offset.x.round()).abs() < 1e-2);
+        assert!((offset.y - offset.y.round()).abs() < 1e-2);
+
+        // The snap moves pan by at most half a device pixel.
+        assert!((view.pan.x + 2979.25).abs() * 2.0 <= 0.5 + 1e-4);
+        assert!((view.pan.y + 1103.25).abs() * 2.0 <= 0.5 + 1e-4);
+    }
+
+    #[test]
+    fn set_all_keeps_pan_on_grid_for_fractional_dpr() {
+        let mut view = Viewbox::new(1256.0, 1289.0);
+        view.set_dpr(4.0 / 3.0);
+        view.set_all(1.0, -100.7, 50.3);
+
+        let offset = view.get_offset();
+        assert!((offset.x - offset.x.round()).abs() < 1e-2);
+        assert!((offset.y - offset.y.round()).abs() < 1e-2);
+    }
+
+    #[test]
+    fn set_dpr_resnaps_pan_onto_the_new_grid() {
+        let mut view = Viewbox::new(1256.0, 1289.0);
+        view.set_dpr(2.0);
+        view.set_all(1.0, -100.25, 0.0);
+        assert!((view.get_offset().x - 201.0).abs() < 1e-2);
+
+        // The same pan is now a half-pixel offset at dpr 1; set_dpr must
+        // re-snap it onto the new grid instead of leaving 100.5.
+        view.set_dpr(1.0);
+        let offset = view.get_offset();
+        assert!((offset.x - offset.x.round()).abs() < 1e-2);
+        assert!((offset.y - offset.y.round()).abs() < 1e-2);
+    }
+
+    #[test]
+    fn set_pan_without_scale_falls_back_to_raw_pan() {
+        // zoom 0 (never happens in practice) must not produce NaN pan.
+        let mut view = Viewbox::new(100.0, 100.0);
+        view.set_all(0.0, 12.5, -7.25);
+        assert_eq!(view.pan.x, 12.5);
+        assert_eq!(view.pan.y, -7.25);
+    }
 
     #[test]
     fn clamp_dpr_keeps_hidpi_viewport_under_cap() {
