@@ -252,6 +252,7 @@ interface MenuProps extends SelectionProps {
   children: ReactNode;
   placement?: Placement;
   className?: string;
+  triggerClassName?: string;
   onAction?: (key: Key) => void;
   // Caps how wide the popover (and every flyout SubMenu nested in it) can
   // grow. A number is a pixel count; the existing min-inline-size still
@@ -277,6 +278,7 @@ export function Menu({
   children,
   placement = "bottom start",
   className,
+  triggerClassName,
   onAction,
   maxWidth = 250,
   isDense = false,
@@ -329,7 +331,11 @@ export function Menu({
 
   return (
     <MenuCloseContext.Provider value={closeController}>
-      <div className={styles.menuTrigger} ref={triggerRef} id={triggerId}>
+      <div
+        className={`${styles.menuTrigger} ${triggerClassName ?? ""}`}
+        ref={triggerRef}
+        id={triggerId}
+      >
         {trigger}
       </div>
       <Popover

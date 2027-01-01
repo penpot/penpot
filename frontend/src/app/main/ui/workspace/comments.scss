@@ -9,10 +9,6 @@
 @use "ds/_utils.scss" as *;
 @use "ds/typography.scss" as *;
 
-// refactor/ stays for the dropdown placeholders (%dropdown-wrapper,
-// %dropdown-element-base), which move with the menus group.
-@use "refactor/common-refactor.scss" as deprecated;
-
 .comments-section {
   position: relative;
   background-color: var(--color-background-primary);
@@ -26,6 +22,23 @@
 
 .comments-title {
   margin: var(--sp-s) var(--sp-s) 0 var(--sp-s);
+}
+
+.mode-dropdown-trigger {
+  inline-size: calc(100% - var(--sp-m) - var(--sp-m));
+  margin-block-start: var(--sp-l);
+  margin-inline: var(--sp-m);
+}
+
+.viewer-mode-dropdown-trigger {
+  inline-size: calc(100% - var(--sp-s) - var(--sp-s));
+  margin-inline: var(--sp-s);
+}
+
+// Match the trigger width, capped at the legacy menu width.
+.comment-mode-menu {
+  inline-size: var(--trigger-width);
+  max-inline-size: px2rem(256);
 }
 
 .mode-dropdown-wrapper {
@@ -43,9 +56,8 @@
   block-size: $sz-32;
   padding: var(--sp-s);
   border-radius: $br-8;
-  margin: var(--sp-l) auto 0 auto;
+  margin-inline: auto;
   cursor: pointer;
-  position: relative;
 
   &:hover {
     --mode-dropdown-bg-color: var(--color-background-quaternary);
@@ -70,72 +82,6 @@
     flex-shrink: 0;
     color: var(--color-foreground-secondary);
   }
-}
-
-.comment-mode-dropdown {
-  @extend %dropdown-wrapper;
-
-  inset-block-start: px2rem(92);
-  inset-inline-start: var(--sp-m);
-  max-inline-size: px2rem(256);
-  inline-size: 100%;
-}
-
-.viewer-dropdown {
-  inset-inline-start: var(--sp-s);
-}
-
-.dropdown-item {
-  @extend %dropdown-element-base;
-
-  justify-content: space-between;
-
-  .icon {
-    display: flex;
-    justify-content: center;
-    align-items: center;
-    block-size: $sz-24;
-    inline-size: $sz-24;
-
-    // %dropdown-element-base styles any svg inside a span (12px box and a
-    // stroke color); the DS icon needs its 16px box and currentColor.
-    .tick-icon {
-      flex-shrink: 0;
-      inline-size: $sz-16;
-      block-size: $sz-16;
-      stroke: currentcolor;
-      color: transparent;
-    }
-  }
-
-  .label {
-    @include use-typography("body-small");
-  }
-
-  &:hover {
-    .tick-icon {
-      color: transparent;
-    }
-  }
-
-  &.selected {
-    .label {
-      color: var(--color-foreground-primary);
-    }
-
-    .tick-icon {
-      color: var(--color-foreground-primary);
-    }
-  }
-}
-
-.separator {
-  position: relative;
-  block-size: var(--sp-xs);
-  inline-size: calc(100% + var(--sp-s));
-  border-block-start: $b-1 solid var(--color-background-quaternary);
-  inset-inline-start: calc(-1 * var(--sp-xs));
-  margin-block-start: var(--sp-s);
 }
 
 .comments-section-content {
