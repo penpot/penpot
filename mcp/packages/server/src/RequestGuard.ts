@@ -29,8 +29,11 @@ export class RequestGuardResult {
  *
  * The allowed hostnames come from `PENPOT_MCP_ALLOWED_HOSTS`, where `*` allows any hostname.
  * When it is unset, single-user mode allows only loopback hostnames, in local and remote mode
- * alike, since it has no other barrier. Multi-user mode allows any hostname, since its server
- * is reached under names it cannot know and relies on user tokens instead.
+ * alike, since it has no other barrier. Multi-user mode allows the host of `PENPOT_PUBLIC_URI`, the
+ * hosts of `PENPOT_TRUSTED_ORIGINS` (the alternate origins from which Penpot is served), the loopback
+ * hostnames and `penpot-mcp`, the name under which the frontend proxy reaches the server; it is a
+ * second barrier next to the user tokens, which the server verifies with the backend.
+ * A plugin WebSocket in multi-user mode must carry an `Origin` header, which every browser sends.
  */
 export class RequestGuard {
     /**
@@ -41,19 +44,32 @@ export class RequestGuard {
     private readonly logger = createLogger("RequestGuard");
 
     /**
-     * @param allowedHostnames the hostnames allowed in `Host` and `Origin`, or null to allow any
+     * Hostname under which the frontend proxy reaches the MCP server in the official deployment.
      */
-    private constructor(private readonly allowedHostnames: string[] | null) {}
+    private static readonly PROXY_HOSTNAME = "penpot-mcp";
+
+    /**
+     * @param allowedHostnames the hostnames allowed in `Host` and `Origin`, or null to allow any
+     * @param requiresWebSocketOrigin whether a plugin WebSocket must carry an `Origin` header
+     */
+    private constructor(
+        private readonly allowedHostnames: string[] | null,
+        private readonly requiresWebSocketOrigin: boolean = false
+    ) {}
 
     /**
      * Creates the guard configured by `PENPOT_MCP_ALLOWED_HOSTS`.
      *
      * The variable holds a comma-separated list of hostnames, without ports; IPv6 addresses
      * go in brackets (e.g. `[::1]`). The entry `*` allows any hostname, which turns the check off.
+     * In multi-user mode, an unset variable allows the host of `PENPOT_PUBLIC_URI`, the hosts of
+     * `PENPOT_TRUSTED_ORIGINS`, the loopback hostnames and `penpot-mcp`, and requires an `Origin` on
+     * the plugin WebSocket.
      *
      * @param env the environment variables
      * @param isMultiUserMode whether the server runs in multi-user mode
-     * @throws Error if an entry is neither `*` nor a hostname, e.g. when it has a scheme or port
+     * @throws Error if an entry is neither `*` nor a hostname, e.g. when it has a scheme or port,
+     *   or if `PENPOT_PUBLIC_URI` is set to something other than an absolute HTTP(S) URI in multi-user mode
      */
     public static fromEnvironment(env: Record<string, string | undefined>, isMultiUserMode: boolean): RequestGuard {
         const configured = (env.PENPOT_MCP_ALLOWED_HOSTS ?? "")
@@ -72,9 +88,56 @@ export class RequestGuard {
             return RequestGuard.allowingAny();
         }
         if (configured.length > 0) {
-            return new RequestGuard(configured);
+            return new RequestGuard(configured, isMultiUserMode);
         }
-        return isMultiUserMode ? RequestGuard.allowingAny() : RequestGuard.allowing(localhostAllowedHostnames());
+        if (isMultiUserMode) {
+            return new RequestGuard(RequestGuard.multiUserDefaultHostnames(env), true);
+        }
+        return RequestGuard.allowing(localhostAllowedHostnames());
+    }
+
+    /**
+     * Lists the hostnames that multi-user mode allows when `PENPOT_MCP_ALLOWED_HOSTS` is unset.
+     */
+    private static multiUserDefaultHostnames(env: Record<string, string | undefined>): string[] {
+        const hostnames = [...localhostAllowedHostnames(), RequestGuard.PROXY_HOSTNAME];
+        const publicUri = env.PENPOT_PUBLIC_URI?.trim();
+        const add = (hostname: string) => {
+            if (!hostnames.includes(hostname)) {
+                hostnames.push(hostname);
+            }
+        };
+        if (!publicUri) {
+            createLogger("RequestGuard").warn(
+                "PENPOT_PUBLIC_URI is not set: only %s are accepted as host and origin; set PENPOT_PUBLIC_URI or PENPOT_MCP_ALLOWED_HOSTS",
+                hostnames.join(", ")
+            );
+        } else {
+            let uri: URL;
+            try {
+                uri = new URL(publicUri);
+            } catch {
+                throw new Error("PENPOT_PUBLIC_URI must be an absolute HTTP(S) URI");
+            }
+            if (!["http:", "https:"].includes(uri.protocol)) {
+                throw new Error("PENPOT_PUBLIC_URI must be an absolute HTTP(S) URI");
+            }
+            add(uri.hostname.toLowerCase());
+        }
+        // Penpot serves the frontend, and so the plugin, from each of these origins as well
+        for (const entry of (env.PENPOT_TRUSTED_ORIGINS ?? "").split(/[\s,]+/).filter((entry) => entry.length > 0)) {
+            try {
+                const origin = new URL(entry);
+                if (["http:", "https:"].includes(origin.protocol)) {
+                    add(origin.hostname.toLowerCase());
+                    continue;
+                }
+            } catch {
+                // reported below
+            }
+            createLogger("RequestGuard").warn("Ignoring a malformed entry of PENPOT_TRUSTED_ORIGINS");
+        }
+        return hostnames;
     }
 
     /**
@@ -103,6 +166,19 @@ export class RequestGuard {
      */
     public describe(): string {
         return this.allowedHostnames === null ? "<any>" : this.allowedHostnames.join(", ");
+    }
+
+    /**
+     * Checks the `Host` and `Origin` headers of a plugin WebSocket upgrade.
+     *
+     * Unlike an HTTP request, the upgrade must carry an `Origin` header when the guard requires it,
+     * since the plugin runs in a browser, which always sends one.
+     */
+    public checkWebSocket(headers: IncomingHttpHeaders): RequestGuardResult {
+        if (this.requiresWebSocketOrigin && this.allowedHostnames !== null && !headers.origin) {
+            return new RequestGuardResult(false, "Origin header is required");
+        }
+        return this.check(headers);
     }
 
     /**

@@ -228,10 +228,32 @@ services:
     networks:
       - penpot
 
-    # environment:
-      ## Offers the submit_feedback tool, which emails agent feedback through the
-      ## backend. Set it together with PENPOT_MCP_FEEDBACK_EMAIL on the backend.
-      # PENPOT_MCP_BACKEND_URI: http://penpot-backend:6060/
+    environment:
+      << : [*penpot-public-uri, *penpot-trusted-origins]
+
+      ## The MCP server verifies every user token with the backend, so it must
+      ## reach it. It also offers the submit_feedback tool, which emails agent
+      ## feedback through the backend; set PENPOT_MCP_FEEDBACK_EMAIL on the
+      ## backend to accept it.
+      PENPOT_MCP_BACKEND_URI: http://penpot-backend:6060/
+
+      ## Hostnames that requests to the MCP server may carry in their Host and
+      ## Origin headers. By default, the hosts of PENPOT_PUBLIC_URI and
+      ## PENPOT_TRUSTED_ORIGINS, localhost and penpot-mcp. If a proxy in front
+      ## of Penpot rewrites the Host header, or Penpot is served under other
+      ## names, list all of them here, comma separated.
+      # PENPOT_MCP_ALLOWED_HOSTS: penpot.example.com
+
+      ## MCP clients must send the MCP user token in the Authorization: Bearer
+      ## header; the server refuses it in the URL query string (?userToken=...)
+      ## by default. Set this to "true" to accept the deprecated URL form for
+      ## clients that cannot send a header; access logs, browser history and
+      ## proxies record it.
+      # PENPOT_MCP_ALLOW_STREAM_URL_TOKEN: "true"
+
+      ## Accept the MCP user token in the WebSocket URL of the plugin, for
+      ## plugins older than the first-message token. Off by default.
+      # PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN: "true"
 
   penpot-exporter:
     image: "penpotapp/exporter:${PENPOT_VERSION:-2.18}"

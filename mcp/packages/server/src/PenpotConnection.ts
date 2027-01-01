@@ -14,7 +14,12 @@ export interface PluginLivenessState {
 /** One local Penpot WebSocket connection and its session metadata. */
 export interface PenpotConnection extends PluginLivenessState {
     readonly socket: WebSocket;
+    /** the user token the plugin presented, kept to verify it again; null in single-user mode. */
     readonly userToken: string | null;
+    /** the ID of the Penpot profile owning the token, as the backend verified it; null in single-user mode. */
+    readonly userId: string | null;
+    /** timestamp of the last time the backend confirmed the token, in ms since epoch. */
+    lastVerified: number;
     readonly session: PenpotSession;
     readonly pingInterval: NodeJS.Timeout;
     /** the interval sending heartbeat requests to the plugin. */

@@ -28,6 +28,7 @@ import { ReplServer } from "./ReplServer";
 import { ApiDocs } from "./ApiDocs";
 import { McpAuthentication } from "./McpAuthentication";
 import { RequestGuard } from "./RequestGuard";
+import { TokenVerifier } from "./TokenVerifier";
 
 /**
  * Time that in-flight requests get to deliver their replies during shutdown.
@@ -38,7 +39,10 @@ const SHUTDOWN_REPLY_GRACE_MS = 2_000;
  * Session context for request-scoped data.
  */
 export interface SessionContext {
+    /** the user token the request presented, which the backend has verified in multi-user mode */
     userToken?: string;
+    /** the ID of the Penpot profile that owns the verified user token; set in multi-user mode only */
+    userId?: string;
 }
 
 /**
@@ -123,6 +127,27 @@ export class PenpotMcpServer {
     private httpServer?: HttpServer;
     private readonly mcpHandler: McpHttpHandler;
     private readonly authentication: McpAuthentication;
+    private readonly backendClient: PenpotBackendClient | null;
+
+    /**
+     * Verifier of the user tokens that MCP clients and plugins present; null outside multi-user mode.
+     */
+    public readonly tokenVerifier: TokenVerifier | null;
+
+    /**
+     * Whether the plugin WebSocket accepts a user token in its URL (`PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true`;
+     * off by default). The URL ends up in access logs and proxies, and the plugin sends the token in its
+     * first message instead; this is for plugins older than that. Multi-user mode only.
+     */
+    public readonly allowPluginUrlToken: boolean;
+
+    /**
+     * Whether MCP clients may send the user token in the URL query string of the MCP endpoint
+     * (`?userToken=`; `/mcp/stream` behind the Penpot proxy). Off by default; set
+     * `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true` to accept it for clients that cannot send the
+     * `Authorization: Bearer` header. Its use is deprecated and logged. Multi-user mode only.
+     */
+    public readonly allowStreamUrlToken: boolean;
 
     /**
      * Check of the `Host` and `Origin` headers of HTTP and plugin WebSocket requests.
@@ -181,8 +206,32 @@ export class PenpotMcpServer {
      */
     private readonly maxBodySize: string;
 
-    constructor(private isMultiUser: boolean = false) {
-        this.authentication = new McpAuthentication(process.env.PENPOT_MCP_AUTH_URI, isMultiUser);
+    /**
+     * @param isMultiUser whether to run in multi-user mode, which verifies user tokens with the backend
+     * @param tokenVerifier the verifier of user tokens, replacing the one for `PENPOT_MCP_BACKEND_URI` (for tests)
+     * @throws Error in multi-user mode if neither `PENPOT_MCP_BACKEND_URI` nor a verifier is given
+     */
+    constructor(
+        private isMultiUser: boolean = false,
+        tokenVerifier?: TokenVerifier
+    ) {
+        const backendUri = process.env.PENPOT_MCP_BACKEND_URI?.trim();
+        this.backendClient = backendUri ? new PenpotBackendClient(backendUri) : null;
+        if (isMultiUser && !tokenVerifier && !this.backendClient) {
+            throw new Error(
+                "PENPOT_MCP_BACKEND_URI is required in multi-user mode: " +
+                    "the server verifies every user token with the Penpot backend"
+            );
+        }
+        this.tokenVerifier = isMultiUser ? (tokenVerifier ?? new TokenVerifier(this.backendClient!)) : null;
+        this.allowPluginUrlToken = isMultiUser && process.env.PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN === "true";
+        this.allowStreamUrlToken = isMultiUser && process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN === "true";
+        this.authentication = new McpAuthentication(
+            process.env.PENPOT_MCP_AUTH_URI,
+            isMultiUser,
+            this.tokenVerifier,
+            this.allowStreamUrlToken
+        );
         // read port configuration from environment variables
         this.host = process.env.PENPOT_MCP_SERVER_HOST ?? "localhost";
         this.port = parseInt(process.env.PENPOT_MCP_SERVER_PORT ?? "4401", 10);
@@ -305,9 +354,8 @@ export class PenpotMcpServer {
         if (this.isFileSystemAccessEnabled()) {
             toolInstances.push(new ImportImageTool(this));
         }
-        const backendUri = process.env.PENPOT_MCP_BACKEND_URI?.trim();
-        if (backendUri) {
-            toolInstances.push(new SubmitFeedbackTool(this, new PenpotBackendClient(backendUri)));
+        if (this.backendClient) {
+            toolInstances.push(new SubmitFeedbackTool(this, this.backendClient));
         }
         if (shouldRegisterDeveloperTools(this.isDevEnv(), this.isMultiUserMode())) {
             const nreplClient = new NreplClient();
@@ -370,14 +418,19 @@ export class PenpotMcpServer {
     private setupHttpEndpoints(): void {
         const handleMcpRequest = toNodeHandler(this.mcpHandler);
         this.app.all("/mcp", async (req, res) => {
-            const authResult = this.authentication.authenticate(req, res);
+            const extracted = this.authentication.authenticate(req, res);
+            if (extracted.isRejected) {
+                return;
+            }
+            const authResult = await this.authentication.verify(extracted, res);
             if (authResult.isRejected) {
                 return;
             }
             this.logger.info(
                 `Received MCP request: method=${req.body?.method ?? "<none>"}; userTokenFp=${PenpotMcpServer.tokenFingerprint(authResult.userToken)}`
             );
-            const request = this.sessionContext.run({ userToken: authResult.userToken }, async () => {
+            const context: SessionContext = { userToken: authResult.userToken, userId: authResult.userId };
+            const request = this.sessionContext.run(context, async () => {
                 // keep upstream's stateless legacy protocol, opting in only to JSON replies for POST;
                 // other methods fall through so the default handler rejects them
                 if (
@@ -417,6 +470,19 @@ export class PenpotMcpServer {
                 this.logger.info(`Remote mode: ${this.isRemoteMode()}`);
                 this.logger.info(`DevEnv mode: ${this.isDevEnv()}`);
                 this.logger.info(`Allowed hosts and origins: ${this.requestGuard.describe()}`);
+                if (this.allowStreamUrlToken) {
+                    this.logger.warn(
+                        "PENPOT_MCP_ALLOW_STREAM_URL_TOKEN is enabled: MCP clients may send the user token in " +
+                            "the URL (?userToken=), where access logs, browser history and proxies record it. " +
+                            "Configure clients to send 'Authorization: Bearer <token>' and turn this off."
+                    );
+                }
+                if (this.allowPluginUrlToken) {
+                    this.logger.warn(
+                        "PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN is enabled: plugins may send the user token in the " +
+                            "WebSocket URL, where access logs and proxies record it"
+                    );
+                }
                 if (this.requestGuard.allowsAny() && !this.isMultiUserMode()) {
                     this.logger.warn(
                         "Host and Origin check is off and no user token is required: " +

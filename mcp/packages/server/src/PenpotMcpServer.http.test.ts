@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
+import { once } from "node:events";
 import { afterEach, beforeEach, test } from "node:test";
+import { WebSocket } from "ws";
 import { type CallToolResult, Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { PenpotMcpServer } from "./PenpotMcpServer";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 
 let server: PenpotMcpServer;
+let authority: FakeMcpTokenAuthority;
+let now: number;
 let baseUrl: string;
 let previousEnv: NodeJS.ProcessEnv;
 let nextPort = 16_500;
@@ -18,7 +24,15 @@ beforeEach(async () => {
     process.env.PENPOT_MCP_REPL_ENABLE = "false";
     delete process.env.PENPOT_MCP_REDIS_URI;
     delete process.env.PENPOT_MCP_AUTH_URI;
-    server = new PenpotMcpServer(true);
+    delete process.env.PENPOT_MCP_ALLOWED_HOSTS;
+    delete process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN;
+    delete process.env.PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN;
+    delete process.env.PENPOT_TRUSTED_ORIGINS;
+    process.env.PENPOT_PUBLIC_URI = "https://penpot.example.com";
+    // the fake backend knows two users and nobody else
+    authority = new FakeMcpTokenAuthority("alice", "bob");
+    now = Date.now();
+    server = new PenpotMcpServer(true, new TokenVerifier(authority, () => now));
     baseUrl = `http://127.0.0.1:${server.port}`;
     await server.start();
 });
@@ -96,8 +110,8 @@ test("isolates user tokens across overlapping tool calls with the same request I
                     name: "execute_code",
                     arguments: { code: "return 1;" },
                 },
-                token === "alice" ? "" : `?userToken=${token}`,
-                token === "alice" ? token : undefined
+                "",
+                token
             );
             const body = (await response.json()) as { result: CallToolResult };
             assert.equal(response.status, 200, JSON.stringify(body));
@@ -120,7 +134,8 @@ test("passes an explicit Penpot session ID from the tool call to plugin dispatch
             name: "execute_code",
             arguments: { code: "return penpot.currentFile.id;", sessionId: "chosen-tab" },
         },
-        "?userToken=alice"
+        "",
+        "alice"
     );
     assert.equal(response.status, 200);
     const body = await response.json();
@@ -147,30 +162,46 @@ test("supports older Streamable HTTP clients without allocating a session", asyn
     }
 });
 
-test("OAuth challenges missing credentials and accepts bearer and query tokens", async () => {
+test("OAuth challenges missing credentials and accepts bearer tokens, and query tokens only when allowed", async () => {
     await server.stop();
     process.env.PENPOT_MCP_AUTH_URI = "https://penpot.example/api/mcp/oauth";
-    server = new PenpotMcpServer(true);
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
     await server.start();
 
     const missing = await modernRequest("tools/list");
     assert.equal(missing.status, 401);
     assert.match(missing.headers.get("www-authenticate") ?? "", /resource_metadata=/);
 
-    for (const useBearer of [true, false]) {
-        const client = new Client({ name: "oauth-test", version: "1" });
-        const transport = new StreamableHTTPClientTransport(
-            new URL(`${baseUrl}/mcp${useBearer ? "" : "?userToken=alice"}`),
-            useBearer ? { requestInit: { headers: { Authorization: "Bearer alice" } } } : undefined
-        );
-        try {
-            await client.connect(transport);
-            const result = await client.listTools();
-            const tool = result.tools.find((tool) => tool.name === "execute_code");
-            assert.ok(tool, "authenticated clients can discover execute_code");
-        } finally {
-            await client.close();
-        }
+    const refused = await modernRequest("tools/list", {}, "?userToken=alice");
+    assert.equal(refused.status, 401);
+    assert.match(((await refused.json()) as { error_description: string }).error_description, /Authorization: Bearer/);
+
+    const bearer = new Client({ name: "oauth-test", version: "1" });
+    const bearerTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), {
+        requestInit: { headers: { Authorization: "Bearer alice" } },
+    });
+    try {
+        await bearer.connect(bearerTransport);
+        const result = await bearer.listTools();
+        assert.ok(result.tools.some((tool) => tool.name === "execute_code"));
+    } finally {
+        await bearer.close();
+    }
+
+    await server.stop();
+    process.env.PENPOT_MCP_SERVER_PORT = String(nextPort++);
+    process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = "true";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    await server.start();
+    const query = new Client({ name: "oauth-test-query", version: "1" });
+    const queryTransport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp?userToken=alice`));
+    try {
+        await query.connect(queryTransport);
+        const result = await query.listTools();
+        assert.ok(result.tools.some((tool) => tool.name === "execute_code"));
+    } finally {
+        await query.close();
     }
 });
 
@@ -236,8 +267,176 @@ for (const remoteMode of [undefined, "true"]) {
     });
 }
 
-test("multi-user mode accepts requests from any host by default", async () => {
+test("multi-user mode accepts only the public host and loopback by default", async () => {
     assert.equal(await initializeStatus({ Host: `penpot.example.com`, Origin: "https://penpot.example.com" }), 200);
+    assert.equal(await initializeStatus({ Host: `127.0.0.1:${server.port}` }), 200);
+    assert.equal(
+        await initializeStatus({ Host: `evil.attacker.example`, Origin: "https://evil.attacker.example" }),
+        403
+    );
+    assert.equal(await initializeStatus({ Host: `penpot.example.com`, Origin: "https://evil.attacker.example" }), 403);
+});
+
+test("multi-user mode still allows any host when PENPOT_MCP_ALLOWED_HOSTS is explicitly the wildcard", async () => {
+    await server.stop();
+    process.env.PENPOT_MCP_ALLOWED_HOSTS = "*";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    await server.start();
+    assert.equal(
+        await initializeStatus({ Host: `evil.attacker.example`, Origin: "https://evil.attacker.example" }),
+        200
+    );
+});
+
+test("refuses to start in multi-user mode without a way to verify tokens with the backend", async () => {
+    delete process.env.PENPOT_MCP_BACKEND_URI;
+    assert.throws(() => new PenpotMcpServer(true), /PENPOT_MCP_BACKEND_URI is required in multi-user mode/);
+});
+
+test("an invented token is refused with 401 on a tool call and nothing reaches the plugin bridge", async (t) => {
+    const executed = t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+    const response = await modernRequest(
+        "tools/call",
+        { name: "execute_code", arguments: { code: "return penpotMgmt" } },
+        "",
+        "ANY-TOKEN-THE-SERVER-NEVER-CHECKS"
+    );
+    assert.equal(response.status, 401);
+    assert.equal(executed.mock.callCount(), 0);
+});
+
+/** Opens a plugin WebSocket to the running server and returns how the server closed it, if it did. */
+async function pluginSocketOutcome(query: string, message?: object) {
+    const port = ((server.pluginBridge as any).wsServer.address() as { port: number }).port;
+    const socket = new WebSocket(`ws://127.0.0.1:${port}${query}`, {
+        headers: { origin: "https://penpot.example.com", host: "penpot-mcp:4402" },
+    });
+    const outcome = { initialized: false, closed: undefined as { code: number; reason: string } | undefined };
+    const settled = new Promise<void>((resolve) => {
+        socket.on("message", (raw) => {
+            if (JSON.parse(raw.toString()).type === "initialized") {
+                outcome.initialized = true;
+                resolve();
+            }
+        });
+        socket.on("close", (code, reason) => {
+            outcome.closed = { code, reason: reason.toString() };
+            resolve();
+        });
+        socket.on("error", () => resolve());
+    });
+    await once(socket, "open").catch(() => {});
+    if (message && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    await settled;
+    socket.terminate();
+    return outcome;
+}
+
+test("PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true accepts a token in /mcp/stream?userToken=, with a warning that has no token", async (t) => {
+    await server.stop();
+    process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = "true";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    await server.start();
+    t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+    const warn = t.mock.method((server as any).authentication.logger, "warn");
+    const call = (query: string) =>
+        modernRequest("tools/call", { name: "execute_code", arguments: { code: "return 1" } }, query);
+    const viaUrl = await call("?userToken=alice");
+    assert.equal(viaUrl.status, 200);
+    assert.match(viaUrl.headers.get("warning") ?? "", /Authorization: Bearer/);
+    assert.equal((await call("?userToken=invented")).status, 401, "the token in the URL is still verified");
+    const logged = JSON.stringify(warn.mock.calls.map((c: { arguments: unknown[] }) => c.arguments));
+    assert.match(logged, /DEPRECATED/);
+    assert.equal(logged.includes("alice"), false);
+    assert.equal(
+        (await modernRequest("tools/call", { name: "execute_code", arguments: { code: "1" } }, "", "alice")).status,
+        200
+    );
+});
+
+test("the plugin WebSocket and the MCP endpoint both refuse a token in their URL by default", async (t) => {
+    t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+    const init = { type: "initialize", userToken: "alice", session: { sessionId: "tab", fileId: "f", fileName: "d" } };
+    const viaUrl = await pluginSocketOutcome("?userToken=alice", init);
+    assert.equal(viaUrl.initialized, false);
+    assert.equal(viaUrl.closed?.code, 1008);
+    assert.match(viaUrl.closed!.reason, /userToken in the URL is not accepted/);
+    const viaMessage = await pluginSocketOutcome("", init);
+    assert.equal(viaMessage.initialized, true, "the first message is the accepted way");
+    const stream = await modernRequest(
+        "tools/call",
+        { name: "execute_code", arguments: { code: "1" } },
+        "?userToken=alice"
+    );
+    assert.equal(stream.status, 401);
+});
+
+test("a token in the MCP URL is refused by default and with PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=false, with a hint", async (t) => {
+    for (const value of [undefined, "false"]) {
+        await server.stop();
+        process.env.PENPOT_MCP_SERVER_PORT = String(nextPort++);
+        if (value === undefined) {
+            delete process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN;
+        } else {
+            process.env.PENPOT_MCP_ALLOW_STREAM_URL_TOKEN = value;
+        }
+        server = new PenpotMcpServer(true, new TokenVerifier(authority));
+        baseUrl = `http://127.0.0.1:${server.port}`;
+        await server.start();
+        t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+        const refused = await modernRequest(
+            "tools/call",
+            { name: "execute_code", arguments: { code: "1" } },
+            "?userToken=alice"
+        );
+        assert.equal(refused.status, 401);
+        const body = (await refused.json()) as { error: string; error_description: string };
+        assert.equal(body.error, "invalid_token");
+        assert.match(body.error_description, /Authorization: Bearer/);
+        assert.match(refused.headers.get("www-authenticate") ?? "", /error_description="/);
+        assert.equal(
+            (await modernRequest("tools/call", { name: "execute_code", arguments: { code: "1" } }, "", "alice")).status,
+            200
+        );
+    }
+});
+
+test("PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true lets the plugin WebSocket take a token in its URL", async (t) => {
+    await server.stop();
+    process.env.PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN = "true";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    await server.start();
+    t.mock.method(server.pluginBridge, "executePluginTask", async () => ({ data: "reached" }));
+    const init = { type: "initialize", session: { sessionId: "tab", fileId: "f", fileName: "d" } };
+    assert.equal((await pluginSocketOutcome("?userToken=alice", init)).initialized, true);
+    assert.equal((await pluginSocketOutcome("?userToken=invented", init)).initialized, false);
+});
+
+test("multi-user mode also allows the hosts of PENPOT_TRUSTED_ORIGINS", async () => {
+    assert.equal(await initializeStatus({ Host: "alt.example.com", Origin: "https://alt.example.com" }), 403);
+    await server.stop();
+    process.env.PENPOT_TRUSTED_ORIGINS = "https://alt.example.com";
+    server = new PenpotMcpServer(true, new TokenVerifier(authority));
+    baseUrl = `http://127.0.0.1:${server.port}`;
+    await server.start();
+    assert.equal(await initializeStatus({ Host: "alt.example.com", Origin: "https://alt.example.com" }), 200);
+    assert.equal(await initializeStatus({ Host: "alt.example.com", Origin: "https://evil.attacker.example" }), 403);
+});
+
+test("a revoked token is refused on the next request after the cached verdict expires", async () => {
+    const response = () => modernRequest("tools/list", {}, "", "bob");
+    assert.equal((await response()).status, 200);
+    authority.revoke("bob");
+    // within the cache time the previous verdict still holds
+    assert.equal((await response()).status, 200);
+    now += TokenVerifier.ACCEPTED_TTL_MS + 1;
+    assert.equal((await response()).status, 401);
+});
+
+test("answers 503 rather than serving the request while the backend cannot verify tokens", async () => {
+    authority.unavailable = true;
+    assert.equal((await modernRequest("tools/list", {}, "", "alice")).status, 503);
 });
 
 /**
@@ -255,7 +454,8 @@ async function callExecuteCode(): Promise<CallToolResult> {
     const response = await modernRequest(
         "tools/call",
         { name: "execute_code", arguments: { code: "return 1;" } },
-        "?userToken=alice"
+        "",
+        "alice"
     );
     const body = (await response.json()) as { result: CallToolResult };
     assert.equal(response.status, 200, JSON.stringify(body));

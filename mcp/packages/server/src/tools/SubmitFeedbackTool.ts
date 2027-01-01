@@ -61,7 +61,7 @@ export class SubmitFeedbackTool extends Tool<SubmitFeedbackArgs> {
     protected async executeCore(args: SubmitFeedbackArgs): Promise<ToolResponse> {
         const userToken = this.getSessionContext()?.userToken;
         if (!userToken?.trim()) {
-            throw new Error("Include userToken in the MCP server URL to submit feedback.");
+            throw new Error("Send the user token in an Authorization: Bearer header to submit feedback.");
         }
         await this.backend.submitFeedback(userToken, { subject: args.subject, feedback: args.feedback });
         return new TextResponse("Feedback queued. It is emailed in the background, so delivery is not confirmed.");

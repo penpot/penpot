@@ -5,16 +5,16 @@ import type { UserPenpotConnections } from "../UserPenpotConnections";
 
 /** Local connection access and tracked task execution provided by PluginBridge. */
 export interface TaskDispatchHost {
-    getUserConnections(userToken: string | null): UserPenpotConnections | undefined;
+    getUserConnections(userId: string | null): UserPenpotConnections | undefined;
     sendLocalTask(task: AbstractPluginTask, connection: PenpotConnection): void;
-    sendRemoteTask(task: AbstractPluginTask, userToken: string, sessionId: string): void;
+    sendRemoteTask(task: AbstractPluginTask, userId: string, sessionId: string): void;
     displaceConnection(connection: PenpotConnection): void;
 }
 
 /** Session discovery, task routing, and connection subscription lifecycle. */
 export abstract class TaskDispatcher {
-    abstract discoverSessions(userToken: string | null): Promise<PenpotSession[]>;
-    abstract dispatch(task: AbstractPluginTask, userToken: string | null, sessionId?: string): Promise<void>;
+    abstract discoverSessions(userId: string | null): Promise<PenpotSession[]>;
+    abstract dispatch(task: AbstractPluginTask, userId: string | null, sessionId?: string): Promise<void>;
     abstract onNewConnection(connection: PenpotConnection): Promise<void>;
     abstract onConnectionClosed(connection: PenpotConnection): Promise<void>;
     abstract close(): Promise<void>;

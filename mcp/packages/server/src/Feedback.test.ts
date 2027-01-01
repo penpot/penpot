@@ -5,6 +5,8 @@ import { afterEach, beforeEach, test } from "node:test";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { PenpotMcpServer } from "./PenpotMcpServer";
 import { PenpotBackendClient } from "./PenpotBackendClient";
+import { FakeMcpTokenAuthority } from "./FakeMcpTokenAuthority";
+import { TokenVerifier } from "./TokenVerifier";
 
 let previousEnv: NodeJS.ProcessEnv;
 let backend: Server;
@@ -59,12 +61,19 @@ afterEach(async () => {
 });
 
 async function connect(multiUser: boolean, token?: string) {
-    server = new PenpotMcpServer(multiUser);
+    // token verification is faked: this suite is about the feedback request, which the fake backend serves
+    server = new PenpotMcpServer(
+        multiUser,
+        multiUser ? new TokenVerifier(new FakeMcpTokenAuthority("alice")) : undefined
+    );
     await server.start();
     client = new Client({ name: "feedback-test", version: "1" });
     const url = new URL(`http://127.0.0.1:${server.port}/mcp`);
-    if (token) url.searchParams.set("userToken", token);
-    await client.connect(new StreamableHTTPClientTransport(url));
+    await client.connect(
+        new StreamableHTTPClientTransport(url, {
+            requestInit: token ? { headers: { Authorization: `Bearer ${token}` } } : undefined,
+        })
+    );
     return client;
 }
 
@@ -120,7 +129,7 @@ for (const multiUser of [false, true]) {
         const connected = await connect(multiUser);
         assert.ok((await connected.listTools()).tools.some((tool) => tool.name === "submit_feedback"));
         const result = await connected.callTool({ name: "submit_feedback", arguments: feedback });
-        assert.match(JSON.stringify(result.content), /userToken.*MCP.*URL/);
+        assert.match(JSON.stringify(result.content), /user token.*Authorization: Bearer/);
         assert.equal(requests.length, 0);
     });
 }

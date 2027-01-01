@@ -43,6 +43,14 @@ http {
                                'urt=$upstream_response_time ua=$upstream_addr';
     access_log /dev/stdout penpot_upstream;
 
+    # Same as penpot_upstream, but it logs the path of the request without its
+    # query string ($uri instead of $request). Locations that can receive a
+    # secret in the query string (the MCP user token) log with it.
+    log_format penpot_upstream_noargs '$remote_addr - $remote_user [$time_local] "$request_method $uri $server_protocol" '
+                                      '$status $body_bytes_sent "$http_referer" "$http_user_agent" '
+                                      'us=$upstream_status uct=$upstream_connect_time '
+                                      'urt=$upstream_response_time ua=$upstream_addr';
+
     proxy_connect_timeout 300s;
     proxy_send_timeout 300s;
     proxy_read_timeout 300s;

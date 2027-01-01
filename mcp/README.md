@@ -300,14 +300,18 @@ The Penpot MCP server can be configured using environment variables.
 | `PENPOT_MCP_REPL_HOST`                           | Address on which the REPL server listens (binds to)                                                                                                                                                                                                                         | `localhost`    |
 | `PENPOT_MCP_REPL_ENABLE`                         | Explicitly enable/disable the REPL server. Set to `true` to enable. When unset, defaults to the value of `PENPOT_MCP_DEVENV`. The REPL server never starts in multi-user mode.                                                                                              | (unset)        |
 | `PENPOT_MCP_REMOTE_MODE`                         | Enable remote mode (disables file system access). Set to `true` to enable. In single-user mode it does not open the server to other hosts; see `PENPOT_MCP_ALLOWED_HOSTS`.                                                                                                                                                                                                  | `false`        |
-| `PENPOT_MCP_ALLOWED_HOSTS`                       | Comma-separated hostnames (no ports; IPv6 in brackets) that requests to the MCP endpoint, the plugin WebSocket and the REPL server may carry in their `Host` and `Origin` headers. Requests with any other hostname are rejected, which stops web pages from driving the server. Entries with a scheme, port or path stop the server from starting. When unset, single-user mode allows only `localhost`, `127.0.0.1` and `[::1]`, with or without remote mode, and multi-user mode allows any hostname. Set it when clients, the plugin or a proxy reach a single-user server under another name. Set it to `*` to turn the check off (not recommended in single-user mode: any web page you open can then drive the server). | (unset)        |
+| `PENPOT_MCP_ALLOWED_HOSTS`                       | Comma-separated hostnames (no ports; IPv6 in brackets) that requests to the MCP endpoint, the plugin WebSocket and the REPL server may carry in their `Host` and `Origin` headers. Requests with any other hostname are rejected, which stops web pages from driving the server. Entries with a scheme, port or path stop the server from starting. When unset, single-user mode allows only `localhost`, `127.0.0.1` and `[::1]`, with or without remote mode, and multi-user mode allows those, `penpot-mcp` (the name under which the frontend proxy reaches the server), the host of `PENPOT_PUBLIC_URI` and the hosts of `PENPOT_TRUSTED_ORIGINS`. A proxy in front of Penpot that rewrites the `Host` header needs its name listed here. In multi-user mode, the plugin WebSocket must also carry an `Origin` header. Set it when clients, the plugin or a proxy reach the server under another name. Set it to `*` to turn the check off (not recommended: any web page can then reach the server). | (unset)        |
 | `PENPOT_MCP_DEVENV`                              | Enable Penpot development environment tools in local single-user mode. Set to `true` to enable.                                                                                                                                                                             | `false`        |
 | `PENPOT_MCP_TOOL_TIMEOUT_S`                      | Timeout, in seconds, for tool calls dispatched to the Penpot plugin. `execute_code` waits up to 30s for layout and 60s for the save, so keep it above 90s plus the code's run time                                                                                          | `120`          |
 | `PENPOT_MCP_MAX_BODY_SIZE`                       | Maximum size of a JSON request body accepted by the MCP endpoint, in any format supported by Express (e.g. `10mb`)                                                                                                                                                          | `10mb`         |
 | `PENPOT_MCP_EXPORT_SHAPE_MAX_PARALLEL_REQUESTS`  | Maximum number of parallel export shape requests (multi-user mode only).                                                                                                                                                                                                    | `0` (no limit) |
 | `PENPOT_MCP_AUTH_URI` | Public base URL of the MCP authorization service, e.g. `https://penpot.example/api/mcp/oauth`. Set to enable OAuth; requires `--multi-user`. Use HTTPS (HTTP is allowed on loopback for development), without credentials, query parameters, or a fragment. | (unset; OAuth disabled) |
 | `PENPOT_MCP_REDIS_URI`                           | Redis connection URI (e.g. `redis://host:6379`) enabling multi-instance horizontal scaling via Redis pub/sub task routing (multi-user mode only). When unset, the server runs in single-instance mode, requiring the plugin and MCP client to connect to the same instance. | (unset)        |
-| `PENPOT_MCP_BACKEND_URI` | Penpot instance base URI. Setting a nonblank value enables tools that communicate with the Penpot backend (currently only the `submit_feedback` tool). The MCP server appends suffixes such as `api/main/methods/send-mcp-feedback`. Backend interactions require MCP user tokens to be provided.  | (unset) |
+| `PENPOT_MCP_BACKEND_URI` | Penpot instance base URI. Required in multi-user mode, where the server verifies every user token with the backend (`api/main/methods/verify-mcp-token`). Setting a nonblank value also enables tools that communicate with the Penpot backend (currently only the `submit_feedback` tool). The MCP server appends suffixes such as `api/main/methods/send-mcp-feedback`. Backend interactions require MCP user tokens to be provided.  | (unset) |
+| `PENPOT_PUBLIC_URI` | Public URI of the Penpot instance, as the frontend and the backend know it (multi-user mode only). Its host is allowed in `Host` and `Origin` when `PENPOT_MCP_ALLOWED_HOSTS` is unset. | (unset) |
+| `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN` | Set to `true` to accept a user token in the URL query string (`?userToken=...`; `/mcp/stream` behind the Penpot proxy), for MCP clients that cannot send an `Authorization` header (multi-user mode only). This is deprecated: URLs end up in access logs, browser history and proxies; the server logs at most one warning per minute, with the number of requests, and the response carries a `Warning` header. By default the server accepts a token only in the `Authorization: Bearer` header. | `false` |
+| `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN` | Set to `true` to accept a user token in the URL of the plugin WebSocket, for plugins older than the first-message token (multi-user mode only). By default the plugin sends the token in its first WebSocket message and a token in the URL is refused. | `false` |
+| `PENPOT_TRUSTED_ORIGINS` | The alternate origins from which Penpot is served, as for the frontend and the backend. In multi-user mode their hosts are allowed in `Host` and `Origin` when `PENPOT_MCP_ALLOWED_HOSTS` is unset. | (unset) |
 
 ### Backend Configuration
 
@@ -348,8 +352,12 @@ Some of the aforementioned configuration options control these modes.
 * **multi-user mode**:  
   In multi-user mode, the server can be accessed by multiple users simultaneously.
   This mode always implies *remote mode*.
-  User tokens are passed to the server both when connecting an MCP client and when establishing
-  plugin connections, associating each connection with the respective user and allowing tasks to be routed to the correct Penpot instance.
+  User tokens are passed to the server both when connecting an MCP client (in the `Authorization: Bearer` header)
+  and when establishing plugin connections (in the first WebSocket message).
+  The server verifies each token with the Penpot backend, which rejects unknown, revoked and expired tokens,
+  and associates the connection with the profile that owns the token, allowing tasks to be routed to the correct Penpot instance.
+  An open plugin connection is verified again every 30 seconds (the backend verdict is cached for 30 seconds),
+  so a revoked or expired token closes it within a minute.
   This mode is intended for hosted deployments using the integrated version of the Penpot MCP plugin, 
   which automatically sends the user token to the server when establishing WebSocket connections.
   It is enabled by running the server with the `--multi-user` flag.
@@ -359,6 +367,23 @@ Some of the aforementioned configuration options control these modes.
   This can result in connections from the same user being owned by different server instances,
   making it necessary to dispatch tasks to the correct instance. This is handled through Redis,
   and the mode is thus enabled by setting the environment variable providing the Redis connection URI.
+
+### Updating a deployment
+
+A new MCP server verifies every user token with the backend, and a new plugin sends the token in
+its first WebSocket message. Because of that, update an existing deployment in this order:
+
+1. Update the backend first: it must offer the `verify-mcp-token` RPC.
+2. Update all MCP server replicas together, with `PENPOT_MCP_BACKEND_URI` set; multi-user mode does
+   not start without it. Do not mix old and new MCP replicas: they use different Redis channels and
+   do not route tasks to each other.
+3. While old plugins or MCP clients remain, set `PENPOT_MCP_ALLOW_PLUGIN_URL_TOKEN=true` for plugins
+   older than the first-message token, and `PENPOT_MCP_ALLOW_STREAM_URL_TOKEN=true` for MCP clients
+   that still send `?userToken=`. Both forms are deprecated, and the nginx error log records the
+   query string on upstream errors.
+4. Update the frontend and reload the open Penpot tabs. A new plugin does not connect to an old MCP
+   server.
+5. Turn both allow flags off once no old plugin or MCP client remains.
 
 ## Development
 

@@ -106,7 +106,7 @@ Current tools in **local MCP**:
 * `import_image`
 * `submit_feedback`, only when the server has `PENPOT_MCP_BACKEND_URI` set (see the [configuration guide](/technical-guide/configuration/#mcp))
 
-`submit_feedback` emails plain-text feedback about Penpot MCP to the team that runs your Penpot instance. The agent sends it only when you ask or approve, and the email includes your name and email address. It needs your MCP key: the remote setup already sends it, and in local MCP you add it to the server URL as `userToken`.
+`submit_feedback` emails plain-text feedback about Penpot MCP to the team that runs your Penpot instance. The agent sends it only when you ask or approve, and the email includes your name and email address. It needs your MCP key: the remote setup already sends it, and in local MCP you send it in an `Authorization: Bearer YOUR_MCP_KEY` header.
 
 Because **remote MCP** does not expose local file-system access:
 
@@ -164,8 +164,8 @@ Use this path if your client cannot sign in to remote MCP servers, or if your Pe
 
    ![MCP Server in Penpot Integrations, generate key](/img/mcp/mcp-generate-key.webp)
 
-3. #### Copy the server URL
-   In the same Integrations section, copy the **server URL** that already includes your MCP key as `userToken`.
+3. #### Copy the server URL and the authorization header
+   In the same Integrations section, copy the **server URL** and the **Authorization header** that holds your MCP key (`Authorization: Bearer YOUR_MCP_KEY`). The key goes in the header, not in the URL, because URLs end up in logs and browser history.
 
    ![MCP Server in Penpot Integrations, copy server url](/img/mcp/mcp-server-url.webp)
 
@@ -177,9 +177,19 @@ Use this path if your client cannot sign in to remote MCP servers, or if your Pe
    npx -y add-mcp -g -n penpot <URL>
    ```
 
-   and follow the interactive setup. Alternatively, follow your client's instructions for connecting
-   to a remote MCP server. For Claude Desktop, we recommend adding the Penpot MCP Server as a
-   custom [connector](http://claude.ai/customize/connectors).
+   and follow the interactive setup, then add the authorization header to the entry it creates, as your client's
+   configuration describes. Alternatively, follow your client's instructions for connecting
+   to a remote MCP server with a header; for example, in Claude Code:
+
+   ```shell
+   claude mcp add --transport http penpot <URL> --header "Authorization: Bearer YOUR_MCP_KEY"
+   ```
+
+   If your client can only take a URL and cannot send a header, the administrator of your Penpot instance
+   can enable the deprecated `?userToken=YOUR_MCP_KEY` form, which is off by default. This form is
+   **deprecated**: URLs are recorded in logs and browser history, and Penpot logs at most one warning per
+   minute with the number of requests that use it. For Claude Desktop, we recommend adding the Penpot MCP
+   Server as a custom [connector](http://claude.ai/customize/connectors).
    See the section **Connect your MCP client** for more details on how to connect.
 
 5. #### Open a Penpot file and connect MCP
@@ -248,8 +258,8 @@ You can use Penpot MCP server in two main ways:
   * Hosted for you (no need to run anything on your machine).
   * Best option for most users, simpler installation and fewer moving parts.
   * Does **not** have privileged access to your local file system, it can only work with what Penpot exposes (design files, libraries, tokens, etc.).
-  * The **server URL** is `https://<your-penpot-domain>/mcp/stream`. Clients that sign in to Penpot use it as it is. Other clients use the URL shown in **Your account → Integrations → MCP Server**, which adds your key:
-    * `https://<your-penpot-domain>/mcp/stream?userToken=YOUR_MCP_KEY`
+  * The **server URL** is `https://<your-penpot-domain>/mcp/stream`. Clients that sign in to Penpot use it as it is. Other clients use the same URL and send your key, shown in **Your account → Integrations → MCP Server**, in a header:
+    * `Authorization: Bearer YOUR_MCP_KEY`
     * The domain depends on the Penpot installation. In the official SaaS it will be `design.penpot.app`.
 * **Local MCP server**
   * Runs on your own machine.
@@ -268,10 +278,11 @@ You can use Penpot MCP server in two main ways:
     * Codex: run `codex mcp add penpot --url https://<your-penpot-domain>/mcp/stream`, then `codex mcp login penpot`.
     * Claude.ai and Claude Desktop: add a custom [connector](http://claude.ai/customize/connectors) with the URL above and choose **Connect**.
     * Other clients: follow your client's instructions for remote MCP servers that use OAuth.
-* **Remote MCP, with the MCP key in the URL**
-  * URL (copy from your Penpot account overview): `https://<your-penpot-domain>/mcp/stream?userToken=YOUR_MCP_KEY`
-  * Configure your MCP client with `npx -y add-mcp -g -n penpot <URL>` or by following your client's instructions for connecting to a remote MCP server.
+* **Remote MCP, with the MCP key in a header**
+  * URL: `https://<your-penpot-domain>/mcp/stream`, and the header `Authorization: Bearer YOUR_MCP_KEY` (copy both from your Penpot account overview).
+  * Configure your MCP client with `npx -y add-mcp -g -n penpot <URL>` and add the header to its entry, or follow your client's instructions for connecting to a remote MCP server with a header. In Claude Code: `claude mcp add --transport http penpot <URL> --header "Authorization: Bearer YOUR_MCP_KEY"`.
   * Use this option for clients that cannot sign in, or if your Penpot instance does not offer sign-in.
+  * For a client that can only take a URL, ask the administrator of your Penpot instance to enable the deprecated `?userToken=YOUR_MCP_KEY` form; it is off by default, and URLs are recorded in logs and browser history.
 * **Local MCP**
   * Configure your MCP client with `npx -y add-mcp -g -n penpot http://localhost:4401/mcp` (adjust the port if you changed `PENPOT_MCP_SERVER_PORT`) or by following your client's instructions for connecting to an HTTP MCP server.
 
@@ -312,6 +323,7 @@ If your client signs in to Penpot, you can skip this section: allowing access fr
 5. Once enabled, you will see:
    * The **server URL** (used later in your MCP client).
    * An action to **copy** the URL to the clipboard.
+   * The **Authorization header** that holds your MCP key (used later in your MCP client), with its own **copy** action.
    * A link to **How to configure MCP clients** (this Help Center content).
 
 <a id="connect-remote"></a>
@@ -320,7 +332,7 @@ If your client signs in to Penpot, you can skip this section: allowing access fr
 There are two ways to connect a client in remote mode:
 
 * **Sign in to Penpot.** Add `https://<your-penpot-domain>/mcp/stream` to your client without a key. When the client starts the sign-in, Penpot opens in the browser. If you are not logged in, Penpot asks you to log in first. The approval page shows the client that is asking for access and the account you are signed in with. Choose **Allow access** to connect, or **Cancel** to stop without changing anything.
-* **Use the MCP key.** Use the URL shown in **Your account → Integrations → MCP Server**, which includes your `userToken`.
+* **Use the MCP key.** Use the URL and the `Authorization: Bearer` header shown in **Your account → Integrations → MCP Server**. A key in the URL as `userToken` is refused unless the administrator of your Penpot instance enables that deprecated form.
 
 Allowing access enables MCP for your account and gives the client your MCP key. Penpot creates a key only if you do not have a valid one; an existing key stays the same, so clients that already use it keep working. The client receives the key directly from Penpot. It never appears in the browser address bar.
 
@@ -390,11 +402,11 @@ The information block explains what the URL is for and lets you **Copy link**. C
 
 **Create MCP key**
 
-If no key exists and you enable MCP, a modal guides you through creating one. The modal explains that the key is required for configuring clients and is shown only once. After creating the key, Penpot displays the MCP key itself (copy it safely, it won't be shown again), the expiration date for the key, and a ready-to-use configuration snippet in JSON format that you can copy directly into your MCP client configuration file. The configuration includes the server URL with your MCP key embedded as the `userToken` parameter.
+If no key exists and you enable MCP, a modal guides you through creating one. The modal explains that the key is required for configuring clients and is shown only once. After creating the key, Penpot displays the MCP key itself with a copy action (copy it safely, it won't be shown again) and the expiration date for the key. The server URL and the `Authorization` header are shown in **Your account → Integrations → MCP Server**, each with its own copy action.
 
 **Regenerate MCP key**
 
-The **Regenerate MCP key** action immediately revokes the current key. A warning explains that any client using the old key will stop working until you update its configuration. This includes clients connected by signing in to Penpot: sign in again from those clients to give them the new key. After regenerating, Penpot shows the new key and an updated configuration snippet with the new `userToken` that you need to copy into your MCP client configuration.
+The **Regenerate MCP key** action immediately revokes the current key. A warning explains that any client using the old key will stop working until you update its configuration. This includes clients connected by signing in to Penpot: sign in again from those clients to give them the new key. After regenerating, Penpot shows the new key with a copy action and its expiration date, so you can update your MCP client configuration.
 
 **Expired key state**
 

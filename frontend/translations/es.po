@@ -2889,6 +2889,10 @@ msgstr ""
 "El servidor MCP de Penpot permite que los clientes MCP interactúen "
 "directamente con los archivos de diseño de Penpot."
 
+#: src/app/main/ui/settings/integrations.cljs:590
+msgid "integrations.mcp-server.mcp-keys.header-info"
+msgstr "Envía tu clave MCP en esta cabecera, para que no viaje en la URL."
+
 #: src/app/main/ui/settings/integrations.cljs:573
 msgid "integrations.mcp-server.mcp-keys.help"
 msgstr "Cómo configurar clientes MCP"
@@ -2910,6 +2914,13 @@ msgstr "Clave MCP"
 #: src/app/main/ui/settings/integrations.cljs:541
 msgid "integrations.mcp-server.mcp-keys.tootip"
 msgstr "La clave MCP es necesaria para la configuración del cliente MCP"
+
+#: src/app/main/ui/settings/integrations.cljs:600
+msgid "integrations.mcp-server.mcp-keys.url-only-info"
+msgstr ""
+"Si tu cliente solo admite una URL, añade ?userToken=<tu clave MCP> a la "
+"URL del servidor. Esta forma está obsoleta y puede dejar de funcionar "
+"en una versión futura."
 
 #: src/app/main/ui/settings/integrations.cljs:496
 msgid "integrations.mcp-server.status"
@@ -2950,6 +2961,10 @@ msgstr "El nombre te pude ayudar a saber para qué se utiliza el token"
 #: src/app/main/ui/settings/integrations.cljs:384
 msgid "integrations.no-expiration"
 msgstr "Sin fecha de expiración"
+
+#: src/app/main/ui/settings/integrations.cljs:491
+msgid "integrations.notification.success.copied-header"
+msgstr "Cabecera copiada al portapapeles"
 
 #: src/app/main/ui/settings/integrations.cljs:471
 msgid "integrations.notification.success.copied-link"
