@@ -12,6 +12,35 @@
    [app.util.ssrf :as ssrf]
    [clojure.test :as t]))
 
+(defn- catch-error
+  [thunk]
+  (try
+    (thunk)
+    nil
+    (catch Exception cause
+      cause)))
+
+(defn- ipv6-address
+  "Build an Inet6Address from its 16 address bytes."
+  [values]
+  (let [bs (byte-array 16)]
+    (doseq [[idx value] (map-indexed vector values)]
+      (aset-byte bs idx (unchecked-byte value)))
+    (java.net.Inet6Address/getByAddress nil bs -1)))
+
+(defn- mapped-ipv6-address
+  "Build an IPv4-mapped IPv6 address (::ffff:a.b.c.d) like the ones returned by
+   DNS AAAA resolution, without Java converting it to an Inet4Address."
+  [a b c d]
+  (ipv6-address [0 0 0 0 0 0 0 0 0 0 0xFF 0xFF a b c d]))
+
+(defn- with-resolved-address
+  [address f]
+  (with-redefs [ssrf/resolve-host
+                (fn [_]
+                  (into-array java.net.InetAddress [address]))]
+    (f)))
+
 (t/deftest validate-url-allows-public-https
   (let [original ssrf/resolve-host]
     (with-redefs [ssrf/resolve-host
@@ -108,6 +137,59 @@
 (t/deftest validate-url-blocks-ipv4-mapped-loopback
   (t/is (false? (ssrf/safe-url? "http://[::ffff:127.0.0.1]/foo"))))
 
+(t/deftest validate-url-blocks-ipv4-mapped-private-address
+  (with-resolved-address
+    (mapped-ipv6-address 10 99 91 5)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-link-local-address
+  (with-resolved-address
+    (mapped-ipv6-address 169 254 169 254)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-cgnat-address
+  (with-resolved-address
+    (mapped-ipv6-address 100 64 99 5)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-allows-public-ipv4-mapped-address
+  (with-resolved-address
+    (mapped-ipv6-address 93 184 216 34)
+    (fn []
+      (t/is (true? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-allows-ipv6-with-unrelated-ffff-bytes
+  (with-resolved-address
+    (ipv6-address [0 1 0 0 0 0 0 0 0 0 0xFF 0xFF 10 0 0 1])
+    (fn []
+      (t/is (true? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-multicast-address
+  (with-resolved-address
+    (mapped-ipv6-address 224 0 0 1)
+    (fn []
+      (t/is (false? (ssrf/safe-url? "http://mapped.example/foo"))))))
+
+(t/deftest resolve-allowed-addresses-blocks-ipv4-mapped-loopback
+  (with-resolved-address
+    (mapped-ipv6-address 127 0 0 1)
+    (fn []
+      (let [error (catch-error #(ssrf/resolve-allowed-addresses "mapped.example"))
+            data  (ex-data error)]
+        (t/is (some? error))
+        (t/is (= :validation (:type data)))
+        (t/is (= :ssrf-blocked-target (:code data)))))))
+
+(t/deftest validate-url-blocks-ipv4-mapped-extra-cidr
+  (with-resolved-address
+    (mapped-ipv6-address 93 184 216 34)
+    (fn []
+      (binding [ssrf/extra-blocked-cidrs #{(ssrf/parse-cidr "93.184.216.0/24")}]
+        (t/is (false? (ssrf/safe-url? "http://mapped.example/foo")))))))
+
 (t/deftest validate-url-blocks-multicast
   (t/is (false? (ssrf/safe-url? "http://224.0.0.1/foo"))))
 
@@ -198,6 +280,124 @@
         (t/is (= :validation (:type data)))
         (t/is (= :ssrf-blocked-target (:code data)))
         (t/is (= "http://nonexistent.invalid/foo" (:uri data)))))))
+
+(t/deftest resolve-allowed-addresses-returns-public-addresses
+  (with-redefs [ssrf/resolve-host
+                (fn [hostname]
+                  (if (= hostname "public.example")
+                    (into-array java.net.InetAddress
+                                [(java.net.InetAddress/getByName "93.184.216.34")])
+                    nil))]
+    (let [addresses (ssrf/resolve-allowed-addresses "public.example")]
+      (t/is (= 1 (alength addresses)))
+      (t/is (= "93.184.216.34" (.getHostAddress (aget addresses 0)))))))
+
+(t/deftest resolve-allowed-addresses-rejects-blocked-ipv4
+  (let [original ssrf/resolve-host]
+    (with-redefs [ssrf/resolve-host
+                  (fn [hostname]
+                    (if (= hostname "private.example")
+                      (into-array java.net.InetAddress
+                                  [(java.net.InetAddress/getByName "127.0.0.1")])
+                      (original hostname)))]
+      (let [error (catch-error #(ssrf/resolve-allowed-addresses "private.example"))
+            data  (ex-data error)]
+        (t/is (some? error))
+        (t/is (= :validation (:type data)))
+        (t/is (= :ssrf-blocked-target (:code data)))
+        (t/is (= "private.example" (:host data)))))))
+
+(t/deftest resolve-allowed-addresses-rejects-blocked-ipv6
+  (with-redefs [ssrf/resolve-host
+                (fn [hostname]
+                  (if (= hostname "private6.example")
+                    (into-array java.net.InetAddress
+                                [(java.net.InetAddress/getByName "::1")])
+                    nil))]
+    (let [error (catch-error #(ssrf/resolve-allowed-addresses "private6.example"))
+          data  (ex-data error)]
+      (t/is (some? error))
+      (t/is (= :validation (:type data)))
+      (t/is (= :ssrf-blocked-target (:code data))))))
+
+(t/deftest resolve-allowed-addresses-rejects-mixed-addresses
+  (with-redefs [ssrf/resolve-host
+                (fn [hostname]
+                  (if (= hostname "split-brain.example")
+                    (into-array java.net.InetAddress
+                                [(java.net.InetAddress/getByName "1.1.1.1")
+                                 (java.net.InetAddress/getByName "127.0.0.1")])
+                    nil))]
+    (let [error (catch-error #(ssrf/resolve-allowed-addresses "split-brain.example"))]
+      (t/is (some? error))
+      (t/is (= :ssrf-blocked-target (:code (ex-data error)))))))
+
+(t/deftest resolve-allowed-addresses-allows-allowlisted-private-host
+  (let [original-get cf/get]
+    (with-redefs [cf/get
+                  (fn [key & args]
+                    (if (= key :ssrf-allowed-hosts)
+                      #{"private.example"}
+                      (apply original-get key args)))
+                  ssrf/resolve-host
+                  (fn [hostname]
+                    (if (= hostname "private.example")
+                      (into-array java.net.InetAddress
+                                  [(java.net.InetAddress/getByName "127.0.0.1")])
+                      nil))]
+      (let [addresses (ssrf/resolve-allowed-addresses "private.example")]
+        (t/is (= 1 (alength addresses)))
+        (t/is (= "127.0.0.1" (.getHostAddress (aget addresses 0))))))))
+
+(t/deftest resolve-allowed-addresses-reads-allowlist-per-call
+  (let [original-get cf/get
+        allowed?     (atom #{})]
+    (with-redefs [cf/get
+                  (fn [key & args]
+                    (if (= key :ssrf-allowed-hosts)
+                      @allowed?
+                      (apply original-get key args)))
+                  ssrf/resolve-host
+                  (fn [_]
+                    (into-array java.net.InetAddress
+                                [(java.net.InetAddress/getByName "127.0.0.1")]))]
+      (t/is (= :ssrf-blocked-target
+               (:code (ex-data (catch-error #(ssrf/resolve-allowed-addresses "private.example"))))))
+      (reset! allowed? #{"private.example"})
+      (t/is (= 1 (alength (ssrf/resolve-allowed-addresses "private.example")))))))
+
+(t/deftest resolve-allowed-addresses-rejects-unresolved-host
+  (with-redefs [ssrf/resolve-host (constantly nil)]
+    (let [error (catch-error #(ssrf/resolve-allowed-addresses "missing.example"))
+          data  (ex-data error)]
+      (t/is (some? error))
+      (t/is (= :validation (:type data)))
+      (t/is (= :ssrf-blocked-target (:code data)))
+      (t/is (= "uri host could not be resolved" (:hint data))))))
+
+(t/deftest resolve-allowed-addresses-rejects-blocked-ipv4-literal
+  (let [error (catch-error #(ssrf/resolve-allowed-addresses "127.0.0.1"))
+        data  (ex-data error)]
+    (t/is (some? error))
+    (t/is (= :ssrf-blocked-target (:code data)))))
+
+(t/deftest resolve-allowed-addresses-rejects-blocked-bracketed-ipv6-literal
+  (let [error (catch-error #(ssrf/resolve-allowed-addresses "[::1]"))
+        data  (ex-data error)]
+    (t/is (some? error))
+    (t/is (= :ssrf-blocked-target (:code data)))))
+
+(t/deftest resolve-allowed-addresses-respects-extra-blocked-cidrs
+  (let [original ssrf/resolve-host]
+    (with-redefs [ssrf/resolve-host
+                  (fn [hostname]
+                    (if (= hostname "extra.example")
+                      (into-array java.net.InetAddress
+                                  [(java.net.InetAddress/getByName "203.0.113.9")])
+                      (original hostname)))]
+      (binding [ssrf/extra-blocked-cidrs #{(ssrf/parse-cidr "203.0.113.0/24")}]
+        (t/is (= :ssrf-blocked-target
+                 (:code (ex-data (catch-error #(ssrf/resolve-allowed-addresses "extra.example"))))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; http/req automatic SSRF validation

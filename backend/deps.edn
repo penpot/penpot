@@ -32,7 +32,7 @@
   io.netty/netty-codec-http2 {:mvn/version "4.2.17.Final"}
   io.netty/netty-transport-classes-epoll {:mvn/version "4.2.17.Final"}
 
-  java-http-clj/java-http-clj {:mvn/version "0.4.3"}
+  org.apache.httpcomponents.client5/httpclient5 {:mvn/version "5.6.4"}
   com.google.guava/guava {:mvn/version "33.8.0-jre"}
 
   funcool/yetti

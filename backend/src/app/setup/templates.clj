@@ -61,6 +61,9 @@
                                             {:method :get :uri (:file-uri template)}
                                             {:response-type :input-stream :sync? true})]
           (when-not (= 200 (:status resp))
+            (when-let [body (:body resp)]
+              (when (instance? java.io.Closeable body)
+                (.close ^java.io.Closeable body)))
             (ex/raise :type :internal
                       :code :unexpected-status-code
                       :hint (str "unable to download template, recevied status " (:status resp))))
