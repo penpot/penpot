@@ -50,6 +50,12 @@ export EM_MEMORY_GROWTH_GEOMETRIC_STEP="0.8"
 # Default: dlmalloc
 export EM_MALLOC="dlmalloc"
 
+# Emscripten's 64 KB default stack overflows on deeply nested shapes.
+export EM_STACK_SIZE="1MB"
+
+# -Wl,--stack-first: a stack overflow traps where it happens. By default,
+# optimized builds place static data (malloc state included) below the stack,
+# so an overflow corrupts it and a later, unrelated call fails.
 # -msimd128: wasm SIMD in the linked module (Skia -simd prebuild must match).
 # -fwasm-exceptions / SUPPORT_LONGJMP=wasm: native Wasm EH and setjmp/longjmp
 # (Skia -ljmp-wasm prebuild must match).
@@ -59,6 +65,8 @@ export EMCC_CFLAGS="--no-entry \
     -fwasm-exceptions \
     -sSUPPORT_LONGJMP=wasm \
     -sMALLOC=$EM_MALLOC \
+    -sSTACK_SIZE=$EM_STACK_SIZE \
+    -Wl,--stack-first \
     -sINVOKE_RUN=0 \
     -sALLOW_TABLE_GROWTH=0 \
     -sALLOW_MEMORY_GROWTH=1 \
