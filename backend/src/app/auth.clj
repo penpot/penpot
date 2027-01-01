@@ -6,7 +6,11 @@
 
 (ns app.auth
   (:require
-   [buddy.hashers :as hashers]))
+   [app.config :as cf]
+   [app.db :as db]
+   [buddy.hashers :as hashers]
+   [cuerdas.core :as str]
+   [integrant.core :as ig]))
 
 (def ^:private default-options
   {:alg :argon2id
@@ -36,3 +40,11 @@
     (catch Throwable _
       {:update false
        :valid false})))
+
+(defmethod ig/init-key ::superusers
+  [_ {:keys [::db/pool]}]
+  (into #{}
+        (keep (fn [email]
+                (:id (db/get* pool :profile {:email (str/lower email)}
+                              {:columns [:id :deleted-at]}))))
+        (cf/get :superusers #{})))
