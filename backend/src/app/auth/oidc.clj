@@ -819,6 +819,14 @@
 
     (redirect-response uri)))
 
+(defn- provider-allows-email?
+  [provider email]
+  (if (uuid? (:id provider))
+    (let [domain (some-> (:domain provider) str/lower)]
+      (and (some? domain)
+           (= domain (profile/extract-domain email))))
+    true))
+
 (defn- provider-has-email-verified?
   [provider {:keys [props] :as info}]
   (let [prop (qualify-prop-key provider :email_verified)]
@@ -1330,6 +1338,9 @@
                 profile  (get-profile cfg (:email info))]
 
             (cond
+              (not (provider-allows-email? provider (:email info)))
+              (redirect-with-error "email-domain-not-allowed")
+
               (not profile)
               (cond
                 (and (email.blacklist/enabled? cfg)

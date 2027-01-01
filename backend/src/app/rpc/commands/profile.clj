@@ -113,6 +113,17 @@
                 email)]
     email))
 
+(defn extract-domain
+  "Extract the domain part from email"
+  [email]
+  (let [at (str/last-index-of email "@")]
+    (when (and (some? at)
+               (>= at 0)
+               (< at (dec (count email))))
+      (-> (subs email (inc at))
+          (str/trim)
+          (str/lower)))))
+
 (defn- with-nitrate-licence
   [profile cfg]
   (if (contains? cf/flags :admin-console)

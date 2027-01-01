@@ -40,6 +40,13 @@
   (t/is "foo@example.com" (profile/clean-email "foo@example.com>"))
   (t/is "foo@example.com" (profile/clean-email "<foo@example.com")))
 
+(t/deftest extract-domain
+  (t/is (= "example.com" (profile/extract-domain "User@Example.COM")))
+  (t/is (= "sub.example.com" (profile/extract-domain "user@sub.example.com")))
+  (t/is (= "example.com" (profile/extract-domain "user@ example.com ")))
+  (t/is (nil? (profile/extract-domain "user")))
+  (t/is (nil? (profile/extract-domain "user@"))))
+
 ;; Test with wrong credentials
 (t/deftest profile-login-failed-1
   (let [profile (th/create-profile* 1)
