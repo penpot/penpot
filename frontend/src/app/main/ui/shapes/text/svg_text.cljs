@@ -16,9 +16,23 @@
    [app.main.ui.shapes.fills :as fills]
    [app.main.ui.shapes.gradients :as grad]
    [app.util.object :as obj]
+   [cuerdas.core :as str]
    [rumext.v2 :as mf]))
 
 (def fill-attrs [:fill-color :fill-color-gradient :fill-opacity])
+
+(defn- font-family->css
+  "The `font-family` of the position data as a CSS value.
+
+  The classic renderer stores the computed style, which is valid CSS. The WebGL
+  renderer stores the plain name, and CSS drops the whole declaration for a name
+  like \"Jersey 10\" without quotes, because `10` is not an identifier."
+  [font-family]
+  (if (or (str/blank? font-family)
+          (re-find #"^[\"']|," font-family)
+          (re-matches #"[A-Za-z]+(?:[ -][A-Za-z]+)*" font-family))
+    font-family
+    (str/quote font-family)))
 
 (defn set-white-fill
   [shape]
@@ -86,7 +100,7 @@
                              :dominantBaseline "ideographic"
                              :textLength (:width data)
                              :lengthAdjust "spacingAndGlyphs"
-                             :style (-> #js {:fontFamily (:font-family data)
+                             :style (-> #js {:fontFamily (font-family->css (:font-family data))
                                              :fontSize (:font-size data)
                                              :fontWeight (:font-weight data)
                                              :textTransform (:text-transform data)

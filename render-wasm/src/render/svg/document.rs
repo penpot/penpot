@@ -777,7 +777,7 @@ fn remap_ids(body: &str, prefix: &str) -> String {
 /// glyph positioning (text vanishes or mis-renders).
 fn sanitize_skia_svg_fragment(body: &str) -> String {
     const LIST_ATTRS: [&str; 4] = ["x=\"", "y=\"", "dx=\"", "dy=\""];
-    let mut out = body.to_string();
+    let mut out = quote_font_families(body);
 
     for attr in LIST_ATTRS {
         let mut search_from = 0;
@@ -804,6 +804,36 @@ fn sanitize_skia_svg_fragment(body: &str) -> String {
     out
 }
 
+/// Skia writes the names in `font-family` without quotes. CSS drops the whole
+/// list when a name is not made of identifiers ("Jersey 10"), and the text falls
+/// back to the default font.
+fn quote_font_families(body: &str) -> String {
+    const ATTR: &str = "font-family=\"";
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+
+    while let Some((before, value)) = rest.split_once(ATTR) {
+        let Some((families, after)) = value.split_once('"') else {
+            break;
+        };
+        let families: Vec<String> = families
+            .split(", ")
+            .map(|family| {
+                if family.chars().all(|c| c.is_ascii_alphabetic() || c == ' ') {
+                    family.to_string()
+                } else {
+                    format!("&quot;{family}&quot;")
+                }
+            })
+            .collect();
+        out.push_str(&format!("{before}{ATTR}{}\"", families.join(", ")));
+        rest = after;
+    }
+
+    out.push_str(rest);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::sanitize_skia_svg_fragment;
@@ -816,5 +846,12 @@ mod tests {
         assert!(out.contains(r#"y="402""#));
         assert!(!out.contains("1584.332, \""));
         assert!(!out.contains("402, \""));
+    }
+
+    #[test]
+    fn quotes_font_families_that_css_rejects_without_quotes() {
+        let input = r#"<text font-family="Source Sans Pro">a</text><text font-family="Exo 2 Thin, Exo" y="5">b</text>"#;
+        let expected = r#"<text font-family="Source Sans Pro">a</text><text font-family="&quot;Exo 2 Thin&quot;, Exo" y="5">b</text>"#;
+        assert_eq!(sanitize_skia_svg_fragment(input), expected);
     }
 }
