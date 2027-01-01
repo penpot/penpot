@@ -13,7 +13,9 @@ Only the parent may edit the specified local plan. Never edit other files, run t
 
 Identify and read the complete saved plan. Ask for the path if missing or ambiguous. Do not edit a completed plan; propose a derived plan instead.
 
-Delegate to `general` unless the user specifies a different subagent or model. Give the reviewer the plan path and instructions to follow `plan-review-criteria` in **read-only mode**, using the repository and its guidance. Withhold the planning discussion and your interpretation in round one: the reviewer must assess what the file conveys on its own. Keep the reviewer session ID and wait for the report before editing.
+Use `select-reviewer` once before the first delegation. Honor an explicit choice (e.g. `@review-plan high`) and keep the selection throughout verification.
+
+Delegate to `general` unless the user specifies a different subagent. Give the reviewer the plan path and instructions to follow `plan-review-criteria` in **read-only mode**, using the repository and its guidance. Withhold the planning discussion and your interpretation in round one: the reviewer must assess what the file conveys on its own. Keep the reviewer session ID and wait for the report before editing.
 
 ## 2. Resolve findings in the parent session
 

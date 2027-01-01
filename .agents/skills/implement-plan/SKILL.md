@@ -20,7 +20,7 @@ Maintain a compact `## Execution` section separate from the design and `Review L
 
 - Repository, branch, issue if any, confirmed interaction and commit policy, starting branch or ref, pre-existing changes and how to identify the implementation range in Git. Record the starting commit's subject and author timestamp; for per-task commits also note the first task commit's subject so its parent can be checked. Keep hashes out of the file.
 - Completed task IDs with outcomes, focused checks and results; work in progress, decisions and reasons, deviations, blockers and the next concrete action. Distinguish implemented, verified and committed work.
-- Review scope, reviewer session ID when available, rounds used, outstanding findings and verification status. Keep original code-review findings separate from implementation review findings.
+- Before the first task, record the confirmed reviewer selection (default delegation or exact model and optional variant). Reuse it on resume without a new menu. Track review scope, reviewer session ID when available, rounds used, outstanding findings and verification status. Keep original code-review findings separate from implementation review findings.
 
 ## When to use
 
@@ -67,7 +67,7 @@ Before touching the repository, show the user the full picture:
 
 If the plan has no discrete tasks, agree on a split or propose a single change before asking to start.
 
-After presenting the checklist, use the `question` tool to ask whether to start the implementation as described. Offer **Start implementation** and **Not now** in the user's language. Ask in chat only if the tool is unavailable. Wait for explicit approval before proceeding to §4. If the user declines, stop without making changes.
+After presenting the checklist, use `select-reviewer` in `implement-plan` mode to combine reviewer selection and start approval in one `question` prompt. An explicit reviewer choice skips the menu, not approval. Wait for explicit approval before §4. If declined, stop without making changes. Do not interrupt execution later to choose a reviewer.
 
 ## 4. Execute the plan
 
@@ -103,11 +103,11 @@ In step-by-step mode execute exactly one task at a time, show the result, files 
 
 ## 5. Independent implementation review
 
-For the final review after all tasks, start a fresh `general` reviewer session, not the plan reviewer, an implementer or the original code reviewer. Use `code-review-criteria` directly, not the `review-code` workflow. Require read-only inspection: no edits, commands that change state, tests, commits or questions to the user. Wait for the report before making changes.
+Use the confirmed selection for each planned checkpoint and the final review. For the final review after all tasks, start a fresh `general` reviewer session, not the plan reviewer, an implementer or the original code reviewer. Use `code-review-criteria` directly, not the `review-code` workflow. Require read-only inspection: no edits, commands that change state, tests, commits or questions to the user. Wait for the report before making changes.
 
 Supply the plan, complete change from the actual starting revision (all task commits, staged, unstaged and new files, excluding unrelated work) and check evidence, not the plan reviewer's conclusions. Ask for findings by stable ID on design fidelity, cross-task consistency, duplicate responsibilities, obsolete paths, regressions, test gaps, documentation and memories.
 
-The parent evaluates findings against evidence, explains dismissals, fixes valid issues and reruns affected checks. Use `question` for decisions that change the contract, scope or agreed guarantees, not routine fixes. Resume the same implementation reviewer to verify corrections and disputed findings by ID against the actual changes. If unavailable, disclose the replacement and pass the prior evidence and findings without resetting the count.
+The parent evaluates findings against evidence and prior decisions, explains dismissals by ID and investigates missing evidence during implementation before treating a hypothesis as a defect. Fix valid issues and rerun affected checks. Explain the goal and practical tradeoffs before using `question` for decisions that change the contract, scope or agreed guarantees, not routine fixes. Resume the same implementation reviewer to verify corrections and disputed findings by ID against the actual changes. If unavailable, disclose the replacement and pass the prior evidence and findings without resetting the count.
 
 Stop as soon as the change is clear of required fixes and pending verification. Allow at most three reports per review, including the first. If blockers or unverified corrections remain, record them, recommend the next action and stop without closing the plan. Do not start extra rounds without explicit direction.
 
@@ -123,7 +123,7 @@ Summarize the implemented design, deviations and decisions, review rounds and ou
 
 After the entire plan is implemented and verified, including the final task in step-by-step mode, if it addresses code review findings, ask whether the user wants the original reviewer to verify the corrections. Use the `question` tool if available; otherwise ask in chat. Wait for the answer. Do not start the follow-up without consent, and do not ask after each intermediate task.
 
-If the user accepts, follow `@review-code`'s follow-up procedure with the review context, decisions, exact correction range or diff and test evidence. If the original reviewer cannot be resumed, say so and use a new reviewer with the same context. If the user declines, stop without starting a review. The follow-up is read-only; further fixes require the user's direction.
+If the user accepts, follow `@review-code`'s follow-up procedure with the original review context, decisions, exact correction range or diff and test evidence. The follow-up is read-only; further fixes require the user's direction. Afterward the parent records the separate outcome in `Execution` (declined, unavailable, or verified by original or replacement reviewer with resolved and outstanding IDs). `done` describes the implementation, not approval by the original reviewer. If declined, record that and stop.
 
 Suggest `@create-pr` when the task is done and the branch is ready to merge. Do not start a second independent review automatically.
 
