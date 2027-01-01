@@ -22,6 +22,7 @@
 ## Revocation paths
 
 - Profile deletion → `session/invalidate-all` (all sessions of the profile die).
+- Profile block (admin block action in `app.http.debug`) → `session/invalidate-all` plus `notifications/notify-permissions-changed`, so the WebSocket revocation watcher closes that profile's file and team subscriptions promptly; other callers of `invalidate-all` do not announce and rely on the WebSocket revalidation interval for blocked or soft-deleted profiles.
 - Authenticated password change → `session/invalidate-others` (every session except the caller's dies).
 - Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current session to preserve, and a captured session must not survive recovery. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
 
