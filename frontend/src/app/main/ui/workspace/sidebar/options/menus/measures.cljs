@@ -624,8 +624,7 @@
            {:on-change on-rotation-change
             :on-detach on-detach-token
             :icon i/rotation
-            :min -359
-            :max 359
+            :wrap 360
             :attr :rotation
             :property (tr "workspace.options.rotation")
             :applied-token (get applied-tokens :rotation)

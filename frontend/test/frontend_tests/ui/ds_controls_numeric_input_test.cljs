@@ -100,6 +100,25 @@
     (t/is (= 0 (parse-value "-5" nil 0 nil false)))
     (t/is (= 100 (parse-value "500" nil 0 100 false)))))
 
+(t/deftest test-parse-value-wraps-cyclic-values
+  (t/testing "values out of range wrap around instead of being clamped"
+    (t/is (= 0 (parse-value "360" 0 nil nil false :wrap 360)))
+    (t/is (= 40 (parse-value "400" 0 nil nil false :wrap 360)))
+    (t/is (= 0 (parse-value "720" 0 nil nil false :wrap 360)))
+    (t/is (= 320 (parse-value "-400" 0 nil nil false :wrap 360)))
+    (t/is (= 315 (parse-value "-45" 0 nil nil false :wrap 360))))
+
+  (t/testing "values in range are kept"
+    (t/is (= 0 (parse-value "0" 90 nil nil false :wrap 360)))
+    (t/is (= 359.5 (parse-value "359.5" 0 nil nil false :wrap 360))))
+
+  (t/testing "relative expressions wrap their result"
+    (t/is (= 10 (parse-value "+20" 350 nil nil false :wrap 360))))
+
+  (t/testing "invalid and empty values stay nil"
+    (t/is (nil? (parse-value "abc" 90 nil nil false :wrap 360)))
+    (t/is (nil? (parse-value "" 90 nil nil false :wrap 360)))))
+
 (def ^:private sample-options
   [{:id "a" :type :item :name "Alpha"}
    {:id "b" :type :group :name "Group"}
