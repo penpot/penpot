@@ -38,8 +38,13 @@ while the actual object data goes to the backend.
  * <code class="language-clojure">:touched-at</code> is used to check objects that may need to be deleted (see
    below).
 
-Also more metadata may be attached to objects, such as the <code class="language-clojure">:content-type</code> or
-the <code class="language-clojure">:bucket</code> (see below).
+The logical <code class="language-clojure">:bucket</code> and the content <code class="language-clojure">:hash</code> are stored in their
+own columns of the <code class="language-clojure">storage_object</code> table. The remaining attributes, such as
+<code class="language-clojure">:content-type</code>, <code class="language-clojure">:profile-id</code> or the file-data ids, stay in the
+<code class="language-clojure">metadata</code> document. During the 2.22 rollout <code class="language-clojure">metadata</code> also keeps a
+compatibility copy of the bucket and hash for older binaries; reads take the
+column first and fall back to the metadata value only when the column is
+<code class="language-clojure">NULL</code>.
 
 You can use the API functions to manipulate objects. For example <code class="language-clojure">put-object!</code>
 to create a new one, <code class="language-clojure">get-object</code> to retrieve the StorageObject,
@@ -76,12 +81,17 @@ This is the same in all environments (devenv, production or on premise).
 
 ## Object buckets
 
-Obects may be organized in **buckets**, that are a kind of "intelligent" folders
-(not related to AWS-S3 buckets, this is a Penpot internal concept).
+Objects may be organized in **buckets**, that are a kind of "intelligent"
+folders (not related to AWS-S3 buckets or filesystem directories, this is a
+Penpot internal concept stored in <code class="language-clojure">storage_object.bucket</code>).
 
-The storage module may use the bucket (hardcoded) to make special treatment to
-object, such as storing in a different path, or guessing how to know if an object
-is referenced from other place.
+The storage module uses the logical bucket to decide access rules, which
+reference table the garbage collector must check, the deduplication scope and
+which database trigger guards the references. The triggers reject writing a
+reference to another bucket and changing the bucket of an existing storage object.
+They do not cover replacing a referenced object with another row that reuses its
+UUID and a different bucket inside one transaction that defers the foreign key
+checks.
 
 ## Sharing and deleting objects
 
@@ -90,9 +100,13 @@ several users upload the same image, or a library asset is instantiated many
 times, even by different users, the object data is actuall stored only once.
 
 To achieve this, when an object is uploaded, its content is hashed, and the
-hash compared with other objects in the same bucket. If there is a match,
-the <code class="language-clojure">StorabeObject</code> is reused. Thus, there may be different, unrelated, shapes
-or library assets whose <code class="language-clojure">:object-id</code> is the same.
+hash compared with other objects with the same hash, logical bucket and backend,
+for the eligible buckets. If there is a match, the <code class="language-clojure">StorageObject</code> is
+reused. Thus, there may be different, unrelated, shapes or library assets whose
+<code class="language-clojure">:object-id</code> is the same. Rows without an object metadata document are never
+reused by deduplication. Cross-bucket references from <code class="language-clojure">file_media_object</code> and
+<code class="language-clojure">file_tagged_object_thumbnail</code> are rejected by database triggers when the
+pointer is written.
 
 ### Garbage collector and reference count
 

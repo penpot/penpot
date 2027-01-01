@@ -46,6 +46,7 @@
    [app.worker.runner]
    [clojure.java.io :as io]
    [clojure.spec.alpha :as s]
+   [clojure.string :as cstr]
    [clojure.test :as t]
    [cuerdas.core :as str]
    [datoteka.fs :as fs]
@@ -966,6 +967,13 @@
   [& params]
   (apply db/insert! *pool* params))
 
+(defn insert-storage-row
+  [id {:keys [bucket hash metadata]}]
+  (db-exec! ["insert into storage_object
+                   (id, backend, size, metadata, bucket, hash, status)
+             values (?, 'fs', 0, ?::jsonb, ?, ?, 'valid')"
+             id metadata bucket hash]))
+
 (defn revision-payload
   "Build a canonical revision payload for a fixture with an unknown base."
   [redo-changes]
@@ -1016,6 +1024,28 @@
               (fn [{:keys [::db/conn]}]
                 (db/exec-one! conn ["SET LOCAL rules.deletion_protection TO off"])
                 (apply db/delete! conn params))))
+
+(defn with-legacy-media-reference
+  "Run `f` inside one transaction with the bucket-check trigger of `table`
+  disabled, for fixtures that intentionally reproduce historical
+  cross-bucket media references. `f` receives the transaction cfg and must
+  use its `::db/conn`; the pool-based helpers open another connection.
+
+  Only the named reference trigger is disabled; foreign keys, deletion
+  protection and the other barriers stay active. The trigger is re-enabled
+  before commit, and a failure rolls back the DDL with the data."
+  [table f]
+  (let [table-name (cstr/replace (name table) "-" "_")
+        trigger    (str table-name "__check_bucket__tgr")]
+    (db/tx-run! *pool*
+                (fn [cfg]
+                  (let [conn (::db/conn cfg)]
+                    (db/exec! conn [(str "ALTER TABLE " table-name
+                                         " DISABLE TRIGGER " trigger)])
+                    (let [result (f cfg)]
+                      (db/exec! conn [(str "ALTER TABLE " table-name
+                                           " ENABLE TRIGGER " trigger)])
+                      result))))))
 
 (defn delete-snapshot-base-revisions
   "Unpin a test file's snapshots without dropping the base source FK or ordinary revisions."

@@ -229,6 +229,55 @@
         response (assets/objects-handler cfg request)]
     (t/is (= 401 (::yres/status response)))))
 
+(t/deftest objects-handler-column-bucket-controls-access
+  (let [storage    (-> (:app.storage/storage th/*system*)
+                       (configure-storage-backend))
+        cfg        (make-handler-cfg storage)
+        owner      (th/create-profile* 1)
+        stranger   (th/create-profile* 2)
+        private-id (uuid/next)
+        job-id     (uuid/next)]
+    (th/insert-storage-row private-id
+                           {:bucket "profile"
+                            :metadata "{\"~:bucket\":\"file-media-object\",\"~:content-type\":\"text/plain\"}"})
+    (th/insert-storage-row job-id
+                           {:bucket "job-resource"
+                            :metadata (str "{\"bucket\":\"file-media-object\","
+                                           "\"content-type\":\"text/plain\","
+                                           "\"profile-id\":\"" (:id owner) "\"}")})
+    (let [anon (assets/objects-handler cfg {:path-params {:id (str private-id)}})]
+      (t/is (= 401 (::yres/status anon)))
+      (t/is (nil? (get (::yres/headers anon) "content-disposition"))))
+    (let [authed (assets/objects-handler cfg {:path-params {:id (str private-id)}
+                                              ::session/profile-id (:id owner)})]
+      (t/is (= 204 (::yres/status authed)))
+      (t/is (= "attachment" (get (::yres/headers authed) "content-disposition"))))
+    (t/is (= 401 (::yres/status
+                  (assets/objects-handler cfg {:path-params {:id (str job-id)}}))))
+    (t/is (= 404 (::yres/status
+                  (assets/objects-handler cfg {:path-params {:id (str job-id)}
+                                               ::session/profile-id (:id stranger)}))))
+    (let [owned (assets/objects-handler cfg {:path-params {:id (str job-id)}
+                                             ::session/profile-id (:id owner)})]
+      (t/is (= 204 (::yres/status owned)))
+      (t/is (= "attachment" (get (::yres/headers owned) "content-disposition"))))))
+
+(t/deftest objects-handler-null-metadata-keeps-auth-and-attachment
+  (let [storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend))
+        cfg     (make-handler-cfg storage)
+        profile (th/create-profile* 1)
+        id      (uuid/next)]
+    (th/insert-storage-row id {:bucket "file-media-object" :metadata nil})
+    (t/is (= {} (meta (sto/get-object storage id))))
+    (let [anon (assets/objects-handler cfg {:path-params {:id (str id)}})]
+      (t/is (= 401 (::yres/status anon)))
+      (t/is (nil? (get (::yres/headers anon) "content-disposition"))))
+    (let [authed (assets/objects-handler cfg {:path-params {:id (str id)}
+                                              ::session/profile-id (:id profile)})]
+      (t/is (= 204 (::yres/status authed)))
+      (t/is (= "attachment" (get (::yres/headers authed) "content-disposition"))))))
+
 (t/deftest objects-handler-non-public-bucket-with-session-auth
   ;; Objects in non-public buckets should be accessible with session auth.
   (let [storage  (-> (:app.storage/storage th/*system*)
@@ -663,7 +712,7 @@
                                         :team-id (:id team)})
         file     (th/create-file* 1 {:profile-id (:id owner)
                                      :project-id (:id project)})
-        thumb-storage (create-storage-object! storage "file-object-thumbnail" "thumb data")
+        thumb-storage (create-storage-object! storage "file-media-object" "thumb data")
         media-obj (th/create-file-media-object* {:file-id (:id file)
                                                  :media-id (:id thumb-storage)})
         request  {:path-params {:id (str (:id media-obj))}
@@ -792,7 +841,7 @@
                                         :team-id (:id team)})
         file     (th/create-file* 1 {:profile-id (:id owner)
                                      :project-id (:id project)})
-        thumb-storage (create-storage-object! storage "file-object-thumbnail" "thumb data")
+        thumb-storage (create-storage-object! storage "file-media-object" "thumb data")
         media-obj (th/create-file-media-object* {:file-id (:id file)
                                                  :media-id (:id thumb-storage)})
         slink    (:result (th/command! {::th/type :create-share-link
@@ -1083,7 +1132,7 @@
         file     (th/create-file* 1 {:profile-id (:id owner)
                                      :project-id (:id project)})
         media-storage (create-storage-object! storage "file-media-object" "image data")
-        thumb-storage (create-storage-object! storage "file-object-thumbnail" "thumb data")
+        thumb-storage (create-storage-object! storage "file-media-object" "thumb data")
         media-obj (th/create-file-media-object* {:file-id (:id file)
                                                  :media-id (:id media-storage)})]
     (th/db-update! :file-media-object
@@ -1093,7 +1142,10 @@
                     ::session/profile-id (:id owner)}
           response (assets/file-thumbnails-handler cfg request)]
       (t/is (= 204 (::yres/status response)))
-      (t/is (= 1.0 (counter-value metrics ["thumbnail" "fs" "file-object-thumbnail" "served"]))))))
+      (t/is (clojure.string/includes?
+             (get (::yres/headers response) "x-accel-redirect")
+             (sto/object->relative-path thumb-storage)))
+      (t/is (= 1.0 (counter-value metrics ["thumbnail" "fs" "file-media-object" "served"]))))))
 
 (t/deftest file-thumbnails-handler-fallback-emits-thumbnail-route-metric
   ;; Served through the media-id fallback (no thumbnail-id set).

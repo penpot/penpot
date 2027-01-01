@@ -62,10 +62,13 @@
         mobject   (th/create-file-media-object* {:file-id (:id file)
                                                  :media-id media-id})]
 
-    (th/db-update! :file-media-object
-                   {:thumbnail-id thumb-id
-                    :deleted-at (ct/in-past {:days 1})}
-                   {:id (:id mobject)})
+    (th/with-legacy-media-reference
+      :file-media-object
+      (fn [cfg]
+        (db/update! cfg :file-media-object
+                    {:thumbnail-id thumb-id
+                     :deleted-at (ct/in-past {:days 1})}
+                    {:id (:id mobject)})))
 
     (t/testing "the fixture reproduces the anomaly"
       (t/is (= "file-object-thumbnail"

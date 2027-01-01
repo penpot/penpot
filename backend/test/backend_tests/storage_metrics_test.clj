@@ -257,6 +257,24 @@
     (t/is (= 1.0 (counter-value metrics :storage-operations ["put" "unknown" "fs"])))
     (t/is (= 1.0 (counter-value metrics :storage-dedup ["skip" "unknown"])))))
 
+(t/deftest touch-and-del-label-column-bucket-when-mirror-differs
+  (let [metrics (make-metrics)
+        storage (-> (:app.storage/storage th/*system*)
+                    (configure-storage-backend)
+                    (with-metrics metrics))
+        id      (uuid/next)]
+    (th/db-exec! ["insert into storage_object
+                         (id, backend, size, metadata, bucket, status)
+                   values (?, 'fs', 0,
+                           '{\"~:bucket\":\"file-media-object\",\"~:content-type\":\"text/plain\"}'::jsonb,
+                           'tempfile', 'valid')"
+                  id])
+    (t/is (true? (sto/touch-object! storage id)))
+    (t/is (true? (sto/del-object! storage id)))
+    (t/is (= 1.0 (counter-value metrics :storage-operations ["touch" "tempfile" "fs"])))
+    (t/is (= 1.0 (counter-value metrics :storage-operations ["del" "tempfile" "fs"])))
+    (t/is (= 0.0 (counter-value metrics :storage-operations ["touch" "file-media-object" "fs"])))))
+
 (t/deftest failed-write-emits-nothing
   (let [metrics (make-metrics)
         storage (-> (:app.storage/storage th/*system*)

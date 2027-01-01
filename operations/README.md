@@ -20,3 +20,4 @@ Rolling deploy runbooks have three phases: **Pre-upgrade**, **Post-upgrade**, an
 | [Unified 2.20.0 upgrade](2.20.0-unified.md) | 2.20.0 |
 | [Upgrade and compact the `file` table](2.20.1-file-table.md) | 2.20.1 |
 | [Unified 2.21.0 upgrade](2.21.0-unified.md) | 2.21.0 |
+| [Unified 2.22.0 upgrade](2.22.0-unified.md) | 2.22.0 |
