@@ -10,6 +10,17 @@
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
+(t/deftest collect-used-media-covers-library-colors
+  (let [shape-image (uuid/next)
+        color-image (uuid/next)
+        color-id    (uuid/next)
+        shape-id    (uuid/next)
+        page-id     (uuid/next)
+        data        {:pages-index {page-id {:objects {shape-id {:fills [{:fill-image {:id shape-image}}]}}}}
+                     :colors {color-id {:id color-id :image {:id color-image}}
+                              (uuid/next) {:color "#ff0000"}}}]
+    (t/is (= #{shape-image color-image} (cfh/collect-used-media data)))))
+
 (t/deftest test-generate-unique-name
   (t/testing "Test unique name generation"
     (let [suffix-fn #(str "-copy-" %)]

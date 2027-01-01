@@ -655,6 +655,8 @@
   (-> #{}
       (into xform:collect-media-refs (vals (:pages-index data)))
       (into xform:collect-media-refs (vals (:components data)))
+      ;; An image can be used by a library color and by no shape
+      (into (keep (comp :id :image)) (vals (:colors data)))
       (into (keys (:media data)))))
 
 (defn relink-refs
