@@ -94,11 +94,11 @@ pub extern "C" fn render(timestamp: i32, flags: u8) -> Result<FrameType> {
         let frame_type = if is_partial && !render_state.preserve_target_during_render {
             state
                 .continue_render_loop(timestamp)
-                .map_err(|_| Error::RecoverableError("Error rendering".to_string()))?
+                .map_err(Error::into_rendering_error)?
         } else {
             state
                 .start_render_loop(timestamp)
-                .map_err(|_| Error::RecoverableError("Error rendering".to_string()))?
+                .map_err(Error::into_rendering_error)?
         };
         return Ok(frame_type);
     });
@@ -152,9 +152,7 @@ pub extern "C" fn set_render_include_filter() -> Result<()> {
 pub extern "C" fn render_sync() -> Result<()> {
     with_state!(state, {
         state.rebuild_tiles();
-        state
-            .render_sync(0)
-            .map_err(|_| Error::RecoverableError("Error rendering".to_string()))?;
+        state.render_sync(0).map_err(Error::into_rendering_error)?;
     });
     Ok(())
 }
