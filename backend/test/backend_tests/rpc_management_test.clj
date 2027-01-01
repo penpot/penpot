@@ -107,6 +107,45 @@
                              :size (fs/size path)}})]
         (t/is (nil? (:error out)) (name key-id))))))
 
+(t/deftest duplicate-file-copies-the-image-of-a-library-color
+  (let [storage  (-> (:app.storage/storage th/*system*)
+                     (configure-storage-backend))
+        sobject  (sto/put-object! storage {::sto/content (sto/content "content")
+                                           :content-type "text/plain"})
+        profile  (th/create-profile* 1 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id profile)
+                                     :project-id (:default-project-id profile)})
+        mobj     (th/create-file-media-object* {:file-id (:id file)
+                                                :is-local false
+                                                :media-id (:id sobject)})
+        color-id (uuid/next)]
+
+    ;; No shape uses the image
+    (update-file!
+     :file-id (:id file)
+     :profile-id (:id profile)
+     :revn 0
+     :changes
+     [{:type :add-color
+       :color {:id color-id
+               :name "Image"
+               :opacity 1
+               :image (select-keys mobj [:id :width :height :mtype])}}])
+
+    (let [out     (th/command! {::th/type :duplicate-file
+                                ::rpc/profile-id (:id profile)
+                                :file-id (:id file)
+                                :name "copy"})
+          copy-id (-> out :result :id)
+          copy    (bfc/get-file th/*system* copy-id :realize? true)
+          rows    (th/db-query :file-media-object {:file-id copy-id})]
+      (t/is (nil? (:error out)))
+      (t/is (= 1 (count rows)))
+      (t/is (not= (:id mobj) (:id (first rows))))
+      (t/is (= (:media-id mobj) (:media-id (first rows))))
+      (t/is (= (:id (first rows))
+               (get-in copy [:data :colors color-id :image :id]))))))
+
 (t/deftest duplicate-file
   (let [storage  (-> (:app.storage/storage th/*system*)
                      (configure-storage-backend))
