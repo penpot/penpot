@@ -1,12 +1,12 @@
 ---
 name: implement-plan
-description: Implementation flow — execute a ready plan from the session context
+description: Execute a ready plan from a file or session context, keeping each task within its agreed scope and verifying its outcome.
 slash: true
 ---
 
 # Implement Plan
 
-This flow is run once a plan is ready (for example, from plan mode). Execute the plan already prepared in the current session context. It never pushes — the user pushes.
+Execute a ready implementation plan. It never pushes — the user pushes.
 
 By default it ends with exactly one commit. When the user asks for it ("step by step"), it commits once per task instead and waits for the user's confirmation after each one (see *Execution modes*).
 
@@ -27,13 +27,17 @@ For a plan derived from a code review, retain its review target, reviewer sessio
 
 Identify the plan to execute — from the file path the user gave, the arguments, or the session context. Read it completely. Read the required memories before writing any code, following the project's required reads (AGENTS.md governs this; typically `critical-info` and the core memory of every module the plan touches, plus deeper memories they reference). Check the plan's declared `Repository:` against this checkout (slug derived preferring `upstream`, else `origin`): when the plan declares a primary repository and this checkout is neither it nor listed in its `Also touches:`, stop and say so before executing — legacy plans without the declaration proceed as before.
 
+Check that the plan defines executable work. If the plan or available review reports show unresolved blockers, required decisions, corrections or pending verification, stop before setup and identify what remains. Do not infer readiness from `Status` alone: an unchanged plan can pass review as `draft`. For a roadmap that needs separate plans, stop and suggest `@make-a-plan` for the next eligible item. Older plans need not use the current template.
+
+Read the tasks in light of the design. If a task or check contradicts the design in a way that changes the outcome, stop and cite both passages and the practical difference. Do not choose one silently or reopen settled decisions just because an alternative is possible.
+
 **Resolve the flow in this order:** (1) explicit user modes and aliases (§2), (2) the project's declared default flow in its `AGENTS.md` or memories, (3) the generic direct default. An explicit mode always beats a declared default; a declared default always beats the generic default.
 
 ## 2. Detect the flow (no questions)
 
 Inspect the current branch with `git rev-parse --abbrev-ref HEAD` first — base branch or feature branch decides several defaults below — pick the mode, and announce it in one line before presenting anything. Detection is read-only: nothing is created until the user confirms (step 3). One outcome per mode:
 
-- `standalone`: create a GitHub issue and a branch `issue-NNNN` after the user's confirmation (§4). An explicit `from <base>` with no other mode counts as standalone from that base. On a feature branch this would stack branches: stop, explain, and ask the user to re-run with an explicit base such as `standalone from origin/develop` — then branch from that base instead of HEAD. This safeguard applies however standalone was chosen (explicitly or by declared default).
+- `standalone`: create a GitHub issue and a branch `issue-NNNN` after the user's confirmation (§4). An explicit `from <base>` with no other mode counts as standalone from that base. On a feature branch without an explicit base, stop to avoid stacking branches. Ask for an explicit base such as `standalone from origin/develop`. This safeguard applies however standalone was chosen (explicitly or by declared default).
 - `continue`: keep working on the current branch exactly as-is, creating neither issue nor branch; the branch name provides the issue reference when it follows the `issue-NNNN` pattern.
 - `direct` (`direct` / `no branch` / `direct commit`): stay on the current branch as-is, creating neither issue nor branch.
 - `no issue` / `without issue`: create no issue. Branch: stay on the current branch, unless the project's declared default defines a no-issue branch (for example `plan-<slug>`), in which case create that branch (§4).
@@ -46,21 +50,32 @@ Before touching the repository, show the user the full picture:
 
 - **The flow**: the resolved mode outcome from §2, stated exactly as execution will perform it — issue created or not, branch created (name and start ref) or current branch stays (name it, and say so when it is a base branch). Never preview a different outcome than §4 will execute.
 - **The execution style**: batch or step-by-step (see *Execution modes*).
+- **The design you will implement**: briefly explain the outcome and the decisions that constrain execution, including why a relevant alternative was ruled out. Use the plan's example when it clarifies a boundary or tradeoff. Keep this in the same confirmation message; do not repeat the plan or request separate approval.
 - A checklist (todolist) of the plan's tasks, in order.
 
 Then WAIT for the user's explicit confirmation. Do not start until you have it. If the plan has no discrete tasks, ask the user how to split it, or propose running it as a single change.
 
 ## 4. Execute the plan
 
-**Standalone setup, after the confirmation** (only when the resolved mode is `standalone`): create the issue with the **`create-issue`** skill, following the project's declared issue flow. Derive the issue title and body from the plan, capture the new issue's number — call it **NNNN** — and create the branch from `<start-ref>` — `HEAD` when no explicit base was given, otherwise the named ref (never from a feature branch's `HEAD` when an explicit base was given):
+Follow the confirmed summary. For a new branch, use the starting ref shown there (`<start-ref>`): the explicit base or `HEAD` by default. If Git fails, stop and report the error.
+
+**Standalone setup** (only when the resolved mode is `standalone`): create the issue with the **`create-issue`** skill, following the project's declared issue flow. Derive the issue title and body from the plan, capture the new issue's number — call it **NNNN** — and create the branch:
 
 ```
 git checkout -b issue-NNNN <start-ref>
 ```
 
-If the resolved mode is `no issue` / `without issue`: skip the issue. Create the branch the project's declared default defines for this case (for example `plan-<slug>`, where `<slug>` is the plan title, lowercase and hyphen-separated) from `HEAD` or the explicit base; when no declaration defines one, stay on the current branch.
+If the resolved mode is `no issue` / `without issue`: skip the issue. Create the branch the project's declared default defines for this case (for example `plan-<slug>`, where `<slug>` is the plan title, lowercase and hyphen-separated) from `<start-ref>`; when no declaration defines one, stay on the current branch.
 
 Otherwise (resolved `continue`, resolved `direct`, the generic default, or a declared direct flow): skip the issue and the branch — implement and commit on the current branch as it is. If it is a base branch, the checklist presentation already said so.
+
+### Task boundaries in both execution modes
+
+- Before each task, check its assumptions and required results from earlier tasks against the code in the working tree. Follow the agreed operations and project patterns. Treat examples as illustrative unless the plan fixes the interface or sequence. Do not add nearby refactors or implement deferred work.
+- Adapt mechanical details such as a renamed symbol or necessary import only when the same responsibilities, contracts and scope still hold. A failing check calls for investigation and an in-scope fix, never weakening an assertion or skipping a required check.
+- **Stop** if a stated stop condition holds, a material premise is false, required evidence is unavailable, or proceeding would require a new design decision, a contract change beyond the plan or broader scope. Report the task ID, the expected and actual state, what remains unverified and the smallest proposed resolution. Wait for direction before continuing. Do not silently rewrite the plan, commit unfinished work or mark it done.
+- When delegating, provide the plan or its accessible path, assigned task IDs, relevant constraints and project reading requirements. Point to the design sections and examples that explain the task's guarantees and tradeoffs. Require the same boundaries and stop rules. The delegate reports changes, checks and blockers; the parent verifies the actual diff and owns setup, commits and plan closure.
+- Before counting a task as complete, compare its actual diff and focused check results with the design guarantees as well as the task's objective, acceptance cases, exclusions and invariants. Record concise evidence by task in the session, including any adaptations. Passing tests alone do not excuse a scope change. This adds no confirmation step in batch mode.
 
 ### Batch mode (default)
 
