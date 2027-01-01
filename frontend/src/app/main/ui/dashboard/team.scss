@@ -671,54 +671,12 @@
   color: var(--color-foreground-secondary);
 }
 
-.action-buttons {
-  display: flex;
-  justify-content: flex-end;
-}
-
-.accept-btn {
-  // TODO: remove this extend class creating a modal component
-  @extend %modal-accept-btn;
-}
-
 // WEBHOOKS MODAL
 
 // Wraps header, content and footer of the DS dialog: it takes no room in the
 // DS layout.
 .dialog-form {
   display: contents;
-}
-
-.modal-overlay {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  position: fixed;
-  inset-inline-start: 0;
-  inset-block-start: 0;
-  block-size: 100%;
-  inline-size: 100%;
-  z-index: var(--z-index-set);
-  background-color: var(--color-overlay-default);
-}
-
-.modal-container {
-  position: relative;
-  padding: var(--sp-xxxl);
-  border-radius: $br-8;
-  background-color: var(--color-background-primary);
-  border: $b-2 solid var(--color-background-quaternary);
-  min-inline-size: $sz-364;
-  min-block-size: $sz-192;
-  max-inline-size: $sz-512;
-  max-block-size: $sz-512;
-}
-
-// Tooltip wrapper of the modal close buttons: it places them in the corner.
-.modal-close-btn {
-  position: absolute;
-  inset-block-start: var(--sp-s);
-  inset-inline-end: var(--sp-xs);
 }
 
 .modal-content {
@@ -758,15 +716,6 @@
   color: var(--color-foreground-secondary);
 }
 
-// TODO: Remove this extended classes creating a modal component
-.action-buttons {
-  @extend %modal-action-btns;
-
-  .cancel-button {
-    @extend %modal-cancel-btn;
-  }
-}
-
 // INVITATION MODAL
 
 .modal-invitation-content {
@@ -777,11 +726,6 @@
 
 .invitation-item {
   margin: 0;
-}
-
-.modal-invitation-action-buttons {
-  margin-block-start: var(--sp-xxxl);
-  gap: var(--sp-s);
 }
 
 // INVITE RESTRICTED MEMBERS MODAL
@@ -836,17 +780,10 @@
 
 // SELECT ORGANIZATION MODAL
 
-.modal-select-organization-container {
-  display: flex;
-  flex-direction: column;
-  inline-size: $sz-512;
-}
-
-.modal-select-organization-header {
-  margin-block-end: var(--sp-xxxl);
-}
-
 .modal-select-organization-body {
+  --dropdown-start: auto;
+  --dropdown-end: #{$sz-36};
+
   display: flex;
   flex-direction: column;
   gap: var(--sp-s);
@@ -872,12 +809,6 @@
   gap: var(--sp-m);
   color: var(--color-foreground-secondary);
   margin-block-end: var(--sp-xxl);
-}
-
-.modal-select-organization-title {
-  @include use-typography("headline-large");
-
-  color: var(--color-foreground-primary);
 }
 
 .modal-select-organization-text {
