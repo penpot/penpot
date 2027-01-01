@@ -71,6 +71,8 @@ After presenting the checklist, use `select-reviewer` in `implement-plan` mode t
 
 ## 4. Execute the plan
 
+After approval, announce that plan execution is starting. Describe the reviewer selection in the future tense: the independent review will follow the last task, with earlier reviews only at explicit plan checkpoints. Do not imply that delegation has begun.
+
 Follow the confirmed summary. Initialize the execution record and identify pre-existing changes. For a new branch, use the starting ref shown there (`<start-ref>`): the explicit base or `HEAD` by default. Capture the actual starting revision in session context before implementing. Record setup as it succeeds, including an issue created before a branch failure. If Git fails, stop and report the error.
 
 **Standalone setup** (only when the resolved mode is `standalone`): create the issue with the **`create-issue`** skill, following the project's declared issue flow. Derive the issue title and body from the plan's problem and design, excluding private execution notes. Capture the new issue's number — call it **NNNN** — and create the branch:
@@ -102,6 +104,8 @@ For per-task commits, commit each verified task separately before moving on. For
 In step-by-step mode execute exactly one task at a time, show the result, files and checks, then wait for explicit confirmation before the next task. Ask before splitting an unexpectedly large task. Otherwise proceed autonomously within the confirmed scope.
 
 ## 5. Independent implementation review
+
+Announce the start of a checkpoint or final review only immediately before launching its reviewer. Name the milestone reached and the selected model and effort or default delegation.
 
 Use the confirmed selection for each planned checkpoint and the final review. For the final review after all tasks, start a fresh `general` reviewer session, not the plan reviewer, an implementer or the original code reviewer. Use `code-review-criteria` directly, not the `review-code` workflow. Require read-only inspection: no edits, commands that change state, tests, commits or questions to the user. Wait for the report before making changes.
 
