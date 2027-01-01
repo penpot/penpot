@@ -1,8 +1,10 @@
 name: PR review
 
-# Route maintainer requests before starting a paid CLI in the official dev image.
-# This workflow posts Claude and Copilot reviews to GitHub. OpenCode has its own GitHub
-# agent and thread workaround in review-opencode.yml. See README.md for examples.
+# Route maintainer /review requests before starting a paid CLI in the official dev
+# image. Only /review is accepted and it runs OpenCode on supplied review context
+# in review-opencode.yml. See README.md for examples.
+# The Claude and Copilot job and scripts stay in the repository but no command
+# reaches them.
 on:
   # Conversation commands require this event. The router checks write access via
   # the API before any provider secret is used; external PR code is never checked out.
@@ -22,10 +24,7 @@ jobs:
       (github.event.comment.user.type || github.event.review.user.type) == 'User' &&
       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
         github.event.comment.author_association || github.event.review.author_association) &&
-      (startsWith(github.event.comment.body || github.event.review.body, '/claude') ||
-       startsWith(github.event.comment.body || github.event.review.body, '/copilot') ||
-       startsWith(github.event.comment.body || github.event.review.body, '/review') ||
-       contains(github.event.comment.body || github.event.review.body, '/oc'))
+      startsWith(github.event.comment.body || github.event.review.body, '/review')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -38,8 +37,6 @@ jobs:
       pr: ${{ steps.parse.outputs.pr }}
       head: ${{ steps.parse.outputs.head }}
       checkout: ${{ steps.parse.outputs.checkout }}
-      mention: ${{ steps.parse.outputs.mention }}
-      native: ${{ steps.parse.outputs.native }}
     steps:
       - name: Check out review scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,10 +49,6 @@ jobs:
         id: parse
         env:
           GH_TOKEN: ${{ github.token }}
-          DEFAULT_CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL || 'sonnet-5.5' }}
-          DEFAULT_CLAUDE_EFFORT: ${{ vars.CLAUDE_EFFORT || 'default' }}
-          DEFAULT_COPILOT_MODEL: ${{ vars.COPILOT_MODEL || 'claude-sonnet-5.5' }}
-          DEFAULT_COPILOT_EFFORT: ${{ vars.COPILOT_EFFORT || 'default' }}
           DEFAULT_GO_MODEL: ${{ vars.OPENCODE_MODEL || 'deepseek-v4.1-flash' }}
           DEFAULT_GO_EFFORT: ${{ vars.OPENCODE_EFFORT || 'high' }}
         run: bash .github/scripts/pr-review/parse-request.sh
@@ -74,11 +67,10 @@ jobs:
       checkout: ${{ needs.request.outputs.checkout }}
       model: ${{ needs.request.outputs.model }}
       effort: ${{ needs.request.outputs.effort }}
-      mention: ${{ needs.request.outputs.mention }}
-      native: ${{ needs.request.outputs.native == 'true' }}
     secrets:
       OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
 
+  # Disabled: only /review is routed, to OpenCode. No command reaches this job.
   review:
     name: ${{ needs.request.outputs.provider }} / ${{ needs.request.outputs.model }} / ${{ needs.request.outputs.effort }}
     needs: request
@@ -123,7 +115,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash ../ci/.github/scripts/pr-review/prepare-context.sh
 
-      - name: Configure Serena MCP and install Playwright CLI
+      - name: Configure read-only Serena MCP
         run: bash ../ci/.github/scripts/pr-review/setup-review-tools.sh
 
       # Run Claude Code directly so both CLIs use the same head, chosen effort,

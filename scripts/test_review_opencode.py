@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration tests for the OpenCode PR review setup.
+"""Integration tests for the OpenCode PR review setup and request routing.
 
 Run with: python3 scripts/test_review_opencode.py
 """
@@ -21,6 +21,196 @@ BASE_TEXT = "BASE REVIEW CRITERIA: unique trusted marker\n"
 PROJECT_TEXT = "PROJECT REVIEW CRITERIA: untrusted marker\n"
 BASE_MEMORY = "BASE FEATURE MEMORY: unique trusted marker\n"
 PROJECT_MEMORY = "PROJECT FEATURE MEMORY: untrusted marker\n"
+
+
+class ReviewRequestCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="review-request-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        gh = self.bin / "gh"
+        gh.write_text(
+            "#!/usr/bin/env bash\n"
+            'case "$2" in\n'
+            "  */collaborators/*) printf '%s\\n' \"${FAKE_ACCESS:-write}\" ;;\n"
+            "  */pulls/*) printf '%s\\n' '{\"head\":{\"sha\":\"headsha\","
+            "\"repo\":{\"full_name\":\"penpot/penpot\"}},"
+            "\"base\":{\"sha\":\"basesha\"}}' ;;\n"
+            '  *) echo "unexpected gh api: $*" >&2; exit 1 ;;\n'
+            "esac\n"
+        )
+        gh.chmod(0o755)
+        self.event_path = self.root / "event.json"
+        self.output_path = self.root / "github-output"
+        self.base_env = {
+            **os.environ,
+            "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_EVENT_PATH": str(self.event_path),
+            "GITHUB_OUTPUT": str(self.output_path),
+            "GITHUB_REPOSITORY": "penpot/penpot",
+            "GITHUB_EVENT_NAME": "issue_comment",
+            "DEFAULT_GO_MODEL": "opencode-go/deepseek-v4.1-flash",
+            "DEFAULT_GO_EFFORT": "high",
+        }
+
+    def run_parse(self, body, event_name="issue_comment", access="write", overrides=None):
+        if event_name == "pull_request_review":
+            event = {
+                "pull_request": {"number": 123},
+                "review": {"user": {"login": "alice"}, "body": body},
+            }
+        else:
+            event = {
+                "pull_request": {"number": 123},
+                "issue": {"number": 123},
+                "comment": {"user": {"login": "alice"}, "body": body},
+            }
+        self.event_path.write_text(json.dumps(event))
+        if self.output_path.exists():
+            self.output_path.unlink()
+        env = {
+            **self.base_env,
+            "GITHUB_EVENT_NAME": event_name,
+            "FAKE_ACCESS": access,
+        }
+        if overrides:
+            env.update(overrides)
+        return subprocess.run(
+            ["bash", str(ROOT / REVIEW / "parse-request.sh")],
+            cwd=ROOT,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+
+    def read_outputs(self):
+        if not self.output_path.exists():
+            return {}
+        lines = self.output_path.read_text().splitlines()
+        return dict(line.split("=", 1) for line in lines if line)
+
+    def assert_ignored(self, body):
+        result = self.run_parse(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_outputs(), {})
+
+    def test_review_command_routes_to_opencode_with_defaults(self):
+        result = self.run_parse("/review Review the changed tests.")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = self.read_outputs()
+        self.assertEqual(outputs["provider"], "opencode")
+        self.assertEqual(outputs["model"], "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(outputs["effort"], "high")
+        self.assertEqual(outputs["pr"], "123")
+        self.assertEqual(outputs["head"], "headsha")
+        self.assertEqual(outputs["checkout"], "headsha")
+        self.assertNotIn("native", outputs)
+        self.assertNotIn("mention", outputs)
+
+    def test_lone_review_command_is_accepted(self):
+        result = self.run_parse("/review")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_outputs()["provider"], "opencode")
+
+    def test_configured_model_and_effort_are_used(self):
+        result = self.run_parse(
+            "/review",
+            overrides={
+                "DEFAULT_GO_MODEL": "opencode-go/other",
+                "DEFAULT_GO_EFFORT": "medium",
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = self.read_outputs()
+        self.assertEqual(outputs["model"], "opencode-go/other")
+        self.assertEqual(outputs["effort"], "medium")
+
+    def test_review_command_in_submitted_review_body_is_accepted(self):
+        result = self.run_parse(
+            "/review Review the migration.", event_name="pull_request_review"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        outputs = self.read_outputs()
+        self.assertEqual(outputs["provider"], "opencode")
+        self.assertNotIn("native", outputs)
+
+    def test_claude_command_is_ignored(self):
+        self.assert_ignored("/claude Review the changed tests.")
+
+    def test_copilot_command_is_ignored(self):
+        self.assert_ignored("/copilot Review the changed tests.")
+
+    def test_oc_command_is_ignored(self):
+        self.assert_ignored("/oc Review the changed tests.")
+
+    def test_oc_model_variant_is_ignored(self):
+        self.assert_ignored("/oc-deepseek-v4.1-flash-default Review the changed tests.")
+
+    def test_oc_command_inside_sentence_is_ignored(self):
+        self.assert_ignored("Please /oc the changed tests.")
+
+    def test_review_prefix_inside_sentence_is_ignored(self):
+        self.assert_ignored("Please /review the changed tests.")
+
+    def test_reviewer_prefix_is_not_review(self):
+        self.assert_ignored("/reviewer Review the changed tests.")
+
+    def test_review_command_requires_write_access(self):
+        result = self.run_parse("/review", access="read")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Write access required.", result.stdout + result.stderr)
+        self.assertEqual(self.read_outputs(), {})
+
+
+class ReviewToolsSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="review-tools-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.project = self.root / "project"
+        self.project.mkdir()
+        shutil.copytree(ROOT / REVIEW, self.root / "ci" / REVIEW)
+        self.env = {
+            **os.environ,
+            "PROVIDER": "opencode",
+            "RUNNER_TEMP": str(self.root / "runner"),
+        }
+
+    def run_setup(self):
+        script = self.root / "ci" / REVIEW / "setup-review-tools.sh"
+        return subprocess.run(
+            ["bash", str(script)],
+            cwd=self.project,
+            env=self.env,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_serena_project_local_forces_read_only_tools_without_shell(self):
+        serena = self.project / ".serena"
+        serena.mkdir()
+        (serena / "project.local.yml").write_text("agent_interface: REPL\n")
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        local = (serena / "project.local.yml").read_text()
+        self.assertNotIn("agent_interface: REPL", local)
+        self.assertIn("agent_interface: tools", local)
+        self.assertIn("read_only: true", local)
+        self.assertIn("fixed_tools: []", local)
+        self.assertIn("included_optional_tools: []", local)
+        self.assertIn("- execute_shell_command", local)
+        self.assertIn("included_apis: []", local)
+        self.assertIn("- shell", local)
+
+    def test_serena_mcp_config_pins_tools_interface(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = json.loads((self.root / "runner/review/mcp.json").read_text())
+        command = config["mcp"]["serena"]["command"]
+        index = command.index("--agent-interface")
+        self.assertEqual(command[index + 1], "tools")
 
 
 class OpenCodeReviewSetupTests(unittest.TestCase):
@@ -112,6 +302,18 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
         result = self.run_setup(script, self.project)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_workflow_routes_only_review_command(self):
+        workflow = (ROOT / ".github/workflows/pr-review.yml").read_text()
+        request_job = workflow.split("\n  request:\n", 1)[1].split(
+            "\n  opencode:\n", 1
+        )[0]
+        gate = request_job.split("if: >-", 1)[1].split("runs-on:", 1)[0]
+        self.assertIn("'/review'", gate)
+        for disabled in ("/claude", "/copilot", "/oc"):
+            self.assertNotIn(disabled, gate)
+        self.assertNotIn("DEFAULT_CLAUDE", request_job)
+        self.assertNotIn("DEFAULT_COPILOT", request_job)
+
     def test_workflow_checks_out_criteria_from_base(self):
         workflow = (ROOT / ".github/workflows/review-opencode.yml").read_text()
         base_checkout = workflow.split("- name: Check out review scripts", 1)[1].split(
@@ -125,7 +327,30 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
             "bash ../ci/.github/scripts/pr-review/setup-opencode.sh", workflow
         )
 
-    def test_both_review_modes_share_instructions_config(self):
+    def test_opencode_config_denies_shell_and_editing(self):
+        config = json.loads((ROOT / REVIEW / "config/opencode-go.json").read_text())
+        permissions = config["permission"]
+        self.assertEqual(permissions["bash"], "deny")
+        self.assertEqual(permissions["edit"], "deny")
+        self.assertEqual(permissions["webfetch"], "deny")
+        setup = (ROOT / REVIEW / "setup-opencode.sh").read_text()
+        self.assertNotIn("OPENCODE_REVIEW_BASH", setup)
+        self.assertNotIn("playwright-cli open", setup)
+        context = (ROOT / REVIEW / "prepare-context.sh").read_text()
+        self.assertNotIn("playwright-cli open", context)
+        self.assertNotIn("Run relevant Penpot checks", context)
+
+    def test_review_uses_supplied_context_without_native_agent(self):
+        workflow = (ROOT / ".github/workflows/review-opencode.yml").read_text()
+        self.assertNotIn("inputs.native", workflow)
+        self.assertNotIn("run-opencode-native.sh", workflow)
+        self.assertNotIn("opencode github run", workflow)
+        self.assertFalse((ROOT / REVIEW / "run-opencode-native.sh").exists())
+        caller = (ROOT / ".github/workflows/pr-review.yml").read_text()
+        self.assertNotIn("native:", caller)
+        self.assertNotIn("mention:", caller)
+
+    def test_review_runner_uses_shared_instructions_config(self):
         config = json.loads((ROOT / REVIEW / "config/opencode-go.json").read_text())
         self.assertIn(
             "{env:RUNNER_TEMP}/review/instructions.md", config["instructions"]
@@ -136,11 +361,10 @@ class OpenCodeReviewSetupTests(unittest.TestCase):
         self.assertIn('> "$review/mcp.json"', tools_setup)
         renderer = (ROOT / REVIEW / "render-mcp-config.py").read_text()
         self.assertIn("opencode-go.json", renderer)
-        for runner in ("run-opencode.sh", "run-opencode-native.sh"):
-            with self.subTest(runner=runner):
-                self.assertRegex(
-                    (ROOT / REVIEW / runner).read_text(), r"opencode (?:github )?run --pure"
-                )
+        self.assertRegex(
+            (ROOT / REVIEW / "run-opencode.sh").read_text(),
+            r"opencode run --pure",
+        )
 
 
 if __name__ == "__main__":

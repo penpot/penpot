@@ -1,5 +1,5 @@
 # Called only after pr-review.yml has parsed the trigger and checked write access.
-# Both paths use the same Go subscription, pinned CLI, Serena and review rules.
+# Every review uses the same Go subscription, pinned CLI, Serena and review rules.
 name: OpenCode PR review
 
 on:
@@ -10,8 +10,6 @@ on:
       checkout: {type: string, required: true}
       model:    {type: string, required: true}
       effort:   {type: string, required: true}
-      mention:  {type: string, required: true}
-      native:   {type: boolean, required: true}
     secrets:
       OPENCODE_GO_API_KEY: {required: true}
 
@@ -64,37 +62,19 @@ jobs:
           path: project
           persist-credentials: false
 
-      - name: Configure Serena MCP and install Playwright CLI
+      - name: Configure read-only Serena MCP
         run: bash ../ci/.github/scripts/pr-review/setup-review-tools.sh
 
-      # The upstream installer tracks latest. Pin the V1 binary that implements
-      # github run; the V2 CLI does not implement that subcommand. --pure keeps
-      # Penpot's interactive V2 plugins out of the V1 review process.
-      - name: Install and configure the OpenCode GitHub CLI
+      # Install the pinned CLI and apply the repository review instructions.
+      - name: Install and configure the OpenCode CLI
         run: bash ../ci/.github/scripts/pr-review/setup-opencode.sh
 
-      # Native GitHub mode gathers PR history, processes attachments and posts the
-      # conversation reply itself. A command alone normally summarizes the thread.
-      # Override that prompt only for a lone command so attachments still work.
-      - name: Review the PR with the native GitHub agent
-        if: inputs.native
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          USE_GITHUB_TOKEN: 'true'
-          MENTIONS: ${{ inputs.mention }}
-          OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
-        run: bash ../ci/.github/scripts/pr-review/run-opencode-native.sh
-
-      # V1 replies to inline requests at the top level and rejects submitted review
-      # bodies. Also avoid its automatic checkout of external contributors' branches.
       - name: Collect the diff, discussion and triggering thread
-        if: ${{ !inputs.native }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash ../ci/.github/scripts/pr-review/prepare-context.sh
 
       - name: Review the supplied context with OpenCode
-        if: ${{ !inputs.native }}
         env:
           OPENCODE_GO_API_KEY: ${{ secrets.OPENCODE_GO_API_KEY }}
         run: bash ../ci/.github/scripts/pr-review/run-opencode.sh
@@ -102,7 +82,6 @@ jobs:
       # Publishing outside the CLI gives replies the original thread ID (including
       # replies to replies), and prevents attaching findings to a newer revision.
       - name: Publish the review or reply in the original thread
-        if: ${{ !inputs.native }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash ../ci/.github/scripts/pr-review/post-review.sh
