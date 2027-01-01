@@ -88,6 +88,7 @@
    [frontend-tests.data.workspace-sync-text-wasm-test]
    [frontend-tests.data.workspace-sync-wasm-text-test]
    [frontend-tests.data.workspace-text-modifier-test]
+   [frontend-tests.data.workspace-text-path-test]
    [frontend-tests.data.workspace-texts-test]
    [frontend-tests.data.workspace-thumbnails-test]
    [frontend-tests.data.workspace-thumbnails-wasm-test]
@@ -132,6 +133,7 @@
    [frontend-tests.logic.scale-selected-test]
    [frontend-tests.logic.sidebar-transform-coalescing-test]
    [frontend-tests.logic.swap-in-main-test]
+   [frontend-tests.logic.text-path-move-test]
    [frontend-tests.logic.transform-in-variant-test]
    [frontend-tests.logic.update-position-test]
    [frontend-tests.logic.wasm-modifiers-bool-test]
@@ -424,6 +426,7 @@
    'frontend-tests.data.workspace-comments-test
    'frontend-tests.data.workspace-context-menu-test
    'frontend-tests.data.workspace-fit-content-test
+   'frontend-tests.data.workspace-text-path-test
    'frontend-tests.data.workspace-edit-watchers-test
    'frontend-tests.data.workspace-focus-test
    'frontend-tests.data.workspace-heal-undo-test
@@ -505,6 +508,7 @@
    'frontend-tests.main-errors-test
    'frontend-tests.logic.sidebar-transform-coalescing-test
    'frontend-tests.logic.swap-in-main-test
+   'frontend-tests.logic.text-path-move-test
    'frontend-tests.logic.update-position-test
    'frontend-tests.logic.wasm-modifiers-bool-test
    'frontend-tests.logic.wasm-modifiers-nil-id-test

@@ -24,6 +24,7 @@
    [app.common.types.shape.layout :as ctl]
    [app.common.types.shape.text :as cts]
    [app.common.types.text :as txt]
+   [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
@@ -151,6 +152,13 @@
            (remove wasm.fonts/font-ready?)
            (map wasm.fonts/font-data-key))
           ids)))
+
+(defn- fitted-text?
+  "Whether the box of text `shape` follows its content: it grows with
+  the text or wraps the text laid on a curve."
+  [shape]
+  (or (not= :fixed (:grow-type shape))
+      (ctxp/has-text-path? shape)))
 
 (defn- await-font-resize
   "Waits for missing font faces, then resizes `ids`."
@@ -1207,9 +1215,9 @@
                         (rx/of (update-text-shape-content
                                 (:shape-id result) (:content result)
                                 :update-name? true))))))))
-            ;; Resize (with delay for font-id changes). Only auto-height and
-            ;; auto-width shapes have geometry to recompute.
-            (let [auto-ids (into [] (remove #(= :fixed (:grow-type (get objects %)))) text-ids)]
+            ;; Resize (with delay for font-id changes). Only shapes whose box
+            ;; follows their content have geometry to recompute.
+            (let [auto-ids (into [] (filter #(fitted-text? (get objects %))) text-ids)]
               (if (contains? attrs :font-id)
                 ;; The geometry depends on the font, so wait until wasm has it.
                 (await-font-resize stream auto-ids resize-opts)
@@ -1259,7 +1267,7 @@
                               (assoc :typography-ref-id (:id typography)))
              auto-ids     (into []
                                 (comp (mapcat #(resolve-text-ids objects %))
-                                      (remove #(= :fixed (:grow-type (get objects %)))))
+                                      (filter #(fitted-text? (get objects %))))
                                 ids)
              undo-id      (js/Symbol)]
 

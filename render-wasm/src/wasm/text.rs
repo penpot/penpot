@@ -5,8 +5,8 @@ use super::{fills::RawFillData, fonts::RawFontStyle};
 use crate::globals::{get_render_state, has_render_state};
 use crate::mem::{self, SerializableResult};
 use crate::shapes::{
-    self, GrowType, ListStyleType, Shape, TextAlign, TextDecoration, TextDirection, TextTransform,
-    Type,
+    self, GrowType, ListStyleType, Path, Shape, TextAlign, TextDecoration, TextDirection,
+    TextTransform, TextWarp, Type,
 };
 use crate::state::State;
 use crate::utils::{uuid_from_u32, uuid_from_u32_quartet};
@@ -350,6 +350,61 @@ pub extern "C" fn set_shape_grow_type(grow_type: u8) {
         // Don't throw error if the object is not text.
         // On swap component opperations is convenient.
     });
+}
+
+/// Lays the current text shape on the curve uploaded with
+/// `start_shape_path_buffer` / `set_shape_path_chunk_buffer`, or with
+/// `envelope` stretches it between the curve's edges. The curve is in the
+/// text's unrotated selrect space.
+#[no_mangle]
+#[wasm_error]
+pub extern "C" fn set_shape_text_path(
+    start_offset: f32,
+    flip: bool,
+    envelope: bool,
+) -> crate::error::Result<()> {
+    let curve = Path::new(super::paths::take_path_upload_segments()?);
+    with_current_shape_mut!(state, |shape: &mut Shape| {
+        let warp = if envelope {
+            TextWarp::new_envelope(curve)
+        } else {
+            Some(TextWarp::new_path(curve, start_offset, flip))
+        };
+        shape.set_text_warp(warp);
+    });
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn clear_shape_text_path() {
+    with_current_shape_mut!(state, |shape: &mut Shape| {
+        shape.set_text_warp(None);
+    });
+}
+
+/// Bounds of the bent glyphs of the current text, relative to its selrect
+/// origin and unrotated: `[x, y, width, height]` as f32. NULL when the text
+/// is not warped.
+#[no_mangle]
+pub extern "C" fn get_text_warp_bounds() -> *mut u8 {
+    let mut ptr = std::ptr::null_mut();
+
+    with_current_shape!(state, |shape: &Shape| {
+        if let Type::Text(content) = &shape.shape_type {
+            if content.warp().is_some() {
+                let selrect = shape.selrect();
+                let rect = content.calculate_bounds(shape, false).to_rect();
+                let mut bytes = Vec::with_capacity(16);
+                bytes.extend_from_slice(&(rect.x() - selrect.x()).to_le_bytes());
+                bytes.extend_from_slice(&(rect.y() - selrect.y()).to_le_bytes());
+                bytes.extend_from_slice(&rect.width().to_le_bytes());
+                bytes.extend_from_slice(&rect.height().to_le_bytes());
+                ptr = mem::write_bytes(bytes);
+            }
+        }
+    });
+
+    ptr
 }
 
 #[no_mangle]

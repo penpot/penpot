@@ -14,9 +14,11 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.matrix :as gmt]
    [app.common.geom.point :as gpt]
+   [app.common.geom.rect :as grc]
    [app.common.render-wasm.api.select :as wselect]
    [app.common.types.modifiers :as ctm]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text-path :as ctxp]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dch]
    [app.main.data.helpers :as dsh]
@@ -102,6 +104,31 @@
           (:transform shape (gmt/matrix))
           (:transform-inverse shape (gmt/matrix)))}}))))
 
+(defn- text-path-bounds
+  "Bounds of the bent glyphs of text `shape` in its unrotated selrect
+  space, from its wasm layout."
+  [{:keys [id selrect]}]
+  (when-let [{:keys [x y width height]} (wasm.api/get-text-warp-bounds id)]
+    (grc/make-rect (+ (:x selrect) x) (+ (:y selrect) y) width height)))
+
+(defn fit-text-path-box
+  "Grow the box of text `id` on a curve to hold its bent glyphs.
+  `opts` are forwarded to `update-shapes`."
+  ([id]
+   (fit-text-path-box id nil))
+  ([id opts]
+   (ptk/reify ::fit-text-path-box
+     ptk/WatchEvent
+     (watch [_ state _]
+       (let [shape (get (dsh/lookup-page-objects state) id)]
+         (when (and (ctxp/has-text-path? shape) (wasm.api/initialized?))
+           (let [bounds (text-path-bounds shape)
+                 fitted (ctxp/fit-box shape bounds)]
+             (when-not (grc/close-rect? (:selrect shape) (:selrect fitted))
+               (rx/of (dwsh/update-shapes [id]
+                                          #(ctxp/fit-box % bounds)
+                                          (merge {:ignore-touched true} opts)))))))))))
+
 (defn get-text-revision-undo-group
   "Read the cause of a measurement request without falling back to the last
   local undo entry. An explicit nil means the cause is unknown."
@@ -136,11 +163,19 @@
                                :revision-tags #{:derived/text-resize}
                                :revision-undo-group (get-text-revision-undo-group state id opts))
              resize-stream
-             (if (and (dch/restore-allows-commit? state (:current-file-id state) (::dch/derived-from opts))
-                      (some? shape)
-                      (cfh/text-shape? shape)
-                      (not= :fixed (:grow-type shape)))
+             (cond
+               (not (dch/restore-allows-commit? state (:current-file-id state) (::dch/derived-from opts)))
+               (rx/empty)
+
+               (ctxp/has-text-path? shape)
+               (rx/of (fit-text-path-box id (select-keys opts [:undo-group])))
+
+               (and (some? shape)
+                    (cfh/text-shape? shape)
+                    (not= :fixed (:grow-type shape)))
                (rx/of (dwm/apply-wasm-modifiers (resize-wasm-text-modifiers objects shape) apply-opts))
+
+               :else
                (rx/empty))]
          (wrf/with-pending :text-resize [id] resize-stream))))))
 
@@ -461,7 +496,17 @@
             batches   (group-by (partial get-resize-owners font-waits) (group-by first ready))
             unowned   (into #{} (map first) (get batches nil))
             owned     (dissoc batches nil)
-            completed-undos (into #{} (keep (comp ::undo-scope second)) completed)]
+            completed-undos (into #{} (keep (comp ::undo-scope second)) completed)
+            {:keys [undo-group save-undo?]} (reduce merge-resize-debounce-opts nil (map second ready))
+            fit-opts  (cond-> {:ignore-touched true}
+                        (some? undo-group) (assoc :undo-group undo-group)
+                        (false? save-undo?) (assoc :save-undo? false))
+            fits      (into []
+                            (comp (map first)
+                                  (distinct)
+                                  (filter #(ctxp/has-text-path? (get objects %)))
+                                  (map #(fit-text-path-box % fit-opts)))
+                            ready)]
         (rx/concat
          (->> (rx/concat
                (rx/of (if (seq pending)
@@ -469,6 +514,7 @@
                         clear-resize-batch))
                (rx/defer #(rx/from (keep (partial apply-owned-resize (:current-page-id state) objects) owned)))
                (rx/defer #(rx/from (apply-unowned-resizes state objects (filter (comp unowned first) ready))))
+               (rx/from fits)
                (if (seq completed-undos)
                  (rx/of (finish-resize-undos completed-undos))
                  (rx/empty)))

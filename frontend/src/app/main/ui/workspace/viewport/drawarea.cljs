@@ -8,6 +8,7 @@
   "Drawing components."
   (:require
    [app.common.data.macros :as dm]
+   [app.common.files.helpers :as cfh]
    [app.common.math :as mth]
    [app.common.types.path :as path]
    [app.main.refs :as refs]
@@ -49,9 +50,11 @@
 (defn path-edit-shape
   "Builds the path shape rendered during editing."
   [drawing-obj stored]
-  (-> (cond-> (merge drawing-obj (select-keys stored synced-edit-attrs))
-        (seq (:fills stored)) (assoc :fills (:fills stored)))
-      (update :fills dim-fills)))
+  (if (cfh/text-shape? stored)
+    drawing-obj
+    (-> (cond-> (merge drawing-obj (select-keys stored synced-edit-attrs))
+          (seq (:fills stored)) (assoc :fills (:fills stored)))
+        (update :fills dim-fills))))
 
 (mf/defc generic-draw-area*
   {::mf/private true}

@@ -14,6 +14,7 @@
    [app.common.transit :as t]
    [app.common.types.shape :as shape]
    [app.common.types.shape.layout :as ctl]
+   [app.common.types.text-path :as ctxp]
    [app.main.refs :as refs]
    [app.render-wasm.api :as api]
    [beicon.v2.core :as rx]
@@ -168,7 +169,10 @@
         (do
           (api/set-shape-selrect v)
           (when (cfh/svg-raw-shape? shape)
-            (api/set-shape-svg-raw-content (api/get-static-markup shape @refs/workspace-page-objects))))
+            (api/set-shape-svg-raw-content (api/get-static-markup shape @refs/workspace-page-objects)))
+          ;; The curve is sent in the box's unrotated space.
+          (when (ctxp/has-text-path? shape)
+            (api/set-shape-text-path shape)))
 
         :show-content
         (if (cfh/frame-shape? shape)
@@ -179,7 +183,10 @@
         (api/set-shape-rotation v)
 
         :transform
-        (api/set-shape-transform v)
+        (do
+          (api/set-shape-transform v)
+          (when (ctxp/has-text-path? shape)
+            (api/set-shape-text-path shape)))
 
         :fills
         (api/set-shape-fills id v false)
@@ -285,6 +292,9 @@
 
         :grow-type
         (api/set-shape-grow-type v)
+
+        :text-path
+        (api/set-shape-text-path shape)
 
         (:layout-item-align-self
          :layout-item-margin

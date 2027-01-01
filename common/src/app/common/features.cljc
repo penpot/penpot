@@ -58,6 +58,7 @@
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
     "render-wasm/v1"
+    "text/path"
     "variants/v1"
     "token-values/v1"})
 
@@ -105,6 +106,7 @@
 ;; without migration applied)
 (def no-migration-features
   (-> #{"layout/grid"
+        "text/path"
         "design-tokens/v1"
         "fdata/shape-data-type"
         "fdata/path-data"
@@ -136,6 +138,7 @@
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"
     :feature-variants "variants/v1"
+    :feature-text-path "text/path"
     :feature-token-input "tokens/numeric-input"
     :feature-token-values "token-values/v1"
     nil))

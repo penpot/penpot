@@ -7,6 +7,7 @@
 (ns app.main.ui.workspace.shapes.text.text-edition-outline
   (:require
    [app.common.geom.shapes :as gsh]
+   [app.common.types.text-path :as ctxp]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace.texts :as dwt]
    [app.main.features :as features]
@@ -23,9 +24,13 @@
 
           ;; While editing, the committed selrect lags the text (geometry is
           ;; finalize-only), so measure the live WASM text for the growing axes.
-          live (wasm.api/get-text-dimensions (:id shape))
-          {:keys [width height]} (dwt/merge-live-text-dimensions
-                                  shape selrect live)]
+          ;; Text on a curve keeps the curve's box; its flat layout is not
+          ;; what the user sees.
+          {:keys [width height]}
+          (if (ctxp/has-text-path? shape)
+            selrect
+            (dwt/merge-live-text-dimensions shape selrect
+                                            (wasm.api/get-text-dimensions (:id shape))))]
       [:rect.main.viewport-selrect
        {:x (:x selrect)
         :y (:y selrect)

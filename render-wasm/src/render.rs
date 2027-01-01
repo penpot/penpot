@@ -17,6 +17,7 @@ mod surfaces;
 pub mod svg;
 pub mod text;
 pub mod text_editor;
+pub mod text_warp;
 mod ui;
 mod vector;
 
