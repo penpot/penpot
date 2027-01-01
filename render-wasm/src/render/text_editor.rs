@@ -2,7 +2,7 @@ use crate::render::options::RenderOptions;
 use crate::shapes::{vertical_align_offset, Shape, TextContent, Type};
 use crate::state::{TextEditorState, TextSelection};
 use crate::view::Viewbox;
-use skia_safe::textlayout::{RectHeightStyle, RectWidthStyle};
+use skia_safe::textlayout::{RectHeightStyle, RectWidthStyle, TextBox, TextDirection};
 use skia_safe::{BlendMode, Canvas, Color, Paint, Point, Rect};
 
 pub fn render_overlay(
@@ -124,6 +124,18 @@ fn paragraphs_vertical_offset(
     )
 }
 
+/// Skia reports the visual direction of each run, which can differ from
+/// the paragraph direction. A logical leading edge is on the right in RTL.
+fn caret_edge(box_: &TextBox, at_end: bool, is_overtype_mode: bool) -> f32 {
+    // Leave block-caret geometry unchanged; this fixes the insertion caret.
+    let rtl = !is_overtype_mode && box_.direct == TextDirection::RTL;
+    if at_end != rtl {
+        box_.rect.right()
+    } else {
+        box_.rect.left()
+    }
+}
+
 fn calculate_cursor_rect(
     editor_state: &TextEditorState,
     text_content: &TextContent,
@@ -168,7 +180,12 @@ fn calculate_cursor_rect(
                 );
                 if !rects.is_empty() {
                     let r = &rects[0].rect;
-                    (r.left(), r.top(), r.width(), r.height())
+                    (
+                        caret_edge(&rects[0], false, editor_state.is_overtype_mode),
+                        r.top(),
+                        r.width(),
+                        r.height(),
+                    )
                 } else {
                     (0.0, 0.0, 1.0, laid_out_para.height())
                 }
@@ -182,7 +199,12 @@ fn calculate_cursor_rect(
                 );
                 if !rects.is_empty() {
                     let r = &rects[0].rect;
-                    (r.right(), r.top(), r.width(), r.height())
+                    (
+                        caret_edge(&rects[0], true, editor_state.is_overtype_mode),
+                        r.top(),
+                        r.width(),
+                        r.height(),
+                    )
                 } else if let Some(line) = laid_out_para.get_line_metrics().last() {
                     (
                         line.left as f32 + line.width as f32,
@@ -202,7 +224,12 @@ fn calculate_cursor_rect(
                 );
                 if !rects.is_empty() {
                     let r = &rects[0].rect;
-                    (r.left(), r.top(), r.width(), r.height())
+                    (
+                        caret_edge(&rects[0], false, editor_state.is_overtype_mode),
+                        r.top(),
+                        r.width(),
+                        r.height(),
+                    )
                 } else {
                     // Fallback: use glyph position
                     let pos = laid_out_para.get_glyph_position_at_coordinate((0.0, 0.0));
@@ -327,22 +354,34 @@ mod tests {
     use super::*;
     use crate::globals::TestRenderResourcesGuard;
     use crate::render::RenderResources;
-    use crate::shapes::{
-        FontFamily, FontStyle, GrowType, Paragraph, TextAlign, TextDirection, TextSpan,
-    };
+    use crate::shapes::{FontFamily, FontStyle, GrowType, Paragraph, TextAlign, TextSpan};
     use crate::uuid::Uuid;
 
     /// A laid-out fixed text, `width` wide, with a single span of `text`.
     fn text_shape(text: &str, width: f32) -> Shape {
+        text_shape_with_font(
+            text,
+            width,
+            TextDirection::LTR,
+            FontFamily::new(Uuid::nil(), 400, FontStyle::Normal),
+        )
+    }
+
+    fn text_shape_with_font(
+        text: &str,
+        width: f32,
+        direction: TextDirection,
+        font: FontFamily,
+    ) -> Shape {
         let span = TextSpan::new(
             text.to_string(),
-            FontFamily::new(Uuid::nil(), 400, FontStyle::Normal),
+            font,
             14.0,
             1.2,
             0.0,
             None,
             None,
-            TextDirection::LTR,
+            direction,
             400,
             Uuid::nil(),
             vec![],
@@ -351,7 +390,7 @@ mod tests {
             TextContent::new(Rect::from_xywh(0.0, 0.0, width, 100.0), GrowType::Fixed);
         content.add_paragraph(Paragraph::new(
             TextAlign::Left,
-            TextDirection::LTR,
+            direction,
             None,
             None,
             1.2,
@@ -370,6 +409,103 @@ mod tests {
             unreachable!()
         };
         range_origin((0, start), (0, end), content, shape)
+    }
+
+    fn caret_x_at(shape: &Shape, offset: usize) -> f32 {
+        let Type::Text(content) = &shape.shape_type else {
+            unreachable!()
+        };
+        let mut editor = TextEditorState::new();
+        editor
+            .selection
+            .set_caret(crate::shapes::TextPositionWithAffinity::new_downstream_affinity(0, offset));
+        calculate_cursor_rect(&editor, content, shape)
+            .expect("caret rectangle")
+            .x()
+    }
+
+    fn register_persian_font(resources: &mut RenderResources) -> FontFamily {
+        let family = FontFamily::new(Uuid::from_u128(1), 400, FontStyle::Normal);
+        resources
+            .fonts
+            .add(
+                family,
+                include_bytes!("../../../frontend/resources/fonts/Vazirmatn-Regular.ttf"),
+                false,
+                false,
+            )
+            .expect("register Persian test font");
+        family
+    }
+
+    #[test]
+    fn caret_after_persian_text_is_at_the_visual_left_edge() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let family = register_persian_font(&mut resources);
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape_with_font(
+            "\u{0633}\u{0644}\u{0627}\u{0645}",
+            500.0,
+            TextDirection::RTL,
+            family,
+        );
+        let Type::Text(content) = &shape.shape_type else {
+            unreachable!()
+        };
+        let last = range_rects((0, 3), (0, 4), content, &shape)[0];
+        assert!(last.width() > 0.0);
+        assert!((caret_x_at(&shape, 4) - last.left()).abs() < 0.01);
+        assert!((caret_x_at(&shape, 3) - last.right()).abs() < 0.01);
+    }
+
+    #[test]
+    fn caret_before_persian_text_is_at_the_visual_right_edge() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let family = register_persian_font(&mut resources);
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape_with_font(
+            "\u{0633}\u{0644}\u{0627}\u{0645}",
+            500.0,
+            TextDirection::LTR,
+            family,
+        );
+        let Type::Text(content) = &shape.shape_type else {
+            unreachable!()
+        };
+        let first = range_rects((0, 0), (0, 1), content, &shape)[0];
+        assert!(first.width() > 0.0);
+        assert!((caret_x_at(&shape, 0) - first.right()).abs() < 0.01);
+    }
+
+    #[test]
+    fn caret_after_latin_run_in_rtl_paragraph_uses_its_ltr_edge() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let family = register_persian_font(&mut resources);
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape_with_font(
+            "\u{0633}\u{0644}\u{0627}\u{0645} Visa",
+            500.0,
+            TextDirection::RTL,
+            family,
+        );
+        let Type::Text(content) = &shape.shape_type else {
+            unreachable!()
+        };
+        let last = range_rects((0, 8), (0, 9), content, &shape)[0];
+        assert!(last.width() > 0.0);
+        assert!((caret_x_at(&shape, 9) - last.right()).abs() < 0.01);
+    }
+
+    #[test]
+    fn caret_after_ltr_text_stays_at_the_visual_right_edge() {
+        let mut resources = RenderResources::try_new_headless().expect("headless resources");
+        let _guard = TestRenderResourcesGuard::install(&mut resources);
+        let shape = text_shape("hello", 500.0);
+        let Type::Text(content) = &shape.shape_type else {
+            unreachable!()
+        };
+        let last = range_rects((0, 4), (0, 5), content, &shape)[0];
+        assert!((caret_x_at(&shape, 5) - last.right()).abs() < 0.01);
     }
 
     #[test]
