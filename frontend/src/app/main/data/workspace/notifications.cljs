@@ -14,6 +14,7 @@
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.comments :as dcmt]
    [app.main.data.common :as dc]
    [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
@@ -99,11 +100,13 @@
                 ;; timeout can end this attempt, even if both arrive.
                 (->> (rx/merge ready timeout)
                      (rx/take 1)
-                     (rx/map (fn [ready?]
-                               (cond
-                                 ready? (dps/request-catch-up file-id load-id {:reconnected true})
-                                 retry? (resubscribe-file load-id message false)
-                                 :else (dps/request-catch-up file-id load-id {:force-reload true})))))
+                     (rx/mapcat (fn [ready?]
+                                  (cond
+                                    ready? (rx/of (dps/request-catch-up file-id load-id {:reconnected true})
+                                                  (dcmt/resync-comments file-id))
+                                    retry? (rx/of (resubscribe-file load-id message false))
+                                    :else  (rx/of (dps/request-catch-up file-id load-id {:force-reload true})
+                                                  (dcmt/resync-comments file-id))))))
                 (rx/of (dws/send (assoc message :subscription-id subscription-id))
                        (send-presence-update)))
                (rx/take-until stopper)))
@@ -113,14 +116,17 @@
           (rx/empty))))))
 
 (defn- recover-file
+  "Reads the changes that may have been missed. The comments are not part of
+  the file changes, so they are read apart."
   [load-id {:keys [file-id] :as file-msg} catch-up?]
   (ptk/reify ::recover-file
     ptk/WatchEvent
     (watch [_ state _]
       (if (recovery-current? state file-id load-id)
-        (rx/of (if catch-up?
-                 (resubscribe-file load-id file-msg true)
-                 (dps/request-catch-up file-id load-id {:force-reload true})))
+        (if catch-up?
+          (rx/of (resubscribe-file load-id file-msg true))
+          (rx/of (dps/request-catch-up file-id load-id {:force-reload true})
+                 (dcmt/resync-comments file-id)))
         (rx/empty)))))
 
 (defn initialize
@@ -208,6 +214,12 @@
                              (->> stream
                                   (rx/filter (ptk/type? ::dws/opened))
                                   (rx/map #(refresh-team-permissions team-id)))
+
+                             ;; Read the threads that other sessions changed
+                             (->> stream
+                                  (rx/filter (ptk/type? ::dcmt/handle-comment-change))
+                                  (rx/debounce 50)
+                                  (rx/map #(dcmt/sync-changed-threads file-id)))
 
                              ;; Emit presence event for current user;
                              ;; this is because websocket server don't
@@ -330,6 +342,7 @@
     :file-restored           (handle-file-restored msg)
     :library-change          (handle-library-change msg)
     :library-restored        (handle-library-restored msg)
+    :comment-change          (dcmt/handle-comment-change msg)
     :notification            (dc/handle-notification msg)
     :team-role-change        (handle-change-team-role msg)
     :team-permissions-change (handle-change-team-permissions msg)

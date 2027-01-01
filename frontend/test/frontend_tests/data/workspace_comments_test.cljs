@@ -95,7 +95,7 @@
            {rp/cmd! (mock/stub (fn [_cmd _params]
                                  (rx/throw (ex-info "http error" {:type type}))))}
            (try
-             (await (async/observe (ptk/watch (dcmt/retrieve-comment-threads (uuid/next)) {} nil)))
+             (await (async/observe (ptk/watch (dcmt/retrieve-comment-threads (uuid/next)) {} (rx/empty))))
              :resolved
              (catch js/Error _ :rejected)))))
 

@@ -11,6 +11,7 @@
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.http :as http]
+   [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.comments :as comments]
    [app.rpc.cond :as cond]
@@ -1076,3 +1077,134 @@
         result  ((deref #'comments/get-file) th/*system* (:id file) page-id)]
 
     (t/is (not (contains? result :storage-object-id)))))
+
+(defn- command-with-messages
+  "Runs the command and returns `[out messages]`, where messages are the
+  `:comment-change` publications it made as `[topic message]` pairs."
+  [params]
+  (let [calls (atom [])
+        out   (with-redefs [mbus/pub! (fn [_ & {:keys [topic message]}]
+                                        (swap! calls conj [topic message]))]
+                (th/command! params))]
+    [out (filterv #(= :comment-change (:type (second %))) @calls)]))
+
+(defn- prepare-thread
+  "A file with a thread that has a reply."
+  []
+  (let [profile (th/create-profile* 1 {:is-active true})
+        team    (th/create-team* 1 {:profile-id (:id profile)})
+        project (th/create-project* 1 {:team-id (:id team)
+                                       :profile-id (:id profile)})
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:id project)})
+        params  {::th/type :create-comment-thread
+                 ::rpc/profile-id (:id profile)
+                 :file-id (:id file)
+                 :page-id (get-in file [:data :pages 0])
+                 :position (gpt/point 0)
+                 :content "hello"
+                 :frame-id uuid/zero}
+        thread  (:result (th/command! params))
+        reply   (:result (th/command! {::th/type :create-comment
+                                       ::rpc/profile-id (:id profile)
+                                       :thread-id (:id thread)
+                                       :content "reply"}))]
+    {:profile-id (:id profile)
+     :file-id (:id file)
+     :thread-id (:id thread)
+     :comment-id (:id reply)
+     :thread-params params}))
+
+(defn- check-notified
+  "Runs the command and checks that it notifies the change of its thread once.
+  `thread-id` defaults to the prepared one."
+  [{:keys [profile-id file-id thread-id]} params & {:keys [new-thread]}]
+  (let [session-id (uuid/next)
+        [out sent] (command-with-messages
+                    (assoc params
+                           ::rpc/profile-id profile-id
+                           ::rpc/session-id session-id))]
+    (t/is (th/success? out))
+    (t/is (= [[file-id {:type :comment-change
+                        :file-id file-id
+                        :thread-id (if new-thread (-> out :result :id) thread-id)
+                        :profile-id profile-id
+                        :session-id session-id}]]
+             sent))))
+
+(t/deftest create-comment-thread-notifies-the-change
+  (let [{:keys [thread-params] :as data} (prepare-thread)]
+    (check-notified data thread-params :new-thread true)))
+
+(t/deftest create-comment-notifies-the-change
+  (let [{:keys [thread-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :create-comment :thread-id thread-id :content "other"})))
+
+(t/deftest update-comment-notifies-the-change
+  (let [{:keys [comment-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :update-comment :id comment-id :content "edited"})))
+
+(t/deftest update-comment-thread-notifies-the-change
+  (let [{:keys [thread-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :update-comment-thread :id thread-id :is-resolved true})))
+
+(t/deftest update-comment-thread-position-notifies-the-change
+  (let [{:keys [thread-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :update-comment-thread-position
+                          :id thread-id
+                          :position (gpt/point 10 20)
+                          :frame-id uuid/zero})))
+
+(t/deftest update-comment-thread-frame-notifies-the-change
+  (let [{:keys [thread-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :update-comment-thread-frame
+                          :id thread-id
+                          :frame-id uuid/zero})))
+
+(t/deftest delete-comment-notifies-the-change
+  (let [{:keys [comment-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :delete-comment :id comment-id})))
+
+(t/deftest delete-comment-thread-notifies-the-change
+  (let [{:keys [thread-id] :as data} (prepare-thread)]
+    (check-notified data {::th/type :delete-comment-thread :id thread-id})))
+
+(t/deftest comment-changes-that-do-not-commit-are-not-notified
+  (let [owner     (th/create-profile* 1 {:is-active true})
+        other     (th/create-profile* 2 {:is-active true})
+        team      (th/create-team* 1 {:profile-id (:id owner)})
+        _         (th/create-team-role* {:team-id (:id team)
+                                         :profile-id (:id other)
+                                         :role :editor})
+        project   (th/create-project* 1 {:team-id (:id team)
+                                         :profile-id (:id owner)})
+        file      (th/create-file* 1 {:profile-id (:id owner)
+                                      :project-id (:id project)})
+        thread-id (-> (th/command! {::th/type :create-comment-thread
+                                    ::rpc/profile-id (:id owner)
+                                    :file-id (:id file)
+                                    :page-id (get-in file [:data :pages 0])
+                                    :position (gpt/point 0)
+                                    :content "hello"
+                                    :frame-id uuid/zero})
+                      :result :id)]
+
+    (t/testing "a command rejected by the permissions"
+      (let [[out sent] (command-with-messages
+                        {::th/type :delete-comment-thread
+                         ::rpc/profile-id (:id other)
+                         :id thread-id})]
+        (t/is (not (th/success? out)))
+        (t/is (= [] sent))))
+
+    (t/testing "a command that fails after writing"
+      (let [[out sent] (with-redefs [comments/send-comment-emails!
+                                     (fn [& _] (throw (ex-info "boom" {})))]
+                         (command-with-messages
+                          {::th/type :create-comment
+                           ::rpc/profile-id (:id owner)
+                           :thread-id thread-id
+                           :content "reply"}))]
+        (t/is (not (th/success? out)))
+        (t/is (= [] sent))
+        (t/is (= 1 (count (th/db-query :comment {:thread-id thread-id}))))))))

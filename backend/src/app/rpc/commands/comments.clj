@@ -22,6 +22,7 @@
    [app.features.fdata :as feat.fdata]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
+   [app.msgbus :as mbus]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.files :as files]
    [app.rpc.commands.profile :as profile]
@@ -230,6 +231,21 @@
    (upsert-comment-thread-status! conn profile-id thread-id (ct/in-future "1s")))
   ([conn profile-id thread-id mod-at]
    (db/exec-one! conn [sql:upsert-comment-thread-status thread-id profile-id mod-at mod-at])))
+
+(defn- notify-comment-change
+  "Tells the sessions that have the file open that a thread, or one of its
+  comments, changed. It waits for the commit, so a session that reads the
+  thread again never gets the previous data. The message carries no content:
+  each session reads the thread with its own permissions."
+  [cfg {:keys [::rpc/profile-id ::rpc/session-id]} file-id thread-id]
+  (db/after-commit
+   #(mbus/pub! (::mbus/msgbus cfg)
+               :topic file-id
+               :message {:type :comment-change
+                         :file-id file-id
+                         :thread-id thread-id
+                         :profile-id profile-id
+                         :session-id session-id})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; QUERY COMMANDS
@@ -522,6 +538,7 @@
       (let [params (assoc params ::file file)
             thread (db/tx-run! cfg create-comment-thread params)]
 
+        (notify-comment-change cfg params file-id (:id thread))
         (vary-meta thread assoc ::audit/props (assoc thread :team-id team-id))))))
 
 (defn- create-comment-thread
@@ -611,13 +628,14 @@
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id is-resolved share-id]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id is-resolved share-id] :as params}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
         perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
     (check-page-scope perms (:page-id thread))
     (db/update! conn :comment-thread
                 {:is-resolved is-resolved}
                 {:id id})
+    (notify-comment-change cfg params (:file-id thread) id)
     nil))
 
 ;; --- COMMAND: Add Comment
@@ -635,7 +653,7 @@
    ::webhooks/event? true
    ::sm/params schema:create-comment
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id share-id content mentions]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at thread-id share-id content mentions] :as params}]
   (let [{:keys [file-id page-id] :as thread}
         (get-comment-thread conn thread-id ::sql/for-update true)
 
@@ -654,7 +672,7 @@
 
       (let [profile  (profile/get-profile conn profile-id)
             mentions (into #{} mentions)
-            params   {:id (uuid/next)
+            row      {:id (uuid/next)
                       :created-at request-at
                       :modified-at request-at
                       :thread-id thread-id
@@ -662,7 +680,7 @@
                       :content content
                       :mentions (db/encode-pgarray mentions conn "uuid")}
 
-            comment (-> (db/insert! conn :comment params)
+            comment (-> (db/insert! conn :comment row)
                         (decode-row)
                         (assoc :file-id file-id)
                         (add-owner profile))]
@@ -690,6 +708,8 @@
 
         (send-comment-emails! cfg profile comment thread file)
 
+        (notify-comment-change cfg params file-id thread-id)
+
         (vary-meta comment assoc ::audit/props (assoc comment :team-id team-id))))))
 
 ;; --- COMMAND: Update Comment
@@ -708,7 +728,7 @@
   {::doc/added "1.15"
    ::sm/params schema:update-comment
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id share-id content mentions]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id share-id content mentions] :as params}]
   (let [{:keys [thread-id owner-id] :as comment}
         (get-comment conn id ::sql/for-update true)
 
@@ -740,6 +760,8 @@
                        (db/encode-pgarray conn "uuid"))}
                   {:id thread-id}
                   {::db/return-keys false})
+
+      (notify-comment-change cfg params file-id thread-id)
       nil)))
 
 ;; --- COMMAND: Delete Comment Thread
@@ -754,7 +776,7 @@
   {::doc/added "1.15"
    ::sm/params schema:delete-comment-thread
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id] :as params}]
   (let [{:keys [owner-id file-id page-id] :as thread}
         (get-comment-thread conn id ::sql/for-update true)
 
@@ -768,6 +790,7 @@
 
     (db/delete! conn :comment-thread {:id id}
                 {::db/return-keys false})
+    (notify-comment-change cfg params file-id id)
     nil))
 
 ;; --- COMMAND: Delete comment
@@ -782,7 +805,7 @@
   {::doc/added "1.15"
    ::sm/params schema:delete-comment
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id id share-id] :as params}]
   (let [{:keys [owner-id thread-id] :as comment}
         (get-comment conn id ::sql/for-update true)
 
@@ -798,6 +821,7 @@
 
     (db/delete! conn :comment {:id id}
                 {::db/return-keys false})
+    (notify-comment-change cfg params file-id thread-id)
     nil))
 
 ;; --- COMMAND: Update comment thread position
@@ -814,7 +838,7 @@
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-position
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id position frame-id share-id]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id position frame-id share-id] :as params}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
         perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
     (check-page-scope perms (:page-id thread))
@@ -824,6 +848,7 @@
                  :frame-id frame-id}
                 {:id id}
                 {::db/return-keys false})
+    (notify-comment-change cfg params (:file-id thread) id)
     nil))
 
 ;; --- COMMAND: Update comment frame
@@ -839,7 +864,7 @@
   {::doc/added "1.15"
    ::sm/params schema:update-comment-thread-frame
    ::db/transaction true}
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id frame-id share-id]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id ::rpc/request-at id frame-id share-id] :as params}]
   (let [thread (get-comment-thread conn id ::sql/for-update true)
         perms  (files/check-comment-permissions! cfg profile-id (:file-id thread) share-id)]
     (check-page-scope perms (:page-id thread))
@@ -848,6 +873,7 @@
                  :frame-id frame-id}
                 {:id id}
                 {::db/return-keys false})
+    (notify-comment-change cfg params (:file-id thread) id)
     nil))
 
 ;; --- COMMAND: Mark all comment threads as read
