@@ -65,7 +65,9 @@ Before touching the repository, show the user the full picture:
 - **The design you will implement**: briefly explain the outcome and the decisions that constrain execution, including why a relevant alternative was ruled out. Use the plan's example when it clarifies a boundary or tradeoff. Keep this in the same confirmation message; do not repeat the plan or request separate approval.
 - A checklist (todolist) of the plan's tasks, in order.
 
-Then WAIT for the user's explicit confirmation. Do not start until you have it. If the plan has no discrete tasks, ask the user how to split it, or propose running it as a single change.
+If the plan has no discrete tasks, agree on a split or propose a single change before asking to start.
+
+After presenting the checklist, use the `question` tool to ask whether to start the implementation as described. Offer **Start implementation** and **Not now** in the user's language. Ask in chat only if the tool is unavailable. Wait for explicit approval before proceeding to §4. If the user declines, stop without making changes.
 
 ## 4. Execute the plan
 
