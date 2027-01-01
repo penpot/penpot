@@ -24,6 +24,7 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering, ch
 <ul>
   <li>A current version of Chrome, Edge, Firefox or Safari with WebGL 2 turned on.</li>
   <li>WebAssembly SIMD in the browser. On Intel and AMD computers this needs a processor with SSE4.1, which almost every processor from the last 15 years has. Virtual machines and remote desktops (VDI) do not always pass it through to the browser.</li>
+  <li>Graphics acceleration, for a smooth canvas. Without it, WebGL can still start but it is slow (see <a href="#software-renderer">The canvas is very slow</a>).</li>
 </ul>
 
 <h2 id="canvas-could-not-start">The canvas could not start</h2>
@@ -43,6 +44,21 @@ desc: Diagnose and fix common WebGL issues in Penpot, enable WebGL rendering, ch
 
 <h3 id="download-failed">The engine could not be downloaded</h3>
 <p>The browser could not download the engine files. Check your connection, then reload Penpot. Browser extensions (ad or script blockers), a company proxy or a firewall can also block these files: try a private window without extensions, or ask your IT team.</p>
+
+<h2 id="software-renderer">The canvas is very slow</h2>
+<p>When the browser cannot use the graphics card (GPU), it can still start WebGL and draw with the processor (CPU) instead. This is called a software renderer. The canvas opens, but it responds slowly and keeps the processor busy.</p>
+<p>It usually happens when graphics acceleration is turned off in the browser, when the browser does not support the graphics driver, or in virtual machines and remote desktops (VDI, such as Citrix) without a GPU.</p>
+<p>To check which renderer the browser uses:</p>
+<ul>
+  <li><strong>Chrome and Edge:</strong> open <code>chrome://gpu</code> (or <code>edge://gpu</code>) and search for <code>GL_RENDERER</code>.</li>
+  <li><strong>Firefox:</strong> open <code>about:support</code> and look for the WebGL 2 renderer in the Graphics section.</li>
+</ul>
+<p>If the name contains <code>SwiftShader</code>, <code>llvmpipe</code> or <code>Microsoft Basic Render Driver</code>, the browser is using a software renderer. Then:</p>
+<ul>
+  <li>Turn on graphics acceleration, following the steps for your browser below, and restart the browser.</li>
+  <li>Update the graphics drivers.</li>
+  <li>In a virtual machine or remote desktop, ask your IT team whether it can give the browser access to a GPU. No Penpot setting can replace it.</li>
+</ul>
 
 <h2>Before changing anything</h2>
 <ol>

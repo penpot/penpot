@@ -2462,6 +2462,18 @@
                                    props
                                    {::ev/name event-name}))))
 
+(defonce ^:private software-renderer-reported?
+  (volatile! false))
+
+(defn report-software-renderer
+  "Send one event per session when WebGL runs on the CPU. The workspace
+  starts a new context on every page change."
+  []
+  (when (and (webgl/using-software-renderer?)
+             (not @software-renderer-reported?))
+    (vreset! software-renderer-reported? true)
+    (emit-webgl-event "webgl-software-renderer" {})))
+
 (defn- on-webgl-context-lost
   [event]
   (dom/prevent-default event)
