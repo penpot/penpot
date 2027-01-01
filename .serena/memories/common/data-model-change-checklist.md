@@ -18,6 +18,7 @@ When changing the file data model, check the relevant paths:
 - SVG import parses XML in `frontend/src/app/main/data/workspace/media.cljs` (`svg->clj`), then builds shapes through `frontend/src/app/main/data/workspace/svg_upload.cljs` and `common/src/app/common/files/shapes_builder.cljc` (`create-svg-shapes`). Check both export and import handling: attrs not preserved on both paths are lost on reimport.
 - Viewer inspect and code generation under `frontend/src/app/main/ui/inspect/*` and `frontend/src/app/util/code_gen.cljs` / markup/style helpers when handoff output should expose the attr.
 - Exporter/library consumers when the change affects file construction, rendering, or packaged `.penpot` archives.
+- An attr that names a file, a library, or a media object needs three things, or copies and imports keep pointing at the original file: `app.common.files.helpers/relink-refs` rewrites it, `collect-used-media` collects it when it is a media id, and the schema declares it, because a JSON import leaves an undeclared id as a string.
 
 ## Migrations
 

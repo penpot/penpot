@@ -186,7 +186,7 @@
          (mf/deps grid)
          (fn []
            (-> grid
-               (update-in [:params :color] dissoc :id :file-id)
+               (update-in [:params :color] dissoc :ref-id :ref-file :id :file-id)
                (on-change))))
 
         handle-use-default
