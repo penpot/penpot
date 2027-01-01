@@ -48,12 +48,21 @@
 
     templates))
 
+(def ^:private legacy-template-ids
+  "Ids that 2.20 frontends still request, mapped to the template that replaces
+  them. Keeps tabs opened before the upgrade working. Remove after 2.21."
+  {"wireframing-kit"    "minimalistic-wireframing-kit"
+   "whiteboarding-kit"  "ultimate-whiteboarding-kit"
+   "prototype-examples" "prototype-examples-v1-2"
+   "lucide-icons"       "lucide-icons-v3"})
+
 (defn get-template-stream
   [cfg template-id]
-  (when-let [template (d/seek #(= (:id %) template-id)
-                              (::setup/templates cfg))]
+  (when-let [{:keys [id] :as template}
+             (let [id (get legacy-template-ids template-id template-id)]
+               (d/seek #(= (:id %) id) (::setup/templates cfg)))]
     (let [dest (fs/join fs/*cwd* "builtin-templates")
-          path (or (:path template) (fs/join dest template-id))]
+          path (or (:path template) (fs/join dest id))]
 
       (if (fs/exists? path)
         (io/input-stream path)

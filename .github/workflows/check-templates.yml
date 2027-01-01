@@ -1,0 +1,45 @@
+name: "CI: Templates"
+
+# Checks that the builtin templates of the dashboard carousel can be imported:
+# the files are published in penpot/penpot-files, are binfile-v3 packages that
+# the oldest supported release can read, and have a thumbnail.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/check-templates.yml'
+      - 'backend/resources/app/onboarding.edn'
+      - 'frontend/resources/images/thumbnails/**'
+      - 'frontend/src/app/main/ui/workspace/libraries.cljs'
+      - 'scripts/check-templates.mjs'
+      - 'scripts/check-templates.test.mjs'
+  workflow_dispatch:
+
+concurrency:
+  group: check-templates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    name: Check templates
+    if: ${{ !github.event.pull_request.draft }}
+    # PR code is untrusted: never run this on the self-hosted runners.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the check
+        run: node --test scripts/check-templates.test.mjs
+
+      - name: Check templates
+        run: node scripts/check-templates.mjs
