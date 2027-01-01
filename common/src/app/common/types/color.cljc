@@ -394,14 +394,16 @@
 
 ;: FIXME: revisit colors...... WTF
 (defn grid->color
+  "The color of a grid. Old grids keep the library reference under `:id` and
+  `:file-id`."
   [grid]
   (let [color (-> grid :params :color)]
     (d/without-nils
      {:color (-> color :color)
       :opacity (-> color :opacity)
       :gradient (-> color :gradient)
-      :ref-id (-> color :id)
-      :ref-file (-> color :file-id)})))
+      :ref-id (or (:ref-id color) (:id color))
+      :ref-file (or (:ref-file color) (:file-id color))})))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; HELPERS

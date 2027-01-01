@@ -14,10 +14,17 @@
 ;; SCHEMA
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+(def ^:private schema:color-ref
+  "Files imported while the grid color did not declare its reference keep it
+  as a string. They must stay valid."
+  [:or {:gen/schema ::sm/uuid} ::sm/uuid :string])
+
 (def schema:grid-color
   [:map {:title "GridColor"}
    [:color clr/schema:hex-color]
-   [:opacity ::sm/safe-number]])
+   [:opacity ::sm/safe-number]
+   [:ref-id {:optional true} schema:color-ref]
+   [:ref-file {:optional true} schema:color-ref]])
 
 (def schema:grid-count
   [:and {:gen/gen (sg/small-double :min 1)}

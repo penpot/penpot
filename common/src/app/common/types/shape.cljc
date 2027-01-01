@@ -1118,15 +1118,20 @@
   [shape position]
   (d/update-in-when shape [:strokes position] dissoc :stroke-color-ref-id :stroke-color-ref-file))
 
+(declare detach-shadow-color detach-grid-color)
+
 (defn- set-shadow-color
-  [shape position color opacity gradient]
-  (d/update-in-when shape [:shadow position :color]
-                    (fn [shadow-color]
-                      (-> shadow-color
-                          (assoc :color color)
-                          (assoc :opacity opacity)
-                          (assoc :gradient gradient)
-                          (d/without-nils)))))
+  "A shadow holds only a solid color, so it leaves a library color that turned
+  into a gradient or an image."
+  [shape position color opacity _gradient _image]
+  (if (some? color)
+    (d/update-in-when shape [:shadow position :color]
+                      (fn [shadow-color]
+                        (-> shadow-color
+                            (assoc :color color)
+                            (assoc :opacity opacity)
+                            (d/without-nils))))
+    (detach-shadow-color shape position)))
 
 (defn- attach-shadow-color
   [shape position ref-id ref-file]
@@ -1141,14 +1146,12 @@
   (d/update-in-when shape [:shadow position :color] dissoc :ref-id :ref-file))
 
 (defn- set-grid-color
-  [shape position color opacity gradient]
-  (d/update-in-when shape [:grids position :params :color]
-                    (fn [grid-color]
-                      (-> grid-color
-                          (assoc :color color)
-                          (assoc :opacity opacity)
-                          (assoc :gradient gradient)
-                          (d/without-nils)))))
+  "A grid holds only a solid color, as a shadow does, and always an opacity."
+  [shape position color opacity _gradient _image]
+  (if (some? color)
+    (d/update-in-when shape [:grids position :params :color]
+                      assoc :color color :opacity (d/nilv opacity 1))
+    (detach-grid-color shape position)))
 
 (defn- attach-grid-color
   [shape position ref-id ref-file]
@@ -1160,7 +1163,8 @@
 
 (defn- detach-grid-color
   [shape position]
-  (d/update-in-when shape [:grids position :params :color] dissoc :ref-id :ref-file))
+  (d/update-in-when shape [:grids position :params :color]
+                    dissoc :ref-id :ref-file :id :file-id))
 
 (defn process-shape-colors
   "Execute an update function on all colors of a shape."

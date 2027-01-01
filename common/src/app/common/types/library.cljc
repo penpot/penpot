@@ -70,7 +70,7 @@
   `library-color`, its hex spelled in any case."
   [shape-color library-color]
   (and (= (some-> (:color shape-color) str/lower) (some-> (:color library-color) str/lower))
-       (= (:opacity shape-color) (:opacity library-color))
+       (= (d/nilv (:opacity shape-color) 1) (d/nilv (:opacity library-color) 1))
        (= (:gradient shape-color) (:gradient library-color))
        (= (:image shape-color) (:image library-color))))
 

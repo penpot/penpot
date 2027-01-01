@@ -10,6 +10,21 @@
    [app.common.uuid :as uuid]
    [clojure.test :as t]))
 
+(t/deftest relink-refs-covers-shadows-and-grids
+  (let [old-file (uuid/next)
+        new-file (uuid/next)
+        color-id (uuid/next)
+        ref      {:ref-id color-id :ref-file old-file}
+        shape    {:fills  [{:fill-color-ref-id color-id :fill-color-ref-file old-file}]
+                  :shadow [{:color ref}]
+                  :grids  [{:params {:color ref}}
+                           {:params {:color {:id color-id :file-id old-file}}}]}
+        result   (cfh/relink-refs shape #(get {old-file new-file} % %))]
+    (t/is (= new-file (get-in result [:fills 0 :fill-color-ref-file])))
+    (t/is (= {:ref-id color-id :ref-file new-file} (get-in result [:shadow 0 :color])))
+    (t/is (= {:ref-id color-id :ref-file new-file} (get-in result [:grids 0 :params :color])))
+    (t/is (= {:id color-id :file-id new-file} (get-in result [:grids 1 :params :color])))))
+
 (t/deftest test-generate-unique-name
   (t/testing "Test unique name generation"
     (let [suffix-fn #(str "-copy-" %)]

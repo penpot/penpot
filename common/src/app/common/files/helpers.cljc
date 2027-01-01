@@ -691,8 +691,11 @@
               (uuid? (:component-file form))
               (update :component-file lookup-index)
 
-              ;; This covers the shadows and grids (they have directly
-              ;; the :file-id prop)
+              ;; This covers the library color of shadows and grids
+              (uuid? (:ref-file form))
+              (update :ref-file lookup-index)
+
+              ;; This covers the same colors in the old format
               (uuid? (:file-id form))
               (update :file-id lookup-index)))
 
