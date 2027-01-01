@@ -1,4 +1,4 @@
-FROM dhi.io/debian-base:trixie-debian13-dev@sha256:6aef1f9cfb661b27c46fb0676e82ee544e47a921ca30278091a6c22ec61ed06a AS build
+FROM dhi.io/debian-base:trixie-debian13-dev@sha256:b93ce81f8faf27f636b83d1e5885072b8c97860d1fd3d3afcb7a900c50e9c840 AS build
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG='C.UTF-8' \
@@ -74,7 +74,7 @@ RUN set -ex; \
     rm -rf /var/lib/apt/lists/*
 
 
-FROM dhi.io/debian-base:trixie-debian13@sha256:2992baf724ad29cd76cb26638e1d5131db8c09f48fef78dc295741fe36b62816 AS image
+FROM dhi.io/debian-base:trixie-debian13@sha256:c71fdca3ed4814bd4f2a0fdc7879fe76a72df731d29bfed28dc53d63e66bacf4 AS image
 LABEL maintainer="Penpot <docker@penpot.app>"
 
 ENV LANG='C.UTF-8' \
