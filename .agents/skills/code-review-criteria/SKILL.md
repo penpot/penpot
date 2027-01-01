@@ -7,7 +7,7 @@ description: Code review criteria for correctness, clarity, architecture, securi
 
 - Assess whether the change improves the codebase and is safe to merge; review the diff in context, its intent and relevant tests.
 - Follow project conventions and required memories. Apply each axis in proportion to the change and its risks; do not block on personal preferences or invent problems.
-- Follow `review-code` for delegation, read-only rules and the exception for a focused check in a temporary worktree.
+- Review in read-only mode. Do not edit, delegate, ask the user questions or run tests, builds, lint, formatting or CI, even in an isolated worktree. Return the report to the caller.
 - Inspect prior test results or CI evidence when available; identify its source and scope. If evidence is missing, stale or inaccessible, say what is unverified. Never claim a suite passed without evidence.
 
 ## Review axes
@@ -21,6 +21,8 @@ description: Code review criteria for correctness, clarity, architecture, securi
 
 ### Readability and simplicity
 
+- Apply the project's design criteria (`mem:design/simplicity` when present). For each new layer, state flag or coordination step, identify what breaks without it. Check existing guarantees before suggesting removal; a second read after waiting for a lock may be essential.
+- Compare names with observable outcomes and check whether similar operations actually share a contract. Flag unrelated behavior changes that can be demonstrated without the feature. Give the smallest safe alternative, not a line-count target. Do not require a separate simplification pass.
 - Check names, control flow and maintainability against existing conventions.
 - Flag duplication only when it creates a concrete risk of drift or maintenance cost.
 - Prefer self-contained, readable tests even when they repeat setup. Suggest the simplest remedy that preserves behavior.
@@ -28,7 +30,8 @@ description: Code review criteria for correctness, clarity, architecture, securi
 ### Architecture and compatibility
 
 - Check module boundaries, existing abstractions, contracts and unnecessary complexity; review surrounding code and relevant technology guidance when needed.
-- Check a compatibility shim's purpose before labeling it dead code.
+- Review compatibility shims, migrations, aliases and their fixtures across the full diff against its base, not just the latest commit. Verify which supported release, client, producer or deployment can supply or depend on the older state. An intermediate commit, a published PR build or a fixture alone does not establish a compatibility requirement.
+- Flag compatibility for states that only existed within the change, unless support for a specific environment was explicitly agreed. Recommend removing the branch-only code and fixtures while preserving genuine older data and contracts. For upgrade coverage, use a supported baseline rather than an intermediate version of the same change.
 - For data model, serialized or exchanged format (including output-only formats), or ingest changes, consult the relevant migration, format, and consumer contracts. Check compatibility with existing producers, consumers, and deployments where applicable.
 - When an endpoint or interface adds a required parameter or changes any existing one, verify that older clients still work correctly during a rolling deploy, while they can run the previous version until they refresh.
 - Flag changes that break those clients and recommend a compatible transition, such as accepting the old shape or providing a safe default. If compatibility is not feasible, require an explicit decision to accept the breakage and its impact.
@@ -62,8 +65,9 @@ description: Code review criteria for correctness, clarity, architecture, securi
 ## Findings and verdict
 
 - Assign each finding a stable ID (`F1`, `F2`, …), independent of severity. Never renumber it within the review or follow-up; severity may change with evidence. Give new findings unused IDs.
-- For each finding state severity, file and location, concrete circumstances, impact, remedy and tests needed to verify it; explain when no new test is needed.
-- If a consequential decision requires user input, give the real options, consequences and recommendation within that finding, without pausing to ask.
+- Make each finding understandable independently. Start with the goal and expected guarantee, then show the trigger, actual behavior, who is affected and why it matters. Use a concrete example for non-obvious flows. Include severity, file and location, evidence, the smallest safe remedy and the verification needed; explain when no new test is needed.
+- Separate the demonstrated problem from choices about the remedy. A design tradeoff explicitly accepted by the user is not itself a defect. If a meaningful decision remains, compare real options against current behavior, including who bears each cost, which guarantees change and why one option is preferable. Do not invent measurements or pause to ask.
+- Report unresolved hypotheses as evidence gaps, not confirmed defects. Say what check would distinguish the possible outcomes and how the uncertainty affects the verdict.
 
 - **Critical:** security incident, data loss or comparably severe breakage; blocks merge.
 - **High:** a significant defect or missing required test; must be addressed.
