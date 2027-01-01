@@ -236,8 +236,39 @@ impl LayoutItem {
         self.margin_bottom *= value;
         self.margin_left *= value;
         self.max_h = self.max_h.map(|max_h| max_h * value);
-        self.min_h = self.max_h.map(|max_h| max_h * value);
-        self.max_w = self.max_h.map(|max_h| max_h * value);
-        self.min_w = self.max_h.map(|max_h| max_h * value);
+        self.min_h = self.min_h.map(|min_h| min_h * value);
+        self.max_w = self.max_w.map(|max_w| max_w * value);
+        self.min_w = self.min_w.map(|min_w| min_w * value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_content_scales_each_size_limit_on_its_own() {
+        let mut item = LayoutItem {
+            margin_top: 0.0,
+            margin_right: 0.0,
+            margin_bottom: 0.0,
+            margin_left: 0.0,
+            h_sizing: Sizing::Fill,
+            v_sizing: Sizing::Fill,
+            max_h: Some(50.0),
+            min_h: None,
+            max_w: Some(80.0),
+            min_w: Some(10.0),
+            is_absolute: false,
+            z_index: None,
+            align_self: None,
+        };
+
+        item.scale_content(2.0);
+
+        assert_eq!(item.max_h, Some(100.0));
+        assert_eq!(item.min_h, None);
+        assert_eq!(item.max_w, Some(160.0));
+        assert_eq!(item.min_w, Some(20.0));
     }
 }
