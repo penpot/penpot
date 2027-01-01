@@ -228,8 +228,13 @@
 .filters-container {
   @extend %menu-dropdown;
 
+  $offset: min($sz-48, 40%);
+
   position: absolute;
+  inset-block-start: $offset;
   inline-size: $sz-192;
+  max-block-size: calc(100% - $offset - var(--sp-s));
+  overflow: hidden auto;
 
   .filter-menu-item {
     --filter-menu-item-background-color: transparent;
@@ -237,6 +242,7 @@
     @include t.use-typography("body-small");
 
     display: flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: space-between;
     inline-size: 100%;
