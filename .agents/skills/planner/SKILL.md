@@ -175,7 +175,8 @@ Every plan declares its `Repository:` in the header — plans live outside any s
 
 - `make-a-plan` creates every plan with `Status: draft` and an empty log. `reviewed` never means "a review was emitted" — it means "review feedback was incorporated". A plan approved with no changes goes `draft` → `done` without passing through `reviewed`.
 - In `review-plan`, only the parent edits the plan. When feedback changed the plan and the final text passes verification, the parent sets `reviewed` and appends one UTC ISO 8601 entry for the whole review, not one per round. `make-a-plan` can also record additional feedback when the user asks.
-- `implement-plan` flips to `done` on completion and appends one line with the issue URL when one exists (standalone mode); otherwise just `done`. Never record commit hashes — they rot on amend/rebase and git already links the commit.
+- `implement-plan` maintains a separate `Execution` section in the plan for resumable progress, decisions, checks and review outcomes. Do not use the design or `Review Log` as a task diary. For a conversation-only plan, `implement-plan` creates the execution file in `PROJECT_TMP` after confirmation.
+- `implement-plan` flips to `done` only after independent implementation review, final checks and required commits pass. Append one line with the issue URL when one exists; otherwise just `done`. Never record commit hashes — they rot on amend/rebase and git already links the commit.
 - `cancelled` is a terminal status set only when the user decides not to implement the plan. Keep the document as history and state the decision and date in `Review Log`; its tasks no longer authorize implementation.
 - The log is append-only: never rewrite or delete lines.
 - `review-code` never writes these fields.
