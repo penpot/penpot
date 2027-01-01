@@ -48,7 +48,7 @@ docker compose -p penpot -f docker-compose.yaml up -d
 At the end it will start listening on http://localhost:9001
 
 <p class="advice">
-    If you don't change anything, by default this will use the latest image published in dockerhub.
+    If you don't change anything, by default this will use the version pinned in the docker-compose.yaml file (currently 2.18), not the latest image published in dockerhub. To use the latest image, set <code class="language-bash">PENPOT_VERSION=latest</code>.
 </p>
 
 If you want to have more control over the version (which is recommended), you can use the PENPOT_VERSION envvar in the common ways:
