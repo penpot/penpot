@@ -38,6 +38,9 @@ export interface ScriptStatusLabels {
 
     /** Label for any other exit status; the status follows in parentheses. */
     failure: string;
+
+    /** Labels for particular non-zero exit statuses, used instead of `failure`. */
+    byExitCode?: Record<number, string>;
 }
 
 /**
@@ -94,7 +97,11 @@ export class ScriptRunner {
      * @returns the response text
      */
     public format(result: ScriptResult, labels: ScriptStatusLabels): string {
-        const status = result.exitCode === 0 ? labels.success : `${labels.failure} (exit ${result.exitCode ?? "none"})`;
+        const code = result.exitCode;
+        const status =
+            code === 0
+                ? labels.success
+                : `${(code !== null && labels.byExitCode?.[code]) || labels.failure} (exit ${code ?? "none"})`;
         const body = truncateMiddle(joinOutput(result), ScriptRunner.MAX_OUTPUT_CHARS);
 
         return body.length > 0 ? `${status}\n${body}` : status;

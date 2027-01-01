@@ -88,40 +88,84 @@
 
 (def ^:private all-tests #"^backend-tests.*-test$")
 
+(defn- reload!
+  "Reload the changed namespaces, and throw an ex-info whose `:verdict`
+  is `:reload-failed` when the reload fails."
+  []
+  (let [result (repl/refresh)]
+    (when (instance? Throwable result)
+      (throw (ex-info (str "Reload failed: " (ex-message result))
+                      {:verdict :reload-failed}
+                      result)))))
+
+(defn- run-unit
+  "Run the tests of a namespace symbol or a var symbol, and return the
+  `clojure.test` counters."
+  [o]
+  (if-let [sns (namespace o)]
+    (do (require (symbol sns))
+        (binding [test/*report-counters* (ref test/*initial-report-counters*)]
+          (test/test-vars [(resolve o)])
+          @test/*report-counters*))
+    (test/test-ns o)))
+
 (defn- run-tests
   "Reload the changed namespaces, then run the tests `o` names: a regex
   over namespace names, a namespace symbol, or a var symbol. Returns
   the `clojure.test` counters, and throws when the reload fails."
   ([] (run-tests all-tests))
   ([o]
-   (let [result (repl/refresh)]
-     (when (instance? Throwable result)
-       (throw result)))
-   (cond
-     (instance? java.util.regex.Pattern o)
+   (reload!)
+   (if (instance? java.util.regex.Pattern o)
      (test/run-all-tests o)
-
-     (symbol? o)
-     (if-let [sns (namespace o)]
-       (do (require (symbol sns))
-           (binding [test/*report-counters* (ref test/*initial-report-counters*)]
-             (test/test-vars [(resolve o)])
-             @test/*report-counters*))
-       (test/test-ns o)))))
+     (run-unit o))))
 
 (defn run-tests!
-  "Run `run-tests` on each target in turn, or on every backend test
-  when there is none, and throw when a test fails or errors. A caller
-  over nREPL, such as `scripts/test-repl`, then gets a non-zero exit."
-  [& targets]
-  (let [summary (->> (or (seq targets) [all-tests])
-                     (mapv #(select-keys (run-tests %) [:test :pass :fail :error]))
-                     (apply merge-with +))]
-    (when (pos? (+ (:fail summary 0) (:error summary 0)))
-      (throw (ex-info (format "%d failures, %d errors in %d tests"
-                              (:fail summary 0) (:error summary 0) (:test summary 0))
-                      summary)))
-    summary))
+  "Reload the changed namespaces, then run the tests each target names
+  (a regex over namespace names, a namespace symbol, or a var symbol),
+  or every backend test when there is none, one namespace or var at a
+  time. An options map may come first: before each namespace or var,
+  the run stops when the file `:stop-file` names exists or when the
+  epoch millisecond `:deadline-ms` has passed.
+
+  Prints the `clojure.test` summary and returns the counters, or throws
+  when the run does not pass, so that a caller over nREPL, such as
+  `scripts/test-repl`, gets a non-zero exit. The ex-info carries the
+  counters and a `:verdict`: `:failed`, `:cancelled` or `:deadline`
+  (with `:not-run`, the namespaces and vars left), or `:reload-failed`."
+  [& args]
+  (let [[opts targets] (if (map? (first args)) [(first args) (rest args)] [nil args])
+        {:keys [stop-file deadline-ms]} opts
+        _     (reload!)
+        units (mapcat (fn [o]
+                        (if (instance? java.util.regex.Pattern o)
+                          (->> (all-ns) (map ns-name) (filter #(re-matches o (name %))) sort)
+                          [o]))
+                      (or (seq targets) [all-tests]))]
+    (loop [units   units
+           summary {:test 0 :pass 0 :fail 0 :error 0}]
+      (let [stop (cond
+                   (empty? units) nil
+                   (some-> stop-file io/file .exists) :cancelled
+                   (some-> deadline-ms (< (System/currentTimeMillis))) :deadline)]
+        (if (and (seq units) (not stop))
+          (recur (rest units)
+                 (merge-with + summary (select-keys (run-unit (first units)) (keys summary))))
+          (do
+            (test/do-report (assoc summary :type :summary))
+            (cond
+              stop
+              (throw (ex-info (format "Stopped (%s) with %d namespaces or vars not run"
+                                      (name stop) (count units))
+                              (assoc summary :verdict stop :not-run (count units))))
+
+              (pos? (+ (:fail summary) (:error summary)))
+              (throw (ex-info (format "%d failures, %d errors in %d tests"
+                                      (:fail summary) (:error summary) (:test summary))
+                              (assoc summary :verdict :failed)))
+
+              :else
+              summary)))))))
 
 (defn- start
   []
