@@ -14,7 +14,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.db :as db]
-   [app.db.sql :as sql]
+   [app.features.logical-deletion :as ldel]
    [app.http :as-alias http]
    [app.http.auth :as-alias http.auth]
    [app.http.session.tasks :as-alias tasks]
@@ -78,11 +78,19 @@
     (db/pgobject? (:props session))
     (update :props db/decode-transit-pgobject)))
 
+(def ^:private sql:read-session
+  "A response transform can insert a session after profile invalidation.
+  Check its owner in the same statement that resolves the session."
+  "SELECT s.*
+     FROM http_session_v2 AS s
+     JOIN profile AS p ON p.id = s.profile_id
+    WHERE s.id = ? AND p.deleted_at IS NULL")
+
 (defn- database-manager
   [pool]
   (reify ISessionManager
     (read-session [_ id]
-      (some-> (db/exec-one! pool (sql/select :http-session-v2 {:id id}))
+      (some-> (db/exec-one! pool [sql:read-session id])
               (decode-session)))
 
     (create-session [_ params]
@@ -110,11 +118,13 @@
       nil)))
 
 (defn inmemory-manager
-  []
+  [live-profile?]
   (let [cache (atom {})]
     (reify ISessionManager
       (read-session [_ id]
-        (get @cache id))
+        (when-let [session (get @cache id)]
+          (when (live-profile? (:profile-id session))
+            session)))
 
       (create-session [_ params]
         (assert (valid-params? params) "expect valid session params")
@@ -144,7 +154,7 @@
 (defmethod ig/init-key ::manager
   [_ {:keys [::db/pool]}]
   (if (db/read-only? pool)
-    (inmemory-manager)
+    (inmemory-manager (partial ldel/live-profile? pool))
     (database-manager pool)))
 
 (defmethod ig/halt-key! ::manager
@@ -390,5 +400,4 @@
   "Plain job handler: delete expired http sessions."
   ([cfg] (execute-session-gc cfg nil))
   ([cfg _params]
-   (jobs/heartbeat cfg)
    (db/tx-run! cfg collect-expired-tasks)))

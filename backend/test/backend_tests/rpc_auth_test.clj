@@ -14,12 +14,14 @@
    [app.common.uri :as u]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.db :as db]
    [app.http :as-alias http]
    [app.http.session :as session]
    [app.loggers.audit :as-alias audit]
    [app.rpc :as-alias rpc]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.ldap :as ldap-cmd]
+   [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
    [app.tokens :as tokens]
    [backend-tests.helpers :as th]
@@ -30,6 +32,70 @@
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
+
+(t/deftest marked-profile-is-absent-from-password-oidc-and-recovery-lookups
+  (let [profile (th/create-profile* 1 {:is-active true})
+        email   (:email profile)
+        login   {::th/type :login-with-password :email email :password "Test123!"}
+        recover {::th/type :request-profile-recovery :email email}]
+    (th/db-update! :profile {:deleted-at (ct/in-future "24h") :modified-at (ct/in-past "24h")}
+                   {:id (:id profile)})
+    (t/is (th/ex-of-code? (:error (th/command! login)) :wrong-credentials))
+    (t/is (nil? (#'oidc/get-profile th/*system* email)))
+    (with-mocks [mail {:target 'app.email/send-template :return nil}]
+      (t/is (th/success? (th/command! recover)))
+      (t/is (zero? (:call-count @mail)))
+      (let [replacement (th/create-profile* 2 {:email email :is-active true})]
+        (th/db-update! :profile {:modified-at (ct/in-past "24h")} {:id (:id replacement)})
+        (t/is (= (:id replacement) (get-in (th/command! login) [:result :id])))
+        (t/is (= (:id replacement) (:id (#'oidc/get-profile th/*system* email))))
+        (t/is (th/success? (th/command! recover)))
+        (t/is (= 1 (:call-count @mail)))
+        (let [token (-> @mail :call-args-list last second :token)]
+          (t/is (= (:id replacement) (:profile-id (tokens/verify th/*system* {:token token})))))))))
+
+(defn- check-marked-profile-token [issuer]
+  (let [profile (th/create-profile* 1 {:is-active false})
+        id      (:id profile)
+        claims  {:iss issuer :profile-id id :exp (ct/in-future "15m")
+                 :email (if (= issuer :change-email) "changed@example.com" (:email profile))}
+        token   (tokens/generate th/*system* claims)
+        command (if (= issuer :password-recovery)
+                  {::th/type :recover-profile :token token :password "Foobar12!"}
+                  {::th/type :verify-token :token token})
+        attrs   #(select-keys (th/db-get :profile {:id id} {::db/remove-deleted false})
+                              [:password :email :is-active])
+        before  (attrs)]
+    (th/db-update! :profile {:deleted-at (ct/in-future "24h")} {:id id})
+    (t/is (th/ex-of-code? (:error (th/command! command)) :object-not-found))
+    (t/is (= before (attrs)))
+    (t/is (empty? (th/db-query :http-session-v2 {:profile-id id})))))
+
+(t/deftest marked-profile-rejects-password-recovery
+  (check-marked-profile-token :password-recovery))
+
+(t/deftest marked-profile-rejects-email-change
+  (check-marked-profile-token :change-email))
+
+(t/deftest marked-profile-rejects-email-verification
+  (check-marked-profile-token :verify-email))
+
+(t/deftest email-verification-rechecks-deletion-at-activation
+  (let [{:keys [id email]} (th/create-profile* 1 {:is-active false})
+        token              (tokens/generate th/*system* {:iss :verify-email :profile-id id
+                                                         :email email :exp (ct/in-future "15m")})
+        get-profile        profile/get-profile]
+    (with-redefs [profile/get-profile
+                  (fn [conn profile-id]
+                    (let [row (get-profile conn profile-id)]
+                      (th/db-update! :profile {:deleted-at (ct/in-future "24h")} {:id profile-id})
+                      row))]
+      (let [out (th/command! {::th/type :verify-token :token token})]
+        (t/is (th/ex-of-code? (:error out) :object-not-found))))
+    (t/is (false? (:is-active (th/db-get :profile {:id id} {::db/remove-deleted false}))))))
+
+(t/deftest marked-profile-rejects-auth-token
+  (check-marked-profile-token :auth))
 
 (t/deftest recover-profile-invalidates-existing-sessions
   "Regression: password recovery must delete the victim's server-side

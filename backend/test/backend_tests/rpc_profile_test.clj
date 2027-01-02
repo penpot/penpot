@@ -32,6 +32,28 @@
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
+(defn- start-profile-purge
+  [profile-id]
+  (th/db-exec! ["UPDATE profile SET deleted_at = clock_timestamp() - interval '1 second' WHERE id = ?" profile-id])
+  (t/is (= {:admitted 1} (th/run-task! :purge-profile-scheduler {})))
+  (let [job (first (th/db-query :job {:name "purge-profile" :status "new"}))]
+    (t/is (some? job))
+    (when job
+      (t/is (= "retry" (:status (th/execute-job th/*system* job)))))))
+
+(defn- check-purge-file-snapshots-preserves-profile-branch
+  [file-id]
+  (let [get-ids     (fn [table]
+                      (into #{} (map :id)
+                            (th/db-query table {:file-id file-id} {::db/remove-deleted false})))
+        history-ids (get-ids :file-change)
+        payload-ids (get-ids :file-data)]
+    (t/is (seq history-ids))
+    (t/is (every? payload-ids history-ids))
+    (t/is (= {:processed 0} (th/run-task! :purge-file-snapshots)))
+    (t/is (= history-ids (get-ids :file-change)))
+    (t/is (= payload-ids (get-ids :file-data)))))
+
 
 (t/deftest clean-email
   (t/is "foo@example.com" (profile/clean-email "mailto:foo@example.com"))
@@ -172,8 +194,7 @@
 
     ;; profile is not deleted because it does not meet all
     ;; conditions to be deleted.
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 0 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :purge-profile-scheduler)))
 
     ;; Request profile to be deleted
     (let [params {::th/type :delete-profile
@@ -187,25 +208,25 @@
                   :project-id (:default-project-id prof)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
-
-    (let [row (th/db-get :team
-                         {:id (:default-team-id prof)}
-                         {::db/remove-deleted false})]
-      (t/is (ct/inst? (:deleted-at row))))
-
-    ;; Exercise the legacy collector on a file without an initial history base.
-    (th/delete-initial-file-base (:id file))
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 6 (:processed result))))
+    (t/is (= {:admitted 0} (th/run-task! :purge-profile-scheduler)))
+    (start-profile-purge (:id prof))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (nil? (:deleted-at row))))
+
+    (check-purge-file-snapshots-preserves-profile-branch (:id file))
+
+    (t/is (some? (th/db-get :file {:id (:id file)} {::db/remove-deleted false})))
+
+    (let [row (th/db-get :team
+                         {:id (:default-team-id prof)}
+                         {::db/remove-deleted false})]
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -355,19 +376,21 @@
                   :project-id (:default-project-id prof1)}
           out    (th/command! params)]
       ;; (th/print-result! out)
-      (t/is (nil? (:error out)))
-      (t/is (= 1 (count (:result out)))))
+      (t/is (= :object-not-found (:code (ex-data (:error out))))))
 
-    (th/run-pending-jobs)
+    (start-profile-purge (:id prof1))
+    (t/is (= 1 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
-    (th/delete-initial-file-base (:id file1))
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 6 (:processed result))))
+    (check-purge-file-snapshots-preserves-profile-branch (:id file1))
+
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)})))
+    (t/is (some? (th/db-get :profile {:id (:id prof3)})))
 
     (let [row (th/db-get :team
                          {:id (:default-team-id prof1)}
                          {::db/remove-deleted false})]
-      (t/is (nil? row)))
+      (t/is (some? row)))
 
     ;; query profile after delete
     (let [params {::th/type :get-profile
@@ -394,14 +417,18 @@
       (t/is (nil? (:result out)))
       (t/is (nil? (:error out))))
 
-    (th/run-pending-jobs)
+    (start-profile-purge (:id prof1))
+    (t/is (= 3 (count (th/db-query :job {:name "purge-team" :status "new"}))))
 
     (let [rows (th/db-exec! ["select id,name,deleted_at from team where deleted_at is not null"])]
-      (t/is (= 3 (count rows))))
+      (t/is (empty? rows)))
 
-    (th/delete-initial-file-base (:id file1))
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (= 10 (:processed result))))))
+    (check-purge-file-snapshots-preserves-profile-branch (:id file1))
+    (t/is (some? (th/db-get :file {:id (:id file1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :profile {:id (:id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:default-team-id prof1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team1)} {::db/remove-deleted false})))
+    (t/is (some? (th/db-get :team {:id (:id team2)} {::db/remove-deleted false})))))
 
 (t/deftest profile-deletion-invalidates-all-sessions
   (let [prof (th/create-profile* 1)
@@ -428,7 +455,7 @@
     (let [count-after (:count (th/db-exec-one! ["SELECT count(*) FROM http_session_v2 WHERE profile_id = ?" (:id prof)]))]
       (t/is (= 0 count-after)))))
 
-(t/deftest profile-deletion-via-gc-cascades
+(t/deftest profile-purge-does-not-propagate-deletion-marks
   (let [prof (th/create-profile* 1)
         file (th/create-file* 1 {:profile-id (:id prof)
                                  :project-id (:default-project-id prof)
@@ -446,21 +473,20 @@
     (let [team-before (th/db-get :team {:id team-id} {::db/remove-deleted false})]
       (t/is (nil? (:deleted-at team-before))))
 
-    (th/delete-initial-file-base file-id)
-    (let [result (th/run-legacy-objects-gc {})]
-      (t/is (pos? (:processed result))))
+    (start-profile-purge (:id prof))
 
     (let [profile-after (th/db-get :profile {:id (:id prof)} {::db/remove-deleted false})]
-      (t/is (nil? profile-after)))
+      (t/is (some? profile-after)))
 
     (let [team-after (th/db-get :team {:id team-id} {::db/remove-deleted false})]
-      (t/is (nil? team-after)))
+      (t/is (nil? (:deleted-at team-after))))
 
     (let [project-after (th/db-get :project {:id project-id} {::db/remove-deleted false})]
-      (t/is (nil? project-after)))
+      (t/is (nil? (:deleted-at project-after))))
 
     (let [file-after (th/db-get :file {:id file-id} {::db/remove-deleted false})]
-      (t/is (nil? file-after)))))
+      (t/is (nil? (:deleted-at file-after))))
+    (t/is (some? (th/db-get :team-profile-rel {:profile-id (:id prof) :team-id team-id})))))
 
 (t/deftest email-blacklist-1
   (t/is (false? (email.blacklist/enabled? th/*system*)))
@@ -2595,27 +2621,36 @@
 (t/deftest delete-profile-audit-event-carries-profile-data
   ;; The event used to carry empty props because every param is namespaced and
   ;; clean-props drops them; the projection needs the deleted identity.
-  (let [profile (th/create-profile* 1 {:is-active true})
-        out     (th/command-raw! {::th/type :delete-profile
-                                  ::rpc/profile-id (:id profile)})
-        props   (:app.loggers.audit/props (meta out))]
+  (let [profile  (th/create-profile* 1 {:is-active true})
+        now      (ct/inst "2027-01-01T12:34:56.123456Z")
+        deadline (ct/inst "2027-01-08T12:34:56.123456Z")
+        out      (binding [ct/*clock* (ct/fixed-clock now)]
+                   (th/command-raw! {::th/type :delete-profile
+                                     ::rpc/profile-id (:id profile)}))
+        props    (:app.loggers.audit/props (meta out))]
     (t/is (= (:id profile) (:id props)))
     (t/is (= "profile1.test@nodomain.com" (:email props)))
     (t/is (= "Profile 1" (:fullname props)))
     (t/is (ct/inst? (:created-at props)))
     (t/is (ct/inst? (:modified-at props)))
-    (t/is (ct/inst? (:deleted-at props)))))
+    (t/is (= deadline (:deleted-at props)))
+    (t/is (= deadline (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))))))
 
 (t/deftest delete-profile-is-idempotent
-  ;; Deleting an already-deleted profile (client retry after a lost response)
-  ;; succeeds: the row is still there, only marked.
+  ;; The injected identity bypasses session revocation on the second call.
   (let [profile (th/create-profile* 1 {:is-active true})
         params  {::th/type :delete-profile
                  ::rpc/profile-id (:id profile)}
         first-out (th/command-raw! params)]
     (t/is (th/success? first-out))
-    (let [second-out (th/command-raw! params)]
+    (let [deadline   (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))
+          second-out (binding [ct/*clock* (ct/fixed-clock (ct/in-future "1h"))]
+                       (th/command-raw! params))]
       (t/is (th/success? second-out))
+      (t/is (= deadline (get-in (meta second-out) [:app.loggers.audit/props :deleted-at])))
+      (t/is (= deadline (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))))
+      (t/is (empty? (th/db-query :job {:name "delete-object"})))
+      (t/is (nil? (:deleted-at (th/db-get :team {:id (:default-team-id profile)} {::db/remove-deleted false}))))
       (t/is (= (:id profile)
                (get-in (meta second-out) [:app.loggers.audit/props :id]))))))
 

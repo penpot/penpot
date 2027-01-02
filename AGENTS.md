@@ -92,6 +92,7 @@ Review every prose output against these rules before delivering.
 ## Implementation and verification
 
 - Explore first, describe the plan before writing code, and stay within scope.
+- A change present only on a working branch and absent from `develop` and `staging` is not considered deployed. Check the relevant branch references before concluding this; a stale local reference does not establish the remote branch state. When squash or cherry-pick is possible, check the branch content as well: absence of a particular SHA does not prove the equivalent change is absent. Assess compatibility with the actual previous release separately.
 - Every application code behavior change needs a test. Changes limited to
   build infrastructure do not require automated tests, but still require
   applicable verification. Read `mem:testing` and the applicable

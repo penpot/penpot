@@ -611,7 +611,7 @@
   (let [file     (-> (cthf/sample-file :design :page-label :shared-page)
                      (cths/add-sample-shape :shared-shape :name "Original"))
         id       (:id file)
-        lib      (assoc file :id (uuid/next) :vern 19 :library-of id :library-link-id (uuid/next))
+        lib      (assoc file :id (uuid/next) :vern 19)
         lib-id   (:id lib)
         page-id  (cthf/current-page-id file)
         store    (ths/setup-store file {:renderer :svg :libraries [lib]})
@@ -697,7 +697,6 @@
                      (cthc/instantiate-component :component :copy :library library
                                                  :children-labels [:copy-child]))
         lib-id   (:id library)
-        library  (assoc library :library-of (:id file) :library-link-id (uuid/next))
         restored (assoc library :vern 20 :revn 1)
         store    (ths/setup-store file {:renderer :svg :libraries [library]})
         copies   (cthi/id :copies)
@@ -715,7 +714,7 @@
                                      (rx/observe-on :asap (rx/of restored)))
                                  (rx/empty))))
           mw/ask! (mock/stub (constantly (rx/empty)))}
-         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next) :current-page-id page-id)
+         (ptk/emit! store #(assoc % :current-page-id page-id)
                     (tohs/watch-undo-stack)
                     (dwpg/rename-page page-id "Independent"))
          (await (async/wait-for-store store #(= 0 (index)) "the independent rename is recorded"))
@@ -755,8 +754,7 @@
         local     (cthi/id :local-child)
         external  (cthi/id :copy-child)
         other     (cthi/id :independent)
-        linked    (assoc library :library-of file-id :library-link-id (uuid/next))
-        store     (ths/setup-store file {:renderer :svg :libraries [linked]})
+        store     (ths/setup-store file {:renderer :svg :libraries [library]})
         items     #(get-in @store [:workspace-undo :items])
         index     #(get-in @store [:workspace-undo :index])
         opacity   #(thp/shape-attr store file-id page-id local :opacity)
@@ -770,11 +768,10 @@
          {rp/cmd! (mock/stub (fn [cmd params]
                                (if (= :get-file cmd)
                                  (do (t/is (= lib-id (:id params)))
-                                     (rx/observe-on :asap (rx/of (assoc linked :vern 1 :revn 1))))
+                                     (rx/observe-on :asap (rx/of (assoc library :vern 1 :revn 1))))
                                  (rx/empty))))
           mw/ask! (mock/stub (constantly (rx/empty)))}
-         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next))
-                    (tohs/watch-undo-stack)
+         (ptk/emit! store (tohs/watch-undo-stack)
                     (edit local) (edit external)
                     (dwsh/update-shapes [other] #(assoc % :name "Edited")
                                         {:attrs #{:name} :undo-group (uuid/next)}))
@@ -1601,3 +1598,214 @@
              (:content (get-shape redone :copy-text))))
     (t/is (= (:touched (get-shape file :copy-text))
              (:touched (get-shape redone :copy-text))))))
+
+(defn- source-change
+  [file-id library-id]
+  {:type :set-tokens-source :file-id file-id :library-id library-id})
+
+(defn- switch-source
+  [file-id from to]
+  (dch/commit-changes {:file-id file-id
+                       :redo-changes [(source-change file-id to)]
+                       :undo-changes [(source-change file-id from)]}))
+
+(defn- ^:async assert-refused-replay
+  [store action]
+  (let [before  @store
+        commits (atom [])
+        sub     (->> (ptk/input-stream store)
+                     (rx/filter dch/commit?)
+                     (rx/subs! #(swap! commits conj %)))]
+    (try
+      (ptk/emit! store action)
+      (await (async/settle))
+      (t/is (identical? (:workspace-undo before) (:workspace-undo @store)))
+      (t/is (identical? (:files before) (:files @store)))
+      (t/is (empty? @commits))
+      (finally (rx/dispose! sub)))))
+
+(t/deftest ^:async undo-cannot-reselect-a-marked-source
+  (let [{:keys [store id lib-id index]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (switch-source id nil lib-id) (switch-source id lib-id id)
+                 #(assoc-in % [:files lib-id :deleted-at] (js/Date.)))
+      (await (async/wait-for-store store #(= 1 (index)) "both switches are recorded"))
+      (await (assert-refused-replay store dwu/undo))
+      (ptk/emit! store #(update-in % [:files lib-id] dissoc :deleted-at) dwu/undo)
+      (await (async/wait-for-store store #(= 0 (index)) "undo works after restoration"))
+      (t/is (= lib-id (:tokens-source (dsh/lookup-file-data @store))))
+      (finally (rx/dispose! store)))))
+
+(defn- ^:async check-unavailable-replay-source
+  [navigation unavailable]
+  (let [{:keys [store id lib-id group index]} (linked-history)
+        page    (:current-page-id @store)
+        redo?   (= navigation dwu/redo)
+        shape   (if redo?
+                  (cts/setup-shape {:id (uuid/next) :type :rect :parent-id uuid/zero :frame-id uuid/zero})
+                  (get (dsh/lookup-page-objects @store) (cthi/id :shared-shape)))
+        add     {:type :add-obj :id (:id shape) :obj shape :page-id page
+                 :parent-id uuid/zero :frame-id uuid/zero}
+        remove  {:type :del-obj :id (:id shape) :page-id page}
+        effects (atom [])]
+    (try
+      (await
+       (mock/with-mocks*
+         {mw/ask! (mock/stub (constantly (rx/empty)))
+          st/ongoing-tasks (atom #{})
+          wasm.api/initialized? (mock/stub (constantly true))
+          wasm.api/request-render (mock/stub (fn [& _] (swap! effects conj :render)))
+          wasm.shape/process-shape-changes! (mock/stub (fn [& _] (swap! effects conj :shapes)))
+          wasm.api/process-objects (mock/stub (fn [& _] (swap! effects conj :objects)))}
+         ;; Both directions select the library between two local states.
+         (ptk/emit! store (dps/initialize-persistence) (tohs/watch-undo-stack)
+                    (dch/commit-changes {:file-id id :undo-group group
+                                         :redo-changes [(source-change id lib-id) (source-change id id)]
+                                         :undo-changes [(source-change id lib-id) (source-change id nil)]})
+                    (dch/commit-changes {:file-id id :undo-group group
+                                         :redo-changes [(if redo? add remove)]
+                                         :undo-changes [(if redo? remove add)]}))
+         (await (async/wait-for-store store #(= 1 (index)) "the whole group is recorded"))
+         (when redo?
+           (ptk/emit! store dwu/undo)
+           (await (async/wait-for-store store #(= -1 (index)) "the installed source permits undo")))
+         (ptk/emit! store #(-> %
+                               (update :features conj "render-wasm/v1")
+                               (update :files unavailable lib-id)))
+         (await (async/settle))
+         (let [pending #(select-keys (:persistence @store) [:buffer :queue :index])
+               before  (pending)]
+           (t/is (seq (:buffer before)))
+           (await (assert-refused-replay store navigation))
+           (t/is (= before (pending)))
+           (t/is (empty? @effects)))))
+      (finally (rx/dispose! store)))))
+
+(defn- without-data
+  [files id]
+  (update files id dissoc :data))
+
+(t/deftest ^:async undo-refuses-an-absent-intermediate-source
+  (await (check-unavailable-replay-source dwu/undo dissoc)))
+
+(t/deftest ^:async undo-refuses-an-unloaded-intermediate-source
+  (await (check-unavailable-replay-source dwu/undo without-data)))
+
+(t/deftest ^:async redo-refuses-an-absent-intermediate-source
+  (await (check-unavailable-replay-source dwu/redo dissoc)))
+
+(t/deftest ^:async redo-refuses-an-unloaded-intermediate-source
+  (await (check-unavailable-replay-source dwu/redo without-data)))
+
+(t/deftest ^:async history-jump-refuses-an-absent-intermediate-source
+  (await (check-unavailable-replay-source (dwu/undo-to-index -1) dissoc)))
+
+(t/deftest ^:async history-jump-refuses-an-unloaded-intermediate-source
+  (await (check-unavailable-replay-source (dwu/undo-to-index -1) without-data)))
+
+(t/deftest ^:async undo-refuses-a-source-from-a-previous-opening
+  (await (check-unavailable-replay-source
+          dwu/undo #(assoc-in %1 [%2 :library-link-id] [(uuid/next) (uuid/next)]))))
+
+(t/deftest ^:async redo-cannot-reselect-a-marked-source
+  (let [{:keys [store id lib-id index]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (switch-source id nil lib-id))
+      (await (async/wait-for-store store #(= 0 (index)) "the switch is recorded"))
+      (ptk/emit! store #(assoc-in % [:files lib-id :deleted-at] (js/Date.)) dwu/undo)
+      (await (async/wait-for-store store #(= -1 (index)) "undo can return to local tokens"))
+      (await (assert-refused-replay store dwu/redo))
+      (ptk/emit! store #(update-in % [:files lib-id] dissoc :deleted-at) dwu/redo)
+      (await (async/wait-for-store store #(= 0 (index)) "redo can select the live source again"))
+      (t/is (= lib-id (:tokens-source (dsh/lookup-file-data @store))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async history-can-return-to-the-local-file-without-the-external-library
+  (let [{:keys [store id lib-id index]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (switch-source id id lib-id))
+      (await (async/wait-for-store store #(= 0 (index)) "the external source is recorded"))
+      (ptk/emit! store #(update % :files dissoc lib-id) (dwu/undo-to-index -1))
+      (await (async/wait-for-store store #(= -1 (index)) "the local file is still selectable"))
+      (t/is (nil? (:tokens-source (dsh/lookup-file-data @store))))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async history-jump-rejects-an-intermediate-marked-source-even-when-it-ends-local
+  (let [{:keys [store id lib-id index change]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (switch-source id nil lib-id) (switch-source id lib-id id)
+                 (change "Later edit" id))
+      (await (async/wait-for-store store #(= 2 (index)) "the page rename follows both switches"))
+      (ptk/emit! store #(assoc-in % [:files lib-id :deleted-at] (js/Date.)))
+      (await (assert-refused-replay store (dwu/undo-to-index -1)))
+      (ptk/emit! store dwu/undo)
+      (await (async/wait-for-store store #(= 1 (index)) "the independent rename can still be undone"))
+      (finally (rx/dispose! store)))))
+
+(defn- ^:async check-source-at-admission
+  [invalidate]
+  (let [{:keys [store id lib-id index]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 (switch-source id nil lib-id) (switch-source id lib-id id))
+      (await (async/wait-for-store store #(= 1 (index)) "both switches are recorded"))
+      (let [state   @store
+            replay  (await (async/->promise (ptk/watch dwu/undo state (rx/empty))))
+            changed (update state :files invalidate lib-id)]
+        (t/is (ptk/type? ::dch/replay-undo replay))
+        (t/is (identical? (dsh/lookup-file-data state) (dsh/lookup-file-data changed)))
+        (t/is (identical? changed (ptk/update replay changed)))
+        (let [refused (await (async/->promise (ptk/watch dwu/undo changed (rx/empty))))]
+          (t/is (identical? state (ptk/update refused state))
+                "restoration cannot revive an action refused at preparation")))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async a-source-mark-between-preparation-and-admission-blocks-a-consumer-only-replay
+  (await (check-source-at-admission #(assoc-in %1 [%2 :deleted-at] (js/Date.)))))
+
+(t/deftest ^:async losing-the-source-between-preparation-and-admission-blocks-replay
+  (await (check-source-at-admission dissoc)))
+
+(t/deftest ^:async losing-source-data-between-preparation-and-admission-blocks-replay
+  (await (check-source-at-admission without-data)))
+
+(t/deftest ^:async a-marked-library-write-blocks-the-whole-group-even-with-edit-permission
+  (let [{:keys [store id lib-id index change]} (linked-history)]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack) (change "Library" lib-id) (change "Design" id))
+      (await (async/wait-for-store store #(= 1 (index)) "both files are in history"))
+      (ptk/emit! store #(update-in % [:files lib-id] assoc :deleted-at (js/Date.) :permissions {:can-edit true}))
+      (await (assert-refused-replay store dwu/undo))
+      (finally (rx/dispose! store)))))
+
+(t/deftest ^:async replay-rechecks-the-library-mark-after-preparation
+  (await (check-changed-library-at-replay-admission [:deleted-at] (js/Date.))))
+
+(t/deftest ^:async a-later-step-selecting-a-marked-source-blocks-the-earlier-shape-and-wasm-edits
+  (let [{:keys [store id lib-id group index]} (linked-history)
+        source  (uuid/next)
+        page    (:current-page-id @store)
+        effects (atom [])]
+    (try
+      (ptk/emit! store (tohs/watch-undo-stack)
+                 #(-> %
+                      (assoc-in [:files source] {:id source :library-of id :data {:id source}
+                                                 :library-link-id [(:workspace-load-id %) (uuid/next)]})
+                      (assoc-in [:files lib-id :data :tokens-source] source))
+                 (dch/commit-changes {:file-id lib-id :undo-group group
+                                      :redo-changes [(source-change lib-id nil)]
+                                      :undo-changes [(source-change lib-id source)]})
+                 (rename-shape id page (cthi/id :shared-shape) "Original" "Edited" group))
+      (await (async/wait-for-store store #(= 1 (index)) "both contributions are recorded"))
+      (ptk/emit! store #(-> %
+                            (update :features conj "render-wasm/v1")
+                            (assoc-in [:files source :deleted-at] (js/Date.))))
+      (await
+       (mock/with-mocks*
+         {wasm.shape/process-shape-changes! (mock/stub (fn [& _] (swap! effects conj :shapes)))
+          wasm.api/process-objects (mock/stub (fn [& _] (swap! effects conj :objects)))}
+         (await (assert-refused-replay store dwu/undo))
+         (t/is (empty? @effects))))
+      (finally (rx/dispose! store)))))

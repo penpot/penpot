@@ -31,9 +31,9 @@
    [app.db :as db]
    [app.db.sql :as-alias sql]
    [app.features.fdata :as feat.fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
    [app.http.sse :as sse]
-   [app.jobs :as jobs]
    [app.loggers.audit :as-alias audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.msgbus :as mbus]
@@ -252,24 +252,18 @@
 
 (defn- get-file-fragment
   "Read one fragment of a file for the client that holds its pointer.
-
-  This is the public contract for fragments and it serves unmarked rows
-  only: a row that `file-gc` marked as deleted is rejected with
-  `:not-found`, even though the internal loader (`fdata/load-pointer`)
-  still reads it until `objects-gc` purges it. The asymmetry is
-  deliberate. Marking is computed from the current main data and every
-  unpurged snapshot, so a client that read the current revision never
-  holds a pointer to a marked row; the internal loader tolerates them
-  because maintenance operations (delete, absorb, restore) need pointers
-  that are marked but not purged yet."
-  [cfg file-id fragment-id]
+  The direct RPC serves only unmarked rows. A scoped read can include a
+  marked fragment only after verifying that it belongs to the current
+  data of a deleted dependency."
+  [cfg file-id fragment-id & {:keys [include-deleted?]}]
   ;; Resolve through the file data backend: a fragment can live on cold
   ;; storage, and reading its row directly would hand `nil` to `blob/decode`.
   ;; Only the public fields leave the backend: the row also carries the
   ;; internal storage pointer and the backend metadata.
   (when-let [row (db/get cfg :file-data {:file-id file-id
                                          :id fragment-id
-                                         :type "fragment"})]
+                                         :type "fragment"}
+                         {::db/remove-deleted (not include-deleted?)})]
     (let [fragment (->> row
                         (feat.fdata/resolve-file-data cfg)
                         (feat.fdata/decode-file-data cfg))]
@@ -365,13 +359,25 @@
     (check-read-permissions! cfg profile-id file-id)
     (get-has-file-libraries conn file-id)))
 
-(def ^:private sql:has-file-libraries
-  "SELECT COUNT(*) > 0 AS has_libraries
+(def ^:private sql:direct-libraries
+  "Match the first inventory hop. A marked library or project remains
+  reachable from a live consumer until the link disappears."
+  "SELECT flr.library_file_id
      FROM file_library_rel AS flr
-     JOIN file AS fl ON (flr.library_file_id = fl.id)
+     JOIN file AS f ON (f.id = flr.file_id)
+     JOIN project AS p ON (p.id = f.project_id)
+     JOIN team AS t ON (t.id = p.team_id)
+     JOIN file AS l ON (l.id = flr.library_file_id)
+     JOIN project AS lp ON (lp.id = l.project_id AND lp.team_id = p.team_id)
     WHERE flr.file_id = ?::uuid
-      AND (fl.deleted_at IS NULL OR
-           fl.deleted_at > now())")
+      AND l.id <> f.id
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND t.deleted_at IS NULL")
+
+(def ^:private sql:has-file-libraries
+  "Stop at the first valid direct link without traversing dependencies."
+  (str "SELECT EXISTS (" sql:direct-libraries ") AS has_libraries"))
 
 (defn- get-has-file-libraries
   [conn file-id]
@@ -497,9 +503,12 @@
                 :code :object-not-found
                 :hint "object not found"))
 
-    (cond-> (prune-thumbnails (bfc/assoc-page-tokens cfg file page))
-      (some? object-id)
-      (prune-for-reader object-id))))
+    (let [page (cond-> (prune-thumbnails (bfc/assoc-page-tokens cfg file page))
+                 (some? object-id)
+                 (prune-for-reader object-id))]
+      (cond-> page
+        (bfc/render-tokens-dependent? file)
+        (rph/with-header "cache-control" "no-store")))))
 
 (def schema:get-page
   [:map {:title "get-page"}
@@ -518,15 +527,16 @@
   If you specify the object-id, the page-id parameter becomes
   mandatory.
 
-  Mainly used for rendering purposes on the exporter. It does not
-  accepts client features."
+  Mainly used for rendering purposes on the exporter. Client `:features`
+  are optional, and are checked for compatibility when supplied."
   {::doc/added "1.17"
    ::sm/params schema:get-page}
   [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
-  (db/tx-run! cfg
-              (fn [cfg]
-                (check-read-permissions! cfg profile-id file-id share-id)
-                (get-page cfg (assoc params :profile-id profile-id)))))
+  (db/tx-run!
+   (assoc cfg ::db/read-only true ::db/isolation :repeatable-read)
+   (fn [cfg]
+     (check-read-permissions! cfg profile-id file-id share-id)
+     (get-page cfg (assoc params :profile-id profile-id)))))
 
 ;; --- COMMAND QUERY: get-team-shared-files
 
@@ -763,18 +773,21 @@
 
 ;; --- COMMAND QUERY: get-file-stats
 
+(def ^:private sql:library-using-files
+  "SELECT f.id,
+          f.name
+     FROM file_library_rel AS flr
+     JOIN file AS f ON (f.id = flr.file_id)
+     JOIN project AS p ON (p.id = f.project_id)
+     WHERE flr.library_file_id = ?
+       AND (f.deleted_at IS NULL OR f.deleted_at > now())
+       AND (p.deleted_at IS NULL OR p.deleted_at > now())")
+
 (def ^:private sql:file-stats-library-counts
-  "SELECT
-     (SELECT COUNT(*)
-        FROM file_library_rel AS flr
-        JOIN file AS fl ON (fl.id = flr.library_file_id)
-       WHERE flr.file_id = ?::uuid
-         AND (fl.deleted_at IS NULL OR fl.deleted_at > now())) AS library_count,
-     (SELECT COUNT(*)
-        FROM file_library_rel AS flr
-        JOIN file AS fl ON (fl.id = flr.file_id)
-       WHERE flr.library_file_id = ?::uuid
-         AND (fl.deleted_at IS NULL OR fl.deleted_at > now())) AS referenced_by_count")
+  "Count outgoing links as in the inventory, but incoming references
+  only while the consumer and its project are live or restorable."
+  (str "SELECT (SELECT COUNT(*) FROM (" sql:direct-libraries ") AS libraries) AS library_count,
+               (SELECT COUNT(*) FROM (" sql:library-using-files ") AS consumers) AS referenced_by_count"))
 
 (defn- get-file-stats-library-counts
   [conn file-id]
@@ -889,23 +902,70 @@
    [:file-id ::sm/uuid]])
 
 (sv/defmethod ::get-file-libraries
-  "Get libraries used by the specified file."
+  "Get same-team dependencies, including files and projects marked for deletion."
   {::doc/added "1.17"
    ::sm/params schema:get-file-libraries}
   [cfg {:keys [::rpc/profile-id file-id]}]
-  (bfc/check-file-exists cfg file-id)
-  (check-read-permissions! cfg profile-id file-id)
-  (bfc/get-file-libraries cfg file-id))
+  (db/tx-run! (assoc cfg ::db/read-only true ::db/isolation :repeatable-read)
+              (fn [cfg]
+                (check-read-permissions! cfg profile-id file-id)
+                (-> (bfc/get-file-library-dependencies cfg file-id)
+                    (rph/with-header "cache-control" "no-store")))))
+
+(def ^:private schema:get-linked-library
+  [:map {:title "get-linked-library" :closed true}
+   [:file-id ::sm/uuid]
+   [:library-id ::sm/uuid]
+   [:features {:optional true} ::cfeat/features]])
+
+(sv/defmethod ::get-linked-library
+  "Read a library through an existing dependency of an authenticated reader's file.
+   Use get-linked-library-fragment with the same source for any pointers."
+  {::sm/params schema:get-linked-library
+   ::sm/result schema:file}
+  [cfg {:keys [::rpc/profile-id file-id library-id features]}]
+  (db/tx-run! (assoc cfg ::db/read-only true ::db/isolation :repeatable-read)
+              (fn [cfg]
+                (check-read-permissions! cfg profile-id file-id)
+                (let [dependency (bfc/get-file-library-dependency cfg file-id library-id)
+                      team       (teams/get-team-for-file cfg file-id)
+                      file       (-> (bfc/get-file cfg library-id :include-deleted? true :read-only? true)
+                                     (check-version!))]
+                  (-> (cfeat/get-team-enabled-features cf/flags team)
+                      (cfeat/check-client-features! features)
+                      (cfeat/check-file-features! (:features file)))
+                  (-> file
+                      (assoc :deleted-at (:deleted-at dependency))
+                      (bfc/file->response)
+                      (rph/with-header "cache-control" "no-store"))))))
+
+(def ^:private schema:get-linked-library-fragment
+  [:map {:title "get-linked-library-fragment" :closed true}
+   [:file-id ::sm/uuid]
+   [:library-id ::sm/uuid]
+   [:fragment-id ::sm/uuid]])
+
+(sv/defmethod ::get-linked-library-fragment
+  "Read a fragment currently referenced by a library linked to the authorized source."
+  {::sm/params schema:get-linked-library-fragment
+   ::sm/result schema:file-fragment}
+  [cfg {:keys [::rpc/profile-id file-id library-id fragment-id]}]
+  (db/tx-run! (assoc cfg ::db/read-only true ::db/isolation :repeatable-read)
+              (fn [cfg]
+                (check-read-permissions! cfg profile-id file-id)
+                (let [dependency (bfc/get-file-library-dependency cfg file-id library-id)
+                      file       (bfc/get-file cfg library-id
+                                               :include-deleted? true
+                                               :read-only? true
+                                               :migrate? false
+                                               :load-migrations? false)]
+                  (when-not (contains? (feat.fdata/get-used-pointer-ids (:data file)) fragment-id)
+                    (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+                  (-> (get-file-fragment cfg library-id fragment-id
+                                         :include-deleted? (some? (:deleted-at dependency)))
+                      (rph/with-header "cache-control" "no-store"))))))
 
 ;; --- COMMAND QUERY: Files that use this File library
-
-(def ^:private sql:library-using-files
-  "SELECT f.id,
-          f.name
-     FROM file_library_rel AS flr
-     JOIN file AS f ON (f.id = flr.file_id)
-    WHERE flr.library_file_id = ?
-      AND (f.deleted_at IS NULL OR f.deleted_at > now())")
 
 (defn get-library-file-references
   [conn file-id]
@@ -986,6 +1046,7 @@
             p.team_id
        FROM file AS f
       INNER JOIN project AS p ON (p.id = f.project_id)
+      INNER JOIN team AS t ON (t.id = p.team_id AND t.deleted_at IS NULL)
        LEFT JOIN file_thumbnail AS ft on (ft.file_id = f.id
                                           AND ft.revn = f.revn)
       WHERE p.team_id = ?
@@ -1014,12 +1075,22 @@
 
 ;; --- COMMAND QUERY: get-file-info
 
+(def ^:private sql:get-file-info
+  "SELECT f.id, f.deleted_at, t.id AS team_id
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id
+    WHERE f.id = ?
+      AND f.deleted_at IS NULL
+      AND p.deleted_at IS NULL
+      AND t.deleted_at IS NULL")
 
 (defn- get-file-info
-  [{:keys [::db/conn] :as cfg} {:keys [id] :as params}]
-  (db/get conn :file
-          {:id id}
-          {::sql/columns [:id :deleted-at]}))
+  [{:keys [::db/conn]} {:keys [id]}]
+  (let [row (db/get-with-sql conn [sql:get-file-info id])]
+    (when (ldel/team-hidden-by-owner-deletion? conn (:team-id row))
+      (ex/raise :type :not-found :code :object-not-found))
+    (dissoc row :team-id)))
 
 (sv/defmethod ::get-file-info
   "Retrieve minimal file info by its ID."
@@ -1082,135 +1153,53 @@
 
 ;; --- MUTATION COMMAND: set-file-shared
 
-(def ^:private sql:get-referenced-files
-  "SELECT f.id
-     FROM file_library_rel AS flr
-    INNER JOIN file AS f ON (f.id = flr.file_id)
-    WHERE flr.library_file_id = ?
-      AND (f.deleted_at IS NULL OR f.deleted_at > now())
-    ORDER BY f.created_at ASC;")
-
-(defn- absorb-library-by-file
-  [cfg ldata file-id]
-
-  (assert (db/connection-map? cfg)
-          "expected cfg with valid connection")
-
-  (feat.fdata/with-tracked-pointers cfg
-    (let [file (-> (bfc/get-file cfg file-id
-                                 :include-deleted? true
-                                 :lock-for-update? true)
-                   (update :data ctf/absorb-assets ldata)
-                   (update :data (fn [data]
-                                   (cond-> data
-                                     (cfo/effective-tokens-source? data (:id ldata))
-                                     (cfo/absorb-tokens-lib ldata)))))]
-
-      (l/trc :hint "library absorbed"
-             :library-id (str (:id ldata))
-             :file-id (str file-id))
-
-      (bfc/update-file! cfg file
-                        :revn (inc (:revn file))
-                        :modified-at (ct/now)
-                        :has-media-trimmed false))))
-
-(defn get-referenced-files
-  "Ids of the live files using the given file as a library, oldest
-  first. Public so the delete cascade can capture the dependents
-  before removing the relations."
-  [cfg library-id]
-  (->> (db/exec! cfg [sql:get-referenced-files library-id])
-       (into [] bfc/xf-map-id)))
-
-(defn- absorb-library*
-  "Absorb all library assets, and its tokens lib if it is their tokens
-  source, into the local libraries of the files that use it. The files
-  are the given file-ids, or the ones linked to the library if nil."
-  [cfg {:keys [id data] :as library} file-ids]
-
-  (assert (db/connection-map? cfg)
-          "expected cfg with valid connection")
-
-  (let [ids (or file-ids (get-referenced-files cfg id))]
-
-    (l/trc :hint "absorbing library"
-           :library-id (str id)
-           :files (str/join "," (map str ids)))
-
-    (run! (partial absorb-library-by-file cfg data) ids)
-    library))
-
-(defn absorb-library
-  "Absorb the library into the files that use it. The files are the given
-  file-ids, or the ones linked to the library if omitted."
-  [{:keys [::db/conn] :as cfg} id & {:keys [file-ids]}]
-  (let [file (-> (bfc/get-file cfg id
-                               :realize? true
-                               :lock-for-update? true
-                               :include-deleted? true)
-                 (check-version!))
-
-        proj (db/get* conn :project {:id (:project-id file)}
-                      {::db/remove-deleted false})
-        team (-> (db/get* conn :team {:id (:team-id proj)}
-                          {::db/remove-deleted false})
-                 (teams/decode-row))]
-
-    (-> (cfeat/get-team-enabled-features cf/flags team)
-        (cfeat/check-file-features! (:features file)))
-
-    (absorb-library* cfg file file-ids)))
-
 (defn- set-file-shared
-  [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
+  [{:keys [::db/conn]} {:keys [profile-id id] :as params}]
   (check-edition-permissions! conn profile-id id)
-  (let [team-id (perms/get-team-id-for-file conn id)
-        file (db/get-by-id conn :file id {:columns [:id :name :is-shared]})
-        file (cond
-               (and (true? (:is-shared file))
-                    (false? (:is-shared params)))
-               ;; When we disable shared flag on an already shared
-               ;; file, we need to perform more complex operation,
-               ;; so in this case we retrieve the complete file and
-               ;; perform all required validations.
-               (let [file (-> (absorb-library cfg id)
-                              (assoc :is-shared false))]
-                 (db/delete! conn :file-library-rel {:library-file-id id})
-                 (db/update! conn :file
-                             {:is-shared false
-                              :modified-at (ct/now)}
-                             {:id id})
-                 file)
+  (let [{:keys [team-id]} (lifecycle/lock-live-file-path conn id :write-file)]
+    (lifecycle/lock-team-library-links conn team-id)
+    (check-edition-permissions! conn profile-id id)
+    (let [file (db/get-by-id conn :file id {:columns [:id :name :project-id :is-shared]})
+          file (cond
+                 (false? (:is-shared params))
+                 (do
+                   (db/delete! conn :file-library-sync {:library-file-id id})
+                   (db/delete! conn :file-library-rel {:library-file-id id})
+                   (when (:is-shared file)
+                     (db/update! conn :file
+                                 {:is-shared false
+                                  :modified-at (ct/now)}
+                                 {:id id}))
+                   (assoc file :is-shared false))
 
-               (and (false? (:is-shared file))
-                    (true? (:is-shared params)))
-               (let [file (assoc file :is-shared true)]
-                 (db/update! conn :file
-                             {:is-shared true
-                              :modified-at (ct/now)}
-                             {:id id})
-                 file)
+                 (and (false? (:is-shared file))
+                      (true? (:is-shared params)))
+                 (let [file (assoc file :is-shared true)]
+                   (db/update! conn :file
+                               {:is-shared true
+                                :modified-at (ct/now)}
+                               {:id id})
+                   file)
 
-               (= (:is-shared file) (:is-shared params))
-               ;; File is already in the desired state (idempotent);
-               ;; this can happen when the frontend sends a duplicate
-               ;; request due to optimistic updates or race conditions.
-               file
+                 (= (:is-shared file) (:is-shared params))
+                 ;; File is already in the desired state (idempotent);
+                 ;; this can happen when the frontend sends a duplicate
+                 ;; request due to optimistic updates or race conditions.
+                 file
 
-               :else
-               (ex/raise :type :validation
-                         :code :invalid-shared-state
-                         :hint "unexpected state found"
-                         :params-is-shared (:is-shared params)
-                         :file-is-shared (:is-shared file)))]
+                 :else
+                 (ex/raise :type :validation
+                           :code :invalid-shared-state
+                           :hint "unexpected state found"
+                           :params-is-shared (:is-shared params)
+                           :file-is-shared (:is-shared file)))]
 
-    (rph/with-meta
-      (select-keys file [:id :name :is-shared])
-      {::audit/props {:name (:name file)
-                      :project-id (:project-id file)
-                      :is-shared (:is-shared file)
-                      :team-id team-id}})))
+      (rph/with-meta
+        (select-keys file [:id :name :is-shared])
+        {::audit/props {:name (:name file)
+                        :project-id (:project-id file)
+                        :is-shared (:is-shared file)
+                        :team-id team-id}}))))
 
 (def ^:private
   schema:set-file-shared
@@ -1234,21 +1223,11 @@
     WHERE id = ?
    RETURNING name, deleted_at, project_id, created_at, modified_at")
 
-(defn- schedule-file-deletion
-  [{:keys [::db/conn] :as cfg} file-id deleted-at]
-  (when-let [file (db/exec-one! conn [sql:mark-file-deleted deleted-at file-id])]
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :file
-                                 :deleted-at (:deleted-at file)
-                                 :id file-id}})
-    file))
-
 (defn- mark-file-deleted
-  [cfg team file-id]
-  ;; The file disappears at once. The job absorbs it into its dependents
-  ;; if it was a library, so its relations must stay until the job runs.
-  (schedule-file-deletion cfg file-id (ct/in-future (ldel/get-deletion-delay team))))
+  [{:keys [::db/conn]} team file-id]
+  (db/exec-one! conn [sql:mark-file-deleted
+                      (ct/in-future (ldel/get-deletion-delay team))
+                      file-id]))
 
 (def ^:private
   schema:delete-file
@@ -1257,6 +1236,8 @@
 
 (defn- delete-file
   [{:keys [::db/conn] :as cfg} {:keys [profile-id id] :as params}]
+  (check-delete-permissions conn profile-id id)
+  (lifecycle/lock-live-file-path conn id :write-file)
   (check-delete-permissions conn profile-id id)
   (let [team (teams/get-team conn
                              :profile-id profile-id
@@ -1312,17 +1293,31 @@
 
 ;; --- MUTATION COMMAND: link-file-to-library
 
-(def sql:link-file-to-library
+(def ^:private sql:link-file-to-library
+  "Repeated links keep the relation but still refresh the sync date."
   "insert into file_library_rel (file_id, library_file_id)
    values (?, ?)
        on conflict do nothing;")
 
-(defn link-file-to-library
-  [conn {:keys [file-id library-id] :as params}]
+(defn- lock-library-link
+  [conn {:keys [file-id library-id]}]
+  (let [file    (lifecycle/lock-live-file-path conn file-id)
+        library (lifecycle/lock-live-file-path conn library-id)]
+    (when-not (= (:team-id file) (:team-id library))
+      (ex/raise :type :not-found :code :object-not-found))
+    (lifecycle/lock-team-library-links conn (:team-id file))
+    (:team-id file)))
+
+(defn- link-file-to-library
+  "Write both rows in the transaction holding the paths and team graph."
+  [conn {:keys [file-id library-id]}]
+  (when-not (:is-shared (db/get-by-id conn :file library-id))
+    (ex/raise :type :validation :code :invalid-library
+              :hint "library must be published"))
   (db/exec-one! conn [sql:link-file-to-library file-id library-id])
-  (bfc/upsert-file-library-sync! conn {:file-id file-id
-                                       :library-file-id library-id
-                                       :synced-at (ct/now)}))
+  (bfc/write-file-library-sync conn {:file-id file-id
+                                     :library-file-id library-id
+                                     :synced-at (ct/now)}))
 
 (def ^:private
   schema:link-file-to-library
@@ -1345,27 +1340,53 @@
 
   (check-edition-permissions! conn profile-id file-id)
   (check-edition-permissions! conn profile-id library-id)
-  (let [team-id (check-library-team-ownership conn file-id library-id)]
+  (check-library-team-ownership conn file-id library-id)
+  (let [team-id (lock-library-link conn params)]
+    (check-edition-permissions! conn profile-id file-id)
+    (check-edition-permissions! conn profile-id library-id)
+
     (when (= :circular (bfc/library-link-status cfg file-id library-id))
       (ex/raise :type :validation
                 :code :circular-library-reference
                 :hint "linking this library would create a circular dependency"))
+
     (link-file-to-library conn params)
     (rph/with-meta (bfc/get-libraries cfg [library-id])
       {::audit/props {:team-id team-id}})))
 
 ;; --- MUTATION COMMAND: unlink-file-from-library
 
-(defn unlink-file-from-library
+(defn- unlink-file-from-library
+  "Remove both rows while the caller holds the paths and team graph."
   [conn {:keys [file-id library-id]}]
-  (db/delete! conn :file-library-rel
-              {:file-id file-id
-               :library-file-id library-id}))
+  (let [where {:file-id file-id :library-file-id library-id}]
+    (db/delete! conn :file-library-sync where)
+    (db/delete! conn :file-library-rel where)))
 
 (def ^:private schema:unlink-file-to-library
   [:map {:title "unlink-file-to-library"}
    [:file-id ::sm/uuid]
    [:library-id ::sm/uuid]])
+
+(def ^:private sql:unlink-library-path
+  "SELECT f.id AS file_id, p.id AS project_id, t.id AS team_id,
+          f.deleted_at AS file_deleted_at, p.deleted_at AS project_deleted_at
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id
+    WHERE f.id = ? AND t.deleted_at IS NULL")
+
+(defn- get-locked-unlink-library-path
+  [conn library-id]
+  (let [path (lifecycle/lock-rows db/exec-one! conn
+                                  [(str sql:unlink-library-path
+                                        " FOR SHARE OF f, p, t NOWAIT")
+                                   library-id])]
+    (when-not path
+      (ex/raise :type :not-found :code :object-not-found))
+    (when-not (= path (db/exec-one! conn [sql:unlink-library-path library-id]))
+      (throw (java.sql.SQLTransientException. "Library hierarchy changed while locking")))
+    path))
 
 (sv/defmethod ::unlink-file-from-library
   {::doc/added "1.17"
@@ -1374,18 +1395,35 @@
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id file-id library-id] :as params}]
   (check-edition-permissions! conn profile-id file-id)
-  (check-edition-permissions! conn profile-id library-id)
-  (let [team-id (check-library-team-ownership conn file-id library-id)]
+  (let [file    (lifecycle/lock-live-file-path conn file-id)
+        library (get-locked-unlink-library-path conn library-id)]
+    (when-not (= (:team-id file) (:team-id library))
+      (ex/raise :type :not-found :code :object-not-found))
+    (lifecycle/lock-team-library-links conn (:team-id file))
+    (check-edition-permissions! conn profile-id file-id)
+    (if (or (:file-deleted-at library) (:project-deleted-at library))
+      (when-not (db/get* conn :file-library-rel {:file-id file-id
+                                                 :library-file-id library-id})
+        (ex/raise :type :not-found :code :object-not-found))
+      (check-edition-permissions! conn profile-id library-id))
     (unlink-file-from-library conn params)
-    (rph/wrap nil {::audit/props {:team-id team-id}})))
+    (rph/wrap nil {::audit/props {:team-id (:team-id file)}})))
 
 ;; --- MUTATION COMMAND: update-sync
 
 (defn update-sync
-  [conn {:keys [file-id library-id] :as params}]
-  (bfc/upsert-file-library-sync! conn {:file-id file-id
-                                       :library-file-id library-id
-                                       :synced-at (ct/now)}))
+  [conn {:keys [::rpc/profile-id file-id library-id]}]
+  (let [file    (lifecycle/lock-live-file-path conn file-id)
+        library (lifecycle/lock-live-file-path conn library-id)]
+    (when-not (= (:team-id file) (:team-id library))
+      (ex/raise :type :not-found :code :object-not-found))
+    (lifecycle/lock-team-library-links conn (:team-id file)))
+  (check-edition-permissions! conn profile-id file-id)
+  (check-edition-permissions! conn profile-id library-id)
+  (bfc/get-file-library-dependency conn file-id library-id)
+  (bfc/write-file-library-sync conn {:file-id file-id
+                                     :library-file-id library-id
+                                     :synced-at (ct/now)}))
 
 (def ^:private schema:update-file-library-sync-status
   [:map {:title "update-file-library-sync-status"}
@@ -1393,14 +1431,13 @@
    [:library-id ::sm/uuid]])
 
 (sv/defmethod ::update-file-library-sync-status
-  "Update the synchronization status of a file->library link"
+  "Update the synchronization status of a direct or indirect library dependency."
   {::doc/added "1.17"
    ::sm/params schema:update-file-library-sync-status
    ::db/transaction true}
   [{:keys [::db/conn]} {:keys [::rpc/profile-id file-id library-id] :as params}]
   (check-edition-permissions! conn profile-id file-id)
   (check-edition-permissions! conn profile-id library-id)
-  (check-library-team-ownership conn file-id library-id)
   (update-sync conn params))
 
 ;; --- MUTATION COMMAND: ignore-sync
@@ -1439,19 +1476,36 @@
    WHERE t.deleted_at IS NULL
      AND t.id = ?
      AND f.id = ANY(?::uuid[])
-   ORDER BY f.project_id, f.id
-     FOR UPDATE OF f")
+   ORDER BY f.project_id, f.id")
+
+(def ^:private sql:advance-file-deletion
+  "UPDATE file
+      SET deleted_at = LEAST(deleted_at, ?)
+    WHERE id = ?
+    RETURNING id")
 
 (def ^:private sql:get-delete-team-projects-candidates
   "SELECT p.id, LEAST(p.deleted_at, ?::timestamptz) AS deleted_at
     FROM project AS p
     JOIN team AS t ON (t.id = p.team_id)
-   WHERE t.deleted_at IS NULL
+    WHERE t.deleted_at IS NULL
      AND t.id = ?
      AND p.deleted_at IS NOT NULL
+     AND p.is_default IS FALSE
+     AND NOT EXISTS (SELECT 1 FROM profile AS r WHERE r.default_project_id = p.id)
      AND p.id = ANY(?::uuid[])
-   ORDER BY p.id
-     FOR UPDATE OF p")
+   ORDER BY p.id")
+
+(def ^:private sql:lock-projects-for-deletion
+  "SELECT p.id
+     FROM project AS p
+     JOIN team AS t ON t.id = p.team_id
+    WHERE t.id = ? AND t.deleted_at IS NULL
+      AND (p.id = ANY(?::uuid[])
+           OR EXISTS (SELECT 1 FROM file AS f
+                       WHERE f.project_id = p.id AND f.id = ANY(?::uuid[])))
+    ORDER BY p.id
+      FOR UPDATE OF p")
 
 (def ^:private schema:permanently-delete-team-files
   [:map {:title "permanently-delete-team-files"}
@@ -1459,36 +1513,50 @@
    [:ids [::sm/set ::sm/uuid]]
    [:project-ids {:optional true} [::sm/set ::sm/uuid]]])
 
+(defn- get-permanent-deletion-candidates
+  [conn sql locks request-at team-id ids]
+  (let [ids    (db/create-array conn "uuid" ids)
+        locked (lifecycle/lock-rows db/exec! conn [(str sql " " locks) request-at team-id ids])
+        fresh  (db/exec! conn [sql request-at team-id ids])]
+    (when-not (= locked fresh)
+      (ex/raise :type :conflict
+                :code :delete-scope-changed
+                :hint "the deletion selection changed"))
+    locked))
+
 (defn- permanently-delete-team-projects
   "Brings the deletion of the given projects of the trash forward to
   `request-at`. Projects of another team or not in the trash are left
   alone."
-  [{:keys [::db/conn] :as cfg} request-at team-id project-ids]
-  (let [projects (db/exec! conn [sql:get-delete-team-projects-candidates request-at team-id
-                                 (db/create-array conn "uuid" project-ids)])]
+  [{:keys [::db/conn]} request-at team-id project-ids]
+  (let [projects (get-permanent-deletion-candidates conn sql:get-delete-team-projects-candidates
+                                                    "FOR UPDATE OF p" request-at team-id project-ids)]
     (doseq [{:keys [id deleted-at]} projects]
       (db/update! conn :project
                   {:deleted-at deleted-at}
                   {:id id}
-                  {::db/return-keys false})
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :project
-                                   :deleted-at deleted-at
-                                   :id id}}))))
+                  {::db/return-keys false}))))
 
 (defn- permanently-delete-team-files
-  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at team-id ids project-ids]}]
+  [{:keys [::db/conn] :as cfg} {:keys [::rpc/request-at ::rpc/profile-id team-id ids project-ids]}]
+  (lifecycle/lock-live-team conn team-id)
+  (teams/check-delete-permissions conn profile-id team-id)
   ;; Match restore and the project cascade: lock projects before files.
+  (lifecycle/lock-rows db/exec! conn
+                       [(str sql:lock-projects-for-deletion " NOWAIT") team-id
+                        (db/create-array conn "uuid" (or project-ids #{}))
+                        (db/create-array conn "uuid" ids)])
   (when (seq project-ids)
     (permanently-delete-team-projects cfg request-at team-id project-ids))
-  (let [files (db/exec! conn [sql:get-delete-team-files-candidates request-at team-id
-                              (db/create-array conn "uuid" ids)])]
+  (let [files (get-permanent-deletion-candidates conn sql:get-delete-team-files-candidates
+                                                 "FOR UPDATE OF f NOWAIT FOR UPDATE OF p NOWAIT"
+                                                 request-at team-id ids)]
 
     (reduce (fn [acc {:keys [id deleted-at]}]
               (events/tap :progress {:file-id id :index (inc (count acc)) :total (count files)})
-              (schedule-file-deletion cfg id deleted-at)
-              (conj acc id))
+              (if (db/exec-one! conn [sql:advance-file-deletion deleted-at id])
+                (conj acc id)
+                acc))
             #{}
             files)))
 
@@ -1507,74 +1575,7 @@
   (teams/check-delete-permissions pool profile-id team-id)
   (sse/response #(db/tx-run! cfg permanently-delete-team-files params)))
 
-;; --- MUTATION COMMAND: restore-files-immediatelly
-
-(def ^:private sql:lock-restore-projects
-  "SELECT p.id
-     FROM project AS p
-     JOIN team AS t ON (t.id = p.team_id)
-    WHERE t.deleted_at IS NULL
-      AND t.id = ?
-      AND EXISTS (SELECT 1 FROM file AS f
-                   WHERE f.project_id = p.id
-                     AND f.id = ANY(?::uuid[])
-                     AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
-    ORDER BY p.id
-      FOR UPDATE OF p")
-
-(def ^:private sql:lock-restore-files
-  "SELECT f.id,
-          f.project_id,
-          f.deleted_at AS file_deleted_at,
-          p.deleted_at AS project_deleted_at,
-          LEAST(f.deleted_at, p.deleted_at) AS will_be_deleted_at,
-          f.id = ANY(?::uuid[]) AS requested
-     FROM file AS f
-     JOIN project AS p ON (p.id = f.project_id)
-    WHERE f.project_id = ANY(?::uuid[])
-      AND ((f.id = ANY(?::uuid[])
-            AND (f.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL))
-           OR (p.deleted_at IS NOT NULL
-               AND (f.deleted_at IS NULL OR f.deleted_at > p.deleted_at)))
-    ORDER BY f.project_id, f.id
-      FOR UPDATE OF f")
-
-(def ^:private sql:restore-files
-  "UPDATE file SET deleted_at = null, has_media_trimmed = false
-    WHERE id = ANY(?::uuid[])")
-
-(def ^:private sql:restore-file-changes
-  ;; Keep the old restore behavior for snapshots. Clear a revision date
-  ;; only if an old writer copied the file's date onto a retained revision.
-  "UPDATE file_change AS fc
-      SET deleted_at = NULL, updated_at = now()
-     FROM file AS f
-    WHERE f.id = ANY(?::uuid[])
-      AND fc.file_id = f.id
-      AND fc.deleted_at IS NOT NULL
-      AND (fc.kind = 1
-           OR (fc.kind = 2 AND fc.deleted_at = f.deleted_at))")
-
-(def ^:private sql:restore-file-data
-  "UPDATE file_data AS fd
-      SET deleted_at = NULL
-     FROM file AS f
-    WHERE f.id = ANY(?::uuid[])
-      AND fd.file_id = f.id
-      AND fd.deleted_at IS NOT NULL
-      AND (fd.type <> 'revision' OR fd.deleted_at = f.deleted_at)")
-
-(def ^:private sql:restore-file-media-objects
-  "UPDATE file_media_object SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
-
-(def ^:private sql:restore-file-thumbnails
-  "UPDATE file_thumbnail SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
-
-(def ^:private sql:restore-file-tagged-object-thumbnails
-  "UPDATE file_tagged_object_thumbnail SET deleted_at = null
-    WHERE file_id = ANY(?::uuid[])")
+;; --- MUTATION COMMAND: restore-deleted-team-files
 
 (def ^:private sql:restore-storage-objects
   ;; Collect referenced storage ids first (UUID set), then join by PK.
@@ -1606,35 +1607,57 @@
            WHERE fot.deleted_at IS NULL
              AND fot.media_id IS NOT NULL
           UNION
-          SELECT fd.storage_object_id
-            FROM file_data AS fd
-            JOIN ids ON (ids.file_id = fd.file_id)
-           WHERE fd.deleted_at IS NULL
-             AND fd.storage_object_id IS NOT NULL
+           SELECT fd.storage_object_id
+             FROM file_data AS fd
+             JOIN ids ON (ids.file_id = fd.file_id)
+            WHERE fd.deleted_at IS NULL
+              AND fd.storage_object_id IS NOT NULL
+              AND (fd.type NOT IN ('snapshot', 'revision')
+                   OR NOT EXISTS (SELECT 1 FROM file_change AS fc
+                                   WHERE fc.file_id = fd.file_id AND fc.id = fd.id
+                                     AND fc.deleted_at IS NOT NULL))
+        ),
+        locked AS (
+          SELECT so.id
+            FROM storage_object AS so
+            JOIN refs ON refs.id = so.id
+           WHERE so.deleted_at IS NOT NULL
+           ORDER BY so.id
+           FOR UPDATE OF so
         )
    UPDATE storage_object AS so
-      SET deleted_at = null
-     FROM refs
-    WHERE so.id = refs.id
-      AND so.deleted_at IS NOT NULL")
+       SET deleted_at = null
+      FROM locked
+     WHERE so.id = locked.id")
 
-(defn- restore-files
-  [conn file-ids]
-  (let [file-ids (db/create-array conn "uuid" file-ids)]
-    ;; Match snapshot deletion's lock order. Keep the file's date until
-    ;; both statements have cleared marks inherited from it.
-    (db/exec-one! conn [sql:restore-file-changes file-ids])
-    (db/exec-one! conn [sql:restore-file-data file-ids])
-    (db/exec-one! conn [sql:restore-files file-ids])
-    (db/exec-one! conn [sql:restore-file-media-objects file-ids])
-    (db/exec-one! conn [sql:restore-file-thumbnails file-ids])
-    (db/exec-one! conn [sql:restore-file-tagged-object-thumbnails file-ids])
+(defn- clear-file-deletion-marks
+  [conn file-ids deadline]
+  ;; Equality is a compatibility heuristic, not proof of ancestry: it can
+  ;; also clear an independent mark that happens to have the same deadline.
+  (let [ids (db/create-array conn "uuid" file-ids)]
+    ;; Match the metadata → payload lock order.
+    (db/exec-one! conn ["UPDATE file_change SET deleted_at = NULL, updated_at = now()
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_data SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_media_object SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_thumbnail SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file_tagged_object_thumbnail SET deleted_at = NULL
+                         WHERE file_id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])
+    (db/exec-one! conn ["UPDATE file SET deleted_at = NULL, has_media_trimmed = false
+                         WHERE id = ANY(?::uuid[]) AND deleted_at = ?" ids deadline])))
 
-    ;; NOTE: the storage objects referenced by the rows we just brought back
-    ;; must stop being marked for deletion. The storage GC cannot delete an
-    ;; object that a live row references (those foreign keys are `NO ACTION`),
-    ;; so a marked object that comes back to life is skipped forever otherwise.
-    (db/exec-one! conn [sql:restore-storage-objects file-ids])))
+(defn- restore-deadline
+  "A marked project reopens on its own deadline. A distinct file mark stays in place."
+  [{:keys [project-deleted-at file-deleted-at]}]
+  (or project-deleted-at file-deleted-at))
+
+(defn- restore-selected-files
+  [conn files]
+  (doseq [[at rows] (sort-by key (group-by restore-deadline files))]
+    (clear-file-deletion-marks conn (mapv :id rows) at)))
 
 (def ^:private sql:restore-projects
   "UPDATE project SET deleted_at = null WHERE id = ANY(?::uuid[])")
@@ -1645,52 +1668,99 @@
     (->> (db/exec-one! conn [sql:restore-projects project-ids])
          (db/get-update-count))))
 
+(def ^:private sql:get-files-to-restore
+  "SELECT f.id, f.project_id, f.deleted_at AS file_deleted_at,
+          p.deleted_at AS project_deleted_at
+     FROM file AS f
+     JOIN project AS p ON p.id = f.project_id
+     JOIN team AS t ON t.id = p.team_id
+    WHERE t.id = ? AND t.deleted_at IS NULL AND f.id = ANY(?)
+    ORDER BY f.id")
+
+(def ^:private sql:lock-files-to-restore
+  (str sql:get-files-to-restore
+       " FOR UPDATE OF f NOWAIT FOR UPDATE OF p NOWAIT FOR SHARE OF t NOWAIT"))
+
+(def ^:private sql:lock-projects-to-restore
+  "Lock projects before files and retain the paths to detect a move
+  between the two locking reads."
+  "SELECT f.id, f.project_id
+     FROM project AS p
+     JOIN team AS t ON t.id = p.team_id
+     JOIN file AS f ON f.project_id = p.id
+    WHERE t.id = ? AND t.deleted_at IS NULL AND f.id = ANY(?::uuid[])
+    ORDER BY p.id, f.id
+      FOR UPDATE OF p NOWAIT")
+
+(defn- lock-files-to-restore
+  [conn team-id file-ids-array]
+  (lifecycle/lock-live-team conn team-id)
+  (let [paths         (lifecycle/lock-rows db/exec! conn [sql:lock-projects-to-restore team-id file-ids-array])
+        locked-files  (lifecycle/lock-rows db/exec! conn [sql:lock-files-to-restore team-id file-ids-array])
+        current-files (db/exec! conn [sql:get-files-to-restore team-id file-ids-array])]
+    (when-not (and (= (set paths) (into #{} (map #(select-keys % [:id :project-id])) locked-files))
+                   (= locked-files current-files))
+      (ex/raise :type :validation
+                :code :restore-scope-changed
+                :hint "the selected files or their paths changed"))
+    current-files))
+
+(defn- check-restore-deadlines
+  [files]
+  (ldel/check-restore-deadlines (ct/now) (map restore-deadline files)))
+
+(def ^:private sql:keep-unselected-files-in-trash
+  "UPDATE file AS f
+        SET deleted_at = p.deleted_at
+       FROM project AS p
+      WHERE f.project_id = p.id
+        AND p.id = ANY(?)
+          AND p.deleted_at IS NOT NULL
+          AND f.deleted_at IS NULL
+         AND NOT (f.id = ANY(?))")
+
+(defn- keep-unselected-files-in-trash
+  [conn project-ids file-ids]
+  ;; Reopening a project must not make unselected files visible.
+  (db/exec-one! conn [sql:keep-unselected-files-in-trash project-ids file-ids]))
+
+(defn- restore-files-and-projects
+  [{:keys [::db/conn]} files total]
+  (let [files                  (filterv #(or (:file-deleted-at %) (:project-deleted-at %)) files)
+        project-ids-to-restore (into #{} (comp (filter :project-deleted-at) (map :project-id)) files)
+        selected-file-ids      (into #{} (map :id) files)
+        restorable-files       (filterv #(or (nil? (:project-deleted-at %))
+                                             (nil? (:file-deleted-at %))
+                                             (= (:file-deleted-at %) (:project-deleted-at %)))
+                                        files)
+        file-ids               (into #{} (map :id) restorable-files)]
+    (when (seq project-ids-to-restore)
+      (keep-unselected-files-in-trash conn
+                                      (db/create-array conn "uuid" project-ids-to-restore)
+                                      (db/create-array conn "uuid" selected-file-ids)))
+    (doseq [[index file] (map-indexed vector restorable-files)]
+      (events/tap :progress {:file-id (:id file) :index (inc index) :total total}))
+    (when (seq restorable-files)
+      (restore-selected-files conn restorable-files)
+      ;; Lock all referenced storage objects together in UUID order.
+      (db/exec-one! conn [sql:restore-storage-objects (db/create-array conn "uuid" file-ids)]))
+    (when (seq project-ids-to-restore)
+      (restore-projects conn project-ids-to-restore))
+    file-ids))
+
+(def ^:private sql:lock-restore-requester
+  "Exclude account deletion through commit, even if the editor still
+  has a membership in a shared team."
+  "SELECT id FROM profile WHERE id = ? AND deleted_at IS NULL FOR SHARE NOWAIT")
+
 (defn- restore-deleted-team-files
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id team-id ids]}]
-  (teams/check-edition-permissions! conn profile-id team-id)
-  (let [requested-ids (db/create-array conn "uuid" ids)
-        project-ids   (into [] d/xf:map-id
-                            (db/exec! conn [sql:lock-restore-projects team-id requested-ids]))
-        candidates    (db/exec! conn [sql:lock-restore-files requested-ids
-                                      (db/create-array conn "uuid" project-ids)
-                                      requested-ids])
-        ;; Use the clock after the locks, not the request or transaction
-        ;; start. A file may expire while waiting for another writer.
-        now           (ct/now)
-        total-files   (count ids)
-
-        {:keys [files projects]}
-        (reduce (fn [result {:keys [id project-id]}]
-                  (let [index (-> result :files count)]
-                    (events/tap :progress {:file-id id :index (inc index) :total total-files})
-                    (-> result
-                        (update :files conj id)
-                        (update :projects conj project-id))))
-                {:files #{} :projects #{}}
-                (filter (fn [{:keys [requested will-be-deleted-at]}]
-                          (and requested
-                               (some? will-be-deleted-at)
-                               (ct/is-after? will-be-deleted-at now)))
-                        candidates))]
-
-    ;; If the project job has not run, removing the project's deletion
-    ;; mark must not restore files the caller did not ask for. Preserve
-    ;; their effective deadline and leave the child cleanup to the worker.
-    (doseq [{:keys [id project-id file-deleted-at project-deleted-at]} candidates]
-      (when (and (contains? projects project-id)
-                 (not (contains? files id))
-                 (some? project-deleted-at)
-                 (or (nil? file-deleted-at)
-                     (ct/is-after? file-deleted-at project-deleted-at)))
-        (schedule-file-deletion cfg id project-deleted-at)))
-
-    (when (seq files)
-      (restore-files conn files))
-
-    (when (seq projects)
-      (restore-projects conn projects))
-
-    files))
+  (let [files (lock-files-to-restore conn team-id (db/create-array conn "uuid" ids))]
+    (when-not (lifecycle/lock-rows db/exec-one! conn [sql:lock-restore-requester profile-id])
+      (ex/raise :type :not-found :code :object-not-found))
+    (teams/check-edition-permissions! conn profile-id team-id)
+    (check-restore-deadlines files)
+    (restore-files-and-projects cfg files (count ids))))
 
 (def ^:private schema:restore-deleted-team-files
   [:map {:title "restore-deleted-team-files"}
@@ -1698,8 +1768,9 @@
    [:ids [::sm/set ::sm/uuid]]])
 
 (sv/defmethod ::restore-deleted-team-files
-  "Removes the deletion mark from the specified files (and respective
-  projects) on the specified team."
+  "Restores the specified files and their projects on the team. Unselected
+  files remain in the trash.
+  Rejects the selection if an object being restored has reached its deadline."
   {::doc/added "2.13"
    ::sse/stream? true
    ::sm/params schema:restore-deleted-team-files}

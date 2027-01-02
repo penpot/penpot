@@ -849,7 +849,7 @@
                   scope    {:library-consumer file-id :load-id load-id :library-link-id link-id}
                   version  (fn [revn name]
                              {:id library :revn revn :vern 1 :data (thp/file-data page shape name)})
-                  register #(dwl/libraries-fetched file-id load-id [{:id library :library-link-id %}])
+                  register #(dwl/libraries-fetched file-id load-id [{:id library :library-link-id %}] {})
                   notice   #(dwn/handle-library-restored {:topic team :file-id library :revn % :vern 1})
                   delta    (dwn/handle-library-change
                             {:type :library-change :profile-id (uuid/next) :file-id library
@@ -883,7 +883,7 @@
                                          {:signal requests$})))
                 (when relink-before?
                   (ptk/emit! store
-                             (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} [])
+                             (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} {} [])
                              (register next-link) delta
                              (dps/linked-library-loaded (assoc scope :library-link-id next-link) (version 2 "Relinked"))))
                 (ptk/emit! store (local-commit file-id) ::dps/force-persist
@@ -949,7 +949,7 @@
 
                   :relink
                   (let [link' [load-id (uuid/next)]]
-                    (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} [])
+                    (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library link-id} {} [])
                                (register link')
                                (dps/linked-library-loaded (assoc scope :library-link-id link') (version 4 "Relinked"))
                                (notice 5))

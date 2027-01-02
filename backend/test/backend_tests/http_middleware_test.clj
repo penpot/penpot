@@ -153,6 +153,10 @@
     (t/testing "only access-tokens: both authenticate"
       (t/is (= (:id profile) (auth #{:access-tokens} mcp)))
       (t/is (= (:id profile) (auth #{:access-tokens} personal))))
+    (t/testing "a profile mark revokes both credentials before purge"
+      (th/db-update! :profile {:deleted-at (ct/in-future "24h")} {:id (:id profile)})
+      (t/is (nil? (auth #{:access-tokens} personal)))
+      (t/is (nil? (auth #{:mcp} mcp))))
     (t/testing "neither flag: the middleware is not installed"
       (with-redefs [cf/flags #{}]
         (t/is (nil? ((:compile app.http.access-token/authz))))))))
@@ -236,7 +240,7 @@
 
 (t/deftest session-authz
   (let [cfg      th/*system*
-        manager  (session/inmemory-manager)
+        manager  (session/inmemory-manager (constantly true))
         profile  (th/create-profile* 1)
         handler  (-> (fn [req] req)
                      (#'session/wrap-authz  {::session/manager manager})
@@ -259,9 +263,54 @@
     (t/is (= (:id session) (:sid claims)))
     (t/is (= (:id profile) (:uid claims)))))
 
+(defn- session-handler [cfg]
+  (-> identity
+      (#'session/wrap-authz cfg)
+      (#'mw/wrap-auth {:bearer (partial session/decode-token cfg)
+                       :cookie (partial session/decode-token cfg)})))
+
+(defn- check-revoked-session [handler token]
+  (let [cookie (handler (th/make-dummy-request {:cookies {"auth-token" token}}))
+        bearer (handler (th/make-dummy-request {:headers {"authorization" (str "Bearer " token)}}))]
+    (t/is (= :cookie (get-in cookie [::http/auth-data :type])))
+    (t/is (= :bearer (get-in bearer [::http/auth-data :type])))
+    (t/is (nil? (::session/profile-id cookie)))
+    (t/is (nil? (::session/profile-id bearer)))
+    (t/is (nil? (::session/session cookie)))
+    (t/is (nil? (::session/session bearer)))
+    (t/is (nil? (::yres/cookies cookie)))))
+
+(t/deftest session-created-after-profile-invalidation-cannot-authenticate
+  (let [profile (th/create-profile* 1 {:is-active true})
+        handler (session-handler th/*system*)
+        create  (session/create-fn th/*system* profile)
+        issue   #(get-in (create (th/make-dummy-request {}) {}) [::yres/cookies "auth-token" :value])
+        before  (issue)]
+    (t/is (= (:id profile) (::session/profile-id (handler (th/make-dummy-request {:cookies {"auth-token" before}})))))
+    (t/is (th/success? (th/command! {::th/type :delete-profile ::rpc/profile-id (:id profile)})))
+    (t/is (empty? (th/db-query :http-session-v2 {:profile-id (:id profile)})))
+    (check-revoked-session handler before)
+    (let [late (issue)]
+      (t/is (= 1 (count (th/db-query :http-session-v2 {:profile-id (:id profile)}))))
+      (th/db-exec! ["UPDATE http_session_v2 SET modified_at = now() - interval '7 hours' WHERE profile_id = ?"
+                    (:id profile)])
+      (check-revoked-session handler late))))
+
+(t/deftest read-only-session-manager-rechecks-cached-profile
+  (let [profile (th/create-profile* 1 {:is-active true})
+        manager (with-redefs [db/read-only? (constantly true)]
+                  (ig/init-key ::session/manager th/*system*))
+        handler (session-handler (assoc th/*system* ::session/manager manager))
+        session (session/create-session manager {:profile-id (:id profile)})
+        token   (:token (#'session/assign-token th/*system* session))]
+    (t/is (empty? (th/db-query :http-session-v2 {:profile-id (:id profile)})))
+    (t/is (= (:id profile) (::session/profile-id (handler (th/make-dummy-request {:cookies {"auth-token" token}})))))
+    (th/db-update! :profile {:deleted-at (ct/in-future "24h")} {:id (:id profile)})
+    (check-revoked-session handler token)))
+
 (t/deftest session-token-contains-exp-claim
   (let [cfg     th/*system*
-        manager (session/inmemory-manager)
+        manager (session/inmemory-manager (constantly true))
         profile (th/create-profile* 1)
         session (->> (session/create-session manager {:profile-id (:id profile)
                                                       :user-agent "user agent"})
@@ -273,7 +322,7 @@
 
 (t/deftest session-token-exp-based-on-created-at
   (let [cfg          th/*system*
-        manager      (session/inmemory-manager)
+        manager      (session/inmemory-manager (constantly true))
         profile      (th/create-profile* 1)
         session      (->> (session/create-session manager {:profile-id (:id profile)
                                                            :user-agent "user agent"})
@@ -287,7 +336,7 @@
 
 (t/deftest session-token-past-exp-is-rejected
   (let [cfg         th/*system*
-        manager     (session/inmemory-manager)
+        manager     (session/inmemory-manager (constantly true))
         profile     (th/create-profile* 1)
         session     (->> (session/create-session manager {:profile-id (:id profile)
                                                           :user-agent "user agent"})
@@ -397,7 +446,7 @@
 
 (t/deftest legacy-session-token-is-rejected
   (let [cfg      th/*system*
-        manager  (session/inmemory-manager)
+        manager  (session/inmemory-manager (constantly true))
         handler  (-> (fn [req] req)
                      (#'session/wrap-authz {::session/manager manager})
                      (#'mw/wrap-auth {:bearer (partial session/decode-token cfg)

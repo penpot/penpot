@@ -20,6 +20,7 @@
    [app.metrics :as mtx]
    [clojure.java.io :as io]
    [clojure.set :as set]
+   [clojure.string :as str]
    [integrant.core :as ig]
    [next.jdbc :as jdbc]
    [next.jdbc.date-time :as jdbc-dt]
@@ -596,6 +597,45 @@
   [data]
   (org.postgresql.util.PGInterval. ^String data))
 
+(defn- constraint-identifier
+  [constraint]
+  (when-not (and (simple-keyword? constraint)
+                 (re-matches #"[a-z_][a-z0-9_-]{0,62}" (name constraint)))
+    (throw (IllegalArgumentException. "Expected a simple constraint name")))
+  (str "\"" (sql/snake-case (name constraint)) "\""))
+
+(defn- constraint-list
+  [constraints]
+  (cond
+    (= :all constraints) "ALL"
+    (and (vector? constraints) (seq constraints))
+    (str/join ", " (map constraint-identifier constraints))
+    :else
+    (throw (IllegalArgumentException. "Expected :all or a nonempty vector of constraint names"))))
+
+(def ^:private sql:disable-deletion-protection
+  "Allow physical cleanup without changing the setting for the next
+  transaction that borrows this connection."
+  "SET LOCAL rules.deletion_protection TO off")
+
+(defn disable-deletion-protection
+  "Opt out of deletion triggers for the rest of the caller's transaction.
+  The caller must handle dependent rows and released storage references."
+  [conn]
+  (exec-one! conn [sql:disable-deletion-protection]))
+
+(defn defer-constraints
+  "Defer checks in the current transaction until commit or `check-constraints`.
+  Pass :all or a nonempty vector of unqualified keyword names."
+  [conn constraints]
+  (exec-one! conn [(str "SET CONSTRAINTS " (constraint-list constraints) " DEFERRED")]))
+
+(defn check-constraints
+  "Check pending changes now and switch the constraints to immediate mode
+  in the current transaction. Accepts the same names as `defer-constraints`."
+  [conn constraints]
+  (exec-one! conn [(str "SET CONSTRAINTS " (constraint-list constraints) " IMMEDIATE")]))
+
 (defn savepoint
   ([^Connection conn]
    (.setSavepoint conn))
@@ -684,35 +724,69 @@
            (reset! context [])))))))
 
 (defn own-transaction
-  "A cfg for a write that must own its transaction: drops `::db/conn`
-  so the next `tx-run!` opens its own transaction on its own
-  connection, and `::db/read-only` so that transaction is writable
-  even when the caller runs read-only (as the storage scheduler does
-  for its plan cursor). It never joins the transaction of whoever
-  called it; because that transaction joins no other, it owns its
-  after-commit context too, so the write and its metric commit or
-  vanish together and a rollback of the surrounding work can undo
-  neither."
+  "Prepare a cfg for an independent transaction. The next `tx-run!`
+  uses a new pool connection and owns its after-commit callbacks.
+  Drop the caller's read-only, isolation and timeout options, but preserve
+  explicit `::db/rollback`."
   [cfg]
-  (dissoc cfg ::conn ::read-only))
+  (dissoc cfg ::conn ::read-only ::isolation ::lock-timeout ::statement-timeout))
+
+(defn- timeout-ms
+  [value]
+  (cond
+    (and (integer? value) (not (neg? value)))
+    (str value)
+
+    (and (ct/duration? value) (not (ct/duration-negative? value))
+         (or (pos? (inst-ms value)) (= value (ct/duration 0))))
+    (str (inst-ms value))
+
+    :else
+    (throw (IllegalArgumentException. "Expected a nonnegative timeout in milliseconds"))))
+
+(def ^:private sql:set-lock-timeout
+  "SELECT set_config('lock_timeout', ?, true)")
+
+(def ^:private sql:set-statement-timeout
+  "SELECT set_config('statement_timeout', ?, true)")
+
+(defn- set-transaction-timeouts
+  [conn cfg]
+  (let [lock      (some-> (::lock-timeout cfg) timeout-ms)
+        statement (some-> (::statement-timeout cfg) timeout-ms)]
+    (when lock
+      (exec-one! conn [sql:set-lock-timeout lock]))
+    (when statement
+      (exec-one! conn [sql:set-statement-timeout statement]))))
 
 (defn tx-run!
-  "Run a function in a transaction."
+  "Run a function in a transaction. Set `::db/isolation` (e.g.
+  `:repeatable-read`) and `::db/read-only` on the cfg that starts
+  the transaction. `::db/lock-timeout` and `::db/statement-timeout`
+  accept nonnegative integer milliseconds or a `ct/duration`. Zero
+  disables the limit; nil or absent leaves it unchanged. Positive
+  durations must be at least one millisecond.
+  Nested calls on the same connection join it
+  without changing its settings."
   [system f & params]
   (if (connection? system)
     (tx-run! {::conn system} f)
     (if (pool? system)
       (tx-run! {::pool system} f)
-      (if-let [conn (or (::conn system)
-                        (::pool system))]
-        (transact! conn
-                   (fn [conn]
-                     (let [system' (-> system
-                                       (dissoc ::rollback)
-                                       (assoc ::conn conn))]
-                       (apply f system' params)))
-                   {:rollback-only (::rollback system)
-                    :read-only (::read-only system)})
+      (if-let [source (or (::conn system)
+                          (::pool system))]
+        (let [joined (joins-transaction? source)]
+          (transact! source
+                     (fn [conn]
+                       (when-not joined
+                         (set-transaction-timeouts conn system))
+                       (let [system' (-> system
+                                         (dissoc ::rollback)
+                                         (assoc ::conn conn))]
+                         (apply f system' params)))
+                     (cond-> {:rollback-only (::rollback system)
+                              :read-only (::read-only system)}
+                       (::isolation system) (assoc :isolation (::isolation system)))))
         (throw (IllegalArgumentException. "invalid system/cfg provided"))))))
 
 (defn run!
@@ -893,6 +967,11 @@
   [cause]
   (and (sql-exception? cause)
        (= "40001" (.getSQLState ^java.sql.SQLException cause))))
+
+(defn lock-not-available?
+  [cause]
+  (and (sql-exception? cause)
+       (= "55P03" (.getSQLState ^java.sql.SQLException cause))))
 
 (defn duplicate-key-error?
   [cause]

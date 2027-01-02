@@ -559,7 +559,22 @@
     :fn (mg/resource "app/migrations/sql/0160-add-team-invitation-org-role.sql")}
 
    {:name "0160-ensure-file-change-kind-and-revision-uniqueness"
-    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}])
+    :fn (mg/resource "app/migrations/sql/0160-ensure-file-change-kind-and-revision-uniqueness.sql")}
+
+   {:name "0163-add-job-ownership"
+    :fn (mg/resource "app/migrations/sql/0163-add-job-ownership.sql")}
+
+   {:name "0164-add-postgres-job-attempts"
+    :fn (mg/resource "app/migrations/sql/0164-add-postgres-job-attempts.sql")}
+
+   {:name "0165-add-storage-object-deleting-status"
+    :fn (mg/resource "app/migrations/sql/0165-add-storage-object-deleting-status.sql")}
+
+   {:name "0166-cleanup-private-library-links"
+    :fn (mg/resource "app/migrations/sql/0166-cleanup-private-library-links.sql")}
+
+   {:name "0167-delete-legacy-jobs"
+    :fn (mg/resource "app/migrations/sql/0167-delete-legacy-jobs.sql")}])
 
 (defn apply-migrations!
   [pool name migrations]

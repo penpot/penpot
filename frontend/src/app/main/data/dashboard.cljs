@@ -998,8 +998,58 @@
 ;; --- Restore deleted files immediately
 
 
+(defn- get-projects-for-restore
+  [team-id]
+  (rp/cmd! :get-projects (with-meta {:team-id team-id} {::rp/cache "no-store"})))
+
+(defn- refresh-restore-projects
+  [team-id]
+  (->> (get-projects-for-restore team-id)
+       (rx/map projects-fetched)
+       (rx/catch (fn [cause]
+                   (log/warn :hint "unable to refresh projects after restore"
+                             :team-id (str team-id)
+                             :cause cause)
+                   (rx/empty)))))
+
+(defn- refresh-restore-deleted-files
+  [team-id]
+  (->> (rp/cmd! :get-team-deleted-files {:team-id team-id})
+       (rx/map deleted-files-fetched)
+       (rx/catch (fn [cause]
+                   (log/warn :hint "unable to refresh deleted files after restore"
+                             :team-id (str team-id)
+                             :cause cause)
+                   (rx/empty)))))
+
+(defn- restore-project-status
+  [team-id project-id restored-ids on-success on-error]
+  (let [unconfirmed #(rx/of (ntf/warn (tr "dashboard.restore-project-status-unconfirmed")))]
+    (->> (get-projects-for-restore team-id)
+         (rx/catch (fn [cause]
+                     (log/warn :hint "unable to confirm restored project status"
+                               :team-id (str team-id)
+                               :project-id (str project-id)
+                               :cause cause)
+                     (rx/of ::unconfirmed)))
+         (rx/mapcat
+          (fn [projects]
+            (if (= ::unconfirmed projects)
+              (unconfirmed)
+              (let [project  (some #(when (= project-id (:id %)) %) projects)
+                    installed (rx/of (projects-fetched projects))]
+                (cond
+                  (nil? project)
+                  (rx/concat installed (unconfirmed))
+
+                  (some? (:deleted-at project))
+                  (rx/concat installed (on-error))
+
+                  :else
+                  (rx/concat installed (on-success restored-ids))))))))))
+
 (defn- restore-files
-  [{:keys [team-id ids on-success on-error]}]
+  [{:keys [team-id ids on-success on-error project-id]}]
   (assert (uuid? team-id))
   (assert (set? ids))
   (assert (every? uuid? ids))
@@ -1039,20 +1089,21 @@
                  (rx/filter sse/end-of-stream?)
                  (rx/map sse/get-payload)
                  (rx/mapcat (fn [restored-ids]
-                              (rx/concat
-                               (rx/of (dcm/clear-progress)
-                                      (fetch-projects team-id)
-                                      (fetch-deleted-files team-id)
-                                      (fetch-projects team-id))
-                               (if (seq restored-ids)
-                                 (on-success restored-ids)
-                                 (on-error)))))
+                              (rx/merge
+                               (rx/of (dcm/clear-progress))
+                               (refresh-restore-deleted-files team-id)
+                               (if (and project-id (empty? restored-ids))
+                                 (restore-project-status team-id project-id restored-ids
+                                                         on-success on-error)
+                                 (rx/merge
+                                  (refresh-restore-projects team-id)
+                                  (if (seq restored-ids)
+                                    (on-success restored-ids)
+                                    (on-error)))))))
                  (rx/catch (fn [_]
                              (rx/concat
                               (rx/of (dcm/clear-progress))
                               (on-error))))))))))))
-
-
 
 (defn restore-files-immediately
   [{:keys [team-id ids]}]
@@ -1121,6 +1172,7 @@
                  :num-files (count ids)})
                (restore-files
                 {:team-id team-id
+                 :project-id id
                  :ids ids
                  :on-success on-success
                  :on-error on-error}))))))

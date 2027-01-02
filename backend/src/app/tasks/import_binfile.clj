@@ -5,8 +5,22 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.import-binfile
-  "The `:import-binfile` job imports a resource or an owned upload session
-  into the project frozen in its params."
+  "Import a package submitted through `create-import-binfile-job`.
+  Check the job owner, assemble the owner's upload into a temporary file
+  and consume the session in a separate transaction before parsing. Detect
+  the format if omitted, check that it is enabled and save the version
+  and available v3 manifest fields for audit.
+
+  Lock the destination project, recheck edit permission and verify that
+  the project still belongs to the recorded team when supplied. Run the
+  v1 or v3 importer with the requested names and progress reporting.
+  Validate the new file IDs and any library resolution, check the attempt
+  and update the project timestamp before committing the files.
+
+  Emit `create-file` events after that commit. The terminal hook records
+  the import outcome separately, so a later failure cannot undo the files.
+  Neither the consumed upload nor the import is safe to replay. Remove the
+  temporary input on exit, including preparation failures."
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
@@ -16,9 +30,10 @@
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.common.time :as ct]
+   [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.features.file-lifecycle :as lifecycle]
    [app.jobs :as jobs]
-   [app.jobs.storage :as js]
    [app.loggers.audit :as audit]
    [app.loggers.webhooks :as-alias webhooks]
    [app.metrics :as mtx]
@@ -27,20 +42,21 @@
    [app.rpc.commands.projects :as projects]
    [app.rpc.commands.teams :as teams]
    [app.storage :as sto]
+   [app.worker :as-alias wrk]
    [datoteka.fs :as fs]
    [integrant.core :as ig]))
 
 (def schema:params
-  "Business params of an import: where the package goes, its name, the
-  optional format version, upload session and manifest metadata kept for audit.
-  Legacy jobs carry their input in the job resource instead."
+  "An import requires an upload session ID, a project and a name. The
+  worker detects the version when absent and records manifest metadata
+  for audit. Older jobs may lack the destination team ID."
   [:map {:title "import-binfile-params" :closed true}
    [:project-id   ::sm/uuid]
    [:team-id      {:optional true} ::sm/uuid]
    [:name         [:or [:string {:max 250}]
                    [:map-of ::sm/uuid [:string {:max 250}]]]]
    [:version      {:optional true} [:enum 1 3]]
-   [:upload-id    {:optional true} ::sm/uuid]
+   [:upload-id    ::sm/uuid]
    [:generated-by {:optional true} [:maybe ::sm/text]]
    [:referer      {:optional true} [:maybe ::sm/text]]])
 
@@ -112,6 +128,18 @@
                :type :validation
                :code :invalid-result))
 
+(defn- check-job-owner
+  "Reject a detached job before consuming its upload. This is a point-in-time
+  check, not a profile lock: the job can still lose its owner during import,
+  in which case completion cannot publish the result."
+  [cfg {:keys [id profile-id]}]
+  ;; The foreign key guarantees the profile exists while it is associated.
+  (when-not (and (uuid? profile-id)
+                 (= profile-id
+                    (jobs/get-job-owner-id cfg id)))
+    (ex/raise :type :not-found :code :job-owner-unavailable
+              ::wrk/non-retryable true)))
+
 (defn- touch-project
   "Mark the destination project as modified.
 
@@ -119,60 +147,53 @@
   project on an update, so a project that just received files keeps its
   old date and stays where it was in the list."
   [cfg project-id]
-  (db/update! cfg :project
-              {:modified-at (ct/now)}
-              {:id project-id}
-              {::db/return-keys false}))
+  (lifecycle/update-project-modified-at cfg project-id (ct/now)))
+
+(defn- import-package
+  "Select the reader for the version accepted during preparation. Reject
+  unsupported versions rather than interpreting them as legacy packages."
+  [cfg version]
+  (case (int version)
+    1 (bf.v1/import-files! cfg)
+    3 (bf.v3/import-files! cfg)
+    (ex/raise :type :validation
+              :code :unsupported-version
+              :hint "unsupported binfile version"
+              :version version)))
 
 (defn- import-files
-  "Run the core inside a transaction, so a cancellation detected between
-  units rolls the whole import back, and check the result against its
-  schema inside that same transaction: a result the contract does not
-  accept rolls the import back instead of leaving half of a file
-  imported."
+  "Hold the destination project lock from permission and team checks
+  through insertion so a concurrent move cannot redirect the import.
+  Validate the result and protect the attempt in the caller's transaction:
+  a detected cancellation or invalid result must roll back the file writes
+  rather than leave files the caller cannot identify."
   [cfg context params input]
-  (let [profile-id (:profile-id context)
-        project-id (:project-id params)]
-    (db/tx-run! cfg (fn [tx-cfg]
-                      (let [project (projects/get-project-for-update tx-cfg project-id)
-                            _       (bfj/check-active tx-cfg context)
-                            _       (projects/check-edition-permissions! tx-cfg profile-id project-id)
-                            team    (teams/get-team tx-cfg :profile-id profile-id
-                                                    :project-id project-id)
-                            version (or (:version params)
-                                        (case (bfc/parse-file-format input)
-                                          :binfile-v3 3
-                                          1))]
-                        (when (and (:team-id params)
-                                   (not= (:team-id params) (:team-id project)))
-                          (ex/raise :type :validation
-                                    :code :import-team-changed
-                                    :hint "the destination project changed teams"))
-                        (bfc/check-import-version version)
-                        ;; the core joins this transaction: it is the one
-                        ;; that decides whether the whole import is kept or
-                        ;; rolled back
-                        (-> (bfc/import-cfg tx-cfg {:profile-id profile-id
-                                                    :project-id project-id
-                                                    :team       team
-                                                    :name       (:name params)
-                                                    :input      input})
-                            (bfj/check-active context)
-                            (bfj/run context
-                                     (fn [cfg]
-                                       (let [result (case (int version)
-                                                      1 (bf.v1/import-files! cfg)
-                                                      3 (bf.v3/import-files! cfg)
-                                                      (ex/raise :type :validation
-                                                                :code :unsupported-version
-                                                                :hint "unsupported binfile version"
-                                                                :version version))]
-                                         (touch-project cfg project-id)
-                                         result)))
-                            (assoc :name (:name params))
-                            (assoc :version version)
-                            (check-result)
-                            (as-> result {:team team :result result})))))))
+  (let [job-id     (:id context)
+        profile-id (:profile-id context)
+        project-id (:project-id params)
+        project    (projects/get-project-for-update cfg project-id)
+        _          (when job-id (bfj/check-active cfg context))
+        _          (projects/check-edition-permissions! cfg profile-id project-id)
+        team       (teams/get-team cfg :profile-id profile-id :project-id project-id)]
+    (bfc/check-import-team (:team-id params) (:team-id project))
+    (let [version    (:version params)
+          import-cfg (bfc/import-cfg cfg {:profile-id profile-id
+                                          :project-id project-id
+                                          :team       team
+                                          :name       (:name params)
+                                          :input      input})
+          run        #(import-package % version)
+          result     (if job-id
+                       (bfj/run (bfj/check-active import-cfg context) context run)
+                       (run import-cfg))
+          result     (-> result
+                         (assoc :name (:name params) :version version)
+                         (check-result))]
+      ;; Leave the job row available for lease renewal while the reader runs.
+      (when job-id
+        (jobs/protect-attempt cfg job-id))
+      (touch-project cfg project-id)
+      {:team team :result result})))
 
 (defn- submit-import-event
   "Submit the `import-binfile` audit event with the outcome of the job.
@@ -196,14 +217,15 @@
                    (assoc :file-ids file-ids :file-count (count file-ids)))]
     (audit/submit cfg {:type             "command"
                        :name             "import-binfile"
-                       :profile-id       (:profile-id job)
+                       :profile-id       (or (:profile-id job) uuid/zero)
                        :props            (d/without-nils props)
                        :context          {:triggered-by "import-binfile-job"}
                        ::webhooks/event? true})))
 
 (defn- submit-file-created-events
-  "The imported files get no event from their own command, so emit one per
-  file inside a single transaction, as the legacy RPC does."
+  "Import bypasses the file creation RPC. Emit its per-file events together
+  after the files commit, using the destination team from the import rather
+  than looking it up again after a possible project move."
   [cfg context team file-ids]
   (let [params {::rpc/profile-id (:profile-id context)}]
     (db/tx-run! cfg (fn [cfg]
@@ -214,30 +236,72 @@
 (def ^:private valid-audit-text?
   (sm/validator [::sm/text {:max 250}]))
 
+(def ^:private sql:merge-job-metadata
+  "Preserve submission parameters while recording discoveries for
+  terminal audit, even if the import later rolls back."
+  "UPDATE job SET params = params || ?::jsonb WHERE id = ?")
+
 (defn- persist-preparation
-  "Persist discovered audit fields only while the job is active. The
-  conditional update serializes with the terminal transition and hook."
+  "Merge discovered fields into the stored params so the terminal audit
+  hook can read them even if parsing later fails. Commit independently of
+  file creation, but never let a stale attempt overwrite job metadata."
   [cfg context metadata]
-  (let [updated (db/exec-one! (::db/pool cfg)
-                              ["UPDATE job SET params = params || ?::jsonb
-                                 WHERE id = ? AND status IN ('new', 'scheduled', 'running', 'retry')
-                                 RETURNING id"
-                               (db/json metadata) (:id context)])]
-    (when-not updated
-      (bfj/check-active (db/own-transaction cfg) context))))
+  (when-let [job-id (:id context)]
+    (db/tx-run! (db/own-transaction cfg)
+                (fn [tx-cfg]
+                  (jobs/protect-attempt tx-cfg job-id)
+                  (db/exec-one! tx-cfg
+                                [sql:merge-job-metadata (db/json metadata) job-id])))
+    nil))
 
 (defn- prepare-upload
+  "Return the assembled path and enriched params. Consume the owned upload
+  only after assembly and an attempt check. Record the accepted version
+  before reading the manifest so even a rejected manifest has a version
+  for audit. On failure remove the temporary file here: the caller has
+  not yet received its path."
   [cfg context params]
-  (let [check (fn []
-                (bfj/check-active (db/own-transaction cfg) context)
-                (jobs/heartbeat cfg :job-id (:id context)))
-        path  (volatile! nil)]
+  (let [job-id      (:id context)
+        profile-id  (:profile-id context)
+        upload-id   (:upload-id params)
+        check       #(when job-id (bfj/check-active cfg context))
+        signal      #(when job-id (jobs/heartbeat cfg :job-id job-id))
+        first-chunk (volatile! true)
+        on-chunk    (fn []
+                      (check)
+                      ;; Only a previous completed read counts as progress.
+                      (if @first-chunk
+                        (vreset! first-chunk false)
+                        (signal)))
+        _           (check)
+        chunks      (db/tx-run! cfg media/validate-upload-session profile-id upload-id)
+        input       (try
+                      (:path (media/assemble-upload-chunks cfg chunks on-chunk))
+                      (catch Exception cause
+                        (ex/rethrow-interruption cause)
+                        ;; Cancellation can retire the upload during a read.
+                        (check)
+                        (throw cause)))]
     (try
-      (check)
-      (let [input    (:path (db/tx-run! cfg media/assemble-chunks
-                                        (:profile-id context) (:upload-id params)
-                                        check #(vreset! path %)))
-            _        (check)
+      (try
+        (db/tx-run! cfg
+                    (fn [{:keys [::db/conn] :as tx-cfg}]
+                      ;; Terminal transitions also lock the upload before the job.
+                      (when-not (= chunks (media/validate-upload-session tx-cfg profile-id upload-id))
+                        (ex/raise :type :validation :code :upload-session-changed
+                                  :hint "upload chunks changed during assembly"))
+                      (when job-id
+                        (jobs/protect-attempt tx-cfg job-id))
+                      (media/consume-upload-session conn profile-id upload-id)))
+        (catch clojure.lang.ExceptionInfo cause
+          ;; Cancellation can remove the session during the last successful
+          ;; read. Check the attempt only after the session transaction ends.
+          (let [{:keys [code table]} (ex-data cause)]
+            (when (and (= :object-not-found code) (= :upload-session table))
+              (check)))
+          (throw cause)))
+      (let [_        (check)
+            _        (signal)
             version  (try
                        (or (:version params)
                            (case (bfc/parse-file-format input)
@@ -251,6 +315,7 @@
             _        (bfc/check-import-version version)
             _        (persist-preparation cfg context {:version version})
             _        (check)
+            _        (signal)
             manifest (when (= version 3)
                        (try
                          (bf.v3/get-manifest cfg input)
@@ -281,39 +346,29 @@
         (persist-preparation cfg context metadata)
         [input (merge params metadata)])
       (catch Throwable cause
-        (when (and @path (fs/exists? @path))
-          (fs/delete @path))
+        (fs/delete input)
         (throw cause)))))
 
-(defn execute-import
-  "Plain handler, importable and testable without integrant.
-
-  The edition permission is checked again here, and not only when the job
-  was created: it can be revoked while the job waits in its queue. The
-  substrate checks the result again when the job is completed, which is
-  the only net for a job that does not validate its own result.
-
-  A completed import submits a `create-file` event per file it created.
-  The terminal hook submits the import outcome.
-
-  A legacy resource is released after the run. An upload session is
-  consumed in a separate transaction before parsing; its chunks remain
-  eligible for the normal upload GC. Both paths delete the local copy."
+(defn execute
+  "Return the validated import result after recording file creation events.
+  Upload consumption commits before parsing, and file creation commits
+  before those events. A failure here can therefore leave a consumed
+  upload or even committed files; retrying the whole handler is unsafe.
+  Always discard the local copy and leave chunk reclamation to upload GC."
   [cfg context params]
-  (let [[input params] (if (:upload-id params)
-                         (prepare-upload cfg context params)
-                         [(js/load-input cfg context) params])]
-
+  (let [cfg            (db/own-transaction cfg)
+        _              (when (:id context) (check-job-owner cfg context))
+        [input params] (prepare-upload cfg context params)]
     (try
-      (let [{:keys [team result]} (import-files cfg context params input)]
-
+      (let [{:keys [team result]}
+            (db/tx-run! cfg
+                        (fn [tx-cfg]
+                          (bfc/set-transaction-idle-timeout tx-cfg)
+                          (import-files tx-cfg context params input)))]
         (submit-file-created-events cfg context team (:file-ids result))
         result)
-
       (finally
-        (fs/delete input)
-        (when-not (:upload-id params)
-          (js/release-input cfg context))))))
+        (fs/delete input)))))
 
 (defmethod ig/assert-key ::job-def
   [_ params]
@@ -325,10 +380,9 @@
   [_ cfg]
   {::jobs/name          :import-binfile
    ::jobs/family        :import
-   ::jobs/resource-role :input
    ::jobs/schema        schema:params
    ::jobs/handler       (fn [context params]
-                          (execute-import cfg context params))
+                          (execute cfg context params))
    ::jobs/on-terminal   submit-import-event
    ::jobs/decoder       (sm/decoder schema:params sm/json-transformer)
    ::jobs/validator     (sm/validator schema:params)

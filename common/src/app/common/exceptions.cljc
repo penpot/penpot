@@ -114,6 +114,12 @@
          (when-let [cause (ex-cause cause)]
            (recur cause))))))
 
+#?(:clj
+   (defn rethrow-interruption
+     [cause]
+     (when-let [interrupted (instance? InterruptedException cause)]
+       (throw interrupted))))
+
 #?(:cljs
    (defonce ^:private handled-causes (js/WeakSet.)))
 

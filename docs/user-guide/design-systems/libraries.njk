@@ -37,10 +37,15 @@ desc: Use Penpot's libraries for reusable design elements! Learn to create, mana
 
 <h4>Unpublish a shared library</h4>
 <p>You can unpublish any library anytime the same way you can publish it, both from the file menu and the libraries panel.</p>
-<p>Unpublishing a library will disconnect it from the files where it was connected. The assets that have already been used in other files will remain, but no longer linked with the now unpublished library.</p>
+<p>Unpublishing a library disconnects it from all files that use it. Penpot does not copy the library’s assets into those files, so designs that use them may change. Publishing the library again does not restore those connections.</p>
+
+<h4>Connecting a library</h4>
+<p>If Penpot connects a library but cannot reload the list of libraries, it shows a warning. You can keep editing. Reopen the file to reload the list without connecting the library again.</p>
 
 <h4>Library updates</h4>
 <p>Open the <strong>Updates</strong> tab in the Libraries panel and choose <strong>Update</strong> for the library you want to sync.</p>
+<p>If Penpot cannot load a library, it skips that library when you accept updates. You can still update the other libraries without losing links to assets in the unavailable one.</p>
+<p>If Penpot confirms that a library is in the trash but cannot reload its contents, it keeps your local changes. You cannot edit the library or open its main file from the workspace.</p>
 <p>If someone restores a connected library while your file is open, Penpot can offer an update even if the restored version no longer contains a color or typography your file uses. When you choose <strong>Update</strong>, Penpot removes the link to the missing asset and keeps its value on the layer.</p>
 <figure>
   <img src="/img/libraries/libraries-updates.webp" alt="Update libraries">
@@ -83,7 +88,7 @@ desc: Use Penpot's libraries for reusable design elements! Learn to create, mana
 <figure>
   <img src="/img/libraries/libraries-tokens-source.webp" alt="This file tab of the Libraries modal with a connected library set as tokens source">
 </figure>
-<p>The button only appears for libraries that have tokens of their own. A library that already uses tokens from another library cannot be a tokens source.</p>
+<p>The button only appears for libraries that have loaded since you opened or reloaded the file, have tokens of their own and are not in the trash. A library that already uses tokens from another library cannot be a tokens source.</p>
 <p>You can also change the source from the top of the <strong>Tokens</strong> tab, which shows <strong>Source:</strong> followed by <strong>This file</strong> or the library name. In the <strong>Assets</strong> tab, a tokens icon marks the library that is the current source.</p>
 
 <h5>What you can do with library tokens</h5>
@@ -94,8 +99,11 @@ desc: Use Penpot's libraries for reusable design elements! Learn to create, mana
 </ul>
 
 <h5>How changes reach your file</h5>
+<p>If Penpot cannot load the library when you open or reload your file, it keeps the selected tokens source and the values in your file. It does not apply library values from a previous session.</p>
 <p>Token changes in the library reach the files that use it right away. You do not need to accept them in <strong>Updates</strong>, which only lists components, colors and typographies. When sets or themes are added, removed or renamed in the library, Penpot shows a notice in the file.</p>
 <p class="advice">If a token applied in your file is renamed or deleted in the library, the layer keeps its value but the token appears as missing. Apply the new token again.</p>
 
 <h5>Switching back to the file's own tokens</h5>
-<p>Click <strong>Set as tokens source</strong> on the <strong>File library</strong> row. The file's own tokens were kept while the library was the source, so they come back. Tokens applied from the library appear as missing unless the file has tokens with the same names. Disconnecting a library that is the tokens source also switches the file back to its own tokens.</p>
+<p>You can switch back to local tokens even if the library fails to load. Undo, Redo and History leave the file unchanged if a step would select a library that is unavailable or in the trash.</p>
+<p>Click <strong>Set as tokens source</strong> on the <strong>File library</strong> row to switch to the file's own tokens and apply their values. Tokens applied from the library appear as missing unless the file has tokens with the same names.</p>
+<p>When you disconnect the tokens source, the file switches back to its own tokens, even if another library still links to that source. Layers that use tokens may change appearance.</p>

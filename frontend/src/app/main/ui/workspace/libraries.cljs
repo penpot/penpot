@@ -19,6 +19,7 @@
    [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.data.dashboard :as dd]
+   [app.main.data.helpers :as dsh]
    [app.main.data.modal :as modal]
    [app.main.data.notifications :as ntf]
    [app.main.data.team :as dtm]
@@ -51,6 +52,7 @@
    [app.util.strings :refer [matches-search]]
    [beicon.v2.core :as rx]
    [cuerdas.core :as str]
+   [okulary.core :as l]
    [rumext.v2 :as mf]))
 
 (defn- get-library-summary
@@ -783,10 +785,14 @@
              :else
              (tr "workspace.libraries.no-matches-for" search-term))]))]]))
 
+(def ^:private ref:opening
+  (l/derived #(select-keys % [:current-file-id :workspace-load-id]) st/state))
+
 (mf/defc file-tab*
   {::mf/private true}
   [{:keys [is-shared linked-libraries shared-libraries on-change-tab]}]
   (let [file-id        (mf/use-ctx ctx/current-file-id)
+        opening        (mf/deref ref:opening)
 
         ;; The summary of the current/local library
         ;; NOTE: we only need a snapshot of current library
@@ -969,7 +975,9 @@
                             :typography "body-medium"}
                   (tr "workspace.libraries.tokens-source")])
                (if (contains? cf/flags :token-lib-sync)
-                 (when (and (cfo/tokens-provider? (:data library))
+                 (when (and (dsh/installed-library? opening library)
+                            (dwl/live-library? library)
+                            (cfo/tokens-provider? (:data library))
                             (not (cfo/effective-tokens-source? local-library id)))
                    [:> button* {:variant "secondary"
                                 :type "button"
@@ -1063,6 +1071,7 @@
   (let [summary?*  (mf/use-state true)
         summary?   (deref summary?*)
         updating?  (mf/deref refs/updating-library)
+        opening    (mf/deref ref:opening)
 
         ;; NOTE: we don't want to react on file changes, we just want
         ;; a snapshot of file on the momento of open the dialog
@@ -1073,8 +1082,9 @@
          (fn []
            (reset! summary?* false)))
 
-        libs-assets (mf/with-memo [files file-data libraries summary?*]
+        libs-assets (mf/with-memo [files file-data libraries opening summary?*]
                       (->> (vals libraries)
+                           (filter #(dsh/installed-library? opening %))
                            (keep #(extract-assets files file-data % summary?))))
 
         update         (mf/use-fn

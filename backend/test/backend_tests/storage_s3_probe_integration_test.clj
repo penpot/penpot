@@ -15,7 +15,6 @@
    [app.storage.s3 :as s3]
    [app.storage.tmp :as tmp]
    [app.tasks.export-binfile :as export]
-   [app.worker.dispatcher :as dispatcher]
    [backend-tests.binfile-test :as bt]
    [backend-tests.helpers :as th]
    [backend-tests.tasks.binfile-jobs-integration-test :as job-test]
@@ -205,12 +204,10 @@
             out        (#'job-test/create-export-binfile-job profile (::bfc/file-ids cfg))
             job-id     (get-in out [:result :id])
             count-before (count (th/db-exec! ["SELECT id FROM storage_object"]))
-            runner     (#'job-test/runner-cfg "binfile")
-            handler    (fn [context params] (export/execute-export cfg context params))
-            runner     (assoc-in runner [::jobs/defs :export-binfile ::jobs/handler] handler)]
+            handler    (fn [context params] (export/execute cfg context params))]
         (t/is (th/success? out))
-        (dispatcher/run-batch (#'job-test/dispatcher-cfg))
-        (#'job-test/run-one runner)
+        (binding [th/*system* (assoc-in th/*system* [::jobs/defs :export-binfile ::jobs/handler] handler)]
+          (th/run-binfile-jobs [job-id]))
         (let [row (#'job-test/job-row job-id)]
           (t/is (= "failed" (:status row)))
           (t/is (nil? (:resource-id row)))

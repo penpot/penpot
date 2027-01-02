@@ -21,6 +21,7 @@
    [app.rpc.commands.teams :as teams]
    [app.rpc.cond :as-alias cond]
    [app.rpc.doc :as-alias doc]
+   [app.rpc.helpers :as rph]
    [app.rpc.permissions :as perms]
    [app.util.services :as sv]
    [cuerdas.core :as str]))
@@ -157,6 +158,30 @@
               (recur (if live? (conj seen comp-id) seen)
                      (into pending' extra)))))))))
 
+(defn get-share-link-scope
+  "Filter file and libraries to the content exposed by a share-link bundle.
+  The caller must authorize the source and supply its current dependencies.
+  Realization can cross excluded pages to resolve component references."
+  [cfg file libs pages]
+  (let [realized (fdata/realize-pointers cfg file)
+        file     (-> file
+                     (update :data remove-not-allowed-pages pages)
+                     (assoc-in [:data :components]
+                               (select-keys (get-in realized [:data :components])
+                                            (referenced-component-ids realized pages)))
+                     (update :data select-keys view-only-data-keys))
+        allowed  (-> realized
+                     (update :data remove-not-allowed-pages pages)
+                     (assoc-in [:data :components] (get-in file [:data :components])))
+        libs     (mapv (fn [lib]
+                         (update-in (fdata/realize-pointers cfg lib)
+                                    [:data :components]
+                                    #(into {} (remove (comp :deleted val)) %)))
+                       libs)
+        used     (collect-used-library-components (:data allowed) (d/index-by :id libs))]
+    {:file file
+     :libraries (mapv #(trim-library-data used %) libs)}))
+
 (defn obfuscate-email
   "Obfuscate the `email` for share-link members so the viewer only sees a
    partially redacted address. Accepts any string shape (including nil,
@@ -188,7 +213,7 @@
   [{:keys [::db/conn] :as cfg} {:keys [profile-id file-id share-id ::perms] :as params}]
   (let [;; The storage pointer is internal bookkeeping: this bundle is an RPC
         ;; response and must not expose it.
-        file    (-> (bfc/get-file cfg file-id)
+        file    (-> (bfc/get-file cfg file-id :read-only? true)
                     (bfc/file->response))
 
         project (db/get conn :project
@@ -198,9 +223,10 @@
         team    (-> (db/get conn :team {:id (:team-id project)})
                     (teams/decode-row))
 
+        share-link? (= :share-link (:type perms))
+
         members    (cond->> (teams/get-team-members conn (:team-id project))
-                     (= :share-link (:type perms))
-                     (mapv anonymize-member))
+                     share-link? (mapv anonymize-member))
 
         member-ids (into #{} (map :id) members)
 
@@ -210,59 +236,41 @@
                     (cfeat/check-client-features! (:features params))
                     (cfeat/check-file-features! (:features file)))
 
-        ;; The share-link bundle carries the primary file's components
-        ;; too: reuse the realization the library trim already needs and
-        ;; keep the emitted map inline. The walk may cross onto excluded
-        ;; pages (a retained component's subtree can live there), so the
-        ;; whole file is realized on each share-link bundle request.
-        ;; Pointer-map is operator-enabled and not active in production;
-        ;; revisit if it ships.
-        realized-data
-        (when (= :share-link (:type perms))
-          (fdata/realize-pointers cfg file))
-
-        file    (cond-> file
-                  (= :share-link (:type perms))
-                  (-> (update :data remove-not-allowed-pages (:pages perms))
-                      (assoc-in [:data :components]
-                                (select-keys (:components (:data realized-data))
-                                             (referenced-component-ids realized-data (:pages perms))))))
-
-        ;; The tokens of the out of date shapes and the page names
-        [tokens page-names]
-        (let [data   (:data (fdata/realize-pointers cfg file))
-              names  (d/update-vals (:pages-index data) :name)
-              tokens (when (bfc/token-values? file)
-                       (let [lib (bfc/get-tokens-source-lib cfg data)]
-                         (if (= :share-link (:type perms))
-                           (cfo/get-pages-tokens data lib (vals (:pages-index data)))
-                           (cfo/get-active-tokens data lib))))]
-          [tokens names])
-
-        file    (update file :data select-keys view-only-data-keys)
-
-        libs    (->> (bfc/get-file-libraries conn file-id)
+        libs    (->> (bfc/get-file-library-dependencies cfg file-id)
                      (mapv (fn [{:keys [id] :as lib}]
-                             (-> (merge lib (bfc/get-file cfg id))
+                             (-> (merge lib (bfc/get-file cfg id :read-only? true :include-deleted? true))
+                                 (assoc :deleted-at (:deleted-at lib))
                                  (bfc/file->response)))))
 
         ;; A share link never grants pages of a linked library, so trim
         ;; each library to the components the emitted bundle references:
         ;; pages are scoped to the link and the components map already
         ;; dropped deleted components, so neither of them seeds library
-        ;; references. The pages must come from the realized file, not
-        ;; from `file`: lazy pointer-mapped pages only load in their own
-        ;; loader. Membership bundles keep the full libraries.
-        libs    (if (= :share-link (:type perms))
-                  (let [allowed-data (-> realized-data
-                                         (update :data remove-not-allowed-pages (:pages perms))
-                                         (assoc-in [:data :components]
-                                                   (get-in file [:data :components])))
-                        libs'        (mapv #(fdata/realize-pointers cfg %) libs)
-                        libs-by-id   (d/index-by :id libs')
-                        used         (collect-used-library-components (:data allowed-data) libs-by-id)]
-                    (mapv #(trim-library-data used %) libs'))
-                  libs)
+        ;; references. Membership bundles keep the full libraries.
+        scope   (if share-link?
+                  (get-share-link-scope cfg file libs (:pages perms))
+                  {:file (update file :data select-keys view-only-data-keys)
+                   :libraries libs})
+
+        ;; Use the scoped pages and the same dependency snapshot as the
+        ;; bundle. The untrimmed data supplies activation and definitions,
+        ;; but only a share link's permitted pages can select tokens.
+        [tokens page-names]
+        (fdata/with-pointers cfg
+          (let [data   (:data file)
+                pages  (get-in scope [:file :data :pages-index])
+                names  (d/update-vals pages :name)
+                tokens (when (bfc/token-values? file)
+                         (let [source-id (cfo/get-tokens-source data)
+                               lib       (if (or (nil? source-id) (= source-id file-id))
+                                           (cfo/get-tokens-lib data)
+                                           (some-> (d/seek #(= source-id (:id %)) libs)
+                                                   :data
+                                                   cfo/get-tokens-lib))]
+                           (if share-link?
+                             (cfo/get-pages-tokens data lib (vals pages))
+                             (cfo/get-active-tokens data lib))))]
+            [tokens names]))
 
         decode-link
         (fn [row]
@@ -282,7 +290,7 @@
         ;; membership path only callers with edit permission receive the
         ;; share-link list the share-management UI needs; read-only
         ;; members get an empty vector.
-        links   (if (= :share-link (:type perms))
+        links   (if share-link?
                   (if-some [row (db/get* conn :share-link {:id share-id :file-id file-id})]
                     [(decode-link row)]
                     [])
@@ -301,8 +309,8 @@
      :page-names page-names
      :project project
      :share-links links
-     :libraries libs
-     :file file
+     :libraries (:libraries scope)
+     :file (:file scope)
      :team (assoc team :permissions perms)
      :permissions perms}))
 
@@ -316,19 +324,16 @@
   {::rpc/auth false
    ::doc/added "1.17"
    ::sm/params schema:get-view-only-bundle}
-  [system {:keys [::rpc/profile-id file-id share-id] :as params}]
-  (db/run! system
-           (fn [system]
-             (let [perms  (perms/get-file-read-permissions system profile-id file-id share-id)
-                   params (-> params
-                              (assoc ::perms perms)
-                              (assoc :profile-id profile-id))]
+  [cfg {:keys [::rpc/profile-id file-id share-id] :as params}]
+  (db/tx-run! (assoc cfg ::db/read-only true ::db/isolation :repeatable-read)
+              (fn [cfg]
+                (let [perms  (perms/get-file-read-permissions cfg profile-id file-id share-id)
+                      params (assoc params ::perms perms :profile-id profile-id)]
 
-               ;; When we have neither profile nor share, we just return a not
-               ;; found response to the user.
-               (when-not perms
-                 (ex/raise :type :not-found
-                           :code :object-not-found
-                           :hint "object not found"))
+                  (when-not perms
+                    (ex/raise :type :not-found
+                              :code :object-not-found
+                              :hint "object not found"))
 
-               (get-view-only-bundle system params)))))
+                  (-> (get-view-only-bundle cfg params)
+                      (rph/with-header "cache-control" "no-store"))))))

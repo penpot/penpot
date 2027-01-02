@@ -18,14 +18,10 @@
   which makes the object unreadable from birth, so the retention of the
   artifact is the retention of its job."
   (:require
-   [app.common.exceptions :as ex]
-   [app.common.logging :as l]
    [app.common.time :as ct]
    [app.common.uri :as u]
    [app.config :as cf]
-   [app.db :as db]
-   [app.storage :as sto]
-   [app.storage.tmp :as tmp]))
+   [app.storage :as sto]))
 
 (defn- resource-uri
   "The url a user downloads the artifact from. A string, because the
@@ -51,8 +47,7 @@
   - `:public-uri` the base for the download URI, captured when the job was
                   created (nil keeps the canonical base)
 
-  `profile-id` is the owner of the object: the profile that owns the job,
-  for both the package a job consumes and the artifact it produces.
+  `profile-id` identifies the job owner, who can download the artifact.
 
   The object is marked as touched right away, so an artifact that no job
   row ever references (a crash between the upload and the completion) is
@@ -73,88 +68,3 @@
      :filename     filename
      :mtype        mtype
      :size         (:size object)}))
-
-(defn- check-input
-  "The object a job consumes must exist, be a job resource and belong to
-  the profile that owns the job. Raises `:not-found` otherwise: a handler
-  never reads another profile's package."
-  [context object]
-  (when (or (nil? object)
-            (not= sto/job-resource-bucket (:bucket (meta object)))
-            (not= (:profile-id context) (:profile-id (meta object))))
-    (ex/raise :type :not-found
-              :code :job-resource-not-found
-              :hint "the input of the job is not available"
-              :job-id (:id context)
-              :resource-id (:resource-id context)))
-  object)
-
-(defn load-input
-  "Download the package a job consumes to a local temporary file and
-  return its path, ready for the binfile reader.
-
-  An object that was released or expired is already invisible to
-  `sto/get-object`, so it lands in the same `:not-found` as a missing
-  one."
-  [cfg context]
-  (let [storage     (sto/resolve cfg)
-        resource-id (:resource-id context)
-        object      (check-input context
-                                 (when (uuid? resource-id)
-                                   (sto/get-object storage resource-id)))]
-    (if-let [input (sto/get-object-data storage object)]
-      (tmp/tempfile-from input)
-      (ex/raise :type :not-found
-                :code :job-resource-not-found
-                :hint "the input of the job is not readable"
-                :job-id (:id context)
-                :resource-id resource-id))))
-
-(defn release-resource
-  "Release a job resource.
-
-  The object is marked as deleted and, when it belongs to a job, the
-  row stops pointing at it in the same transaction: a row never
-  references an object that is already gone, and the foreign key is not
-  what ends up clearing the reference. A resource no job owns (the
-  package of a creation that never submitted) is released with a nil
-  job id, and then no row is touched at all.
-
-  Best effort: a failure is logged and never changes the terminal state
-  of the job, and releasing without a resource is a no-op. Returns true
-  when the object was marked as deleted or a stale reference was
-  cleared."
-  ([cfg resource-id]
-   (release-resource cfg resource-id nil))
-  ([cfg resource-id job-id]
-   (when (uuid? resource-id)
-     (try
-       (db/tx-run!
-        cfg
-        (fn [tx-cfg]
-          (let [storage  (sto/resolve tx-cfg ::db/reuse-conn true)
-                deleted? (sto/del-object! storage resource-id)
-                ;; the job no longer owns the package: the pointer goes with
-                ;; it, so clearing it does not depend on the object being
-                ;; physically deleted later
-                cleared? (when (some? job-id)
-                           (db/update! tx-cfg :job
-                                       {:resource-id nil :modified-at (ct/now)}
-                                       ["id = ? AND resource_id = ?"
-                                        job-id resource-id]
-                                       {::db/return-keys [:id]}))]
-            (or deleted? (some? cleared?)))))
-       (catch Throwable cause
-         (l/wrn :hint "unable to release the input of a job"
-                :job-id (str job-id)
-                :resource-id (str resource-id)
-                :cause cause)
-         false)))))
-
-(defn release-input
-  "Release the package a job consumed.
-
-  Delegates to `release-resource` with the id of the job: the object
-  and the pointer are dropped together. Best effort, like there."
-  [cfg context]
-  (release-resource cfg (:resource-id context) (:id context)))

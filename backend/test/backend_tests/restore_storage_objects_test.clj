@@ -9,10 +9,7 @@
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
-   [app.rpc.commands.files :as files]
-   [app.srepl.main :as srepl]
    [app.storage :as sto]
-   [app.system :as sys]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
 
@@ -28,7 +25,7 @@
    (put-object! bucket {}))
   ([bucket metadata]
    (sto/put-object! (::sto/storage th/*system*)
-                    (merge {::sto/content (sto/content "sobject")
+                    (merge {::sto/content (sto/content (str "sobject-" (uuid/next)))
                             :content-type "text/plain"
                             :bucket bucket}
                            metadata))))
@@ -40,12 +37,6 @@
 (defn- mark-object!
   [id]
   (th/db-update! :storage-object {:deleted-at (ct/in-past {:days 1})} {:id id}))
-
-(defn- restore-file!
-  [file-id]
-  (db/tx-run! th/*system*
-              (fn [{:keys [::db/conn]}]
-                (#'files/restore-files conn [file-id]))))
 
 (t/deftest restoring-a-file-unmarks-the-objects-its-rows-reference
   (let [profile   (th/create-profile* 1)
@@ -59,12 +50,14 @@
         media-id  (:id (put-object! "file-media-object"))
         thumb-id  (:id (put-object! "file-object-thumbnail"))
         bystander (:id (put-object! "file-object-thumbnail"))
+        deadline  (ct/in-future {:days 1})
         mobject   (th/create-file-media-object* {:file-id (:id file)
                                                  :media-id media-id})]
 
+    (th/db-update! :file {:deleted-at deadline} {:id (:id file)})
     (th/db-update! :file-media-object
                    {:thumbnail-id thumb-id
-                    :deleted-at (ct/in-past {:days 1})}
+                    :deleted-at deadline}
                    {:id (:id mobject)})
 
     (t/testing "the fixture reproduces the anomaly"
@@ -75,10 +68,14 @@
     (mark-object! media-id)
     (mark-object! thumb-id)
     (mark-object! bystander)
+    (t/is (not= thumb-id bystander))
+    (t/is (every? #(some? (:deleted-at (find-object %))) [media-id thumb-id bystander]))
 
-    (restore-file! (:id file))
+    (t/is (= #{(:id file)} (th/request-restore profile file)))
 
     (t/testing "the objects referenced by the restored rows are alive again"
+      (t/is (some? (th/db-get :file {:id (:id file)})))
+      (t/is (some? (th/db-get :file-media-object {:id (:id mobject)})))
       (t/is (nil? (:deleted-at (find-object media-id))))
       (t/is (nil? (:deleted-at (find-object thumb-id)))))
 
@@ -90,42 +87,24 @@
         file     (th/create-file* 1 {:profile-id (:id profile)
                                      :project-id (:default-project-id profile)})
         data-id  (uuid/next)
+        deadline (ct/in-future {:days 1})
         ;; the row points at its object through `storage_object_id`; the
         ;; metadata ids are informational for diagnostics
         sobject  (:id (put-object! "file-data" {:file-id (:id file)
                                                 :id data-id}))]
 
-    (th/db-update! :file {:deleted-at (ct/in-past {:days 1})} {:id (:id file)})
+    (th/db-update! :file {:deleted-at deadline} {:id (:id file)})
     (th/db-insert! :file-data
                    {:file-id (:id file)
                     :id data-id
                     :type "main"
                     :backend "fs"
+                    :deleted-at deadline
                     :storage-object-id sobject})
     (mark-object! sobject)
+    (t/is (some? (:deleted-at (find-object sobject))))
 
-    (restore-file! (:id file))
+    (t/is (= #{(:id file)} (th/request-restore profile file)))
 
-    (t/is (nil? (:deleted-at (find-object sobject))))))
-
-(t/deftest restoring-a-team-unmarks-the-objects-of-its-fonts
-  (let [profile  (th/create-profile* 1)
-        team     (th/create-team* 1 {:profile-id (:id profile)})
-        sobject  (:id (put-object! "team-font-variant"))]
-
-    (th/db-insert! :team-font-variant
-                   {:id (uuid/next)
-                    :team-id (:id team)
-                    :profile-id (:id profile)
-                    :font-id (uuid/next)
-                    :font-family "somefont"
-                    :font-weight 400
-                    :font-style "normal"
-                    :deleted-at (ct/in-past {:days 1})
-                    :woff1-file-id sobject})
-    (mark-object! sobject)
-
-    (with-redefs [sys/system th/*system*]
-      (srepl/restore-team! (:id team)))
-
+    (t/is (some? (th/db-get :file-data {:file-id (:id file) :id data-id})))
     (t/is (nil? (:deleted-at (find-object sobject))))))

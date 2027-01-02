@@ -8,6 +8,7 @@
   (:require
    [app.common.data :as d]
    [app.common.test-helpers.components :as cthc]
+   [app.common.test-helpers.compositions :as ctho]
    [app.common.test-helpers.files :as cthf]
    [app.common.test-helpers.ids-map :as cthi]
    [app.common.test-helpers.shapes :as cths]
@@ -771,3 +772,24 @@
           (t/is (= [[:switchVariant "The switch would create a component nesting loop"]] @errors))
           (done'))
         done))))
+
+(t/deftest update-main-rechecks-the-library-without-dispatching-a-write
+  (let [library (-> (cthf/sample-file :library :is-shared true)
+                    (ctho/add-simple-component :lib-c :lib-main :lib-child))
+        file    (-> (cthf/sample-file :file1)
+                    (cthc/instantiate-component :lib-c :copy :library library))
+        state   (atom {:current-file-id (:id file)
+                       :current-page-id (cthf/current-page-id file)
+                       :permissions {:can-edit true}
+                       :plugins {:flags {plugin-id {:throw-validation-errors true}}}
+                       :files {(:id file) file (:id library) library}})
+        events  (atom [])]
+    (with-redefs [st/state state
+                  st/emit! (mock/stub (fn [& emitted] (swap! events into emitted)))]
+      (let [^js copy (shape/shape-proxy plugin-id (:id file) (cthf/current-page-id file) (cthi/id :copy))]
+        (swap! state assoc-in [:files (:id library) :deleted-at] (js/Date.))
+        (t/is (thrown-with-msg? js/Error #"library is in the trash" (.updateMain copy)))
+        (t/is (empty? @events))
+        (swap! state update-in [:files (:id library)] dissoc :deleted-at)
+        (.updateMain copy)
+        (t/is (= [::dwl/update-component-sync] (mapv ptk/type @events)))))))

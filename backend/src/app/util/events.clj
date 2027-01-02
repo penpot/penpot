@@ -11,7 +11,7 @@
   The sink bound for the run decides how each event travels: a function
   is called inline, on the same thread, while a channel receives the
   event for a listener of its own. The jobs adapter binds a function
-  that turns taps into heartbeats, so an `:interrupt` it raises aborts
+  that turns taps into heartbeats, so an `InterruptedException` it raises aborts
   the run right there; the SSE stream binds a channel instead, and its
   listener writes what arrives to the response."
   (:refer-clojure :exclude [run!])
@@ -29,7 +29,7 @@
   With no sink bound nothing happens, so untracked runs pay a single
   nil check per event point. A function sink is called inline and any
   exception it raises propagates to the producer: that is how an
-  `:interrupt` from a heartbeat stops the run at its next event point.
+  `InterruptedException` from a heartbeat stops the run at its next event point.
   A channel sink receives the event for its listener instead."
   [type data]
   (when-let [sink *sink*]

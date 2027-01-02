@@ -78,7 +78,7 @@
 
 (mf/defc file-library-title*
   {::mf/private true}
-  [{:keys [is-open is-local file-id page-id file-name is-tokens-source]}]
+  [{:keys [is-open is-local is-marked-for-deletion file-id page-id file-name is-tokens-source]}]
   (let [router     (mf/deref refs/router)
         team-id    (mf/use-ctx ctx/current-team-id)
         url        (rt/resolve-uri router :workspace
@@ -121,7 +121,8 @@
                                                  [:> truncated-text* {:class (stl/css :special-title-text)
                                                                       :text file-name}]
                                                  tokens-source-icon]))}
-      (when-not ^boolean is-local
+      (when-not (or ^boolean is-local
+                    ^boolean is-marked-for-deletion)
         [:> tooltip* {:content (tr "workspace.assets.open-library")}
          [:a {:class (stl/css :file-link)
               :href url
@@ -265,6 +266,7 @@
         (when ^boolean show-components?
           [:> components-section*
            {:file-id file-id
+            :can-show-main (or is-local (dwl/live-library? file))
             :is-local is-local
             :components components
             :is-listing-thumbs listing-thumbs?
@@ -327,6 +329,7 @@
   (let [file-id      (:id file)
         file-name    (:name file)
         page-id      (dm/get-in file [:data :pages 0])
+        marked?      (not (dwl/live-library? file))
 
         library      (use-library-ref file-id)
 
@@ -400,6 +403,7 @@
        :file-name file-name
        :is-open open?
        :is-local is-local
+       :is-marked-for-deletion marked?
        :is-tokens-source is-tokens-source}]
 
      (when ^boolean open?

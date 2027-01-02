@@ -17,7 +17,7 @@
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.schema :as sm]
-   [app.common.time :as ct]
+   [app.common.time :as-alias ct]
    [app.config :as cf]
    [app.db :as db]
    [app.jobs :as jobs]
@@ -52,7 +52,7 @@
 
 (def ^:private schema:job-summary
   "What the caller gets when a job is created: enough to follow it, and
-  nothing about the work it will do."
+  nothing about the work it will do. Expiry is set at termination."
   [:map {:title "job-summary"}
    [:id ::sm/uuid]
    [:status ::sm/text]
@@ -88,19 +88,14 @@
 
 (defn- submit-job
   "Create the job row with what every user job shares: the queue its
-  job-def routes the heavy work to (`::jobs/queue-name`, `:binfile` when
-  the def says nothing), no automatic retry and the expiry of the ledger."
-  [cfg job-def name params profile-id & {:keys [resource-id]}]
-  (jobs/submit cfg (cond-> {::jobs/name        name
-                            ::jobs/params      params
-                            ::jobs/queue       (or (::jobs/queue-name job-def)
-                                                   :binfile)
-                            ::jobs/profile-id  profile-id
-                            ::jobs/max-retries 0
-                            ::jobs/expires-at  (ct/plus (ct/now)
-                                                        (cf/get-jobs-user-ttl))}
-                     (some? resource-id)
-                     (assoc ::jobs/resource-id resource-id))))
+  job-def routes the heavy work to (`::jobs/queue-name`, `:binfile-processing` when
+  the def says nothing) and no automatic retry."
+  [cfg job-def name params profile-id]
+  (jobs/submit cfg {::jobs/name        name
+                    ::jobs/params      params
+                    ::jobs/queue       (or (::jobs/queue-name job-def) :binfile-processing)
+                    ::jobs/profile-id  profile-id
+                    ::jobs/max-retries 0}))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; EXPORT
@@ -260,16 +255,17 @@
                 :code :job-not-found
                 :hint "the job does not exist or belongs to another profile"
                 :job-id job-id))
-    (cond-> {:id         (:id job)
-             :status     (jobs/get-user-status (:status job))
-             :name       (:name job)
-             :created-at (:created-at job)
-             :expires-at (:expires-at job)}
-      (some? (:result job))
-      (assoc :result (:result job))
+    (let [status (jobs/get-user-status (:status job))]
+      (cond-> {:id         (:id job)
+               :status     status
+               :name       (:name job)
+               :created-at (:created-at job)
+               :expires-at (:expires-at job)}
+        (some? (:result job))
+        (assoc :result (:result job))
 
-      (some? (:error job))
-      (assoc :error (jobs/decode-job-error (:error job))))))
+        (and (= "failed" status) (some? (:error job)))
+        (assoc :error (jobs/decode-job-error (:error job)))))))
 
 (sv/defmethod ::get-job
   "Read a job the caller created: its state and, once it is over, what it
@@ -302,11 +298,10 @@
   "Cancel a job the caller created, whether it is still waiting or
   already running.
 
-  A running job stops at its next beat and rolls its work back; a job
-  that already finished between the request and the update is answered
-  with the state it is in, never an error. Like every other command
-  here, a job of another profile is indistinguishable from one that does
-  not exist."
+  A running attempt stops at its next progress or ownership check.
+  Cancellation does not undo work the attempt already committed. If a job
+  finishes before the cancellation update, return its current state.
+  A job of another profile is indistinguishable from one that does not exist."
   {::doc/added "2.20"
    ::sm/params schema:cancel-job
    ::sm/result schema:job-summary}

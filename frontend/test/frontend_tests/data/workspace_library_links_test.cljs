@@ -86,7 +86,7 @@
         load-id   (uuid/next)
         libraries (mapv #(assoc % :library-link-id [load-id (uuid/next)]) libraries)]
     (ptk/emit! store #(assoc % :workspace-load-id load-id)
-               (dwl/libraries-fetched (:id file) load-id libraries))
+               (dwl/libraries-fetched (:id file) load-id libraries {}))
     {:store store
      :load-id load-id
      :link-ids (into {} (map (juxt :id :library-link-id)) libraries)}))
@@ -99,12 +99,14 @@
           calls (atom [])]
       (mock/with-mocks
         {rp/cmd! (rpc calls {:link-file-to-library [(:id dependency)]
+                             :get-file-libraries [{:id (:id library) :is-indirect false}
+                                                  {:id (:id dependency) :is-indirect true}]
                              :get-file #(rx/of (get by-id (:id %)))
                              :get-file-object-thumbnails {"thumbnail-id" "thumbnail-uri"}
                              :get-library-usage {:used-in 3}})}
         (fn [inner-done]
-          (let [store  (ths/setup-store file)
-                events (watch-events store)]
+          (let [{:keys [store]} (setup-linked-libraries file [])
+                events         (watch-events store)]
             (ths/run-store
              store inner-done
              [(merge-state {:shared-files {(:id library) {:library-summary {:variants [{} {}]}}}})
@@ -126,18 +128,21 @@
           calls (atom [])]
       (mock/with-mocks
         {rp/cmd! (rpc calls {:link-file-to-library [(:id dependency)]
+                             :get-file-libraries [{:id (:id library) :is-indirect false}
+                                                  {:id (:id dependency) :is-indirect true}]
                              :get-file #(rx/of library)
                              :get-file-object-thumbnails {}})}
         (fn [inner-done]
-          (ths/run-store
-           (ths/setup-store file {:libraries [dependency]}) inner-done
-           [(dwl/link-file-to-library (:id file) (:id library))]
-           (fn [_]
-             (t/is (= [(:id library)]
-                      (->> @calls
-                           (filter #(= :get-file (first %)))
-                           (map (comp :id second)))))
-             (t/is (not (contains? (commands calls) :get-library-usage))))))
+          (let [{:keys [store]} (setup-linked-libraries file [dependency])]
+            (ths/run-store
+             store inner-done
+             [(dwl/link-file-to-library (:id file) (:id library))]
+             (fn [_]
+               (t/is (= [(:id library)]
+                        (->> @calls
+                             (filter #(= :get-file (first %)))
+                             (map (comp :id second)))))
+               (t/is (not (contains? (commands calls) :get-library-usage)))))))
         done))))
 
 (t/deftest link-that-would-make-a-loop
@@ -188,7 +193,7 @@
       (t/is (= #{(:id library) (:id dependency)} (linked-to @store (:id file))))
       (ths/run-store
        store done
-       [(dwl/cleanup-unlinked-libraries (:id file) load-id link-ids [library])]
+       [(dwl/cleanup-unlinked-libraries (:id file) load-id link-ids {} [library])]
        (fn [state]
          (t/is (= #{(:id library)} (linked-to state (:id file)))))))))
 

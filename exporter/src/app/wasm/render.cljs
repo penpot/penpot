@@ -358,22 +358,22 @@
 
 (defn- provision-fallback-fonts!
   [scene]
-  (->> (scene-fallback-fonts scene)
-       (map (fn [{:keys [font-id weight style is-emoji is-fallback] :as font}]
-              (if-let [font-uuid (cfnt/gfont-id->uuid font-id)]
-                (->> (fetch-fallback-font-bytes font)
-                     (p/fmap (fn [buf]
-                               (if buf
-                                 (wasm/store-font! {:id (uuid/get-u32 font-uuid)
-                                                    :weight weight
-                                                    :style style
-                                                    :emoji? (boolean is-emoji)
-                                                    :fallback? (boolean is-fallback)}
-                                                   buf)
-                                 (l/warn :hint "wasm render: fallback font unavailable"
-                                         :font-id font-id)))))
-                (p/resolved nil))))
-       (p/all)))
+  (let [uploads (for [{:keys [font-id weight style is-emoji is-fallback] :as font}
+                      (scene-fallback-fonts scene)]
+                  (if-let [font-uuid (cfnt/gfont-id->uuid font-id)]
+                    (->> (fetch-fallback-font-bytes font)
+                         (p/fmap (fn [buf]
+                                   (if buf
+                                     (wasm/store-font! {:id (uuid/get-u32 font-uuid)
+                                                        :weight weight
+                                                        :style style
+                                                        :emoji? (boolean is-emoji)
+                                                        :fallback? (boolean is-fallback)}
+                                                       buf)
+                                     (l/warn :hint "wasm render: fallback font unavailable"
+                                             :font-id font-id)))))
+                    (p/resolved nil)))]
+    (p/all uploads :fail-in-order true)))
 
 ;; --- image resolution
 ;;
@@ -418,19 +418,18 @@
            :cached (- (count all-ids) (count new-ids)))
     (doseq [image-id all-ids]
       (wasm/store-image-url! image-id (public-uri (str "assets/by-file-media-id/" image-id))))
-    (->> new-ids
-         (map (fn [image-id]
-                (->> (fetch-file-media-bytes image-id params)
-                     (p/fmap (fn [buf]
-                               (if buf
-                                 (do
-                                   (l/dbg :hint "wasm render: image stored"
-                                          :media-id (str image-id)
-                                          :bytes (.-byteLength ^js buf))
-                                   (wasm/store-image! image-id buf))
-                                 (l/warn :hint "wasm render: image unavailable"
-                                         :media-id (str image-id))))))))
-         (p/all))))
+    (let [uploads (for [image-id new-ids]
+                    (->> (fetch-file-media-bytes image-id params)
+                         (p/fmap (fn [buf]
+                                   (if buf
+                                     (do
+                                       (l/dbg :hint "wasm render: image stored"
+                                              :media-id (str image-id)
+                                              :bytes (.-byteLength ^js buf))
+                                       (wasm/store-image! image-id buf))
+                                     (l/warn :hint "wasm render: image unavailable"
+                                             :media-id (str image-id)))))))]
+      (p/all uploads :fail-in-order true))))
 
 (defn- relayout-text!
   "Recomputes layout for every text shape, once the real fonts are provisioned
@@ -490,7 +489,8 @@
                  ;; So fonts from a previous request don't leak into this one.
                  (wasm/clear-fonts!)
                  (->> (p/all [(provision-images! scene params)
-                              (provision-fallback-fonts! scene)])
+                              (provision-fallback-fonts! scene)]
+                             :fail-in-order true)
                       (p/mcat
                        (fn [_]
                          (let [resolve-font (make-resolve-font variants params)

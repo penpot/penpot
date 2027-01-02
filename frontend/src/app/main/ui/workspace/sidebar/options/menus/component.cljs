@@ -451,12 +451,15 @@
            (str duplicated-msg)]]))]))
 
 (mf/defc component-variant-copy*
-  [{:keys [components shapes component-file-data current-file-id]}]
-  (let [component    (first components)
-        shape        (first shapes)
-        properties   (map :variant-properties components)
-        props-first  (:variant-properties component)
-        variant-id   (:variant-id component)
+  [{:keys [components shapes component-file current-file-id]}]
+  (let [component              (first components)
+        shape                  (first shapes)
+        component-file-data    (:data component-file)
+        can-show-main?         (or (= current-file-id (:component-file shape))
+                                   (dwl/live-library? component-file))
+        properties             (map :variant-properties components)
+        props-first            (:variant-properties component)
+        variant-id             (:variant-id component)
         component-page-objects (-> (dsh/get-page component-file-data (:main-instance-page component))
                                    (get :objects))
         variant-comps    (mf/with-memo [component-file-data component-page-objects variant-id]
@@ -574,9 +577,10 @@
                    :class (stl/css :variant-warning-darken)}]
         [:div {:class (stl/css :variant-warning-highlight)}
          (tr "workspace.options.component.variant.malformed.copy")]
-        [:button {:class (stl/css :variant-warning-button)
-                  :on-click select-malformed-comps}
-         (tr "workspace.options.component.variant.malformed.locate")]]
+        (when can-show-main?
+          [:button {:class (stl/css :variant-warning-button)
+                    :on-click select-malformed-comps}
+           (tr "workspace.options.component.variant.malformed.locate")])]
 
        (when (seq duplicated-comps)
          [:div {:class (stl/css :variant-warning)}
@@ -584,9 +588,10 @@
                      :class (stl/css :variant-warning-darken)}]
           [:div {:class (stl/css :variant-warning-highlight)}
            (tr "workspace.options.component.variant.duplicated.copy.title")]
-          [:button {:class (stl/css :variant-warning-button)
-                    :on-click select-duplicated-comps}
-           (tr "workspace.options.component.variant.duplicated.copy.locate")]]))]))
+          (when can-show-main?
+            [:button {:class (stl/css :variant-warning-button)
+                      :on-click select-duplicated-comps}
+             (tr "workspace.options.component.variant.duplicated.copy.locate")])]))]))
 
 (mf/defc component-swap-item*
   [{:keys [item loop shapes file-id root-shape container component-id is-search listing-thumbs num-variants]}]
@@ -995,7 +1000,8 @@
         shape-name      (:name shape)
 
         component       (first components)
-        data            (dm/get-in libraries [(:component-file shape) :data])
+        component-file  (get libraries (:component-file shape))
+        data            (:data component-file)
         is-variant?     (ctk/is-variant? component)
 
         main-instance?  (ctk/main-instance? shape)
@@ -1132,7 +1138,7 @@
             [:> component-variant-copy* {:current-file-id current-file-id
                                          :components components
                                          :shapes shapes
-                                         :component-file-data data}])
+                                         :component-file component-file}])
 
           (when (and is-variant? main-instance? same-variant? (not is-swap-opened))
             [:> component-variant* {:components components

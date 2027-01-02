@@ -44,6 +44,13 @@
   (let [claims (tokens/verify cfg {:token token})]
     (db/tx-run! cfg process-token params claims)))
 
+(defn- update-token-profile
+  "A deletion mark can commit after token validation. Check it on the write."
+  [conn profile-id changes]
+  (let [result (db/update! conn :profile changes {:id profile-id :deleted-at nil})]
+    (when (zero? (db/get-update-count result))
+      (ex/raise :type :not-found :code :object-not-found :hint "not found"))))
+
 (defmethod process-token :change-email
   [{:keys [::db/conn] :as cfg} _params {:keys [profile-id email] :as claims}]
   (let [email (profile/clean-email email)]
@@ -51,9 +58,7 @@
       (ex/raise :type :validation
                 :code :email-already-exists))
 
-    (db/update! conn :profile
-                {:email email}
-                {:id profile-id})
+    (update-token-profile conn profile-id {:email email})
 
     (rph/with-meta claims
       {::audit/name "update-profile-email"
@@ -71,9 +76,7 @@
         (ex/raise :type :validation
                   :code :invalid-token))
 
-      (db/update! conn :profile
-                  {:is-active true}
-                  {:id (:id profile)}))
+      (update-token-profile conn profile-id {:is-active true}))
 
     ;; NOTE: `claims` is returned verbatim (besides :profile). When the
     ;; verify-email JWE was minted by `register-profile` for a not-yet-
@@ -151,9 +154,7 @@
       ;; If profile is not yet verified, mark it as verified because
       ;; accepting an invitation link serves as verification.
       (when-not (:is-active member)
-        (db/update! conn :profile
-                    {:is-active true}
-                    {:id id-member}))
+        (update-token-profile conn id-member {:is-active true}))
 
       ;; Delete the invitation
       (if organization-id
@@ -205,7 +206,7 @@
                                 {::db/for-update true})
         profile                (db/get* conn :profile
                                         {:id profile-id}
-                                        {:columns [:id :email :default-team-id]})
+                                        {::sql/columns [:id :email :default-team-id :deleted-at]})
         organization-invitation? (and (contains? cf/flags :admin-console) organization-id)]
 
     (if profile
@@ -223,6 +224,9 @@
                     :hint (if organization-id
                             "the invitation has been canceled"
                             "no invitation associated with the token")))
+
+        (when team-id
+          (teams/check-team-for-admission cfg team-id))
 
         ;; Membership only makes sense for a logged-in profile with an
         ;; existing invitation; querying it when the invitation is absent

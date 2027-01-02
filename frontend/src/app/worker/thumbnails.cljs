@@ -15,6 +15,7 @@
    [app.common.render-wasm.wasm :as wasm]
    [app.common.types.color :as cc]
    [app.common.uri :as u]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
    [app.main.fonts :as fonts]
    [app.main.render :as render]
@@ -202,4 +203,4 @@
 (defmethod impl/handler :thumbnails/generate-for-file-wasm
   [message _]
   (fonts/register-custom-fonts (:custom-fonts message))
-  (wwasm/submit #(render-thumbnail-with-wasm message)))
+  (wwasm/submit (uuid/next) (:file-id message) #(render-thumbnail-with-wasm message)))

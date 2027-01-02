@@ -618,35 +618,72 @@
   (t/is (thrown? js/Error (dd/search {:search-term "logo"})))
   (t/is (thrown? js/Error (dd/search {:team-id nil :search-term "logo"}))))
 
-(defn- ^:async get-restore-toasts
-  [event deleted-files restored-ids]
-  (let [store  (ptk/store {:state {:deleted-files deleted-files}
-                           :on-error #(t/is false (str %))})
-        toasts (atom [])
-        sub    (->> (ptk/input-stream store)
-                    (rx/filter (ptk/type? ::ntf/show))
-                    (rx/subs! (fn [_]
-                                (swap! toasts conj (select-keys (:notification @store) [:content :level])))))]
+(defn- sse-end
+  [ids]
+  (rx/of #js {:type "end" :data ids}))
+
+(defn- sse-error
+  [data]
+  (rx/defer #(rx/throw (ex-info "stream exception" data))))
+
+(defn- refresh-settled?
+  [events]
+  (and (some #{::dd/deleted-files-fetched} @events)
+       (some #{::dd/projects-fetched} @events)))
+
+(defn- ^:async with-restore
+  [state event responses scenario]
+  (let [store    (ptk/store {:state state
+                             :on-error #(t/is false (str %))})
+        events   (atom [])
+        requests (atom [])
+        toasts   (atom [])
+        sub      (->> (ptk/input-stream store)
+                      (rx/subs! (fn [event]
+                                  (let [type (ptk/type event)]
+                                    (swap! events conj type)
+                                    (when (= ::ntf/show type)
+                                      (swap! toasts conj
+                                             (select-keys (:notification @store)
+                                                          [:content :level :tag])))))))]
     (try
       (await
        (mock/with-mocks*
          {st/state store
           i18n/tr  (fn ([key] (pr-str [key]))
                      ([key & args] (pr-str (into [key] args))))
-          rp/cmd!  (mock/stub (fn [cmd _]
-                                (->> (case cmd
-                                       ::sse/restore-deleted-team-files (rx/of #js {:type "end" :data restored-ids})
-                                       :get-projects (rx/of [])
-                                       :get-team-deleted-files (rx/of []))
-                                     (rx/observe-on :async))))}
+          rp/cmd!  (mock/stub
+                    (fn [cmd params]
+                      (->> (rx/defer
+                            (fn []
+                              ;; Like the transport, send a request only on subscription.
+                              (swap! requests conj [cmd params])
+                              (let [respond (get responses cmd)]
+                                (cond
+                                  (nil? respond) (rx/throw (ex-info "unexpected RPC" {:cmd cmd :params params}))
+                                  (fn? respond)  (respond params)
+                                  :else          respond))))
+                           (rx/observe-on :async))))}
          (ptk/emit! store event)
-         (await (async/wait-for-store store #(and (empty? (:deleted-files @store))
-                                                  (not (contains? @store :progress)))
-                                      "the trash refreshes and restore progress clears"))
-         @toasts))
+         (await (scenario {:store store :requests requests :events events :toasts toasts}))))
       (finally
         (rx/dispose! sub)
         (rx/dispose! store)))))
+
+(defn- ^:async get-restore-toasts
+  [event deleted-files restored-ids & [{:keys [projects] :or {projects []}}]]
+  (await
+   (with-restore
+     {:deleted-files deleted-files}
+     event
+     {::sse/restore-deleted-team-files (sse-end restored-ids)
+      :get-projects (rx/of projects)
+      :get-team-deleted-files (rx/of [])}
+     (^:async fn [{:keys [events toasts]}]
+       (await (async/wait-for #(refresh-settled? events)
+                              "both restore refreshes settle"))
+       (await (async/settle))
+       @toasts))))
 
 (t/deftest ^:async restoring-no-files-shows-the-existing-error
   (let [file-id (uuid/next)
@@ -677,14 +714,138 @@
                :content (pr-str ["dashboard.restore-files-success-notification" 2])}]
              toasts))))
 
-(t/deftest ^:async restoring-a-project-with-no-restored-files-shows-the-existing-error
-  (let [project-id (uuid/next)
-        project    {:id project-id :team-id (uuid/next) :name "Project"}
-        files      {(uuid/next) {:project-id project-id :name "Expired"}}
-        toasts     (await (get-restore-toasts (dd/restore-project-immediately project) files #{}))]
-    (t/is (= [{:level :error
-               :content (pr-str ["dashboard.errors.error-on-restoring-project" "Project"])}]
-             toasts))))
+(t/deftest ^:async restoring-a-project-with-expired-files-confirms-the-project-status
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        other-id   (uuid/next)
+        file-id    (uuid/next)
+        mark       (js/Date.)
+        project    {:id project-id :team-id team-id :name "Project" :deleted-at mark}
+        other      {:id other-id :team-id team-id :name "Other"}
+        active     {:id project-id :team-id team-id :name "Project"}
+        files      {file-id {:id file-id :name "File" :project-id project-id :deleted-at mark}}
+        projects$  (rx/subject)]
+    (await
+     (with-restore
+       {:deleted-files files
+        :projects {project-id project other-id other}}
+       (dd/restore-project-immediately (assoc project :count 1))
+       {::sse/restore-deleted-team-files (sse-end #{})
+        :get-team-deleted-files (rx/of (vals files))
+        :get-projects projects$}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for-store
+                 store
+                 #(and (not (contains? @store :progress))
+                       (= 1 (count (filter (comp #{:get-team-deleted-files} first) @requests)))
+                       (= 1 (count (filter (comp #{:get-projects} first) @requests))))
+                 "progress clears and both refreshes start"))
+         (await (async/settle))
+         (t/is (empty? @toasts) "no toast before the project status is confirmed")
+         (t/is (= mark (get-in @store [:deleted-files file-id :deleted-at])))
+         (rx/push! projects$ [other active])
+         (await (async/wait-for-store store #(= active (get-in @store [:projects project-id]))
+                                      "the project is installed as active"))
+         (await (async/settle))
+         (t/is (= [{:level :success
+                    :content (pr-str ["dashboard.restore-success-notification" "Project"])}]
+                  @toasts))
+         (t/is (= 1 (count (filter (comp #{:get-projects} first) @requests))))
+         (t/is (= mark (get-in @store [:deleted-files file-id :deleted-at]))
+               "the project confirmation leaves the file in the trash"))))))
+
+(t/deftest ^:async a-project-still-marked-after-restore-shows-the-project-error
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        mark       (js/Date.)
+        active     {:id project-id :team-id team-id :name "Project"}
+        marked     (assoc active :deleted-at mark)
+        projects$  (rx/subject)]
+    (await
+     (with-restore
+       {:deleted-files {} :projects {project-id active}}
+       (dd/restore-project-immediately active)
+       {::sse/restore-deleted-team-files (sse-end #{})
+        :get-team-deleted-files (rx/of {})
+        :get-projects projects$}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for #(= 1 (count (filter (comp #{:get-projects} first) @requests)))
+                                "the projects request starts"))
+         (rx/push! projects$ [marked])
+         (await (async/wait-for-store store #(= marked (get-in @store [:projects project-id]))
+                                      "the marked project is installed"))
+         (await (async/settle))
+         (t/is (= [{:level :error
+                    :content (pr-str ["dashboard.errors.error-on-restoring-project" "Project"])}]
+                  @toasts)))))))
+
+(t/deftest ^:async a-project-missing-from-the-confirmation-read-warns
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        other-id   (uuid/next)
+        active     {:id project-id :team-id team-id :name "Project"}
+        other      {:id other-id :team-id team-id :name "Other"}]
+    (await
+     (with-restore
+       {:deleted-files {} :projects {project-id active}}
+       (dd/restore-project-immediately active)
+       {::sse/restore-deleted-team-files (sse-end #{})
+        :get-team-deleted-files (rx/of {})
+        :get-projects (rx/of [other])}
+       (^:async fn [{:keys [store toasts events]}]
+         (await (async/wait-for #(refresh-settled? events)
+                                "both refreshes settle"))
+         (await (async/settle))
+         (t/is (= [{:level :warning
+                    :content (pr-str ["dashboard.restore-project-status-unconfirmed"])}]
+                  @toasts))
+         (t/is (= active (get-in @store [:projects project-id]))
+               "an active project in the store does not confirm the restore"))))))
+
+(t/deftest ^:async a-failed-project-status-read-warns
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        active     {:id project-id :team-id team-id :name "Project"}]
+    (await
+     (with-restore
+       {:deleted-files {} :projects {project-id active}}
+       (dd/restore-project-immediately active)
+       {::sse/restore-deleted-team-files (sse-end #{})
+        :get-team-deleted-files (rx/of {})
+        :get-projects (rx/defer #(rx/throw (ex-info "confirmation failed" {:type :server-error})))}
+       (^:async fn [{:keys [store toasts]}]
+         (await (async/wait-for #(seq @toasts) "the unconfirmed status warns"))
+         (await (async/settle))
+         (t/is (= [{:level :warning
+                    :content (pr-str ["dashboard.restore-project-status-unconfirmed"])}]
+                  @toasts))
+         (t/is (= active (get-in @store [:projects project-id]))))))))
+
+(t/deftest ^:async a-file-restore-reports-success-when-the-refreshes-fail
+  (let [team-id (uuid/next)
+        file-id (uuid/next)
+        files   {file-id {:name "Restored"}}
+        failed  (atom #{})]
+    (await
+     (with-restore
+       {:deleted-files files}
+       (dd/restore-files-immediately {:team-id team-id :ids #{file-id}})
+       {::sse/restore-deleted-team-files (sse-end #{file-id})
+        :get-team-deleted-files (rx/defer #(do (swap! failed conj :trash)
+                                               (rx/throw (ex-info "trash failed" {:type :server-error}))))
+        :get-projects (rx/defer #(do (swap! failed conj :projects)
+                                     (rx/throw (ex-info "projects failed" {:type :server-error}))))}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for #(= #{:trash :projects} @failed)
+                                "both refresh reads fail"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "restore progress clears"))
+         (await (async/settle))
+         (t/is (= [{:level :success
+                    :content (pr-str ["dashboard.restore-success-notification" "Restored"])}]
+                  @toasts))
+         (t/is (= 1 (count (filter (comp #{:get-team-deleted-files} first) @requests))))
+         (t/is (= 1 (count (filter (comp #{:get-projects} first) @requests)))))))))
 
 (t/deftest ^:async restoring-a-project-with-at-least-one-restored-file-shows-success
   (let [project-id (uuid/next)
@@ -696,6 +857,117 @@
     (t/is (= [{:level :success
                :content (pr-str ["dashboard.restore-success-notification" "Project"])}]
              toasts))))
+
+(t/deftest ^:async a-project-restore-with-restored-files-succeeds-when-refreshes-fail
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        kept-id    (uuid/next)
+        project    {:id project-id :team-id team-id :name "Project"}
+        files      {kept-id {:id kept-id :project-id project-id :name "Restored"}}
+        failed     (atom #{})]
+    (await
+     (with-restore
+       {:deleted-files files :projects {project-id project}}
+       (dd/restore-project-immediately project)
+       {::sse/restore-deleted-team-files (sse-end #{kept-id})
+        :get-team-deleted-files (rx/defer #(do (swap! failed conj :trash)
+                                               (rx/throw (ex-info "trash failed" {:type :server-error}))))
+        :get-projects (rx/defer #(do (swap! failed conj :projects)
+                                     (rx/throw (ex-info "projects failed" {:type :server-error}))))}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for #(= #{:trash :projects} @failed)
+                                "both project refreshes fail"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "restore progress clears"))
+         (await (async/settle))
+         (t/is (= [{:level :success
+                    :content (pr-str ["dashboard.restore-success-notification" "Project"])}]
+                  @toasts))
+         (t/is (= 1 (count (filter (comp #{:get-team-deleted-files} first) @requests))))
+         (t/is (= 1 (count (filter (comp #{:get-projects} first) @requests)))))))))
+
+(t/deftest ^:async a-restore-reports-database-unavailable
+  (let [team-id (uuid/next)
+        file-id (uuid/next)]
+    (await
+     (with-restore
+       {:deleted-files {file-id {:name "Restored"}}}
+       (dd/restore-files-immediately {:team-id team-id :ids #{file-id}})
+       {::sse/restore-deleted-team-files (sse-error {:type :server-error :code :database-unavailable})}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for-store store #(some? (:progress @store))
+                                      "restore progress starts"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "the stream error clears progress"))
+         (await (async/settle))
+         (t/is (= [[::sse/restore-deleted-team-files {:team-id team-id :ids #{file-id}}]]
+                  @requests))
+         (t/is (= [{:level :error
+                    :content (pr-str ["dashboard.errors.error-on-restore-file" "Restored"])}]
+                  @toasts)))))))
+
+(t/deftest ^:async a-project-restore-reports-object-not-found
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        file-id    (uuid/next)
+        project    {:id project-id :team-id team-id :name "Project"}]
+    (await
+     (with-restore
+       {:deleted-files {file-id {:id file-id :name "File" :project-id project-id}}
+        :projects {project-id project}}
+       (dd/restore-project-immediately project)
+       {::sse/restore-deleted-team-files (sse-error {:type :not-found :code :object-not-found})}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for-store store #(some? (:progress @store))
+                                      "restore progress starts"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "the stream error clears progress"))
+         (await (async/settle))
+         (t/is (= [[::sse/restore-deleted-team-files {:team-id team-id :ids #{file-id}}]]
+                  @requests))
+         (t/is (= [{:level :error
+                    :content (pr-str ["dashboard.errors.error-on-restoring-project" "Project"])}]
+                  @toasts)))))))
+
+(t/deftest ^:async a-restore-deadline-expired-keeps-the-file-error
+  (let [team-id (uuid/next)
+        file-id (uuid/next)]
+    (await
+     (with-restore
+       {:deleted-files {file-id {:name "Restored"}}}
+       (dd/restore-files-immediately {:team-id team-id :ids #{file-id}})
+       {::sse/restore-deleted-team-files (sse-error {:type :restriction
+                                                     :code :restore-deadline-expired})}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for-store store #(some? (:progress @store))
+                                      "restore progress starts"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "the stream error clears progress"))
+         (await (async/settle))
+         (t/is (= 1 (count @requests)))
+         (t/is (= [{:level :error
+                    :content (pr-str ["dashboard.errors.error-on-restore-file" "Restored"])}]
+                  @toasts)))))))
+
+(t/deftest ^:async a-transport-error-keeps-the-project-error
+  (let [team-id    (uuid/next)
+        project-id (uuid/next)
+        project    {:id project-id :team-id team-id :name "Project"}]
+    (await
+     (with-restore
+       {:deleted-files {} :projects {project-id project}}
+       (dd/restore-project-immediately project)
+       {::sse/restore-deleted-team-files (sse-error {:type :network})}
+       (^:async fn [{:keys [store requests toasts]}]
+         (await (async/wait-for-store store #(some? (:progress @store))
+                                      "restore progress starts"))
+         (await (async/wait-for-store store #(not (contains? @store :progress))
+                                      "the stream error clears progress"))
+         (await (async/settle))
+         (t/is (= 1 (count @requests)))
+         (t/is (= [{:level :error
+                    :content (pr-str ["dashboard.errors.error-on-restoring-project" "Project"])}]
+                  @toasts)))))))
 
 ;; ----- Template links
 

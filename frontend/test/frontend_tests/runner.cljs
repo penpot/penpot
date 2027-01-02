@@ -244,6 +244,7 @@
    [frontend-tests.tokens.typography-form-test]
    [frontend-tests.tokens.workspace-tokens-remap-test]
    [frontend-tests.ui.assets-components-test]
+   [frontend-tests.ui.assets-file-library-test]
    [frontend-tests.ui.check-updates-test]
    [frontend-tests.ui.color-selection-test]
    [frontend-tests.ui.color-token-position-test]
@@ -255,6 +256,7 @@
    [frontend-tests.ui.context-menu-prototype-test]
    [frontend-tests.ui.context-menu-submenu-test]
    [frontend-tests.ui.copy-button-test]
+   [frontend-tests.ui.dashboard-deleted-test]
    [frontend-tests.ui.dashboard-drag-test]
    [frontend-tests.ui.dashboard-fonts-test]
    [frontend-tests.ui.dashboard-import-errors-test]
@@ -610,6 +612,7 @@
    'frontend-tests.tokens.logic.tokens-status-test
    'frontend-tests.tokens.workspace-tokens-remap-test
    'frontend-tests.ui.assets-components-test
+   'frontend-tests.ui.assets-file-library-test
    'frontend-tests.ui.check-updates-test
    'frontend-tests.ui.color-selection-test
    'frontend-tests.ui.color-token-position-test
@@ -621,6 +624,7 @@
    'frontend-tests.ui.context-menu-prototype-test
    'frontend-tests.ui.context-menu-submenu-test
    'frontend-tests.ui.copy-button-test
+   'frontend-tests.ui.dashboard-deleted-test
    'frontend-tests.ui.dashboard-drag-test
    'frontend-tests.ui.dashboard-fonts-test
    'frontend-tests.ui.dashboard-import-errors-test

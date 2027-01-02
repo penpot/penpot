@@ -9,6 +9,7 @@
    [app.common.pprint :refer [pprint]]
    [app.common.schema :as sm]
    [app.common.test-helpers.files :as cthf]
+   [app.common.uuid :as uuid]
    [app.main.data.workspace.layout :as layout]
    [app.main.data.workspace.thumbnails :as dwth]
    [app.main.features :as features]
@@ -36,16 +37,21 @@
 (defn setup-store
   ([file] (setup-store file nil))
   ([file {:keys [renderer libraries on-error] :or {on-error report-error} :as _opts}]
-   (let [state (-> initial-state
-                   (assoc :current-file-id (:id file)
-                          :current-page-id (cthf/current-page-id file)
-                          :permissions {:can-edit true}
-                          :files (into {(:id file) file}
-                                       (map (juxt :id identity))
-                                       libraries))
-                   (cond-> (some? renderer)
-                     (assoc-in [:profile :props :renderer] renderer)))
-         store (ptk/store {:state state :on-error on-error})]
+   (let [load-id (when (seq libraries) (uuid/next))
+         linked  (fn [library]
+                   (merge {:library-of (:id file) :library-link-id [load-id (uuid/next)]}
+                          library))
+         state   (-> initial-state
+                     (cond-> load-id (assoc :workspace-load-id load-id))
+                     (assoc :current-file-id (:id file)
+                            :current-page-id (cthf/current-page-id file)
+                            :permissions {:can-edit true}
+                            :files (into {(:id file) file}
+                                         (map (juxt :id linked))
+                                         libraries))
+                     (cond-> (some? renderer)
+                       (assoc-in [:profile :props :renderer] renderer)))
+         store   (ptk/store {:state state :on-error on-error})]
      ;; Unit tests skip team/workspace bootstrap; mirror team init so
      ;; :features is populated the same way as features/initialize does in app.
      (ptk/emit! store (features/initialize #{}))

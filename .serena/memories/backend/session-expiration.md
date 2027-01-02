@@ -10,7 +10,7 @@
 
 ## Token and session model
 
-- Sessions live only in `http_session_v2`. Legacy v1 support (`http_session`, string ids, `:ver 0` tokens) was removed and the table dropped (`0155-drop-http-session-table`).
+- The database manager stores sessions in `http_session_v2`. Legacy v1 support (`http_session`, string ids, `:ver 0` tokens) was removed and the table dropped (`0155-drop-http-session-table`).
 - `assign-token` emits header `{:kid 1 :ver 1}` with claims `:sid`, `:iat` (= `modified-at`) and `:exp` = `created-at + absolute-max-age` (omitted only when `created-at` is nil, which neither manager produces today; the branch is defensive).
 - `:exp` is anchored to `created-at`, never `modified-at`, so renewal cannot extend the absolute maximum.
 - Tokens issued before `:exp` existed carry no `:exp`; they are still bounded by the GC's `created_at` condition and acquire `:exp` on their next renewal (self-healing, no operator action).
@@ -21,7 +21,7 @@
 
 ## Revocation paths
 
-- Profile deletion → `session/invalidate-all` (all sessions of the profile die).
+- `delete-profile` calls `session/invalidate-all` in its transaction. A response transform can still create a session afterward. `database-manager` therefore joins the profile in `read-session` and requires `deleted_at IS NULL`. A missing or marked owner means no session for either cookie or bearer authentication and no renewal, even before the purge deadline.
 - Authenticated password change → `session/invalidate-others` (every session except the caller's dies).
 - Password recovery (`recover-profile`, GHSA-3j2p-qr45-q365) → `session/invalidate-all` inside the same transaction as the password `UPDATE`; there is no current session to preserve, and a captured session must not survive recovery. Sibling of GHSA-mj9f-5cwq-7p3q (logout deletes the current session row).
 
@@ -37,5 +37,5 @@
 - Organization SSO entries in session `:props` (`:sso {org-id exp}`) last 4h, hardcoded in `app.auth.oidc`.
 - Access tokens (`app.rpc.commands.access-token`) have a user-chosen `:expires-at` (Never/30/60/90/180d), independent from HTTP sessions.
 - Without `PENPOT_SECRET_KEY`, derived subsystem keys change on restart and all sessions/invitations are invalidated.
-- Read-only DB pool: sessions fall back to `inmemory-manager`, lost on restart, no GC.
+- Read-only DB pool: `ig/init-key ::manager` supplies `inmemory-manager` with `logical-deletion/live-profile?` bound to the pool. Recheck each cache hit against the profile visible to that pool. The cache has no GC and is lost on restart.
 - HTTP middleware and cookie/header precedence details: `mem:backend/http-rpc`.

@@ -38,7 +38,9 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as-alias sql]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-snapshots :as fsnap]
+   [app.rpc.permissions :as perms]
    [app.storage :as sto]
    [app.storage.impl :as sto.impl]
    [app.util.events :as events]
@@ -363,9 +365,8 @@
         (raise-unsupported-codec {:variant variant} codec)))))
 
 (defn- variant->version
-  "The manifest version the variant writes: 1 for the verbose layout (the
-  default one), 2 for the compact one with plain json, 3 for any compact
-  layout with a codec."
+  "The manifest version the variant writes: 1 for verbose or nil, 2 for
+  compact with plain json, 3 for a compact layout with a codec."
   [variant]
   (cond
     (contains? #{nil :verbose} variant) 1
@@ -519,30 +520,29 @@
 
 (defn- get-file
   [{:keys [::bfc/export-type] :as cfg} file-id]
-
   (let [detach? (= export-type :detach-libraries)
-        embed?  (= export-type :merge-libraries)]
-    (db/tx-run! cfg (fn [cfg]
-                      (bfc/set-transaction-idle-timeout cfg)
-                      (let [file    (bfc/get-file cfg file-id
-                                                  {:realize? true
-                                                   :include-deleted? true
-                                                   :lock-for-update? true})
-                            team-id (:team-id file)]
-                        (cond-> file
-                          detach?
-                          (-> (ctf/detach-external-references file-id)
-                              (dissoc :libraries))
+        embed?  (= export-type :merge-libraries)
+        file    (bfc/get-file cfg file-id
+                              :realize? true
+                              :include-deleted? true
+                              :lock-for-share? true
+                              :read-only? true)
+        source  (cfo/get-tokens-source (:data file))
+        ids     (delay
+                  (if-let [links (::library-links cfg)]
+                    (bfc/get-reachable-library-ids links file-id)
+                    (:file-ids (bfc/get-export-graph cfg #{file-id}))))
+        file    (cond-> file
+                  detach?
+                  (-> (ctf/detach-external-references file-id)
+                      (dissoc :libraries))
 
-                          embed?
-                          (update :data #(bfc/embed-assets cfg team-id % file-id))
+                  embed?
+                  (update :data #(bfc/embed-assets cfg (:team-id file) % file-id @ids))
 
-                          (not (or detach? embed?))
-                          (update :data #(bfc/absorb-unlinked-tokens-source
-                                          cfg team-id % (bfc/get-libraries cfg [file-id])))
-
-                          :always
-                          (bfc/clean-file-features)))))))
+                  (and (not (or detach? embed?)) source (not= file-id source))
+                  (update :data #(bfc/absorb-unlinked-tokens-source cfg (:team-id file) % @ids)))]
+    [(bfc/clean-file-features file) ids]))
 
 (defn- storage-object-data
   "The metadata entry of one storage object, the object itself and the
@@ -615,7 +615,7 @@
 (defn- export-storage-objects*
   [{:keys [::output] :as cfg} ^ZstdCompressCtx ctx]
   (let [{:keys [codec compact? budget]} (variant->layout (::bfc/variant cfg))
-        storage  (sto/resolve cfg)
+        storage  (sto/resolve cfg ::db/reuse-conn true)
         aliases  (-> bfc/*state* deref :storage-aliases)
         ids      (-> bfc/*state* deref :storage-objects not-empty)
         ;; Aliases are copies of an object that is emitted with the bucket
@@ -768,14 +768,21 @@
                                               id (assoc :id id)
                                               total (assoc :total total)))))
 
-        storage       (sto/resolve cfg)
+        storage       (sto/resolve cfg ::db/reuse-conn true)
 
-        file          (get-file cfg file-id)
+        [file ids]    (get-file cfg file-id)
+        owners        (delay
+                        (case (::bfc/export-type cfg)
+                          :include-libraries
+                          (cond-> @ids
+                            (not (contains? (::bfc/file-ids cfg) file-id)) (conj file-id))
+                          :merge-libraries (disj @ids file-id)
+                          #{}))
 
         ;; The bucket of every referenced object is decided by the
         ;; reference, so the references are resolved here, before they
         ;; are written, and the objects to emit are collected in the state.
-        media         (->> (bfc/get-file-media cfg file)
+        media         (->> (bfc/get-export-file-media cfg file owners)
                            (map (fn [media]
                                   (dissoc media :file-id)))
                            (bfc/resolve-storage-references storage :media))
@@ -880,7 +887,7 @@
       (let [path                  (str "files/" file-id "/tokens-status.json")
             library               (if (and (some? tokens-source)
                                            (not= tokens-source (:id data)))
-                                    (get-file cfg tokens-source)
+                                    (first (get-file cfg tokens-source))
                                     file)
 
             effective-tokens-lib  (when library
@@ -900,19 +907,30 @@
   [{:keys [::bfc/file-ids ::bfc/export-type ::output] :as cfg}]
 
   (let [original-ids file-ids
-        file-ids     (into file-ids (when (= export-type :include-libraries)
-                                      (bfc/get-libraries cfg file-ids)))
-        rels         (if (= export-type :include-libraries)
-                       (->> (bfc/get-files-rels cfg file-ids)
+        graph        (when (= export-type :include-libraries)
+                       (bfc/get-export-graph cfg file-ids))
+        links        (when graph
+                       (d/group-by :file-id :library-file-id (:relations graph)))
+        file-ids     (or (:file-ids graph) file-ids)
+        original-rels (when (= export-type :link-later)
+                        (bfc/get-export-rels cfg original-ids))
+        rels         (cond
+                       (= export-type :include-libraries)
+                       (mapv (juxt :file-id :library-file-id) (:relations graph))
+
+                       (= export-type :link-later)
+                       (->> original-rels
+                            (filter #(contains? original-ids (:library-file-id %)))
                             (mapv (juxt :file-id :library-file-id)))
-                       [])
+                       :else [])
         version      (variant->version (::bfc/variant cfg))
 
         ;; Compute external libraries: referenced by original files but
         ;; not included in the export set. Only relevant for :link-later.
         external-libs
         (when (= export-type :link-later)
-          (let [original-rels (bfc/get-files-rels cfg original-ids)
+          (let [original-rels (remove #(contains? original-ids (:library-file-id %))
+                                      original-rels)
                 lib-ids       (into #{} (map :library-file-id) original-rels)]
             (when (seq lib-ids)
               (let [lib-names (bfc/get-files-names cfg lib-ids)]
@@ -934,7 +952,7 @@
     ;; Write all the exporting files
     (doseq [[index file-id] (d/enumerate file-ids)]
       (-> cfg
-          (assoc ::file-id file-id)
+          (assoc ::file-id file-id ::library-links links)
           (with-outer-counter :files {:current (inc index)
                                       :total (count file-ids)})
           (export-file)))
@@ -2247,9 +2265,11 @@
                          :total (count relations)})
 
       (if (and (contains? file-ids file-id)
-               (contains? file-ids libr-id))
+               (contains? file-ids libr-id)
+               (true? (:is-shared (db/get* conn :file {:id (bfc/lookup-index libr-id)}))))
         (let [file-id (bfc/lookup-index file-id)
               libr-id (bfc/lookup-index libr-id)]
+          (lifecycle/lock-file-library-links conn [file-id libr-id])
           (case (bfc/library-link-status cfg file-id libr-id)
             :self-link
             (l/warn :hint "ignoring self-referencing library link"
@@ -2272,7 +2292,7 @@
               (let [rel-params {:file-id file-id
                                 :library-file-id libr-id}]
                 (db/insert! conn :file-library-rel rel-params)
-                (bfc/upsert-file-library-sync! conn (assoc rel-params :synced-at timestamp))))))
+                (bfc/write-file-library-sync conn (assoc rel-params :synced-at timestamp))))))
         (l/warn :hint "ignoring invalid file library relation"
                 :file-id (str file-id)
                 :lib-id (str libr-id))))))
@@ -2399,34 +2419,37 @@
                           (update file key conj entry)))))
 
 (defn- compute-link-decisions
-  "Returns a map of {old-lib-id -> {:library-id ... :library ...}} for external
-  libraries that should be auto-linked (single candidate AND importer has edit
-  permission). Libraries with zero or multiple candidates, or where the importer
-  lacks permission, are excluded — their refs should remain dangling."
+  "Only a unique editable match can remap references. Keep the original
+  candidate IDs for reporting, not their mutable file or project details."
   [{:keys [::db/conn ::manifest ::bfc/team-id ::bfc/profile-id] :as cfg}]
-  (reduce
-   (fn [acc ext-lib]
-     (let [slug (:slug ext-lib)]
-       (if (nil? slug)
-         acc
-         (let [matching (into [] (bfc/find-shared-files-by-slug cfg team-id slug))]
-           (if (not= 1 (count matching))
-             acc
-             (let [library (first matching)
-                   perms (bfc/get-file-permissions conn profile-id (:id library))]
-               (if (:can-edit perms)
-                 (assoc acc (:id ext-lib) {:library-id (:id library)
-                                           :library library})
-                 acc)))))))
-   {}
-   (:external-libraries manifest)))
+  (let [file-ids     (into #{} (map :id) (:files manifest))
+        ;; A busy graph leaves all optional links pending. Once reserved,
+        ;; moves and unpublish cannot invalidate the fresh read before commit.
+        graph-locked (delay (lifecycle/try-lock-team-library-links conn team-id))]
+    (reduce
+     (fn [acc ext-lib]
+       (let [slug (:slug ext-lib)]
+         (if (or (nil? slug)
+                 (contains? file-ids (:id ext-lib))
+                 (not-any? file-ids (:used-by ext-lib)))
+           acc
+           (let [ids (mapv :id (bfc/find-shared-files-by-slug cfg team-id slug))
+                 id  (first ids)]
+             (if (and (= 1 (count ids))
+                      (:can-edit (bfc/get-file-permissions conn profile-id id))
+                      @graph-locked
+                      (seq (bfc/get-pending-library-candidates conn team-id ids slug))
+                      (:can-edit (bfc/get-file-permissions conn profile-id id)))
+               (assoc acc (:id ext-lib) {:library-id id})
+               (assoc acc (:id ext-lib) {:candidate-ids ids}))))))
+     {}
+     (:external-libraries manifest))))
 
 (defn- resolve-and-link-libraries
-  "For each external library in the manifest, resolve candidates by slug.
-   Auto-links single matches (creating DB rows) and builds a file-grouped
-   resolution map keyed by imported file-id (new UUID)."
+  "Persist the links used for remapping under the same team graph lock.
+   Refresh only the unresolved choices for the per-file report."
 
-  [{:keys [::db/conn ::manifest ::bfc/team-id ::bfc/timestamp] :as cfg}
+  [{:keys [::db/conn ::manifest ::bfc/team-id ::bfc/timestamp]}
    decisions
    files-info]
   (assert (uuid? team-id) "team-id should be provided")
@@ -2446,14 +2469,17 @@
            acc
 
            ;; Has decision → auto-link (single match + can-edit)
-           (contains? decisions (:id ext-lib))
+           (:library-id (get decisions (:id ext-lib)))
            (let [{:keys [library-id]} (get decisions (:id ext-lib))
                  used-by (filter used-by file-ids)]
              (doseq [file-id used-by]
-               (let [rel-params {:file-id file-id :library-file-id library-id}]
-                 (db/insert! conn :file-library-rel rel-params
-                             {::db/on-conflict-do-nothing? true})
-                 (bfc/upsert-file-library-sync! conn (assoc rel-params :synced-at timestamp))))
+               (let [rel-params {:file-id file-id :library-file-id library-id}
+                     inserted   (db/insert! conn :file-library-rel rel-params
+                                            {::db/on-conflict-do-nothing? true})]
+                 ;; Two manifest entries can resolve to the same direct link.
+                 (when-not (:file-id inserted)
+                   (db/get conn :file-library-rel rel-params))
+                 (bfc/write-file-library-sync conn (assoc rel-params :synced-at timestamp))))
              (let [entry {:id (:id ext-lib)
                           :name (:name ext-lib)
                           :linked-to library-id}]
@@ -2461,21 +2487,12 @@
                          (add-to-file acc file-id (get files-info file-id) :done entry))
                        acc used-by)))
 
-           ;; Has candidates but no decision → multi-match or no permission → pending
            :else
-           (let [matching-libraries (into [] (bfc/find-shared-files-by-slug cfg team-id (:slug ext-lib)))]
-             (if (empty? matching-libraries)
+           (let [ids        (:candidate-ids (get decisions (:id ext-lib)))
+                 candidates (bfc/get-pending-library-candidates conn team-id ids (:slug ext-lib))]
+             (if (empty? candidates)
                acc
-               (let [candidates (mapv (fn [lib]
-                                        (let [project-id (:project-id lib)
-                                              project (bfc/get-project cfg project-id)
-                                              project-name (:name project)]
-                                          {:id (:id lib)
-                                           :name (:name lib)
-                                           :project-id project-id
-                                           :project-name project-name}))
-                                      matching-libraries)
-                     entry {:id (:id ext-lib)
+               (let [entry {:id (:id ext-lib)
                             :name (:name ext-lib)
                             :candidates candidates}]
                  (reduce (fn [acc file-id]
@@ -2499,12 +2516,14 @@
   ;; Only remap when a link will actually be created (single match + can-edit).
   (let [decisions      (compute-link-decisions cfg)
         tokens-sources (into (set (map :id (:files manifest)))
-                             (keys decisions))]
+                             (keep (fn [[id decision]] (when (:library-id decision) id)))
+                             decisions)]
     (doseq [[old-lib-id {:keys [library-id]}] decisions]
-      (l/trc :hint "pre-resolving external library"
-             :old-id (str old-lib-id)
-             :new-id (str library-id))
-      (vswap! bfc/*state* update :index assoc old-lib-id library-id))
+      (when library-id
+        (l/trc :hint "pre-resolving external library"
+               :old-id (str old-lib-id)
+               :new-id (str library-id))
+        (vswap! bfc/*state* update :index assoc old-lib-id library-id)))
 
     (let [cfg        (assoc cfg ::tokens-sources tokens-sources)
           files      (get manifest :files)
@@ -2604,7 +2623,15 @@
   format. The cfg carries what `bfc/export-cfg` froze: `::bfc/file-ids`
   (the files to export), `::bfc/export-type` (how linked libraries are
   handled), `::bfc/variant` (the layout of the pages) and
-  `::bfc/output` (where the package is written).
+  `::bfc/output` (where the package is written). When
+  `::bfc/profile-id` is present, every requested root must be readable by
+  that profile in the export snapshot. Callers that omit it are trusted
+  internal callers; a present nil profile does not grant access.
+
+  Read the graph and file data in one repeatable-read snapshot. File
+  migrations run in memory; storage metadata uses the snapshot connection.
+  Shared locks let exports read files in different orders while excluding
+  writers. The transaction never locks the job row that heartbeats update.
 
   `::bfc/export-type` determines how linked libraries are handled.
   Valid values: `:include-libraries` (include linked libraries),
@@ -2616,8 +2643,9 @@
   embeds every shape of a page in chunked entries, packs the components,
   colors, typographies, media descriptors, thumbnails and storage
   objects of a file into one entry per family, marks the manifest with
-  version 2, and is the default; `:verbose` writes one JSON entry per
-  shape; `:compact-<codec>` (today
+  version 2, and is the default set by `bfc/export-cfg`; `:verbose`
+  writes one JSON entry per shape and is used when a direct call supplies
+  no variant; `:compact-<codec>` (today
   `:compact-zstd`) does the same but writes the chunks and the packed
   families as frames of that codec, and marks the manifest with version
   3. The importer reads all of them and detects the codec of each entry
@@ -2644,19 +2672,35 @@
       (binding [bfc/*state* (volatile! (bfc/initial-state))]
         (with-open [^AutoCloseable output (io/output-stream output)]
           (with-open [^AutoCloseable output (ZipOutputStream. output)]
-            (let [cfg (assoc cfg ::output output)]
-              (export-files cfg)
-              (export-storage-objects cfg)))))
+            (db/tx-run! (assoc (db/own-transaction cfg) ::db/isolation :repeatable-read)
+                        (fn [cfg]
+                          (bfc/set-transaction-idle-timeout cfg)
+                          (when (contains? cfg ::bfc/profile-id)
+                            (doseq [file-id file-ids]
+                              (when-not (and (uuid? (::bfc/profile-id cfg))
+                                             (:can-read (perms/get-file-read-permissions
+                                                         cfg (::bfc/profile-id cfg) file-id)))
+                                (ex/raise :type :not-found
+                                          :code :object-not-found
+                                          :hint "not found"))))
+                          (let [cfg (assoc cfg ::output output ::bfc/export-read-only true)]
+                            (export-files cfg)
+                            (export-storage-objects cfg)))))))
 
       (catch java.util.zip.ZipException cause
         (vreset! cs cause)
         (vreset! ab true)
         (throw cause))
 
+      (catch java.io.IOException cause
+        (vreset! ab true)
+        (vreset! cs cause)
+        (throw cause))
+
       (catch clojure.lang.ExceptionInfo cause
-        (if (= :interrupt (:type (ex-data cause)))
-          (vreset! ab true)
-          (throw cause)))
+        (vreset! ab true)
+        (vreset! cs cause)
+        (throw cause))
 
       (catch Throwable cause
         (vreset! cs cause)

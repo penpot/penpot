@@ -54,7 +54,7 @@
 (mf/defc components-item*
   [{:keys [component renaming is-listing-thumbs selected
            file-id on-asset-click on-context-menu on-drag-start do-rename
-           cancel-rename selected-full selected-paths is-local num-variants]}]
+           cancel-rename selected-full selected-paths is-local can-show-main num-variants]}]
 
   (let [item-ref       (mf/use-ref)
 
@@ -134,7 +134,7 @@
            :id (dm/str "component-shape-id-" (:id component))
            :draggable (and (not read-only?) (not renaming?))
            :on-click on-component-click
-           :on-double-click on-component-double-click
+           :on-double-click (when can-show-main on-component-double-click)
            :on-context-menu on-context-menu
            :on-drag-start on-component-drag-start
            :on-drag-enter on-drag-enter
@@ -208,7 +208,7 @@
 (mf/defc components-group*
   [{:keys [file-id prefix groups open-groups is-force-open renaming is-listing-thumbs selected on-asset-click
            on-drag-start do-rename cancel-rename on-rename-group on-group on-ungroup on-delete-group on-context-menu
-           selected-full is-local count-variants on-group-combine-variants]}]
+           selected-full is-local can-show-main count-variants on-group-combine-variants]}]
 
   (let [group-open?    (if (false? (get open-groups prefix)) ;; if the user has closed it specifically, respect that
                          false
@@ -298,6 +298,7 @@
              :do-rename do-rename
              :cancel-rename cancel-rename
              :is-local is-local
+             :can-show-main can-show-main
              :num-variants (count-variants (:variant-id component))}])]
 
         (for [[path-item content] groups]
@@ -322,11 +323,12 @@
                                    :on-group-combine-variants on-group-combine-variants
                                    :selected-full selected-full
                                    :is-local is-local
+                                   :can-show-main can-show-main
                                    :count-variants count-variants}]))])]))
 
 (mf/defc components-section*
   [{:keys [file-id components selected open-status-ref
-           is-local is-listing-thumbs is-open is-force-open is-reverse-sort
+           is-local can-show-main is-listing-thumbs is-open is-force-open is-reverse-sort
            on-asset-click on-assets-delete on-clear-selection
            delete-component count-variants]}]
 
@@ -652,6 +654,7 @@
                                :on-context-menu on-context-menu
                                :selected-full selected-full
                                :is-local ^boolean is-local
+                               :can-show-main can-show-main
                                :count-variants count-variants}])
 
       [:> cmm/assets-context-menu*
@@ -671,7 +674,7 @@
                      :id     "assets-group-component"
                      :handler on-group})
 
-                  (when (not multi-assets?)
+                  (when (and can-show-main (not multi-assets?))
                     {:name   (tr "workspace.shape.menu.show-main")
                      :id     "assets-show-main-component"
                      :handler on-show-main})

@@ -20,7 +20,6 @@
    [app.db.sql :as-alias sql]
    [app.email :as eml]
    [app.http.session :as session]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media :as media]
@@ -30,6 +29,7 @@
    [app.rpc.climit :as climit]
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
+   [app.rpc.notifications :as ntf]
    [app.setup :as-alias setup]
    [app.storage :as sto]
    [app.tokens :as tokens]
@@ -543,9 +543,9 @@
   {::doc/added "1.0"
    ::db/transaction true}
   [{:keys [::db/conn] :as cfg} {:keys [::rpc/profile-id] :as params}]
-  (let [profile    (db/get* conn :profile {:id profile-id} {::db/remove-deleted false})
+  (let [profile    (db/get* conn :profile {:id profile-id} {::db/remove-deleted false ::db/for-update true})
         teams      (get-owned-teams conn profile-id)
-        deleted-at (ct/now)]
+        deleted-at (or (:deleted-at profile) (ct/in-future (ct/duration {:days 7})))]
 
     ;; If we found owned teams with participants, we don't allow
     ;; delete profile until the user properly transfer ownership or
@@ -556,7 +556,7 @@
                 :hint "The user need to transfer ownership of owned teams."
                 :context {:teams (mapv :id teams)}))
 
-    ;; Mark profile deleted immediatelly
+    ;; Revoke access now. Only physical removal waits for the deadline.
     (db/update! conn :profile
                 {:deleted-at deleted-at}
                 {:id profile-id})
@@ -573,12 +573,8 @@
       (nitrate/call cfg :cleanup-deleted-penpot-user
                     {:profile-id profile-id}))
 
-    ;; Schedule cascade deletion to a worker
-    (jobs/submit cfg
-                 {::jobs/name :delete-object
-                  ::jobs/params {:object :profile
-                                 :deleted-at deleted-at
-                                 :id profile-id}})
+    (ntf/notify-permissions-changed cfg profile-id)
+    (ntf/notify-teams-access-changed cfg (mapv :id teams))
 
     ;; Invalidate all sessions for this profile to ensure immediate
     ;; access revocation across all devices
@@ -692,8 +688,7 @@
 (def ^:private sql:profile-by-email
   "select p.* from profile as p
     where p.email = ?
-      and (p.deleted_at is null or
-           p.deleted_at > now())")
+      and p.deleted_at is null")
 
 (defn get-profile-by-email
   "Returns a profile looked up by email or `nil` if not match found."

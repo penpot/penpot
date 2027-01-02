@@ -34,7 +34,7 @@
   (ct/duration "5m"))
 
 (defn- resolve-deletion-delay
-  "Resolve the effective `:demo-purge` delay for a demo profile. Without
+  "Resolve the effective `:expire-demo-profile` delay for a demo profile. Without
   `expires-in` it falls back to the global deletion delay. Otherwise the
   value is only allowed to shorten the lifetime: below the 5 minutes
   minimum or above the global delay it raises a validation error."
@@ -65,7 +65,7 @@
    ::doc/added "1.15"
    ::doc/changes [["1.15" "This method is migrated from mutations to commands."]
                   ["2.18" "Add optional `skip-onboarding` param. When true, the profile is created with `onboarding-viewed` and `release-notes-viewed` (current version) set, skipping the onboarding flow."]
-                  ["2.18" "Add optional `expires-in` param. When set, the demo purge is scheduled that long after creation instead of the global deletion delay. Only values between 5 minutes and the global delay are accepted."]
+                  ["2.18" "Add optional `expires-in` param. When set, demo profile expiration is scheduled that long after creation instead of the global deletion delay. Only values between 5 minutes and the global delay are accepted."]
                   ["2.18.1" "Add optional `renderer` param. When set to `wasm` or `svg`, the profile is created with that `renderer` in props. When omitted, no renderer is stored and the Penpot default applies."]
                   ["2.20" "When `renderer` is omitted, the profile is created with the default renderer for new accounts (`wasm`)."]]
    ::sm/params schema:create-demo-profile}
@@ -102,7 +102,8 @@
                                          (auth/create-profile-rels cfg (auth/create-profile cfg params))))]
 
     (jobs/submit cfg
-                 {::jobs/name :demo-purge
+                 {::jobs/name :expire-demo-profile
+                  ::jobs/queue :maintenance
                   ::jobs/delay deletion-delay
                   ::jobs/params {:profile-id (:id profile)}})
 

@@ -514,7 +514,7 @@ server-to-server calls with no matching origin.
 
 #### Upgrade or roll back the `binfile` workers
 
-Before enabling aliases, upgrade every worker that consumes the `binfile` queue.
+Before enabling aliases, upgrade every worker that consumes the `binfile-processing` queue.
 Older workers whose export job schema does not accept `public-uri` reject jobs
 that store an alternate public base.
 
@@ -1111,6 +1111,35 @@ PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES: 500000
 | `PENPOT_BINFILE_IMPORT_MAX_ZIP_ENTRIES` | `500000` | Max number of entries in the `.penpot` archive. Each shape is one entry, so this is close to a limit on layers |
 
 Raise a limit only as far as your server's memory allows: the import reads each design data entry into memory. These limits apply to the current `.penpot` format. Files in the deprecated v1 format keep a fixed 100 MiB limit per media object.
+
+### Worker queue parallelism
+
+`PENPOT_WORKER_QUEUE_PARALLELISM` limits how many jobs each backend worker instance can run at once in each internal PostgreSQL queue. Set it to a comma-separated list of `queue:slots` pairs. Use the same names as in `job.queue`.
+
+```dotenv
+PENPOT_WORKER_QUEUE_PARALLELISM=maintenance:4,application:2
+```
+
+| Queue | Default slots per worker instance |
+| --- | ---: |
+| `application` | 1 |
+| `webhook-delivery` | 1 |
+| `binfile-processing` | 1 |
+| `maintenance` | 4 |
+
+Omitted queues keep their defaults. Leave the variable unset or empty to use all defaults. Use a non-negative 32-bit integer for each slot count. `0` stops this instance from claiming jobs on that queue; other instances can still claim them. The backend rejects invalid values, unknown queues and duplicate entries at startup.
+
+All jobs on `maintenance` share its slots, including purge. No job type has reserved slots. This variable does not configure external workers on `render-exports`.
+
+### User job retention
+
+`PENPOT_JOBS_USER_TTL` sets how long Penpot keeps a user job and its artifact after the job completes, fails, is cancelled or is aborted. It defaults to `168h` (seven days). The backend uses the value in effect when the job ends, even if the owner profile no longer exists. Changing the setting does not change existing expiry dates. Internal jobs use a separate retention policy.
+
+### Durable job lease
+
+`PENPOT_JOBS_LEASE` is a backend duration that defaults to `30m`. The backend rejects values below one millisecond (`0.001s`) at startup because it converts the duration to whole milliseconds before sending it to PostgreSQL. It sets the lease duration that PostgreSQL records when a worker claims or renews a job. For internal jobs it also sets how long a handler can go without a progress checkpoint before the execution controller requests that it stop. It does not cap the total run time. External workers still renew through `report-job-progress`; the internal silence check does not apply to them.
+
+The execution controller runs by default when backend workers are enabled and the database pool is writable. No separate setting enables it. See the [backend guide](/technical-guide/developer/backend/#execution-controller) for how to monitor and stop internal workers.
 
 ## Frontend
 

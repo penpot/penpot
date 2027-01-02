@@ -37,8 +37,7 @@
         (sp/close! channel)))))
 
 (t/deftest an-exception-from-a-function-sink-propagates
-  (let [cause (ex-info "the job is no longer active"
-                       {:type :interrupt :code :job-interrupted})]
+  (let [cause (InterruptedException.)]
     (binding [events/*sink* (fn [_event] (throw cause))]
       (t/testing "the tap raises the very exception the sink threw"
         (t/is (identical? cause

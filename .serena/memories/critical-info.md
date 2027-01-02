@@ -2,6 +2,8 @@ You are working on the GitHub project `penpot/penpot`, a monorepo.
 
 # Cross-cutting guidance
 
+- Before planning, implementing, refactoring or reviewing code, always read `mem:design/core` for the decision criteria and follow its applicable topic links. When adding, removing or defending a mechanism or deciding scope, also read `mem:design/simplicity` for the removal test and counterexamples.
+
 - Edits/stale refs/duplication cleanup: `mem:memory-maintenance`.
 - Cross-cutting testing principles, TDD workflow, and anti-patterns: `mem:testing`.
 - Structured logging conventions (`:hint` casing and fields, log levels): `mem:clojure/logging` — read before adding or changing any log call.

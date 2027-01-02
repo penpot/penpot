@@ -59,6 +59,13 @@
     (let [{:keys [error]} (th/command! {::th/type :create-demo-profile})]
       (t/is (th/ex-of-code? error :demo-users-not-allowed)))))
 
+(t/deftest demo-expiration-uses-the-maintenance-queue
+  (binding [cf/flags (conj cf/flags :demo-users)]
+    (t/is (th/success? (th/command! {::th/type :create-demo-profile})))
+    (let [[job] (th/db-query :job {:name "expire-demo-profile"})]
+      (t/is (= "maintenance" (:queue job)))
+      (t/is (true? (:replay-safe job))))))
+
 (t/deftest create-demo-profile-keeps-onboarding-by-default
   (with-redefs [cf/flags (conj cf/flags :demo-users)]
     (let [{:keys [error result]} (th/command! {::th/type :create-demo-profile})]
@@ -102,7 +109,7 @@
         (let [{:keys [error result]} (th/command! {::th/type :create-demo-profile})]
           (t/is (nil? error))
           (t/is (some? (:email result)))
-          (t/is (= :demo-purge (:task @captured)))
+          (t/is (= :expire-demo-profile (:task @captured)))
           (t/is (= (cf/get-deletion-delay) (:delay @captured))))))))
 
 (t/deftest create-demo-profile-accepts-short-expires-in
@@ -114,7 +121,7 @@
                                                    :expires-in "10m"})]
           (t/is (nil? error))
           (t/is (some? (:email result)))
-          (t/is (= :demo-purge (:task @captured)))
+          (t/is (= :expire-demo-profile (:task @captured)))
           (t/is (= (ct/duration "10m") (:delay @captured))))))))
 
 (t/deftest create-demo-profile-rejects-expires-in-below-minimum

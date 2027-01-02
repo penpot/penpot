@@ -9,6 +9,7 @@
    [app.common.time :as ct]
    [app.config :as cf]
    [app.jobs :as jobs]
+   [app.tasks.file-gc :as fgc]
    [app.tasks.file-gc-scheduler :as fgc.scheduler]
    [backend-tests.helpers :as th]
    [clojure.test :as t]))
@@ -40,9 +41,10 @@
         (th/db-update! :file {:has-media-trimmed false
                               :modified-at (ct/in-past "2h")}
                        {:id (:id file)})))
-    (let [result (fgc.scheduler/execute-file-gc-scheduler th/*system* {:min-age "1h"})]
+    (let [result (fgc.scheduler/execute th/*system* {:min-age "1h"})]
       (t/is (= 3 (:processed result)))
-      (t/is (= 3 (count (th/db-query :job {:name "file-gc"})))))))
+      (t/is (= ["maintenance" "maintenance" "maintenance"]
+               (mapv :queue (th/db-query :job {:name "file-gc"})))))))
 
 (t/deftest queued-scheduler-does-not-submit-file-gc-jobs-while-paused
   (let [profile (th/create-profile* 1)
@@ -68,3 +70,13 @@
       (th/run-pending-jobs))
     (t/is (false? (:has-media-trimmed (th/db-get :file {:id file-id}))))
     (t/is (empty? (th/db-query :job {:name "offload-file-data"})))))
+
+(t/deftest explicit-file-gc-routes-offload-to-maintenance-when-requested
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})]
+    (binding [cf/flags (conj cf/flags :tiered-file-data-storage)]
+      (t/is (true? (fgc/execute th/*system* {:file-id (:id file) :revn (:revn file)}))))
+    (let [[job] (th/db-query :job {:name "offload-file-data"})]
+      (t/is (= "maintenance" (:queue job)))
+      (t/is (= 10 (:priority job))))))

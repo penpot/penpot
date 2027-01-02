@@ -437,7 +437,7 @@
   [state]
   (let [source-id (:tokens-source (dsh/lookup-file-data state))
         library   (when source-id (dsh/lookup-file state source-id))]
-    (and (some? (:data library))
+    (and (dsh/installed-library? state library)
          (> (:modified-at library) (or (:synced-at library) 0)))))
 
 (defn- propagate-changed-source
@@ -559,8 +559,8 @@
                                       (ptk/type? ::initialize %))
                                  stream)
             pending*  (volatile! {:ids #{} :remote? false})
-            ;; The libraries of the file, and the tokens of a library used
-            ;; as tokens source, are loaded
+            ;; The opening finished trying to load libraries. The configured
+            ;; tokens source may still be missing.
             libraries?* (volatile! false)
 
             infos
@@ -663,8 +663,7 @@
                                                           [:opening :page-id :vern :preview-id])
                                       :libraries-loaded? @libraries?*}))))
 
-          ;; The tokens of a library used as tokens source arrive after the
-          ;; page opens
+          ;; Settle the page check even if the tokens source failed to load.
           (->> stream
                (rx/filter (ptk/type? ::dw/all-libraries-resolved))
                (rx/filter #(= file-id (:file-id (deref %))))

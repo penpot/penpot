@@ -6,12 +6,16 @@
 
 (ns backend-tests.rpc-media-test
   (:require
+   [app.common.time :as ct]
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
+   [app.features.file-lifecycle :as lifecycle]
    [app.http.client :as http]
    [app.media :as media]
    [app.media.svg :as svg]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files :as files]
    [app.rpc.commands.media :as media-cmd]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
@@ -72,6 +76,157 @@
                            :is-local true
                            :url "http://127.0.0.1/image.png"})]
     (t/is (th/ex-of-code? (:error out) :ssrf-blocked-target))))
+
+(defn- await-media-step
+  [pending]
+  (let [value (deref pending 10000 ::timeout)]
+    (when (= ::timeout value)
+      (throw (ex-info "Timed out waiting for media operation" {})))
+    value))
+
+(defn- run-media-interleaving
+  "Pause the request after the first call to the given boundary."
+  [target request during-pause]
+  (let [original @target
+        paused   (promise)
+        release  (promise)]
+    (with-redefs-fn
+      {target (fn [& args]
+                (let [result (apply original args)]
+                  (when (deliver paused result)
+                    (await-media-step release))
+                  result))}
+      (fn []
+        (let [request (future (request))]
+          (try
+            (during-pause (await-media-step paused))
+            (deliver release true)
+            (await-media-step request)
+            (finally
+              (deliver release true)
+              (await-media-step request))))))))
+
+(defn- mark-media-parent-deleted
+  [table id]
+  (db/tx-run! th/*system*
+              (fn [cfg]
+                (db/exec-one! cfg ["SET LOCAL lock_timeout = '3s'"])
+                (db/update! cfg table {:deleted-at (ct/now)} {:id id}))))
+
+(defn- media-upload-params
+  [profile file]
+  {::rpc/profile-id (:id profile)
+   :file-id (:id file)
+   :is-local true
+   :name "sample"
+   :content {:filename "sample2.jpg"
+             :path (th/tempfile "backend_tests/test_files/sample2.jpg")
+             :mtype "image/jpeg"
+             :size 7923}})
+
+(defn- create-media-editors
+  []
+  (let [owner   (th/create-profile* 1)
+        editor  (th/create-profile* 2)
+        project (th/create-project* 1 {:profile-id (:id owner) :team-id (:default-team-id owner)})
+        file    (th/create-file* 1 {:profile-id (:id owner) :project-id (:id project)})
+        role    {:team-id (:default-team-id owner) :profile-id (:id editor)}]
+    (th/db-insert! :team-profile-rel (assoc role :is-owner false :is-admin false :can-edit true))
+    {:owner owner :editor editor :file file :role role}))
+
+(defn- check-concurrent-attachment
+  [attach]
+  (let [{:keys [owner editor file]} (create-media-editors)
+        key                         {:id (:id file)}
+        params                      (assoc (media-upload-params owner file) ::th/type :upload-file-media-object)
+        _                           (th/db-update! :file {:has-media-trimmed true} key)
+        before                      (th/db-get :file key)
+        out                         (run-media-interleaving
+                                     #'lifecycle/lock-live-file-path #(th/multipart-command! params)
+                                     (fn [_]
+                                       (let [error (try
+                                                     (th/db-exec-one! ["SELECT id FROM file WHERE id = ? FOR NO KEY UPDATE NOWAIT" (:id file)])
+                                                     (catch java.sql.SQLException cause cause))]
+                                         (t/is (db/lock-not-available? error)))
+                                       (attach editor file)))]
+    (t/is (th/success? out))
+    (let [after (th/db-get :file key)]
+      (t/is (= (:modified-at before) (:modified-at after)))
+      (t/is (true? (:has-media-trimmed after))))
+    file))
+
+(t/deftest two-editors-can-attach-images-concurrently
+  (let [file (check-concurrent-attachment
+              (fn [editor file]
+                (let [params (assoc (media-upload-params editor file) ::th/type :upload-file-media-object)]
+                  (t/is (th/success? (th/multipart-command! params)))
+                  (t/is (= 1 (count (th/db-query :file-media-object {:file-id (:id file)})))))))]
+    (t/is (= 2 (count (th/db-query :file-media-object {:file-id (:id file)}))))))
+
+(t/deftest thumbnail-can-commit-during-image-attachment
+  (let [file (check-concurrent-attachment
+              (fn [editor file]
+                (let [params {::th/type :create-file-thumbnail
+                              ::rpc/profile-id (:id editor)
+                              :file-id (:id file)
+                              :revn (:revn file)
+                              :media (:content (media-upload-params editor file))}]
+                  (t/is (th/success? (th/multipart-command! params)))
+                  (t/is (some? (th/db-get :file-thumbnail (select-keys params [:file-id :revn])))))))]
+    (t/is (= 1 (count (th/db-query :file-media-object {:file-id (:id file)}))))))
+
+(t/deftest upload-rechecks-edit-permission-after-storage
+  (let [{:keys [editor file role]} (create-media-editors)
+        params                     (assoc (media-upload-params editor file) ::th/type :upload-file-media-object)
+        out                        (run-media-interleaving
+                                    #'sto/put-object! #(th/multipart-command! params)
+                                    (fn [_] (th/db-update! :team-profile-rel {:can-edit false} role)))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))))
+
+(t/deftest upload-rejects-a-file-moved-to-another-team-during-storage
+  (let [{:keys [editor file]} (create-media-editors)
+        other                 (th/create-profile* 3)
+        params                (assoc (media-upload-params editor file) ::th/type :upload-file-media-object)
+        out                   (run-media-interleaving
+                               #'sto/put-object! #(th/multipart-command! params)
+                               (fn [_] (th/db-update! :file {:project-id (:default-project-id other)} {:id (:id file)})))]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))))
+
+(t/deftest direct-upload-cannot-attach-media-after-file-deletion
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        before  (th/db-get :file {:id (:id file)})
+        params  (assoc (media-upload-params profile file) ::th/type :upload-file-media-object)
+        blob-id (atom nil)
+        out     (run-media-interleaving
+                 #'sto/put-object! #(th/multipart-command! params)
+                 (fn [blob]
+                   (reset! blob-id (:id blob))
+                   (mark-media-parent-deleted :file (:id file))))
+        after   (th/db-get :file {:id (:id file)} {::db/remove-deleted false})]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))
+    (t/is (= (:modified-at before) (:modified-at after)))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id @blob-id}))))))
+
+(t/deftest url-upload-cannot-attach-media-after-project-deletion
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        params  (media-upload-params profile file)
+        request (-> params
+                    (dissoc :content)
+                    (assoc ::th/type :create-file-media-object-from-url
+                           :url "https://example.com/sample.jpg"))]
+    (with-redefs [media/download-image (fn [_ _] (:content params))]
+      (let [out (run-media-interleaving
+                 #'sto/put-object! #(th/command! request)
+                 (fn [_] (mark-media-parent-deleted :project (:project-id file))))]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))))))
 
 (t/deftest media-object-from-url
   (let [prof   (th/create-profile* 1)
@@ -540,6 +695,111 @@
     (t/is (nil? (:error out)))
     (:session-id (:result out))))
 
+(defn- stage-media-assembly
+  [profile file]
+  (let [session-id (create-session! profile 1)
+        params     (media-upload-params profile file)
+        upload     (th/multipart-command! {::th/type :upload-chunk
+                                           ::rpc/profile-id (:id profile)
+                                           :session-id session-id
+                                           :index 0
+                                           :content (:content params)})]
+    (t/is (nil? (:error upload)))
+    (-> params
+        (dissoc :content)
+        (assoc ::th/type :assemble-file-media-object
+               :session-id session-id
+               :mtype "image/jpeg"))))
+
+(t/deftest denied-image-attachment-leaves-the-upload-available
+  (let [owner   (th/create-profile* 1)
+        actor   (th/create-profile* 2)
+        file    (th/create-file* 1 {:profile-id (:id owner) :project-id (:default-project-id owner)})
+        request (stage-media-assembly actor file)]
+    (t/is (th/ex-of-type? (:error (th/command! request)) :not-found))
+    (t/is (some? (th/db-get :upload-session {:id (:session-id request)})))))
+
+(t/deftest failed-consumption-commit-starts-no-download
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        request  (stage-media-assembly profile file)
+        validate media-cmd/validate-upload-session
+        reads    (atom 0)
+        out      (with-redefs [media-cmd/validate-upload-session
+                               (fn [cfg owner id]
+                                 (let [chunks (validate cfg owner id)]
+                                   (db/defer-constraints cfg :all)
+                                   (db/insert! cfg :upload-session-chunk
+                                               {:session-id id :chunk-index 999 :object-id (uuid/next)})
+                                   chunks))
+                               sto/get-object-bytes (fn [& _] (swap! reads inc))]
+                   (th/command! request))]
+    (t/is (instance? java.sql.SQLException (:error out)))
+    (t/is (zero? @reads))
+    (t/is (some? (th/db-get :upload-session {:id (:session-id request)})))
+    (t/is (th/success? (th/command! request)))))
+
+(t/deftest assembled-upload-cannot-attach-media-after-team-deletion
+  (let [profile (th/create-profile* 1)
+        file    (th/create-file* 1 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)})
+        request (stage-media-assembly profile file)
+        out     (run-media-interleaving
+                 #'sto/put-object! #(th/command! request)
+                 (fn [_] (mark-media-parent-deleted :team (:default-team-id profile))))
+        session (th/db-get :upload-session {:id (:session-id request)} {::db/remove-deleted false})]
+    (t/is (th/ex-of-type? (:error out) :not-found))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))
+    (t/is (some? session))
+    (t/is (some? (:deleted-at session)))))
+
+(defn- check-rejected-image-content
+  [mtype code]
+  (let [profile  (th/create-profile* 1)
+        file     (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+        request  (stage-media-assembly profile file)
+        path     (atom nil)
+        assemble media-cmd/assemble-upload-chunks
+        out      (with-redefs [media-cmd/assemble-upload-chunks
+                               (fn [& args]
+                                 (let [content (apply assemble args)]
+                                   (reset! path (:path content))
+                                   content))]
+                   (th/command! (assoc request :mtype mtype)))]
+    (t/is (= code (th/ex-code (:error out))))
+    (t/is (some? @path))
+    (t/is (not (fs/exists? @path)))
+    (t/is (some? (:deleted-at (th/db-get :upload-session {:id (:session-id request)} {::db/remove-deleted false}))))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id file)})))
+    [profile file]))
+
+(t/deftest assembled-upload-cleans-temp-file-after-validation-failure
+  (let [[profile file] (check-rejected-image-content "application/octet-stream" :media-type-not-allowed)]
+    (t/is (th/success? (th/command! (stage-media-assembly profile file))))))
+
+(t/deftest truncated-image-download-cannot-be-attached
+  (let [get-bytes sto/get-object-bytes]
+    (with-redefs [sto/get-object-bytes (fn [storage object]
+                                         (let [data (get-bytes storage object nil)]
+                                           (java.util.Arrays/copyOf ^bytes data (dec (alength ^bytes data)))))]
+      (check-rejected-image-content "image/jpeg" :incomplete-upload))))
+
+(t/deftest only-one-attachment-can-consume-an-upload-session
+  (let [profile (th/create-profile* 1)
+        options {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        file    (th/create-file* 1 options)
+        other   (th/create-file* 2 options)
+        request (stage-media-assembly profile file)
+        out     (run-media-interleaving
+                 #'sto/put-object! #(th/command! request)
+                 (fn [_]
+                   (let [loser (th/command! (assoc request :file-id (:id other)))]
+                     (t/is (th/ex-of-type? (:error loser) :not-found)))))]
+    (t/is (th/success? out))
+    (t/is (= (:id file) (get-in out [:result :file-id])))
+    (t/is (= 1 (count (th/db-query :file-media-object {:file-id (:id file)}))))
+    (t/is (empty? (th/db-query :file-media-object {:file-id (:id other)})))))
+
 (t/deftest chunked-upload-happy-path
   (let [prof       (th/create-profile* 1)
         _          (th/create-project* 1 {:profile-id (:id prof)
@@ -655,7 +915,7 @@
                             :index           0
                             :content         mfile})
 
-    ;; First assemble succeeds; session row is marked as consumed afterwards
+    ;; The first request consumes the session before reading its chunks.
     (let [out1 (th/command! {::th/type        :assemble-file-media-object
                              ::rpc/profile-id (:id prof)
                              :session-id      session-id
@@ -666,8 +926,7 @@
       (t/is (nil? (:error out1)))
       (t/is (uuid? (:id (:result out1)))))
 
-    ;; Second assemble with the same session-id must fail because the
-    ;; session row has been marked as consumed after the first assembly
+    ;; The same session cannot be admitted twice.
     (let [out2 (th/command! {::th/type        :assemble-file-media-object
                              ::rpc/profile-id (:id prof)
                              :session-id      session-id
@@ -703,7 +962,7 @@
     (t/is (= :not-found (-> out :error ex-data :type)))))
 
 (t/deftest chunked-upload-other-profile-cannot-assemble
-  ;; assemble-chunks must scope the session lookup to the requesting
+  ;; consume-upload-sessions must scope the session lookup to the requesting
   ;; profile so that a different profile cannot assemble chunks from
   ;; a session they do not own (BOLA / CWE-639).
   (let [prof1      (th/create-profile* 1)
@@ -724,7 +983,6 @@
       (t/is (nil? (:error out))))
 
     ;; prof2 tries to assemble prof1's session via create-font-variant
-    ;; (which calls assemble-chunks without ownership check)
     (let [out (th/command! {::th/type        :create-font-variant
                             ::rpc/profile-id (:id prof2)
                             :team-id         (:default-team-id prof2)
@@ -928,46 +1186,23 @@
       (t/is (= "upload-chunks-per-session" (-> out :error ex-data :target))))))
 
 (t/deftest chunked-upload-consumed-session-frees-quota
-  ;; Consumed sessions must not count against the sessions-per-profile
-  ;; quota: with the limit set to 1, assembling a session frees the slot
-  ;; for a new one.
-  (with-mocks [mock {:target 'app.config/get
-                     :return (th/config-get-mock
-                              {:quotes-upload-sessions-per-profile 1})}]
-    (let [prof        (th/create-profile* 1)
-          _           (th/create-project* 1 {:profile-id (:id prof)
-                                             :team-id (:default-team-id prof)})
-          file        (th/create-file* 1 {:profile-id (:id prof)
-                                          :project-id (:default-project-id prof)
-                                          :is-shared false})
-          source-path (th/tempfile "backend_tests/test_files/sample.jpg")
-          mfile       {:filename "sample.jpg"
-                       :path     source-path
-                       :mtype    "image/jpeg"
-                       :size     312043}
-          session-id  (create-session! prof 1)
-          upload-out  (th/multipart-command! {::th/type        :upload-chunk
-                                              ::rpc/profile-id (:id prof)
-                                              :session-id      session-id
-                                              :index           0
-                                              :content         mfile})]
-      (t/is (nil? (:error upload-out)))
-
-      (let [assemble-out (th/command! {::th/type        :assemble-file-media-object
-                                       ::rpc/profile-id (:id prof)
-                                       :session-id      session-id
-                                       :file-id         (:id file)
-                                       :is-local        true
-                                       :name            "assembled-image"
-                                       :mtype           "image/jpeg"})]
-        (t/is (nil? (:error assemble-out))))
-
-      ;; the consumed session frees the quota slot
-      (let [out (th/command! {::th/type        :create-upload-session
-                              ::rpc/profile-id (:id prof)
-                              :total-chunks    1})]
-        (t/is (nil? (:error out)))
-        (t/is (uuid? (:session-id (:result out))))))))
+  (binding [cf/config (assoc cf/config :quotes-upload-sessions-per-profile 1)]
+    (let [profile (th/create-profile* 1)
+          file    (th/create-file* 1 {:profile-id (:id profile) :project-id (:default-project-id profile)})
+          request (stage-media-assembly profile file)
+          id      (:session-id request)
+          create  #(th/command! {::th/type :create-upload-session ::rpc/profile-id (:id profile) :total-chunks 1})]
+      (t/is (= :max-quote-reached (th/ex-code (:error (create)))))
+      (th/check-upload-admission
+       request [id]
+       (fn []
+         (t/is (uuid? (get-in (create) [:result :session-id])))
+         (t/is (th/ex-of-type? (:error (th/command! request)) :not-found))
+         (let [upload (th/multipart-command! {::th/type :upload-chunk
+                                              ::rpc/profile-id (:id profile)
+                                              :session-id id :index 0
+                                              :content (:content (media-upload-params profile file))})]
+           (t/is (th/ex-of-type? (:error upload) :not-found))))))))
 
 (t/deftest chunked-upload-invalid-total-chunks
   ;; total-chunks must be at least 1; zero and negative values are rejected
@@ -1196,7 +1431,7 @@
                                              session-id]))))))))
 
 (t/deftest chunked-upload-to-consumed-session-fails
-  ;; Once assembled, the session is consumed: uploading another chunk fails
+  ;; Once admitted, the session is consumed: uploading another chunk fails
   ;; with :not-found and the session row stays, marked with deleted_at.
   (let [prof        (th/create-profile* 1)
         _           (th/create-project* 1 {:profile-id (:id prof)
@@ -1226,7 +1461,7 @@
                                      :mtype           "image/jpeg"})]
       (t/is (nil? (:error assemble-out))))
 
-    ;; chunk mappings stay until objects-gc purges them, session row
+    ;; chunk mappings stay until upload-sessions-gc purges them, session row
     ;; stays marked as consumed
     (t/is (= 1 (:count (th/db-exec-one! ["select count(*) from upload_session_chunk where session_id = ?"
                                          session-id]))))
@@ -1280,7 +1515,7 @@
                                                     session-id]))))
       ;; the profile cannot disappear either while its session is live
       ;; (profile_id FK is NO ACTION DEFERRABLE; purge goes through
-      ;; objects-gc). The deletion_protection rule is disabled here so the
+      ;; purge-profile). The deletion_protection rule is disabled here so the
       ;; statement reaches the FK check.
       (t/is (= "23503" (sql-state-of #(db/transact! th/*pool*
                                                     (fn [conn]
@@ -1295,6 +1530,27 @@
   (let [storage (:app.storage/storage th/*system*)]
     (sto/put-object! storage {::sto/content (sto/content content)
                               :content-type content-type})))
+
+(t/deftest clone-cannot-attach-media-after-destination-deletion
+  (let [profile (th/create-profile* 1)
+        options {:profile-id (:id profile) :project-id (:default-project-id profile)}
+        source  (th/create-file* 1 options)
+        dest    (th/create-file* 2 options)
+        upload  (th/multipart-command! (assoc (media-upload-params profile source)
+                                              ::th/type :upload-file-media-object))
+        media   (:result upload)
+        params  {::th/type :clone-file-media-object
+                 ::rpc/profile-id (:id profile)
+                 :file-id (:id dest)
+                 :is-local true
+                 :id (:id media)}]
+    (t/is (nil? (:error upload)))
+    (let [out (run-media-interleaving
+               #'files/check-read-permissions! #(th/command! params)
+               (fn [_] (mark-media-parent-deleted :file (:id dest))))]
+      (t/is (th/ex-of-type? (:error out) :not-found))
+      (t/is (empty? (th/db-query :file-media-object {:file-id (:id dest)})))
+      (t/is (some? (th/db-get :file-media-object {:id (:id media)}))))))
 
 (t/deftest clone-file-media-object-success
   (let [prof1  (th/create-profile* 1)

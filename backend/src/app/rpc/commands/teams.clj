@@ -19,8 +19,8 @@
    [app.db :as db]
    [app.db.sql :as sql]
    [app.email :as eml]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.logical-deletion :as ldel]
-   [app.jobs :as jobs]
    [app.loggers.audit :as audit]
    [app.main :as-alias main]
    [app.media.validation :as media.v]
@@ -54,9 +54,10 @@
 
 (defn get-permissions
   [conn profile-id team-id]
-  (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
-    (when (seq rows)
-      (assoc (types.team/derive-role-flags rows) :can-read true))))
+  (when-not (ldel/team-hidden-by-owner-deletion? conn team-id)
+    (let [rows (db/exec! conn [sql:team-permissions profile-id team-id])]
+      (when (seq rows)
+        (assoc (types.team/derive-role-flags rows) :can-read true)))))
 
 (defn get-read-permissions
   [cfg profile-id team-id]
@@ -243,11 +244,10 @@
         (dissoc :is-owner :is-admin :can-edit)
         (assoc :permissions permissions))))
 
-(def ^:private
-  xform:process-teams
-  (comp
-   (map decode-row)
-   (map process-permissions)))
+(defn- get-visible-teams
+  [cfg rows]
+  (let [hidden (ldel/get-team-ids-hidden-by-owner-deletion cfg (map :id rows))]
+    (remove #(contains? hidden (:id %)) rows)))
 
 (defn get-teams
   [conn profile-id]
@@ -256,7 +256,8 @@
                   sql:get-teams-with-permissions-and-subscription
                   sql:get-teams-with-permissions)]
     (->> (db/exec! conn [sql (:default-team-id profile) profile-id])
-         (into [] xform:process-teams))))
+         (get-visible-teams conn)
+         (into [] (map (comp process-permissions decode-row))))))
 
 (def ^:private schema:get-teams
   [:map {:title "get-teams"}])
@@ -287,6 +288,7 @@
 (defn- get-owned-teams
   [cfg profile-id]
   (->> (db/exec! cfg [sql:get-owned-teams profile-id])
+       (get-visible-teams cfg)
        (into [] (map decode-row))))
 
 (sv/defmethod ::get-owned-teams
@@ -360,7 +362,7 @@
           (let [sql (str "WITH teams AS (" sql ") "
                          "SELECT t.* FROM teams AS t "
                          "  JOIN project AS p ON (p.team_id = t.id) "
-                         " WHERE p.id=?")]
+                         " WHERE p.id=? AND p.deleted_at IS NULL")]
             (db/exec-one! cfg [sql default-team-id profile-id project-id]))
 
           (some? file-id)
@@ -368,13 +370,14 @@
                          "SELECT t.* FROM teams AS t "
                          "  JOIN project AS p ON (p.team_id = t.id) "
                          "  JOIN file AS f ON (f.project_id = p.id) "
-                         " WHERE f.id=?")]
+                         " WHERE f.id=? AND f.deleted_at IS NULL "
+                         "   AND p.deleted_at IS NULL")]
             (db/exec-one! cfg [sql default-team-id profile-id file-id]))
 
           :else
           (throw (IllegalArgumentException. "invalid arguments")))]
 
-    (if result
+    (if (and result (not (ldel/team-hidden-by-owner-deletion? cfg (:id result))))
       (-> result
           (decode-row)
           (process-permissions))
@@ -468,7 +471,9 @@
       (do
         (check-read-permissions! cfg profile-id team-id)
         (get-users conn team-id))
-      (let [{team-id :id} (get-team-for-file conn file-id)]
+      (let [team-id (perms/resolve-team-id conn {:file-id file-id})]
+        (when-not team-id
+          (ex/raise :type :not-found :code :object-not-found))
         (check-read-permissions! cfg profile-id team-id)
         (get-users conn team-id)))))
 
@@ -611,10 +616,13 @@
 
 (defn get-team-info
   [cfg {:keys [id] :as params}]
-  (-> (db/get* cfg :team
-               {:id id}
-               {::sql/columns [:id :is-default :features]})
-      (decode-row)))
+  (when-let [team (db/get* cfg :team
+                           {:id id}
+                           {::sql/columns [:id :is-default :features :deleted-at]})]
+    (when-not (ldel/team-hidden-by-owner-deletion? cfg id)
+      (-> team
+          (dissoc :deleted-at)
+          (decode-row)))))
 
 (sv/defmethod ::get-team-info
   "Retrieve minimal team info by its ID."
@@ -803,6 +811,14 @@
                                       :is-admin (boolean (:is-admin params))
                                       :can-edit (boolean (:can-edit params))}))))))
 
+(defn check-team-for-admission
+  "Hold visibility stable through the membership write. Adding a member
+  or replacing the owner can itself make a hidden team visible again."
+  [{:keys [::db/conn]} team-id]
+  (when (or (not (ldel/lock-team-for-visibility-check conn team-id))
+            (ldel/team-hidden-by-owner-deletion? conn team-id))
+    (ex/raise :type :not-found :code :object-not-found :hint "not found")))
+
 (defn add-profile-to-team!
   ([cfg params]
    (add-profile-to-team! cfg params nil nil))
@@ -977,6 +993,16 @@
   (db/delete! conn :team-profile-rel {:profile-id profile-id
                                       :team-id team-id}))
 
+(def ^:private sql:lock-owner-successor
+  "Keep delete-profile from checking ownership until the transfer commits.
+  Fail fast if deletion already holds the profile lock."
+  "SELECT id FROM profile WHERE id = ? AND deleted_at IS NULL FOR SHARE NOWAIT")
+
+(defn- check-owner-successor
+  [conn profile-id]
+  (when-not (lifecycle/lock-rows db/exec-one! conn [sql:lock-owner-successor profile-id])
+    (ex/raise :type :not-found :code :member-does-not-exist)))
+
 (defn assign-team-owner
   "Makes `owner-id` the owner of the team, adding them to it when they
   are not a member yet. Expects a transaction in `cfg`. When the new
@@ -984,6 +1010,8 @@
   flags actually changed, carrying the caller's `:prev-owner-id`; when
   they are added, the usual `add-team-member` event carries the actor."
   [{:keys [::db/conn] :as cfg} team-id owner-id {:keys [actor-id rpc-params prev-owner-id]}]
+  (check-team-for-admission cfg team-id)
+  (check-owner-successor conn owner-id)
   (let [owner-flags (get types.team/permissions-for-role :owner)
         current     (db/get* conn :team-profile-rel {:team-id team-id :profile-id owner-id})]
     (if current
@@ -1049,24 +1077,22 @@
         ;; A Viewer of the organization cannot own one of its teams
         (check-organization-viewer-role cfg id reassign-to :owner)
 
-        ;; unasign owner role to current profile
-        (db/update! conn :team-profile-rel
-                    {:is-owner false}
-                    {:team-id id
-                     :profile-id profile-id})
+        ;; Keep the outgoing owner visible to the admission check until
+        ;; delete-team-rels below. Nitrate may already have assigned the successor.
+        (when-not (:is-owner member)
+          (assign-team-owner cfg id reassign-to {:actor-id (or actor-id profile-id)
+                                                 :rpc-params params
+                                                 :prev-owner-id profile-id}))
 
-        ;; assign owner role to new profile
-        (assign-team-owner cfg id reassign-to {:actor-id (or actor-id profile-id)
-                                               :rpc-params params
-                                               :prev-owner-id profile-id})
-
-        ;; notify new owner
-        (mbus/pub! msgbus
-                   :topic reassign-to
-                   :message {:type :team-role-change
-                             :topic reassign-to
-                             :team-id id
-                             :role :owner}))
+        ;; A later handoff in leave-organization can roll back this one.
+        (db/after-commit
+         (fn []
+           (mbus/pub! msgbus
+                      :topic reassign-to
+                      :message {:type :team-role-change
+                                :topic reassign-to
+                                :team-id id
+                                :role :owner}))))
 
       ;; and finally, if all other conditions does not match and the
       ;; current profile is owner, we dont allow it because there
@@ -1135,16 +1161,19 @@
 
     ;; Protect the user's personal default team from deletion.
     ;; Organization-scoped default teams ("Personal Projects") are allowed to be deleted when they have no files.
-    (when (and (:is-default team) (not in-organization?))
+    (when (and (not in-organization?)
+               (or (:is-default team) (ldel/referenced-by-profile-default? conn :team team-id)))
       (ex/raise :type :validation
                 :code :non-deletable-team
                 :hint "impossible to delete default team"))
 
-    (let [delay           (ldel/get-deletion-delay team)
+    ;; Do not replace a deadline set by a concurrent deletion.
+    (let [previous        (db/get* conn :team {:id team-id} {::db/for-update true ::db/remove-deleted false})
+          delay           (ldel/get-deletion-delay team)
           organization-id (dm/get-in team [:organization :id])
           team-name       (:name team)
           team            (db/update! conn :team
-                                      {:deleted-at (ct/in-future delay)}
+                                      {:deleted-at (or (:deleted-at previous) (ct/in-future delay))}
                                       {:id team-id}
                                       {::db/return-keys true})]
 
@@ -1152,11 +1181,6 @@
       (when (contains? cf/flags :admin-console)
         (nitrate/call cfg :delete-team {:profile-id profile-id :team-id team-id}))
 
-      (jobs/submit cfg
-                   {::jobs/name :delete-object
-                    ::jobs/params {:object :team
-                                   :deleted-at (:deleted-at team)
-                                   :id team-id}})
       ;; The team is soft-deleted, so every subscription its members hold
       ;; loses its authorization at once. One event: the watcher resolves
       ;; the members itself.
@@ -1229,6 +1253,9 @@
     (when (and (not is-owner?) (= role :owner))
       (ex/raise :type :validation
                 :code :cant-promote-to-owner))
+
+    (when (= role :owner)
+      (check-owner-successor conn member-id))
 
     (mbus/pub! msgbus
                :topic member-id

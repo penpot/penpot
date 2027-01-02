@@ -5,13 +5,8 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.storage.gc-deleted
-  "A task responsible to permanently delete already marked as deleted
-  storage files. The storage objects are practically never marked to
-  be deleted directly by the api call.
-
-  The touched-gc is responsible of collecting the usage of the object
-  and mark it as deleted. Only the TMP files are are created with
-  expiration date in future."
+  "Permanently remove due storage objects marked for deletion, including
+  unpromoted uploads marked by storage-gc-pending."
   (:require
    [app.common.data :as d]
    [app.common.logging :as l]
@@ -26,64 +21,56 @@
 
 (def ^:private sql:delete-sobjects
   "DELETE FROM storage_object
-    WHERE id = ANY(?::uuid[])")
-
-(defn- delete-by-backend
-  "Deletes the locked objects of one backend group: the database rows and
-  their backend content. Runs inside the caller's transaction. Returns the
-  number of deleted rows; reporting it (metrics) is the caller's job, once
-  the transaction has committed."
-  [{:keys [::db/conn ::sto/storage]} backend-id ids]
-  (let [ids-array (db/create-array conn "uuid" ids)
-        total     (-> (db/exec-one! conn [sql:delete-sobjects ids-array])
-                      (db/get-update-count))]
-    (-> (impl/resolve-backend storage backend-id)
-        (impl/del-objects-in-bulk ids))
-
-    (doseq [id ids]
-      (l/dbg :hint "permanently delete storage object"
-             :id (str id)
-             :backend (name backend-id)))
-    total))
-
-(defn- group-by-backend
-  [rows]
-  (d/group-by (comp keyword :backend) :id #{} rows))
+    WHERE id = ANY(?::uuid[])
+    RETURNING id, backend")
 
 (defn- process-chunk-deletion
-  "Deletes the locked rows of one chunk, grouped by backend. Runs inside the
-  caller's transaction: any failure here aborts it, so the whole chunk is
-  rolled back (nothing is deleted and the locks are released) and skipped by
-  the caller. Returns a map of backend id to deleted row count."
-  [tx rows]
-  (->> (group-by-backend rows)
-       (map (fn [[backend-id ids]]
-              [backend-id (delete-by-backend tx backend-id ids)]))
-       (into {})))
+  "Delete every locked row before starting backend I/O. If a reference
+  prevents deletion, no blob is removed. If I/O fails, rollback restores the
+  rows, not any blobs the backend already removed."
+  [{:keys [::db/conn ::sto/storage]} rows]
+  (when (seq rows)
+    (let [ids     (db/create-array conn "uuid" (mapv :id rows))
+          deleted (db/exec! conn [sql:delete-sobjects ids])
+          groups  (d/group-by (comp keyword :backend) :id #{} deleted)]
+      (reduce-kv (fn [counts backend-id ids]
+                   (impl/check-interrupted)
+                   (let [backend (impl/resolve-backend storage backend-id)
+                         failed  (impl/del-objects-in-bulk backend ids)]
+                     (impl/check-interrupted)
+                     (when-not (= #{} failed)
+                       (throw (ex-info "backend did not confirm every blob deletion"
+                                       {:backend backend-id :failed-ids failed})))
+                     (doseq [id ids]
+                       (l/dbg :hint "permanently delete storage object"
+                              :id (str id)
+                              :backend (name backend-id)))
+                     (assoc counts backend-id (count ids))))
+                 {} groups))))
 
 (def ^:private sql:get-deleted-sobjects
-  "SELECT s.id, s.backend, s.deleted_at
+  "SELECT s.id, s.deleted_at
      FROM storage_object AS s
     WHERE s.deleted_at IS NOT NULL
       AND s.deleted_at <= ?
-      AND s.status = 'valid'
+      AND s.status IN ('valid', 'deleting')
       AND (s.deleted_at, s.id) > (?, ?)
     ORDER BY s.deleted_at ASC, s.id ASC
     LIMIT ?
       FOR UPDATE SKIP LOCKED")
 
 (def ^:private sql:get-first-deleted-sobjects
-  "SELECT s.id, s.backend, s.deleted_at
+  "SELECT s.id, s.deleted_at
      FROM storage_object AS s
     WHERE s.deleted_at IS NOT NULL
       AND s.deleted_at <= ?
-      AND s.status = 'valid'
+      AND s.status IN ('valid', 'deleting')
     ORDER BY s.deleted_at ASC, s.id ASC
     LIMIT ?
       FOR UPDATE SKIP LOCKED")
 
 (def ^:private chunk-size
-  "Pending objects read, locked and deleted in each transaction."
+  "Marked objects read, locked and deleted in each transaction."
   25)
 
 (def ^:private throttle-every
@@ -107,7 +94,7 @@
     (Thread/sleep (long throttle-ms))))
 
 (defn- fetch-and-lock-chunk
-  "Reads and locks one chunk of pending objects in `(deleted_at, id)` order.
+  "Reads and locks one chunk of marked objects in `(deleted_at, id)` order.
   Objects already locked by another process are skipped, so two concurrent
   runs never take the same chunk. Runs inside the caller's transaction."
   [conn last-deleted-at last-id]
@@ -128,65 +115,45 @@
              (= "23503" (.getSQLState ^java.sql.SQLException cause)))
     (.getServerErrorMessage ^org.postgresql.util.PSQLException cause)))
 
-(defn- clean-deleted
-  "Processes the pending objects chunk by chunk with keyset pagination: each
-  chunk is one short transaction that reads and locks the next `chunk-size`
-  objects after the `(deleted_at, id)` cursor and deletes them (database rows
-  and backend content). Only `valid` objects are read: pending ones (still
-  being written, see the status lifecycle) stay untouched even when already
-  marked as deleted.
+(defn- delete-chunk
+  [cfg last-deleted-at last-id]
+  (impl/check-interrupted)
+  (let [selected (volatile! nil)]
+    (try
+      (db/tx-run! cfg
+                  (fn [{:keys [::db/conn] :as tx}]
+                    (let [rows   (fetch-and-lock-chunk conn last-deleted-at last-id)
+                          _      (vreset! selected rows)
+                          _      (impl/check-interrupted)
+                          counts (process-chunk-deletion tx rows)]
+                      (impl/check-interrupted)
+                      [rows counts])))
+      (catch Exception cause
+        (impl/check-interrupted cause)
+        (if-let [rows @selected]
+          (do
+            (if-let [serr (server-error cause)]
+              (l/err :hint "chunk deletion blocked by a live reference; fix the reference and let the next run reclaim the chunk"
+                     :ids (map :id rows)
+                     :constraint (.getConstraint ^org.postgresql.util.ServerErrorMessage serr)
+                     :table (.getTable ^org.postgresql.util.ServerErrorMessage serr)
+                     :cause cause)
+              (l/err :hint "unexpected error on chunk deletion"
+                     :ids (map :id rows)
+                     :cause cause))
+            [rows {}])
+          (throw cause))))))
 
-  A chunk that fails aborts its transaction: nothing of the chunk is deleted,
-  its locks are released, and it is logged and skipped. A chunk blocked by a
-  foreign key (SQLState 23503) keeps its log at error level with a hint and the
-  constraint and table the database reports, and is retried on the next run;
-  the reference must be fixed for the chunk to make progress. Any `NO ACTION`
-  foreign key on `storage_object` can block the delete, not only the one of
-  `file_data`. The cursor advances to the `(deleted_at, id)` of
-  the last row of each read chunk regardless of the deletion result, so a
-  failed chunk is not visited again in the same run. There is no long-lived
-  read transaction: each transaction lives only as long as one chunk, letting
-  the vacuum proceed between chunks. Rows
-  locked by a concurrent run are skipped and deferred to the next run; a
-  chunk that fails after a partial backend delete self-heals on the next
-  run (physical deletes are idempotent). Every `throttle-every` deleted
-  objects the run pauses `throttle-ms` (see `throttle`)."
+(defn- clean-deleted
+  "Commit each chunk only after confirming its blobs are gone. Advance past
+  failed chunks and skip locked rows until the next run, but stop the sweep
+  on interruption. Pending uploads stay untouched until marked `deleting`."
   [{:keys [::mtx/metrics] :as cfg}]
   (loop [total           0
          last-deleted-at nil
          last-id         nil]
 
-    (let [[rows counts]
-          (db/tx-run! cfg
-                      (fn [{:keys [::db/conn] :as tx}]
-                        (let [rows (fetch-and-lock-chunk conn last-deleted-at last-id)]
-                          (try
-                            [rows (process-chunk-deletion tx rows)]
-                            (catch Throwable cause
-                              ;; Explicit rollback, then return normally (do
-                              ;; not rethrow): the caller needs `rows` to
-                              ;; advance the keyset cursor past the failed
-                              ;; chunk. The commit that `tx-run!` performs
-                              ;; afterwards is a JDBC no-op on the already
-                              ;; rolled-back connection.
-                              (db/rollback! conn)
-                              (if-let [serr (server-error cause)]
-                                ;; A NO ACTION foreign key refused a physical
-                                ;; delete: a live row of another table still
-                                ;; references an object marked for deletion.
-                                ;; That is a real anomaly (the reference scan
-                                ;; should have frozen it), so it stays an
-                                ;; error and the chunk is retried on the next
-                                ;; run until the reference is fixed.
-                                (l/err :hint "chunk deletion blocked by a live reference; fix the reference and let the next run reclaim the chunk"
-                                       :ids (map :id rows)
-                                       :constraint (.getConstraint ^org.postgresql.util.ServerErrorMessage serr)
-                                       :table (.getTable ^org.postgresql.util.ServerErrorMessage serr)
-                                       :cause cause)
-                                (l/err :hint "unexpected error on chunk deletion"
-                                       :ids (map :id rows)
-                                       :cause cause))
-                              [rows {}])))))]
+    (let [[rows counts] (delete-chunk cfg last-deleted-at last-id)]
 
       ;; Reported only after the chunk commits: a rolled-back chunk leaves
       ;; an empty count map, so retried rows are never counted twice.
@@ -238,7 +205,6 @@
    ;; NOTE: no outer transaction here on purpose — clean-deleted
    ;; commits each chunk in its own transaction, so a late failure
    ;; only loses the in-flight chunk.
-   (jobs/heartbeat cfg)
-   (let [total (clean-deleted cfg)]
+   (let [total (clean-deleted (db/own-transaction cfg))]
      (l/inf :hint "task finished" :total total)
      {:deleted total})))

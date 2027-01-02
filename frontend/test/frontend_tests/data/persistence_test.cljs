@@ -2803,9 +2803,10 @@
 
 (defn- with-confirmed-library-read
   [scenario]
-  (let [save (rx/subject)
-        reads (atom [])
-        linked-file (atom nil)]
+  (let [save        (rx/subject)
+        reads       (atom [])
+        linked-file (atom nil)
+        libraries   (atom [])]
     (mock/with-mocks*
       {cf/flags #{}}
       (await
@@ -2838,9 +2839,12 @@
                                 (swap! reads conj read)
                                 read)
                               (rx/of @linked-file))
-                  :unlink-file-from-library (rx/of nil)
-                  :get-file-libraries (rx/of [])
-                  :link-file-to-library (rx/of [])
+                  :unlink-file-from-library (do (reset! libraries [])
+                                                (rx/of nil))
+                  :get-file-libraries (rx/of @libraries)
+                  :link-file-to-library (do (reset! libraries [{:id (:library-id params)
+                                                                :is-indirect false}])
+                                            (rx/of []))
                   :get-file-object-thumbnails (rx/of {})
                   (rx/empty))
                 (rx/take 1)
@@ -2931,24 +2935,24 @@
 
 (defn- ^:async unlink-library
   [store file-id library-id]
-  (let [cleaned (async/observe
-                 (->> (ptk/input-stream store)
-                      (rx/filter (ptk/type? ::dwl/cleanup-unlinked-libraries))
-                      (rx/take 1)))]
-    (ptk/emit! store (dwl/unlink-file-from-library file-id library-id))
-    (await cleaned)))
+  (ptk/emit! store (dwl/unlink-file-from-library file-id library-id))
+  (await (async/wait-for-store store #(not (contains? (:files @store) library-id))
+                               "the unlink inventory removes the library")))
 
 (defn- ^:async link-library
   [{:keys [store file-id library-id linked-file]} file]
-  (let [linked (async/observe
-                (->> (ptk/input-stream store)
-                     (rx/filter (ptk/type? ::dwl/link-file-to-library-finished))
-                     (rx/take 1)))]
+  (let [operation {:file-id file-id :load-id (:workspace-load-id @store)
+                   :library-id library-id :confirmation-id (uuid/next)}
+        linked    (async/observe
+                   (->> (ptk/input-stream store)
+                        (rx/filter (ptk/type? ::dwl/link-file-to-library-finished))
+                        (rx/filter #(= (:confirmation-id operation) (:confirmation-id @%)))
+                        (rx/take 1))
+                   :on-next #(t/is (= (assoc operation :success true) @%)))]
     (reset! linked-file file)
-    (ptk/emit! store (dwl/link-file-to-library file-id library-id))
+    (ptk/emit! store (dwl/link-file-to-library operation))
     (await linked)
-    (await (async/wait-for-store store #(= (:vern file) (get-in @store [:files library-id :vern]))
-                                 "the linked version is loaded"))))
+    (t/is (= (:vern file) (get-in @store [:files library-id :vern])))))
 
 (defn- ^:async relink-library
   [{:keys [store file-id library-id] :as fixture} file]
@@ -3007,7 +3011,12 @@
      (^:async fn [{:keys [store file-id library-id page-id shape-id entry-id requests requests$
                           read reads restored] :as fixture}]
        (let [path    [:persistence :reconciliations library-id]
-             attempt (get-in @store path)]
+             stale   {:before {:is-indirect false :synced-at nil}
+                      :after {:is-indirect true :synced-at (js/Date.) :deleted-at (js/Date.)}}
+             ;; Model the old GET's context after an inventory recovery for this link.
+             attempt (assoc (get-in @store path) ::dps/library-inventory stale :linked-library-read true
+                            :library-link-confirmation-id nil)]
+         (ptk/emit! store #(assoc-in % path attempt))
          (await (queue-consumer-save store file-id))
          (await (relink-library fixture restored))
          (t/is (= entry-id (peek (get-in @store [:persistence :queue]))))
@@ -3021,11 +3030,15 @@
            (t/is (not= (:token attempt) (:token next-attempt)))
            (t/is (= (select-keys attempt [:entry-id :vern]) (select-keys next-attempt [:entry-id :vern])))
            (t/is (= (:revn restored) (:minimum next-attempt)))
+           (t/is (not-any? #(contains? next-attempt %)
+                           [::dps/library-inventory :linked-library-read :library-link-confirmation-id]))
            (ptk/emit! store (#'dps/reconciliation-result library-id attempt (assoc restored :revn 100)))
            (await (async/settle))
            (t/is (= next-attempt (get-in @store path)) "a retired token cannot settle or restart the new attempt"))
          (t/is (= entry-id (peek (get-in @store [:persistence :queue]))))
          (await (answer-reconciliation store (peek @reads) restored))
+         (t/is (false? (get-in @store [:files library-id :is-indirect])))
+         (t/is (nil? (get-in @store [:files library-id :synced-at])))
          (await (settle-consumer-save fixture))
          (t/is (nil? (get-in @store path)))
          (t/is (= [[:update-file-v2 library-id] [:get-file library-id "no-store"]
@@ -3284,6 +3297,7 @@
 
 (t/deftest ^:async a-library-restored-notice-retains-independent-history-in-other-files
   (let [team-id    (uuid/next)
+        load-id    (uuid/next)
         library-id (uuid/next)
         other-id   (uuid/next)
         page-id    (uuid/next)
@@ -3304,10 +3318,10 @@
                   index    #(get-in @store [:workspace-undo :index])
                   names    #(mapv (fn [id] (thp/shape-name store id page-id shape-id))
                                   [file-id library-id other-id])]
-              (open-catch-up-file store file-id (uuid/next) page-id (file-data "Design") 0)
-              (open-linked-library store file-id {:id library-id :revn 0 :vern 0 :library-link-id (uuid/next)
+              (open-catch-up-file store file-id load-id page-id (file-data "Design") 0)
+              (open-linked-library store file-id {:id library-id :revn 0 :vern 0 :library-link-id [load-id (uuid/next)]
                                                   :data (file-data "Library")})
-              (open-linked-library store file-id {:id other-id :revn 0 :vern 0 :library-link-id (uuid/next)
+              (open-linked-library store file-id {:id other-id :revn 0 :vern 0 :library-link-id [load-id (uuid/next)]
                                                   :data (file-data "Other")})
               ;; The mixed action writes a different attribute of the design
               ;; object, so the later ordinary rename has no dependency on it.

@@ -44,10 +44,22 @@
     (st/emit! (modal/show
                {:type :confirm
                 :title (tr "dashboard.restore-project-confirmation.title")
-                :message (tr "dashboard.restore-project-confirmation.description" (:name project))
+                :message (tr "dashboard.restore-project-confirmation.description-with-independent-deletions" (:name project))
                 :accept-style :primary
                 :accept-label (tr "labels.continue")
                 :on-accept on-accept}))))
+
+(defn- on-restore-all
+  [team-id deleted-map]
+  (when-let [ids (not-empty (into #{} (map key) deleted-map))]
+    (let [on-accept #(st/emit! (dd/restore-files-immediately {:team-id team-id :ids ids}))]
+      (st/emit! (modal/show
+                 {:type :confirm
+                  :title (tr "dashboard.restore-all-confirmation.title")
+                  :message (tr "dashboard.restore-all-confirmation.description-with-selection" (count ids))
+                  :accept-label (tr "labels.continue")
+                  :accept-style :primary
+                  :on-accept on-accept})))))
 
 (defn- on-delete-project
   [project]
@@ -56,6 +68,7 @@
                {:type :confirm
                 :title (tr "dashboard.delete-forever-confirmation.title")
                 :message (tr "dashboard.delete-project-forever-confirmation.description" (:name project))
+                :hint (tr "dashboard.delete-forever-confirmation.library-warning")
                 :accept-label (tr "dashboard.delete-forever-confirmation.title")
                 :on-accept accept-fn}))))
 
@@ -291,6 +304,7 @@
                (st/emit! (modal/show {:type :confirm
                                       :title (tr "dashboard.delete-forever-confirmation.title")
                                       :message (tr "dashboard.delete-all-forever-confirmation.description" (count ids))
+                                      :hint (tr "dashboard.delete-forever-confirmation.library-warning")
                                       :accept-label (tr "dashboard.delete-forever-confirmation.title")
                                       :on-accept on-accept}))))))
 
@@ -298,14 +312,7 @@
         (mf/use-fn
          (mf/deps team-id deleted-map)
          (fn []
-           (when-let [ids (not-empty (into #{} (map key) deleted-map))]
-             (let [on-accept #(st/emit! (dd/restore-files-immediately {:team-id team-id :ids ids}))]
-               (st/emit! (modal/show {:type :confirm
-                                      :title (tr "dashboard.restore-all-confirmation.title")
-                                      :message (tr "dashboard.restore-all-confirmation.description" (count ids))
-                                      :accept-label (tr "labels.continue")
-                                      :accept-style :primary
-                                      :on-accept on-accept}))))))]
+           (on-restore-all team-id deleted-map)))]
 
 
     (mf/with-effect [team-id]

@@ -199,6 +199,13 @@
         (t/is (= :member-does-not-exist (th/ex-code (:error (leave-to outsider)))))
         (t/is (= :owner (get-member-role team-id (:id owner)))))
 
+      (t/testing "a marked organization owner cannot join as successor"
+        (th/db-update! :profile {:deleted-at (ct/in-future "1h")} {:id (:id org-owner)})
+        (t/is (= :member-does-not-exist (th/ex-code (:error (leave-to org-owner)))))
+        (t/is (= :owner (get-member-role team-id (:id owner))))
+        (t/is (nil? (th/db-get :team-profile-rel {:team-id team-id :profile-id (:id org-owner)})))
+        (th/db-update! :profile {:deleted-at nil} {:id (:id org-owner)}))
+
       (t/testing "the organization owner joins the team as its owner"
         (t/is (th/success? (leave-to org-owner)))
         (t/is (= :owner (get-member-role team-id (:id org-owner))))

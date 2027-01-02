@@ -15,7 +15,6 @@
    [app.msgbus :as mbus]
    [app.worker :as wrk]
    [app.worker.cron :as wcron]
-   [app.worker.dispatcher :as wdisp]
    [app.worker.runner :as wrkr]
    [clojure.test :as t]
    [integrant.core :as ig]))
@@ -35,11 +34,7 @@
         report (#'wrkr/job-report {:params params})]
     (t/is (= "{invalid" (:params report)))))
 
-;; The dispatcher's push and the runner's pop agree on the Redis list
-;; only through this helper, so the test helpers use it too. That
-;; keeps producer and consumer in sync by construction, but it also
-;; means no other test would catch a malformed shape. This test pins
-;; the physical format instead.
+;; The ephemeral request/reply path still uses this key.
 
 (t/deftest queue-key-pins-the-physical-redis-shape
   (t/testing "tenant and queue compose the documented key"
@@ -59,12 +54,15 @@
 ;; redis client, msgbus, job defs), so the registry dependencies must
 ;; be loaded for them to compile, like the full system does.
 (t/deftest worker-component-schemas-resolve-every-ref
-  (t/testing "cron, dispatcher and runner schemas compile"
+  (t/testing "cron and runner schemas compile"
     (t/is (sm/schema? (sm/schema ::mbus/msgbus)))
     (doseq [s [@#'wcron/schema:params
-               @#'wdisp/schema:dispatcher
                @#'wrkr/schema:params]]
       (t/is (sm/schema? (sm/schema s))))))
+
+(t/deftest internal-queues-pass-the-configured-capacity-to-the-controller
+  (t/is (= (cf/get-worker-queue-parallelism)
+           (get-in main/worker-config [::wrk/runners ::wrk/queues]))))
 
 (t/deftest every-worker-consumer-component-is-known-to-the-test-system
   ;; The test system drops the consumer loops by key, so a new one must be
@@ -98,22 +96,18 @@
         (t/is (contains? jobs :storage-gc-touched))
         (t/is (contains? jobs :storage-gc-deleted))))))
 
-(t/deftest the-binfile-runner-is-wired
-  (let [cfg (get main/worker-config [:app.main/binfile ::wrk/runner])]
-
-    (t/is (some? cfg))
-
-    (t/testing "the heavy work of a user job does not share the default runner"
-      (t/is (= :binfile (::wrk/queue cfg)))
-      (t/is (= (cf/get :worker-binfile-parallelism 1) (::wrk/parallelism cfg))))
-
+(t/deftest the-internal-runners-have-their-dependencies
+  (let [cfg (::wrk/runners main/worker-config)]
     (t/testing "a job of a profile cannot store its events without a msgbus"
       (t/is (contains? cfg ::mbus/msgbus)))
 
     (t/testing "and the runner resolves jobs, metrics and the pool"
       (t/is (contains? cfg ::jobs/defs))
       (t/is (contains? cfg ::mtx/metrics))
-      (t/is (contains? cfg ::db/pool)))))
+      (t/is (contains? cfg ::db/pool)))
+
+    (t/testing "job attempts reuse the shared executor"
+      (t/is (= (ig/ref ::wrk/executor) (::wrk/executor cfg))))))
 
 (t/deftest the-audit-consumers-are-wired
   ;; Each consumer is a loop in a thread: the test system drops the three

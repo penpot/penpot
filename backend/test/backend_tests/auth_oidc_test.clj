@@ -476,7 +476,7 @@
 
 (def ^:private base-cfg
   {::setup/props {:tokens-key test-token-key}
-   ::session/manager (session/inmemory-manager)
+   ::session/manager (session/inmemory-manager (constantly true))
    :app.email/blacklist  #{"banned.com"}
    :app.email/whitelist  #{"allowed.com"}})
 
@@ -528,7 +528,7 @@
   raised by `get-info`. Returns the response, the emitted audit events and
   the stored session."
   [cause]
-  (let [manager (session/inmemory-manager)
+  (let [manager (session/inmemory-manager (constantly true))
         cfg     (assoc base-cfg ::session/manager manager)
         state   (make-state-token cfg {:dest-url "http://localhost:3449/?screen=workspace"
                                        :organization-id test-organization-id
@@ -788,7 +788,7 @@
           (t/is (= test-organization-id (get-in (first @events) [:props :organization-id]))))))))
 
 (t/deftest organization-sso-callback-success-with-session-emits-token-issued
-  (let [manager (session/inmemory-manager)
+  (let [manager (session/inmemory-manager (constantly true))
         cfg     (assoc (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
                        ::session/manager manager)
         state   (make-state-token cfg {:dest-url "https://penpot.example.com/?screen=workspace"
@@ -983,7 +983,7 @@
       (t/is (nil? (#'oidc/trusted-dest-url "https://otro.example/penpot/?screen=workspace"))))))
 
 (t/deftest organization-sso-callback-does-not-grant-the-sso-entry-to-another-session
-  (let [manager (session/inmemory-manager)
+  (let [manager (session/inmemory-manager (constantly true))
         cfg     (assoc (dissoc base-cfg :app.email/blacklist :app.email/whitelist)
                        ::session/manager manager)
         ;; The state was prepared by another profile: the session that
@@ -1355,7 +1355,7 @@
 (t/deftest oidc-round-trip-preserves-the-alternate-public-subpath
   (let [cfg            (-> base-cfg
                            (dissoc :app.email/blacklist :app.email/whitelist)
-                           (assoc ::session/manager (session/inmemory-manager)))
+                           (assoc ::session/manager (session/inmemory-manager (constantly true))))
         provider       (assoc trusted-origin-provider
                               :user-info-source "userinfo"
                               :token-uri "https://idp.example.com/token"
@@ -1424,7 +1424,7 @@
                 (t/is (= "oidc-retry" (:error (get-uri-query location))))))))))))
 
 (t/deftest organization-sso-round-trip-preserves-the-alternate-public-subpath
-  (let [manager   (session/inmemory-manager)
+  (let [manager   (session/inmemory-manager (constantly true))
         cfg       (assoc base-cfg ::session/manager manager)
         sso       {:active true
                    :organization-id test-organization-id
@@ -1486,7 +1486,7 @@
 (t/deftest oidc-round-trip-preserves-the-canonical-public-subpath
   (let [cfg           (-> base-cfg
                           (dissoc :app.email/blacklist :app.email/whitelist)
-                          (assoc ::session/manager (session/inmemory-manager)))
+                          (assoc ::session/manager (session/inmemory-manager (constantly true))))
         provider      (assoc trusted-origin-provider
                              :user-info-source "userinfo"
                              :token-uri "https://idp.example.com/token"
@@ -1532,7 +1532,7 @@
 (t/deftest callback-invalid-state-does-not-supply-origin-or-start-exchange
   (let [cfg           (-> base-cfg
                           (dissoc :app.email/blacklist :app.email/whitelist)
-                          (assoc ::session/manager (session/inmemory-manager)))
+                          (assoc ::session/manager (session/inmemory-manager (constantly true))))
         provider      (assoc trusted-origin-provider :token-uri "https://idp.example.com/token")
         callback      (mw/wrap-trusted-origin (partial #'oidc/callback-handler cfg))
         resolve-calls (atom 0)
@@ -1562,7 +1562,7 @@
   ;; stays there instead of using the rejected token's origin.
   (let [cfg           (-> base-cfg
                           (dissoc :app.email/blacklist :app.email/whitelist)
-                          (assoc ::session/manager (session/inmemory-manager)))
+                          (assoc ::session/manager (session/inmemory-manager (constantly true))))
         provider      (assoc trusted-origin-provider :token-uri "https://idp.example.com/token")
         callback      (mw/wrap-trusted-origin (partial #'oidc/callback-handler cfg))
         resolve-calls (atom 0)
@@ -1641,7 +1641,7 @@
 (t/deftest callback-malformed-jwe-state-redirects-to-login-retry
   (let [cfg           (-> base-cfg
                           (dissoc :app.email/blacklist :app.email/whitelist)
-                          (assoc ::session/manager (session/inmemory-manager)))
+                          (assoc ::session/manager (session/inmemory-manager (constantly true))))
         state         "a.b.c.d.e"
         failure       (try (tokens/verify cfg {:token state :iss "oidc"})
                            (catch Throwable cause cause))
@@ -1671,7 +1671,7 @@
 (t/deftest callback-missing-state-redirects-to-login-retry-without-exchange
   (let [cfg             (-> base-cfg
                             (dissoc :app.email/blacklist :app.email/whitelist)
-                            (assoc ::session/manager (session/inmemory-manager)))
+                            (assoc ::session/manager (session/inmemory-manager (constantly true))))
         resolve-calls   (atom 0)
         token-request   (atom nil)
         request         (update (default-request cfg) :params dissoc :state)

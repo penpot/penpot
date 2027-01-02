@@ -466,6 +466,7 @@
                             (if (= cmd :export-frames) :pdf-frames :zip))
             objects     (collect-export-objects state exports)
             background  (export-page-background state exports)
+            file-id     (first (export-file-page-ids state exports))
             entries     (worker-export-entries exports)
             clear-later (->> (rx/of (clear-export-state resource-id))
                              (rx/delay default-timeout))
@@ -484,6 +485,7 @@
                (->> (mw/ask-many!
                      {:cmd :exports/run-local
                       :job-id job-id
+                      :file-id file-id
                       :kind kind
                       :exports entries
                       :objects objects

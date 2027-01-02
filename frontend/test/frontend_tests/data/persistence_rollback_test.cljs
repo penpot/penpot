@@ -1250,7 +1250,8 @@
                file        (-> (cthf/sample-file nil :id file-id)
                                (cthc/instantiate-component :component :copy
                                                            :library library :children-labels [:copy-child]))
-               linked      #(assoc % :vern 0 :revn 0 :library-of file-id :library-link-id (uuid/next))
+               load-id     (uuid/next)
+               linked      #(assoc % :vern 0 :revn 0 :library-of file-id :library-link-id [load-id (uuid/next)])
                library     (linked library)
                other       (linked other)
                lib-id      (:id library)
@@ -1293,7 +1294,7 @@
                 (ptk/emit! store
                            (thp/open-file file-id page-id (:data file))
                            #(-> %
-                                (assoc :workspace-load-id (uuid/next))
+                                (assoc :workspace-load-id load-id)
                                 (update :files assoc lib-id library other-id other)
                                 (dps/file-base-loaded (assoc file :vern 0 :revn 0))
                                 (dps/file-base-loaded library)
@@ -1434,6 +1435,38 @@
              (rx/dispose! sub)))))
       (finally
         (-add-method ptk/resolve ::dw/reload-current-file original)))))
+
+(t/deftest ^:async a-failed-library-rebase-reports-rollback-after-a-partial-reload
+  (let [source  (uuid/next)
+        library (uuid/next)
+        read    (rx/subject)
+        seen    (atom [])
+        failed  (ptk/data-event ::dch/rebase-commits {:file-id library :failed true})
+        store   (ptk/store {:state {:current-file-id source :workspace-load-id (uuid/next)}
+                            :on-event #(swap! seen conj (ptk/type %))
+                            :on-error #(t/is false (str %))})]
+    (try
+      (await
+       (mock/with-mocks*
+         {rp/cmd! (mock/stub
+                   (fn [command _]
+                     (case command
+                       :get-file-libraries (rx/of [{:id library :name "Assets"}])
+                       :get-file (rx/observe-on :async read)
+                       :get-file-object-thumbnails (rx/of {}))))}
+         (ptk/emit! store (ptk/reify ::wait-for-rollback
+                            ptk/WatchEvent
+                            (watch [_ state stream]
+                              (#'dps/notify-rolled-back stream state [failed] {})))
+                    (ptk/data-event ::dw/bundle-fetched {})
+                    (#'dw/fetch-libraries source #{}))
+         (t/is (not-any? #{::dps/rolled-back} @seen))
+         (rx/error! read (ex-info "Unavailable" {:type :network}))
+         (await (async/wait-for #(some #{::dps/rolled-back} @seen) "the failed library read releases rollback"))
+         (t/is (= [::dw/all-libraries-resolved ::dps/rolled-back]
+                  (filterv #{::dw/all-libraries-resolved ::dps/rolled-back} @seen)))))
+      (finally
+        (rx/dispose! store)))))
 
 ;; Scenario: a save of two renames is in flight and a third rename waits in
 ;; the queue when a peer restores an earlier version; the file reloads to

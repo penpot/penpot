@@ -223,10 +223,10 @@
       (cthc/instantiate-component :comp :copy :library library)))
 
 (defn- validation-codes
-  [file libraries]
-  (let [store (ths/setup-store file {:libraries libraries})]
+  [file entry]
+  (let [files {(:id file) file (:id entry) entry}]
     (mock/with-mocks*
-      {st/state store}
+      {st/state (atom {:current-file-id (:id file) :files files})}
       (mapv #(.-code ^js %) (.validate (file/file-proxy plugin-id (:id file)))))))
 
 (t/deftest ^:async file-validate-ignores-data-less-library-entries
@@ -235,7 +235,7 @@
   (let [library (library-with-component)
         file    (consumer-with-copy library)
         stub    {:id (:id library) :name "Library"}]
-    (t/is (= [] (await (validation-codes file [stub]))))))
+    (t/is (= [] (await (validation-codes file stub))))))
 
 (t/deftest ^:async file-validate-checks-linked-libraries
   (let [library (library-with-component)
@@ -243,7 +243,7 @@
         linked  (-> library
                     (assoc :library-of (:id file))
                     (assoc-in [:data :components] {}))]
-    (t/is (contains? (set (await (validation-codes file [linked]))) "component-not-found"))))
+    (t/is (contains? (set (await (validation-codes file linked))) "component-not-found"))))
 
 (t/deftest ^:async file-export-rejects-when-the-worker-ends-without-a-result
   ;; A worker error reply ends the export stream with no message.

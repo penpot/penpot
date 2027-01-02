@@ -19,6 +19,7 @@
    [app.common.types.typography :as ctt]
    [app.common.types.variant :as ctv]
    [app.common.uuid :as uuid]
+   [app.main.data.helpers :as dsh]
    [app.main.data.plugins :as dp]
    [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
@@ -1337,18 +1338,49 @@
   [state]
   (into #{} (keep (fn [[id file]] (when (:data file) id))) (:files state)))
 
-(defn- on-library-loaded
-  "Calls `f` once the data of `library-id` is in the workspace state."
-  [library-id f]
-  (let [key     (js/Symbol)
-        loaded? #(some? (dm/get-in % [:files library-id :data]))]
-    (if (loaded? @st/state)
-      (f)
-      (add-watch st/state key
-                 (fn [_ _ _ state]
-                   (when (loaded? state)
-                     (remove-watch st/state key)
-                     (f)))))))
+(defn- connect-library
+  [plugin-id library-id resolve reject]
+  (let [{:keys [current-file-id current-team-id workspace-load-id]} @st/state
+        operation {:file-id current-file-id :load-id workspace-load-id
+                   :library-id library-id :confirmation-id (uuid/next)}
+        closed    (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                  (ptk/type? ::dw/initialize-workspace %)) st/stream)
+        finished  (->> st/stream
+                       (rx/filter (ptk/type? ::dwl/link-file-to-library-finished))
+                       (rx/filter #(= operation (select-keys @% (keys operation)))))]
+    (->> (rp/cmd! :get-team-shared-files {:team-id current-team-id})
+         (rx/take 1)
+         (rx/mapcat
+          (fn [shared-files]
+            (r/check-writable current-file-id)
+            (cond
+              (or (not= current-file-id (:current-file-id @st/state))
+                  (not= workspace-load-id (:workspace-load-id @st/state)))
+              (rx/empty)
+
+              (or (= library-id current-file-id)
+                  (not (some #(= library-id (:id %)) shared-files)))
+              (do (u/reject-not-valid reject :connectLibrary
+                                      (dm/str library-id " is not a published library"))
+                  (rx/of nil))
+
+              :else
+              ;; Subscribe before dispatch, including for synchronous store replies.
+              (rx/merge finished
+                        (rx/defer
+                         (fn []
+                           (st/emit! (-> (dwl/link-file-to-library operation)
+                                         (se/add-event plugin-id)))
+                           (rx/empty)))))))
+         (rx/take-until closed)
+         (rx/take 1)
+         (rx/throw-if-empty #(js/Error. "Workspace closed while connecting library"))
+         (rx/subs! (fn [event]
+                     (when event
+                       (if (:success @event)
+                         (resolve (library-proxy plugin-id library-id))
+                         (reject (js/Error. "Could not connect library")))))
+                   reject))))
 
 (defn library-subcontext
   [plugin-id]
@@ -1383,14 +1415,23 @@
            (not (library-proxy? value))
            (u/not-valid plugin-id :tokensSource value)
 
-           (nil? library)
+           (nil? library-data)
+           (u/not-valid plugin-id :tokensSource "Library is not connected")
+
+           (cfo/effective-tokens-source? file-data library-id)
+           nil
+
+           (and (not= library-id file-id) (not (dwl/live-library? library)))
+           (u/not-valid plugin-id :tokensSource "Library is in the trash")
+
+           (and (not= library-id file-id) (not (dsh/installed-library? @st/state library)))
            (u/not-valid plugin-id :tokensSource "Library is not connected")
 
            (and (not= library-id file-id)
                 (not (cfo/tokens-provider? library-data)))
            (u/not-valid plugin-id :tokensSource "Library must have its own tokens")
 
-           (not (cfo/effective-tokens-source? file-data library-id))
+           :else
            (st/emit! (-> (dwtl/set-tokens-source library-id)
                          (se/add-event plugin-id))))))}
 
@@ -1426,28 +1467,4 @@
            (u/reject-not-valid reject :connectLibrary library-id)
 
            :else
-           (let [file-id    (:current-file-id @st/state)
-                 team-id    (:current-team-id @st/state)
-                 library-id (uuid/parse library-id)]
-             (->> (rp/cmd! :get-team-shared-files {:team-id team-id})
-                  ;; Saves may have failed while the list loaded
-                  (rx/tap (fn [_] (r/check-writable file-id)))
-                  (rx/subs!
-                   (fn [shared-files]
-                     ;; Only published libraries of the team can be linked
-                     (if (or (= library-id file-id)
-                             (not (some #(= library-id (:id %)) shared-files)))
-                       (u/reject-not-valid reject :connectLibrary
-                                           (dm/str library-id " is not a published library"))
-                       (do
-                         (->> st/stream
-                              (rx/filter (ptk/type? ::dwl/link-file-to-library-finished))
-                              (rx/take 1)
-                              (rx/subs! (fn [_]
-                                          (on-library-loaded
-                                           library-id
-                                           #(resolve (library-proxy plugin-id library-id))))
-                                        reject))
-                         (st/emit! (-> (dwl/link-file-to-library file-id library-id)
-                                       (se/add-event plugin-id))))))
-                   reject)))))))))
+           (connect-library plugin-id (uuid/parse library-id) resolve reject)))))))

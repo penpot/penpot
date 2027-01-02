@@ -13,8 +13,10 @@
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as cths]
    [app.common.types.component :as ctk]
+   [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
-   [app.main.data.event :as ev]
+   [app.main.data.persistence :as dps]
+   [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.texts :as dwt]
    [app.main.data.workspace.variants :as dwv]
@@ -32,6 +34,7 @@
    [cuerdas.core :as str]
    [frontend-tests.helpers.async :as async]
    [frontend-tests.helpers.mock :as mock]
+   [frontend-tests.helpers.persistence :as thp]
    [frontend-tests.helpers.state :as ths]
    [potok.v2.core :as ptk]))
 
@@ -545,12 +548,12 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- shared-files-cmd
-  "Answers every RPC command asynchronously with `shared-files`, recording
-  the calls in `mock/rpc-calls`."
+  "Answers the publication check only."
   [shared-files]
   (mock/stub
    (fn [cmd params]
      (swap! mock/rpc-calls conj {:cmd cmd :params params})
+     (t/is (= :get-team-shared-files cmd))
      (rx/observe-on :async (rx/of shared-files)))))
 
 (defn- settled
@@ -561,39 +564,104 @@
    #js [(.then p (fn [v] {:resolved v}) (fn [e] {:rejected e}))
         (js/Promise. (fn [resolve] (js/setTimeout #(resolve {:timeout true}) 2000)))]))
 
-(t/deftest ^:async connect-library-links-a-published-library
-  (let [file-id    (uuid/next)
-        team-id    (uuid/next)
-        library-id (uuid/next)
-        stream     (rx/subject)
-        events     (atom [])
-        state      (atom {:current-file-id file-id :current-team-id team-id
-                          :permissions {:can-edit true}})]
-    (await
-     (mock/with-mocks*
-       {st/state           state
-        st/stream          stream
-        st/emit!           (mock/stub (fn [& emitted] (swap! events into emitted)))
-        rp/cmd!            (shared-files-cmd [{:id library-id :name "Published"}])
-        r/check-permission (mock/stub (constantly true))}
-       (let [context (library/library-subcontext plugin-id)
-             promise (.connectLibrary context (str library-id))
-             result  (settled promise)
-             done?   (atom false)
-             link?   #(= ::dwl/link-file-to-library (ptk/type %))]
-         (.then promise #(reset! done? true))
-         (await (async/wait-for #(some link? @events) "link event emitted"))
-         (rx/push! stream (ptk/data-event ::dwl/link-file-to-library-finished))
+(defn- ^:async with-connections
+  [test-fn & {:keys [unlinks] :or {unlinks 0}}]
+  (let [file      (cthf/sample-file :consumer)
+        library   (uuid/next)
+        other     (uuid/next)
+        opening   (uuid/next)
+        errors    (atom [])
+        expected  (atom [])
+        store     (ths/setup-store file {:on-error #(swap! errors conj %)})
+        stream    (ptk/input-stream store)
+        requests  (atom [])
+        terminals (atom [])
+        listener  (->> stream
+                       (rx/filter (ptk/type? ::dwl/link-file-to-library-finished))
+                       (rx/subs! #(swap! terminals conj @%)))
+        calls     (fn [cmd] (filterv #(= cmd (:cmd %)) @requests))
+        request   (^:async fn [cmd index]
+                    (await (async/wait-for #(get (calls cmd) index) (str cmd " " index)))
+                    (:answer (get (calls cmd) index)))
+        reply     (^:async fn [cmd index value]
+                    (let [answer (await (request cmd index))]
+                      (if (instance? js/Error value)
+                        (do (when (and (or (#{:link-file-to-library :get-library-usage} cmd)
+                                           (and (= :get-file-libraries cmd)
+                                                (= :authentication (:type (ex-data value)))))
+                                       (not= :circular-library-reference (:code (ex-data value))))
+                              (swap! expected conj value))
+                            (rx/error! answer value))
+                        (rx/push! answer value))))
+        context   (library/library-subcontext plugin-id)
+        connect   (fn [id]
+                    (let [promise (.connectLibrary context (str id))]
+                      (settled promise)))
+        publish   (^:async fn [index]
+                    (await (reply :get-team-shared-files index [{:id library} {:id other}])))
+        link      (^:async fn [index id]
+                    (await (publish index))
+                    (await (reply :link-file-to-library index []))
+                    (await (reply :get-file-libraries (+ unlinks index) [{:id id :is-indirect false}])))
+        finished  #(deref terminals)]
+    (ptk/emit! store #(assoc % :workspace-load-id opening :current-team-id (uuid/next)
+                             :shared-files {library {:library-summary {:tokens-count 1}}}))
+    (try
+      (await
+       (mock/with-mocks*
+         {st/state store
+          st/stream stream
+          st/emit! (mock/stub (fn [& events] (apply ptk/emit! store events)))
+          rp/cmd! (mock/stub (fn [cmd params]
+                               (let [answer (rx/subject)]
+                                 (swap! requests conj {:cmd cmd :params params :answer answer})
+                                 (rx/observe-on :async (rx/take 1 answer)))))}
+         (await (test-fn {:store store :library library :other other :connect connect :link link
+                          :publish publish :request request :reply reply :calls calls :finished finished}))
          (await (async/settle))
-         (t/is (false? @done?) "waits until the library data is loaded")
-         (swap! state assoc-in [:files library-id :data] {:id library-id})
-         (let [{:keys [resolved]} (await result)
-               link-data          (ev/-data (first (filter link? @events)))]
-           (t/is (= library-id (obj/get resolved "$id")))
-           (t/is (= file-id (:file-id link-data)))
-           (t/is (= library-id (:library-id link-data)))
-           (t/is (= [{:cmd :get-team-shared-files :params {:team-id team-id}}]
-                    @mock/rpc-calls))))))))
+         (t/is (= @expected @errors))
+         (t/is (= unlinks (count (calls :unlink-file-from-library))))
+         (t/is (= (count (calls :link-file-to-library)) (count (finished))
+                  (count (set (map :confirmation-id (finished))))))))
+      (finally
+        (rx/dispose! listener)
+        (ptk/emit! store (ptk/data-event ::dw/finalize-workspace))
+        (rx/dispose! store)))))
+
+(defn- payload [id]
+  {:id id :revn 1 :vern 0 :data {:name "Published"}})
+
+(t/deftest ^:async connect-library-links-a-published-library
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library other connect publish reply request calls finished]}]
+       (let [result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 [other]))
+         (await (reply :get-file-libraries 0 [{:id library} {:id other :is-indirect true}]))
+         (await (request :get-file 1))
+         (await (request :get-library-usage 0))
+         (await (request :get-file-object-thumbnails 0))
+         (t/is (empty? (finished)))
+         (let [index (if (= library (get-in (calls :get-file) [0 :params :id])) 0 1)]
+           (await (reply :get-file index (payload library)))
+           (let [{:keys [resolved]} (await result)]
+             (t/is (= library (obj/get resolved "$id")))
+             (t/is (= "Published" (get-in @store [:files library :data :name]))))
+           (await (reply :get-file (- 1 index) (js/Error. "Other failed")))))))))
+
+(t/deftest ^:async connect-library-rejects-before-publication-returns
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect request publish calls]}]
+       (let [result (connect library)]
+         (await (request :get-team-shared-files 0))
+         (ptk/emit! store (ptk/data-event ::dw/finalize-workspace))
+         (t/is (some? (:rejected (await result))))
+         (ptk/emit! store #(assoc % :workspace-load-id (uuid/next)))
+         (await (publish 0))
+         (await (async/settle))
+         (t/is (empty? (calls :link-file-to-library))))))))
 
 (t/deftest ^:async connect-library-rejects-an-unpublished-file
   (let [file-id    (uuid/next)
@@ -601,7 +669,7 @@
         events     (atom [])]
     (await
      (mock/with-mocks*
-       {st/state           (atom {:current-file-id file-id :current-team-id (uuid/next)
+       {st/state           (atom {:current-file-id file-id :current-team-id (uuid/next) :workspace-load-id (uuid/next)
                                   :permissions {:can-edit true}})
         st/emit!           (mock/stub (fn [& emitted] (swap! events into emitted)))
         rp/cmd!            (shared-files-cmd [{:id (uuid/next) :name "Other published"}])
@@ -616,7 +684,7 @@
         events  (atom [])]
     (await
      (mock/with-mocks*
-       {st/state           (atom {:current-file-id file-id :current-team-id (uuid/next)
+       {st/state           (atom {:current-file-id file-id :current-team-id (uuid/next) :workspace-load-id (uuid/next)
                                   :permissions {:can-edit true}})
         st/emit!           (mock/stub (fn [& emitted] (swap! events into emitted)))
         rp/cmd!            (shared-files-cmd [{:id file-id :name "Current file"}])
@@ -629,7 +697,7 @@
 (t/deftest ^:async connect-library-rejects-an-invalid-id
   (await
    (mock/with-mocks*
-     {st/state           (atom {:current-file-id (uuid/next) :current-team-id (uuid/next)})
+     {st/state           (atom {:current-file-id (uuid/next) :current-team-id (uuid/next) :workspace-load-id (uuid/next)})
       st/emit!           mock/noop
       rp/cmd!            (shared-files-cmd [])
       r/check-permission (mock/stub (constantly true))}
@@ -641,7 +709,7 @@
 (t/deftest ^:async connect-library-checks-permission
   (await
    (mock/with-mocks*
-     {st/state           (atom {:current-file-id (uuid/next) :current-team-id (uuid/next)})
+     {st/state           (atom {:current-file-id (uuid/next) :current-team-id (uuid/next) :workspace-load-id (uuid/next)})
       st/emit!           mock/noop
       rp/cmd!            (shared-files-cmd [])
       r/check-permission (mock/stub (constantly false))}
@@ -658,7 +726,7 @@
     (await
      (mock/with-mocks*
        {st/state           (atom {:current-file-id file-id
-                                  :current-team-id (uuid/next)
+                                  :current-team-id (uuid/next) :workspace-load-id (uuid/next)
                                   :files {file-id    {:id file-id :data {}}
                                           linked-id  {:id linked-id :data {}}
                                           visited-id {:id visited-id}}})
@@ -678,7 +746,7 @@
 (t/deftest ^:async connect-library-is-refused-when-a-save-fails-meanwhile
   (let [library-id (uuid/next)
         state      (atom {:current-file-id (uuid/next)
-                          :current-team-id (uuid/next)
+                          :current-team-id (uuid/next) :workspace-load-id (uuid/next)
                           :permissions {:can-edit true}})
         answer     (rx/subject)
         events     (atom [])]
@@ -697,3 +765,575 @@
          (let [{:keys [rejected]} (await result)]
            (t/is (str/includes? (ex-message rejected) "cannot be saved"))
            (t/is (empty? @events) "the library is not linked")))))))
+
+(t/deftest ^:async connect-library-rejects-a-failed-write
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect publish reply calls]}]
+       (let [result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 (ex-info "Write failed" {:type :service-unavailable})))
+         (t/is (some? (:rejected (await result))))
+         (t/is (empty? (calls :get-file-libraries)))
+         (t/is (nil? (:notification @store))))))))
+
+(t/deftest ^:async connect-library-rejects-a-cycle-and-keeps-the-notice
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect publish reply]}]
+       (let [result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 (ex-info "Cycle" {:code :circular-library-reference})))
+         (t/is (some? (:rejected (await result))))
+         (t/is (= :error (get-in @store [:notification :level]))))))))
+
+(defn- ^:async check-connection-inventory-error
+  [cause]
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect publish reply calls finished]}]
+       (let [result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 []))
+         (await (reply :get-file-libraries 0 cause))
+         (t/is (some? (:rejected (await result))))
+         (t/is (= [false] (mapv :success (finished))))
+         (t/is (= (:confirmation-id (first (finished)))
+                  (get-in @store [:workspace-library-link-confirmations library])))
+         (t/is (empty? (calls :get-file)))
+         (t/is (= (when-not (= :authentication (:type (ex-data cause))) :warning)
+                  (get-in @store [:notification :level]))))))))
+
+(t/deftest ^:async connect-library-rejects-a-failed-inventory
+  (await (check-connection-inventory-error (js/Error. "Inventory failed"))))
+
+(t/deftest ^:async connect-library-rejects-an-inventory-timeout-locally
+  (await (check-connection-inventory-error (ex-info "Timeout" {:type :server-error :code :statement-timeout}))))
+
+(t/deftest ^:async connect-library-rejects-an-unavailable-inventory-locally
+  (await (check-connection-inventory-error (ex-info "Unavailable" {:type :service-unavailable}))))
+
+(t/deftest ^:async connect-library-propagates-inventory-authentication-errors
+  (await (check-connection-inventory-error (ex-info "Expired" {:type :authentication}))))
+
+(t/deftest ^:async connect-library-rejects-an-absent-target
+  (await
+   (with-connections
+     (^:async fn [{:keys [library connect publish reply]}]
+       (let [result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 []))
+         (await (reply :get-file-libraries 0 []))
+         (t/is (some? (:rejected (await result)))))))))
+
+(t/deftest ^:async connect-library-requires-a-fresh-read-even-with-a-loaded-base
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect link request reply finished]}]
+       (ptk/emit! store #(assoc-in % [:files library]
+                                   (assoc (payload library) :library-of (:current-file-id %)
+                                          :library-link-id [(:workspace-load-id %) library]
+                                          :data {:name "Local"})))
+       (let [result (connect library)]
+         (await (link 0 library))
+         (await (request :get-file 0))
+         (t/is (empty? (finished)))
+         (await (reply :get-file 0 (js/Error. "Failed read")))
+         (t/is (some? (:rejected (await result))))
+         (t/is (= "Local" (get-in @store [:files library :data :name]))))
+       (let [result (connect library)]
+         (await (link 1 library))
+         (await (reply :get-file 1 (payload library)))
+         (t/is (= library (obj/get (:resolved (await result)) "$id")))
+         (t/is (= "Local" (get-in @store [:files library :data :name]))))))))
+
+(t/deftest ^:async connect-library-correlates-reversed-reads
+  (await
+   (with-connections
+     (^:async fn [{:keys [library other connect link request reply finished]}]
+       (let [first-result (connect library)]
+         (await (link 0 library))
+         (await (request :get-file 0))
+         (let [second-result (connect other)]
+           (await (link 1 other))
+           (await (reply :get-file 1 (payload other)))
+           (t/is (= other (obj/get (:resolved (await second-result)) "$id")))
+           (t/is (= [other] (mapv :library-id (finished))))
+           (await (reply :get-file 0 (payload library)))
+           (t/is (= library (obj/get (:resolved (await first-result)) "$id")))))))))
+
+(defn- ^:async check-superseded-inventory
+  [failed?]
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect publish link request reply finished]}]
+       (let [first-result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 []))
+         (await (request :get-file-libraries 0))
+         (let [second-result (connect library)]
+           (await (link 1 library))
+           (t/is (some? (:rejected (await first-result))))
+           (await (reply :get-file 0 (payload library)))
+           (t/is (= library (obj/get (:resolved (await second-result)) "$id")))
+           (await (reply :get-file-libraries 0 (if failed?
+                                                 (ex-info "Unavailable" {:type :service-unavailable})
+                                                 [{:id library}])))
+           (await (async/settle))
+           (t/is (= [false true] (mapv :success (finished))))
+           (t/is (nil? (:notification @store)))))))))
+
+(t/deftest ^:async connect-library-rejects-a-superseded-inventory
+  (await (check-superseded-inventory false)))
+
+(t/deftest ^:async a-superseded-inventory-error-does-not-warn-for-the-new-link
+  (await (check-superseded-inventory true)))
+
+(t/deftest ^:async connect-library-rejects-when-the-opening-is-replaced-after-confirmation
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect link request reply]}]
+       (let [result (connect library)]
+         (await (link 0 library))
+         (await (request :get-file 0))
+         (ptk/emit! store (ptk/data-event ::dw/initialize-workspace))
+         (t/is (some? (:rejected (await result))))
+         (await (reply :get-file 0 (payload library))))))))
+
+(defn- ^:async check-connection-during-restore [outcome]
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect link request reply finished]}]
+       (let [result   (connect library)
+             settled? (atom false)
+             restored (assoc (payload library) :revn 4 :vern 1)]
+         (.then result #(reset! settled? true))
+         (await (link 0 library))
+         (await (request :get-file 0))
+         (ptk/emit! store (dps/reconcile-restored-library {:file-id library :revn 4 :vern 1}))
+         (await (reply :get-file 0 (payload library)))
+         (await (request :get-file 1))
+         (t/is (empty? (finished)))
+         (t/is (false? @settled?))
+         (case outcome
+           :success
+           (do (await (reply :get-file 1 restored))
+               (t/is (= library (obj/get (:resolved (await result)) "$id")))
+               (t/is (= 4 (get-in @store [:files library :revn]))))
+           :failure
+           (do (await (reply :get-file 1 (js/Error. "Restore failed")))
+               (t/is (some? (:rejected (await result)))))
+           :replacement
+           (let [replacement (connect library)]
+             (await (link 1 library))
+             (t/is (some? (:rejected (await result))))
+             (await (reply :get-file 2 restored))
+             (t/is (= library (obj/get (:resolved (await replacement)) "$id")))
+             (await (reply :get-file 1 restored)))))))))
+
+(t/deftest ^:async connect-library-waits-for-the-covering-restore-read
+  (await (check-connection-during-restore :success)))
+
+(t/deftest ^:async connect-library-rejects-a-failed-restore-read
+  (await (check-connection-during-restore :failure)))
+
+(t/deftest ^:async connect-library-rejects-a-superseded-restore-read
+  (await (check-connection-during-restore :replacement)))
+
+(defn- ^:async check-connection-after-save
+  [scenario & [save-failure]]
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library other connect link request reply calls finished]}]
+       (let [consumer (:current-file-id @store)
+             opening  (:workspace-load-id @store)
+             target   (if (= scenario :other) other library)
+             marked?  (contains? #{:marked :marked-stale} scenario)
+             old-link [opening (uuid/next)]
+             restored (assoc (payload library) :revn 4 :vern 1)
+             save     #(case save-failure
+                         :terminal (ex-info "Invalid changes" {:type :validation :code :params-validation})
+                         :transient (ex-info "Unavailable" {:type :service-unavailable})
+                         (thp/save-response (get-in (calls :update-file-v2) [0 :params :revn])))]
+         (ptk/emit! store #(-> %
+                               (assoc :session-id (uuid/next))
+                               (assoc-in [:files target] (assoc (payload target) :library-of consumer
+                                                                :library-link-id old-link)))
+                    (dps/initialize-persistence)
+                    (thp/local-commit target)
+                    ::dps/force-persist)
+         (await (request :update-file-v2 0))
+         (t/is (= target (get-in (calls :update-file-v2) [0 :params :id])))
+         (when (= target library)
+           (ptk/emit! store (dwl/unlink-file-from-library consumer library))
+           (await (reply :unlink-file-from-library 0 nil))
+           (await (reply :get-file-libraries 0 [])))
+         (let [result (connect library)]
+           (await (link 0 library))
+           (await (request :get-file 0))
+           (let [link-id (get-in @store [:files library :library-link-id])]
+             (t/is (not= old-link link-id))
+             (ptk/emit! store (dps/reconcile-restored-library {:file-id library :revn 4 :vern 1}))
+             (await (reply :get-file 0 (cond-> (payload library)
+                                         marked? (assoc :deleted-at (js/Date. 1)))))
+             (await (async/settle))
+             (t/is (empty? (finished)))
+             (when (= scenario :closed)
+               (ptk/emit! store (ptk/data-event ::dw/finalize-workspace))
+               (t/is (some? (:rejected (await result)))))
+             (when (= scenario :newer)
+               (ptk/emit! store (dps/reconcile-restored-library {:file-id library :revn 6 :vern 2})))
+             (when (= target library)
+               (t/is (= 1 (count (calls :get-file))))
+               (t/is (empty? (calls :get-linked-library)))
+               (await (reply :update-file-v2 0 (save)))
+               (if save-failure
+                 (do
+                   (await (async/wait-for-store store #(contains? #{:retrying :error} (get-in @store [:persistence :status]))
+                                                "the old save failure is classified"))
+                   (if (= save-failure :transient)
+                     (t/is (= [:retrying 1] ((juxt :status :attempts) (:persistence @store))))
+                     (t/is (= :params-validation (get-in @store [:persistence :error :code]))))
+                   (t/is (empty? (finished))))
+                 (await (async/wait-for-store store #(empty? (get-in @store [:persistence :queue])) "POST retired"))))
+             (when-not (or marked? (= :closed scenario))
+               (await (request :get-file 1))
+               (t/is (= library (get-in (calls :get-file) [1 :params :id])))
+               (t/is (= "no-store" (::rp/cache (meta (get-in (calls :get-file) [1 :params])))))
+               (t/is (empty? (finished))))
+             (case scenario
+               :closed (t/is (= [false] (mapv :success (finished))))
+               (:marked :marked-stale)
+               (do (await (request :get-linked-library 0))
+                   (t/is (= {:file-id consumer :library-id library}
+                            (select-keys (get-in (calls :get-linked-library) [0 :params]) [:file-id :library-id])))
+                   (if (= :marked-stale scenario)
+                     (do (await (reply :get-linked-library 0 (assoc restored :revn 3)))
+                         (await (request :get-linked-library 1))
+                         (t/is (empty? (finished)))
+                         (await (reply :get-linked-library 1 (assoc restored :vern 0)))
+                         (t/is (some? (:rejected (await result))))
+                         (t/is (nil? (get-in @store [:files library :data]))))
+                     (do (await (reply :get-linked-library 0 (assoc restored :deleted-at (js/Date. 1))))
+                         (t/is (= library (obj/get (:resolved (await result)) "$id")))
+                         (t/is (= [4 1] ((juxt :revn :vern) (get-in @store [:files library])))))))
+               :replacement
+               (let [next-result (connect library)]
+                 (await (link 1 library))
+                 (await (request :get-file 2))
+                 (t/is (some? (:rejected (await result))))
+                 (await (reply :get-file 1 restored))
+                 (await (async/settle))
+                 (t/is (nil? (get-in @store [:files library :data])))
+                 (t/is (= [false] (mapv :success (finished))))
+                 (await (reply :get-file 2 restored))
+                 (t/is (= library (obj/get (:resolved (await next-result)) "$id")))
+                 (t/is (= [false true] (mapv :success (finished)))))
+               :newer
+               (do (await (reply :get-file 1 restored))
+                   (await (request :get-file 2))
+                   (t/is (empty? (finished)))
+                   (await (reply :get-file 2 (assoc restored :revn 6 :vern 2)))
+                   (t/is (= library (obj/get (:resolved (await result)) "$id")))
+                   (t/is (= [6 2] ((juxt :revn :vern) (get-in @store [:files library])))))
+               :failure
+               (do (await (reply :get-file 1 (js/Error. "Restore failed")))
+                   (t/is (some? (:rejected (await result)))))
+               :stale
+               (do (await (reply :get-file 1 (assoc restored :revn 3)))
+                   (await (request :get-file 2))
+                   (t/is (empty? (finished)))
+                   (await (reply :get-file 2 (assoc restored :vern 0)))
+                   (t/is (some? (:rejected (await result))))
+                   (t/is (nil? (get-in @store [:files library :data]))))
+               (do (await (reply :get-file 1 restored))
+                   (t/is (= library (obj/get (:resolved (await result)) "$id")))
+                   (t/is (= [4 1] ((juxt :revn :vern) (get-in @store [:files library]))))))
+             (when (= target other)
+               (await (reply :update-file-v2 0 (save))))
+             (await (async/settle))
+             (t/is (= link-id (get-in @store [:files library :library-link-id])))
+             (t/is (= 1 (count (calls :update-file-v2))))
+             (t/is (= (case scenario :marked 1 :marked-stale 2 0) (count (calls :get-linked-library))))
+             (t/is (= (case scenario (:closed :marked :marked-stale) 1 (:stale :replacement :newer) 3 2)
+                      (count (calls :get-file))))))))
+     :unlinks (if (= scenario :other) 0 1))))
+
+(t/deftest ^:async connect-library-resumes-the-new-links-restore-after-the-old-save
+  (await (check-connection-after-save :success)))
+
+(t/deftest ^:async connect-library-does-not-wait-for-another-files-save
+  (await (check-connection-after-save :other)))
+
+(t/deftest ^:async connect-library-rejects-a-failed-read-after-save
+  (await (check-connection-after-save :failure)))
+
+(t/deftest ^:async connect-library-rejects-short-and-wrong-version-reads-after-save
+  (await (check-connection-after-save :stale)))
+
+(t/deftest ^:async connect-library-keeps-a-newer-restore-notice-while-saving
+  (await (check-connection-after-save :newer)))
+
+(t/deftest ^:async connect-library-ignores-a-replaced-confirmations-read-after-save
+  (await (check-connection-after-save :replacement)))
+
+(t/deftest ^:async connect-library-cancels-the-deferred-read-on-close
+  (await (check-connection-after-save :closed)))
+
+(t/deftest ^:async connect-library-keeps-the-scoped-restore-route-after-save
+  (await (check-connection-after-save :marked)))
+
+(t/deftest ^:async connect-library-keeps-the-scoped-restore-route-after-an-old-save-fails
+  (await (check-connection-after-save :marked :terminal)))
+
+(t/deftest ^:async connect-library-keeps-the-scoped-restore-route-during-backoff
+  (await (check-connection-after-save :marked :transient)))
+
+(t/deftest ^:async a-failed-save-does-not-relax-the-scoped-restore-revision-or-version
+  (await (check-connection-after-save :marked-stale :terminal)))
+
+(t/deftest ^:async a-failed-save-does-not-transfer-a-replaced-confirmations-read
+  (await (check-connection-after-save :replacement :transient)))
+
+(defn- ^:async check-unloaded-restore-after-save-failure
+  [scenario]
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect link request reply calls finished]}]
+       (let [consumer (:current-file-id @store)
+             opening  (:workspace-load-id @store)
+             backoff  (rx/subject)
+             dropped? (contains? #{:absent :broken} scenario)
+             save-idx (if dropped? 2 1)
+             timer    rx/timer
+             posts    #(mapv (comp :id :params) (calls :update-file-v2))
+             failure  (ex-info "Unavailable" {:type :service-unavailable})
+             fail     (^:async fn []
+                        (await (reply :update-file-v2 0 failure))
+                        (await (async/wait-for-store store #(= :retrying (get-in @store [:persistence :status]))
+                                                     "the old POST enters backoff")))
+             restored (assoc (payload library) :revn 4 :vern 1)
+             edit     (thp/local-commit consumer)]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub (fn [ms] (if (= ms 2000) (rx/take 1 backoff) (timer ms))))}
+            (ptk/emit! store #(-> %
+                                  (assoc :session-id (uuid/next))
+                                  (assoc-in [:files library] (assoc (payload library) :library-of consumer
+                                                                    :library-link-id [opening (uuid/next)])))
+                       (dps/initialize-persistence) (thp/local-commit library) ::dps/force-persist)
+            (await (request :update-file-v2 0))
+            (ptk/emit! store (dwl/unlink-file-from-library consumer library))
+            (await (reply :unlink-file-from-library 0 nil))
+            (await (reply :get-file-libraries 0 []))
+            (let [result (connect library)]
+              (await (link 0 library))
+              (await (request :get-file 0))
+              (ptk/emit! store (dps/reconcile-restored-library {:file-id library :revn 4 :vern 1}))
+              (when-not (= scenario :post-last)
+                (await (fail)))
+              (when (= scenario :post-first)
+                (let [demand (get-in @store [:persistence :library-restores library])]
+                  (ptk/emit! store (dps/resume-unloaded-library-restore
+                                    (assoc demand :library-link-id [opening (uuid/next)]) library))
+                  (await (async/settle))
+                  (t/is (= demand (get-in @store [:persistence :library-restores library])))))
+              (t/is (= 1 (count (calls :get-file))))
+              (if (= scenario :success)
+                (do (await (reply :get-file 0 restored))
+                    (t/is (= library (obj/get (:resolved (await result)) "$id"))))
+                (do
+                  (if (= scenario :empty)
+                    (rx/end! (await (request :get-file 0)))
+                    (do
+                      (await (reply :get-file 0 (ex-info "Missing" {:type :not-found})))
+                      (await (request :get-file-libraries 2))
+                      (when (or dropped? (= scenario :expired))
+                        (rx/push! backoff :tick)
+                        (await (async/wait-for-store store #(get-in @store [:persistence :retry-after-read])
+                                                     "backoff expires during the refresh"))
+                        (t/is (nil? (dps/retry-after-file-read @store consumer))))
+                      (t/is (= 1 (count (calls :get-file))))
+                      (case scenario
+                        :absent (await (reply :get-file-libraries 2 []))
+                        :broken (do
+                                  (await (reply :get-file-libraries 2 [{:id library}]))
+                                  (await (reply :get-file 1 failure)))
+                        :empty-refresh (rx/end! (await (request :get-file-libraries 2)))
+                        :marked (do
+                                  (await (reply :get-file-libraries 2 [{:id library :deleted-at (js/Date. 1)}]))
+                                  (rx/end! (await (request :get-linked-library 0))))
+                        (await (reply :get-file-libraries 2 failure)))))
+                  (t/is (some? (:rejected (await result))))
+                  (t/is (= (when-not dropped? consumer) (get-in @store [:files library :library-of])))
+                  (when (= scenario :post-last)
+                    (t/is (= 1 (count (calls :get-file))))
+                    (await (fail)))
+                  (if dropped?
+                    (do
+                      (await (async/settle))
+                      (t/is (= [library library] (posts)))
+                      (let [params (get-in (calls :update-file-v2) [1 :params])]
+                        (t/is (= (:commits params) (get-in (calls :update-file-v2) [0 :params :commits])))
+                        (await (reply :update-file-v2 1 (thp/save-response (:revn params) (:vern params))))))
+                    (do
+                      (rx/push! backoff :tick)
+                      (await (async/settle))
+                      (t/is (= [library] (posts)))
+                      (if (= scenario :marked)
+                        (await (reply :get-linked-library 1 (assoc restored :deleted-at (js/Date. 1))))
+                        (await (reply :get-file 1 restored)))))))
+              (await (async/settle))
+              (t/is (= (case scenario :marked [1 2] (:absent :success) [1 0] [2 0])
+                       (mapv #(count (calls %)) [:get-file :get-linked-library])))
+              (t/is (= (= scenario :marked) (some? (get-in @store [:files library :deleted-at]))))
+              (if dropped?
+                (t/is (nil? (get-in @store [:files library])))
+                (t/is (= [4 1] ((juxt :revn :vern) (get-in @store [:files library])))))
+              (ptk/emit! store edit ::dps/force-persist)
+              (await (async/settle))
+              (t/is (= (if dropped? [library library consumer] [library consumer]) (posts)))
+              (let [params (get-in (calls :update-file-v2) [save-idx :params])]
+                (t/is (= (:id @edit) (get-in params [:commits 0 :commit-id])))
+                (await (reply :update-file-v2 save-idx (thp/save-response (:revn params) (:vern params))))
+                (await (async/wait-for-store store #(= :saved (get-in @store [:persistence :status])) "A saves")))
+              (t/is (empty? (get-in @store [:persistence :queue])))
+              (t/is (= [(= scenario :success)] (mapv :success (finished)))))))))
+     :unlinks 1)))
+
+(t/deftest ^:async restore-continues-when-the-old-save-fails-before-the-refresh
+  (await (check-unloaded-restore-after-save-failure :post-first)))
+
+(t/deftest ^:async restore-continues-when-the-old-save-fails-after-the-refresh
+  (await (check-unloaded-restore-after-save-failure :post-last)))
+
+(t/deftest ^:async restore-continues-when-backoff-expires-during-the-refresh
+  (await (check-unloaded-restore-after-save-failure :expired)))
+
+(t/deftest ^:async an-empty-inventory-releases-the-expired-retry
+  (await (check-unloaded-restore-after-save-failure :absent)))
+
+(t/deftest ^:async a-failed-content-read-releases-the-expired-retry
+  (await (check-unloaded-restore-after-save-failure :broken)))
+
+(t/deftest ^:async a-covering-initial-read-after-a-failed-save-needs-no-extra-read
+  (await (check-unloaded-restore-after-save-failure :success)))
+
+(t/deftest ^:async empty-loads-release-the-restore-through-the-current-route
+  (await (check-unloaded-restore-after-save-failure :empty))
+  (await (check-unloaded-restore-after-save-failure :empty-refresh))
+  (await (check-unloaded-restore-after-save-failure :marked)))
+
+(t/deftest ^:async connect-library-rejects-an-inventory-discarded-for-a-newer-route
+  (await
+   (with-connections
+     (^:async fn [{:keys [library other connect publish request reply]}]
+       (let [first-result (connect library)]
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 []))
+         (await (request :get-file-libraries 0))
+         (let [second-result (connect other)]
+           (await (publish 1))
+           (await (reply :link-file-to-library 1 [library]))
+           (await (request :get-file-libraries 1))
+           (await (reply :get-file-libraries 0 [{:id library}]))
+           (t/is (some? (:rejected (await first-result))))
+           (await (reply :get-file-libraries 1 [{:id other}]))
+           (await (reply :get-file 0 (payload other)))
+           (t/is (= other (obj/get (:resolved (await second-result)) "$id")))))))))
+
+(t/deftest ^:async connect-library-rejects-an-empty-read-without-waiting-for-thumbnails
+  (await
+   (with-connections
+     (^:async fn [{:keys [library connect link request calls]}]
+       (let [result (connect library)]
+         (await (link 0 library))
+         (rx/end! (await (request :get-file 0)))
+         (t/is (some? (:rejected (await result))))
+         (t/is (= 1 (count (calls :get-file)))))))))
+
+(t/deftest ^:async connect-library-does-not-depend-on-usage-statistics
+  (await
+   (with-connections
+     (^:async fn [{:keys [library connect link reply]}]
+       (let [result (connect library)]
+         (await (link 0 library))
+         (await (reply :get-library-usage 0 (js/Error. "Statistics failed")))
+         (await (reply :get-file 0 (payload library)))
+         (t/is (= library (obj/get (:resolved (await result)) "$id"))))))))
+
+(t/deftest ^:async connect-library-rejects-when-the-target-load-loses-admission
+  (await
+   (with-connections
+     (^:async fn [{:keys [store library connect publish reply calls]}]
+       (let [synced (js/Date.)
+             result (connect library)]
+         (ptk/emit! store #(assoc-in % [:files library]
+                                     (assoc (payload library) :library-of (:current-file-id %)
+                                            :library-link-id [(:workspace-load-id %) library])))
+         ;; Advance inventory order between applying the metadata and admitting the load.
+         (add-watch store ::advance-inventory
+                    (fn [key _ _ state]
+                      (when (= synced (get-in state [:files library :synced-at]))
+                        (remove-watch store key)
+                        (ptk/emit! store #(update-in % [::dwl/inventory-order :entries library] inc)))))
+         (await (publish 0))
+         (await (reply :link-file-to-library 0 []))
+         (await (reply :get-file-libraries 0 [{:id library :synced-at synced}]))
+         (t/is (some? (:rejected (await result))))
+         (t/is (empty? (calls :get-file))))))))
+
+(t/deftest ^:async connect-library-correlates-reversed-writes-to-the-same-target
+  (await
+   (with-connections
+     (^:async fn [{:keys [library connect publish request reply finished]}]
+       (let [first-result (connect library)]
+         (await (publish 0))
+         (await (request :link-file-to-library 0))
+         (let [second-result (connect library)]
+           (await (publish 1))
+           (await (reply :link-file-to-library 1 []))
+           (await (reply :get-file-libraries 0 [{:id library}]))
+           (await (reply :get-file 0 (payload library)))
+           (t/is (= library (obj/get (:resolved (await second-result)) "$id")))
+           (t/is (= 1 (count (finished))))
+           (await (reply :link-file-to-library 0 (js/Error. "First write failed")))
+           (t/is (some? (:rejected (await first-result))))))))))
+
+(t/deftest tokens-source-rejects-marked-and-stale-libraries-before-dispatch
+  (let [id      (uuid/next)
+        source  (uuid/next)
+        load-id (uuid/next)
+        tokens  (ctob/add-set (ctob/make-tokens-lib) (ctob/make-token-set :name "Brand"))
+        state   (atom {:current-file-id id :workspace-load-id load-id
+                       :permissions {:can-edit true}
+                       :plugins {:flags {plugin-id {:throw-validation-errors true}}}
+                       :files {id {:id id :data {:id id :tokens-source source}}
+                               source {:id source :library-of id :deleted-at (js/Date.)
+                                       :library-link-id [load-id (uuid/next)]
+                                       :data {:id source :tokens-lib tokens}}}})
+        events  (atom [])]
+    (with-redefs [st/state state
+                  st/emit! (mock/stub (fn [event] (swap! events conj (ptk/type event))))]
+      (let [^js context (library/library-subcontext plugin-id)
+            ^js proxy   (.-tokensSource context)]
+        (t/is (= (str source) (.-id proxy)))
+        (set! (.-tokensSource context) proxy)
+        (swap! state assoc :workspace-load-id (uuid/next))
+        (t/is (= (str source) (.. context -tokensSource -id)))
+        (set! (.-tokensSource context) proxy)
+        (t/is (empty? @events))
+        (set! (.-tokensSource context) (.-local context))
+        (t/is (= [:app.main.data.workspace.tokens.library-edit/set-tokens-source] @events))
+        (swap! state update-in [:files id :data] dissoc :tokens-source)
+        (reset! events [])
+        (t/is (thrown-with-msg? js/Error #"Library is in the trash"
+                                (set! (.-tokensSource context) proxy)))
+        (t/is (empty? @events))
+        (swap! state update-in [:files source] dissoc :deleted-at)
+        (t/is (thrown-with-msg? js/Error #"Library is not connected"
+                                (set! (.-tokensSource context) proxy)))
+        (t/is (empty? @events))
+        (swap! state assoc-in [:files source :library-link-id] [(:workspace-load-id @state) (uuid/next)])
+        (set! (.-tokensSource context) proxy)
+        (t/is (= [:app.main.data.workspace.tokens.library-edit/set-tokens-source] @events))))))

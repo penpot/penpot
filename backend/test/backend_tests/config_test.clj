@@ -64,20 +64,44 @@
     (doseq [tenant ["my_tenant" "a%b" "a:b" "a b" "" "acme.example.com"]]
       (t/is (not (cf/validate-config (assoc cf/config :tenant tenant)))))))
 
-(t/deftest worker-parallelism-keys
-  (t/testing "schema decodes all runner parallelism keys (env strings to int)"
-    (let [decoded (cf/decode-config {:worker-default-parallelism "4"
-                                     :worker-webhook-parallelism "2"
-                                     :worker-cron-parallelism "3"
-                                     :worker-binfile-parallelism "5"})]
-      (t/is (= 4 (:worker-default-parallelism decoded)))
-      (t/is (= 2 (:worker-webhook-parallelism decoded)))
-      (t/is (= 3 (:worker-cron-parallelism decoded)))
-      (t/is (= 5 (:worker-binfile-parallelism decoded)))))
-  (t/testing "lookups resolve configured values (unnamespaced keys, as main uses)"
-    (with-redefs [cf/config (assoc cf/config
-                                   :worker-default-parallelism 4)]
-      (t/is (= 4 (cf/get :worker-default-parallelism 1))))))
+(t/deftest worker-parallelism-decodes-canonical-queue-names
+  (let [decoded (cf/decode-config
+                 {:worker-queue-parallelism "application:2, webhook-delivery:0, binfile-processing:3, maintenance:5"})]
+    (t/is (= {:application 2 :webhook-delivery 0 :binfile-processing 3 :maintenance 5}
+             (:worker-queue-parallelism decoded)))
+    (t/is (cf/validate-config (merge cf/config decoded)))))
+
+(t/deftest worker-parallelism-accepts-a-blank-setting
+  (t/is (= {} (:worker-queue-parallelism
+               (cf/decode-config {:worker-queue-parallelism "  "})))))
+
+(t/deftest worker-parallelism-rejects-legacy-queue-names
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "cron:2"}))))
+
+(t/deftest worker-parallelism-rejects-restore
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "restore:1"}))))
+
+(t/deftest worker-parallelism-rejects-external-queues
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "render-exports:2"}))))
+
+(t/deftest worker-parallelism-rejects-duplicate-queues
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "maintenance:2,maintenance:3"}))))
+
+(t/deftest worker-parallelism-rejects-negative-capacity
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "application:-1"}))))
+
+(t/deftest worker-parallelism-rejects-overflow
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "application:2147483648"}))))
+
+(t/deftest worker-parallelism-rejects-an-empty-entry
+  (t/is (thrown? clojure.lang.ExceptionInfo
+                 (cf/decode-config {:worker-queue-parallelism "application:2,"}))))
 
 (t/deftest binfile-import-limit-keys
   (let [values  {:binfile-import-max-text-entry-size "101"
@@ -113,6 +137,39 @@
       (t/is (= -2 (:database-prepared-statement-cache-threshold cfg)))
       (t/is (not (cf/validate-config cfg))))))
 
+(t/deftest jobs-lease-defaults-to-thirty-minutes
+  (binding [cf/config (dissoc cf/config :jobs-lease)]
+    (t/is (cf/validate-config cf/config))
+    (t/is (= (ct/duration "30m") (cf/get-jobs-lease)))))
+
+(t/deftest jobs-lease-accepts-a-positive-duration
+  (binding [cf/config (merge cf/config (cf/decode-config {:jobs-lease "15s"}))]
+    (t/is (cf/validate-config cf/config))
+    (t/is (= (ct/duration "15s") (cf/get-jobs-lease)))))
+
+(t/deftest jobs-lease-accepts-one-millisecond
+  (let [cfg (merge cf/config (cf/decode-config {:jobs-lease "0.001s"}))]
+    (t/is (= (ct/duration 1) (:jobs-lease cfg)))
+    (t/is (cf/validate-config cfg))))
+
+(t/deftest jobs-lease-rejects-zero
+  (let [cfg (merge cf/config (cf/decode-config {:jobs-lease "0s"}))]
+    (t/is (= (ct/duration 0) (:jobs-lease cfg)))
+    (t/is (not (cf/validate-config cfg)))))
+
+(t/deftest jobs-lease-rejects-negative-durations
+  (let [cfg (merge cf/config (cf/decode-config {:jobs-lease "-1s"}))]
+    (t/is (= (ct/duration -1000) (:jobs-lease cfg)))
+    (t/is (not (cf/validate-config cfg)))))
+
+(t/deftest jobs-lease-rejects-submillisecond-durations
+  (t/is (not (cf/validate-config (assoc cf/config :jobs-lease (java.time.Duration/ofNanos 1))))))
+
+(t/deftest jobs-lease-reports-invalid-duration-syntax
+  (let [cfg (merge cf/config (cf/decode-config {:jobs-lease "invalid"}))]
+    (t/is (not (cf/validate-config cfg)))
+    (t/is (some? (cf/explain-config cfg)))))
+
 (t/deftest jobs-user-ttl
   (t/testing "the env value is decoded as a duration"
     (let [decoded (cf/decode-config {:jobs-user-ttl "72h"})]
@@ -136,6 +193,24 @@
   [env & {:keys [default] :or {default {}}}]
   (with-redefs [cf/read-env (constantly env)]
     (cf/read-config :default default)))
+
+(t/deftest worker-parallelism-defaults
+  (binding [cf/config (read-config {})]
+    (t/is (= {:application 1 :webhook-delivery 1 :binfile-processing 1 :maintenance 4}
+             (cf/get-worker-queue-parallelism)))))
+
+(t/deftest worker-parallelism-preserves-defaults-for-omitted-queues
+  (binding [cf/config (read-config {:worker-queue-parallelism "maintenance:6"})]
+    (t/is (= {:application 1 :webhook-delivery 1 :binfile-processing 1 :maintenance 6}
+             (cf/get-worker-queue-parallelism)))))
+
+(t/deftest worker-parallelism-does-not-use-old-settings
+  (binding [cf/config (read-config {:worker-default-parallelism "7"
+                                    :worker-webhook-parallelism "7"
+                                    :worker-binfile-parallelism "7"
+                                    :worker-cron-parallelism "7"})]
+    (t/is (= {:application 1 :webhook-delivery 1 :binfile-processing 1 :maintenance 4}
+             (cf/get-worker-queue-parallelism)))))
 
 (defn- read-config-with-warning
   "Reads the configuration and collects the warnings it emits. Logging is

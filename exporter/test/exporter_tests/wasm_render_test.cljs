@@ -8,15 +8,20 @@
   "The headless render sets the exported shapes to the values of their
   tokens as the workspace that asks for the export does."
   (:require
+   [app.common.fonts :as fonts]
    [app.common.test-helpers.compositions :as tho]
    [app.common.test-helpers.files :as thf]
    [app.common.test-helpers.ids-map :as thi]
    [app.common.test-helpers.shapes :as ths]
+   [app.common.types.shape.images :as images]
    [app.common.types.text :as txt]
    [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.wasm :as wasm]
    [app.wasm.render :as render]
+   [app.wasm.serialize :as serialize]
    [cljs.test :as t :include-macros true]
+   [exporter-tests.async-helpers :as ah]
    [promesa.core :as p]))
 
 (def ^:private font-id (uuid/next))
@@ -65,3 +70,83 @@
                        (t/is (every? #(= "QA Brand" (:font-family %)) nodes)))))
            (p/merr (fn [cause] (t/is (nil? cause)) (p/resolved nil)))
            (p/fnly (fn [_ _] (done)))))))
+
+(t/deftest ^:async an-image-store-failure-ends-rendering-with-other-assets-pending
+  (let [first-id      (uuid/next)
+        later-id      (uuid/next)
+        first-image   (p/deferred)
+        later-image   (p/deferred)
+        fallback-font (p/deferred)
+        started       (p/deferred)
+        downloads     (atom 0)
+        mark-started  (fn []
+                        (when (= 2 (swap! downloads inc))
+                          (p/resolve started)))
+        cause         (ex-info "First image could not be stored" {})]
+    (with-redefs [render/module* (atom (p/resolved nil))
+                  render/fetch-font-variants (constantly (p/resolved []))
+                  render/fetch-objects (constantly (p/resolved {}))
+                  serialize/serialize-scene! (constantly nil)
+                  wasm/clear-fonts! (constantly nil)
+                  images/scene-image-ids (constantly [first-id later-id])
+                  wasm/image-cached? (constantly false)
+                  wasm/store-image-url! (constantly nil)
+                  wasm/store-image! (fn [_ _] (throw cause))
+                  render/fetch-file-media-bytes (fn [id _]
+                                                  (if (= first-id id)
+                                                    first-image
+                                                    (do (mark-started) later-image)))
+                  render/scene-fallback-fonts (constantly [{:font-id "fallback"}])
+                  fonts/gfont-id->uuid (constantly font-id)
+                  render/fetch-fallback-font-bytes (fn [_] (mark-started) fallback-font)]
+      (let [result (render/render {:type :png :objects []} (constantly nil))]
+        (await (ah/check-first-rejection result started
+                                         #(p/resolve first-image (js/ArrayBuffer. 1))
+                                         (fn []
+                                           (p/resolve first-image)
+                                           (p/resolve later-image)
+                                           (p/resolve fallback-font))
+                                         cause))))))
+
+(t/deftest ^:async fallback-font-provisioning-reports-the-first-store-failure
+  (let [first-font (p/deferred)
+        later-font (p/deferred)
+        started    (p/deferred)
+        cause      (ex-info "First fallback font could not be stored" {})]
+    (with-redefs [render/scene-fallback-fonts (constantly [{:font-id "first"} {:font-id "later"}])
+                  fonts/gfont-id->uuid (constantly font-id)
+                  render/fetch-fallback-font-bytes (fn [{:keys [font-id]}]
+                                                     (if (= "first" font-id)
+                                                       first-font
+                                                       (do (p/resolve started)
+                                                           later-font)))
+                  wasm/store-font! (fn [_ _] (throw cause))]
+      ;; Keep the indirect var call synchronous so the async test can inspect
+      ;; the aggregate without awaiting it before opening the input gates.
+      (let [start  (fn [] (#'render/provision-fallback-fonts! {}))
+            result (start)]
+        (await (ah/check-first-rejection result started
+                                         #(p/resolve first-font (js/ArrayBuffer. 1))
+                                         (fn []
+                                           (p/resolve first-font)
+                                           (p/resolve later-font))
+                                         cause))))))
+
+(t/deftest ^:async font-provisioning-reports-the-first-store-failure
+  (let [first-font (p/deferred)
+        later-font (p/deferred)
+        started    (p/deferred)
+        cause      (ex-info "First font could not be stored" {})
+        download   (fn [family]
+                     (if (= :first family)
+                       first-font
+                       (do (p/resolve started) later-font)))]
+    (with-redefs [wasm/fonts-for-shapes (constantly [:first :later])
+                  wasm/store-font! (fn [_ _] (throw cause))]
+      (let [result (wasm/provision-fonts! [] download)]
+        (await (ah/check-first-rejection result started
+                                         #(p/resolve first-font (js/ArrayBuffer. 1))
+                                         (fn []
+                                           (p/resolve first-font)
+                                           (p/resolve later-font))
+                                         cause))))))

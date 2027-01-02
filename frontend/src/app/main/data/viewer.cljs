@@ -116,17 +116,19 @@
       ;; Make every `cf/resolve-file-media` call (inspector, code panel,
       ;; image previews, ...) share-link aware for the lifetime of this
       ;; viewer. Cleared by `finalize` below.
-      (cf/set-current-share-id! share-id))))
+      (cf/set-current-share-id! share-id)
+      (cf/set-current-media-file-id :viewer file-id))))
 
 (defn finalize
-  [_]
+  [{:keys [file-id]}]
   (ptk/reify ::finalize
     ptk/UpdateEvent
     (update [_ state]
       (dissoc state :viewer))
     ptk/EffectEvent
     (effect [_ _ _]
-      (cf/set-current-share-id! nil))))
+      (cf/set-current-share-id! nil)
+      (cf/clear-current-media-file-id :viewer file-id))))
 
 ;; --- Data Fetching
 
@@ -171,7 +173,8 @@
             ;; report the whole set of supported features instead of
             ;; the enabled ones.
             features cfeat/supported-features
-            params'  (cond-> {:file-id file-id :features features}
+            params'  (cond-> {:file-id file-id
+                              :features features}
                        (uuid? share-id)
                        (assoc :share-id share-id))
 
@@ -202,6 +205,14 @@
                      (rx/reduce conj {})
                      (rx/map (fn [data]
                                (update bundle :file assoc :data data))))))
+             (rx/mapcat
+              (fn [{:keys [permissions libraries] :as bundle}]
+                (if (= :membership (:type permissions))
+                  (->> (rx/from libraries)
+                       (rx/merge-map (partial fpmap/resolve-linked-library file-id))
+                       (rx/reduce conj [])
+                       (rx/map #(assoc bundle :libraries %)))
+                  (rx/of bundle))))
              (rx/mapcat
               (fn [{:keys [fonts team] :as bundle}]
                 (rx/concat

@@ -5,17 +5,32 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.file-gc
-  "Legacy file maintenance, paused until the separate GC jobs are integrated."
+  "Keep `:file-gc` registered but paused. Queued jobs accept a file ID
+  and revision and finish without work. Only a direct call to
+  `execute` runs the legacy repair described below.
+
+  Lock the unmarked file if available, check the requested revision and
+  lock its live project and team. Check owner visibility before loading
+  the file with its fragment pointers intact.
+  Clean the file, reuse unchanged pointers and mark fragments only if
+  neither the cleaned file nor any remaining snapshot uses them.
+
+  Save the file with `:has-media-trimmed` set and, when tiered storage is
+  enabled, submit `:offload-file-data` in the same transaction. The active
+  asset and history collectors do not depend on this repair pass."
   (:require
    [app.binfile.cleaner :as bfl]
    [app.binfile.common :as bfc]
+   [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.config :as cf]
    [app.db :as db]
    [app.features.fdata :as feat.fdata]
+   [app.features.file-lifecycle :as lifecycle]
    [app.features.file-snapshots :as fsnap]
+   [app.features.logical-deletion :as ldel]
    [app.jobs :as jobs]
    [app.storage :as sto]
    [integrant.core :as ig]))
@@ -57,27 +72,46 @@
 
     file))
 
+(def ^:private sql:lock-live-file
+  "Skip busy or trashed files and check the locked revision before
+  loading a potentially large repair candidate."
+  "SELECT id, project_id, revn FROM file
+    WHERE id = ? AND deleted_at IS NULL
+    FOR UPDATE SKIP LOCKED")
+
+(def ^:private sql:lock-live-project
+  "Freeze the team ID before locking the team. Do not wait for a move
+  while holding the file lock."
+  "SELECT team_id FROM project
+    WHERE id = ? AND deleted_at IS NULL
+    FOR SHARE NOWAIT")
+
 (defn get-file
+  "Skip busy files, stale revisions and invisible paths. Ancestor lock
+  conflicts are retryable. The exclusive team lock also excludes library
+  graph writers while migrations load dependencies."
   [cfg {:keys [file-id revn]}]
   ;; NOTE: deliberately NOT realized: `process-file!` binds the fragment
   ;; loader and works on PointerMaps directly, so unchanged pages keep
   ;; their fragment ids (see `reattach-unchanged`). Realizing here would
   ;; force every page to be re-persisted under a new id on every pass.
-  (let [file (bfc/get-file cfg file-id
-                           :realize? false
-                           :skip-locked? true
-                           :lock-for-update? true)]
-
-    ;; We should ensure that the scheduled file and the procesing file
-    ;; has not changed since schedule, for this reason we check the
-    ;; revn from props with the revn from retrieved file from database
-    (when (or (nil? revn) (= revn (:revn file)))
-      file)))
-
-;; FIXME: we should skip files that does not match the revn on the
-;; props and add proper schema for this task props
+  (let [conn (::db/conn cfg)
+        row  (db/exec-one! conn [sql:lock-live-file file-id])]
+    (when (and row (or (nil? revn) (= revn (:revn row))))
+      (when-let [{:keys [team-id]} (lifecycle/lock-rows db/exec-one! conn
+                                                        [sql:lock-live-project (:project-id row)])]
+        (when (and (ldel/lock-team-for-visibility-check conn team-id)
+                   (not (ldel/team-hidden-by-owner-deletion? conn team-id)))
+          (bfc/get-file cfg file-id
+                        :realize? false
+                        :skip-locked? true
+                        :lock-for-update? true))))))
 
 (defn- process-file!
+  "Repair a locked file without invalidating snapshots. Collect their
+  pointers before marking fragments, including those of expired snapshots
+  still present in history. Return true only after writing the cleaned
+  file, so a skipped candidate cannot trigger offload."
   [cfg {:keys [file-id] :as props}]
   (if-let [file (get-file cfg props)]
     ;; Every fragment load goes through `with-pointers`. Each pointer
@@ -104,8 +138,11 @@
 ;; HANDLER
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(defn execute-file-gc
-  "Run the legacy background repair and fragment cleanup for one file."
+(defn execute
+  "Run the legacy repair directly, outside the paused job handler.
+  Schedule tiered offload in the repair transaction so a rollback cannot
+  leave a job for an unsaved repair. Return false for a skipped file,
+  log ordinary failures and propagate interruptions."
   [cfg params]
   (try
     (-> cfg
@@ -122,11 +159,13 @@
                           ;; map would silently couple the two jobs.
                           (jobs/submit cfg
                                        {::jobs/name :offload-file-data
+                                        ::jobs/queue :maintenance
                                         ::jobs/params {:file-id (:file-id params)}
                                         ::jobs/priority 10
                                         ::jobs/delay 1000}))
                         processed?))))
     (catch Throwable cause
+      (ex/rethrow-interruption cause)
       (l/err :hint "error on cleaning file"
              :file-id (str (:file-id params))
              :cause cause))))
