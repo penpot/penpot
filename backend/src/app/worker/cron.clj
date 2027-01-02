@@ -7,14 +7,11 @@
 (ns app.worker.cron
   "Cron pure scheduler: each tick claims the scheduled_task entry and
   submits a system job (no profile_id, no user ledger) for it to the
-  dedicated `:cron` queue. Execution happens via the standard
-  dispatcher -> runner path, and so with the same lease, orphan
-  detection, retries and telemetry as for every other job. To keep the
-  no-overlap semantics (one entry is not re-fired while the previous
-  instance lives), the scheduler only submits when there is no active
-  instance (`new`/`scheduled`/`running`/`retry` with the same `name`,
-  `queue` and `label` of the entry). The `FOR UPDATE SKIP LOCKED` claim on the
-  scheduled_task row already serializes the tick between nodes."
+  `:maintenance` queue. A PostgreSQL runner claims it with the same
+  lease, reconciliation, retries and telemetry as any other job. The
+  scheduled_task row lock coordinates competing ticks until commit.
+  Exclusive submission prevents another tick from admitting the same
+  entry while its job is active."
   (:require
    [app.common.data :as d]
    [app.common.logging :as l]
@@ -56,17 +53,16 @@
     (some? (db/exec-one! conn [sql (d/name id)]))))
 
 (defn submit-cron-job
-  "Submit the system job for the entry to the `:cron` queue. Uses the
-  entry id as the job label (stable per entry) and returns the created
-  job-id, or nil when an active instance (`new`/`scheduled`/`running`/
-  `retry` with the same name, queue and label) already exists."
+  "Submit to `:maintenance` with the stable entry ID as the job label.
+  Return the new job ID, or nil if an exclusive job with the same key
+  is still active."
   [cfg {:keys [job props id]}]
   (jobs/submit
    cfg
-   {::jobs/name         job
-    ::jobs/params       (or props {})  ;; entries don't carry props; default to empty map
-    ::jobs/queue        :cron
-    ::jobs/label        (name id)
+   {::jobs/name           job
+    ::jobs/params         (or props {})
+    ::jobs/queue          :maintenance
+    ::jobs/label          (name id)
     ::jobs/skip-if-active true}))
 
 (declare ^:private schedule-cron-task)
@@ -90,14 +86,8 @@
                                         {:id id}
                                         {::db/return-keys false})
 
-                            ;; The no-overlap check lives in the submit itself
-                            ;; (`::jobs/skip-if-active`): the partial unique
-                            ;; index decides on the insert, so there is no
-                            ;; check racing it. The only residual race is a
-                            ;; live job going terminal right before the insert,
-                            ;; which the next tick covers. The FOR UPDATE SKIP
-                            ;; LOCKED on the scheduled_task row prevents races
-                            ;; between nodes.
+                            ;; After commit the task lock is gone. The live
+                            ;; exclusive index still excludes another admission.
                             (if-let [job-id (submit-cron-job cfg entry)]
                               (let [elapsed (ct/format-duration (tpoint))]
                                 (db/after-commit #(metrics/record-cron cfg :submitted :none))
@@ -143,7 +133,6 @@
         ft (px/schedule! ts (partial execute-cron-task cfg entry))]
 
     (l/dbg :hint "schedule" :id id
-           :ts (ct/format-duration ts)
            :at (ct/format-inst (ct/in-future ts)))
 
     (swap! running #(into #{ft} (filter p/pending?) %))))

@@ -248,15 +248,14 @@
   public URL those bytes came from. This keeps the font *source* (gfonts proxy
   / custom assets / backend) out of the driver."
   [shape-ids resolve-font & {:keys [font-url]}]
-  (->> (fonts-for-shapes shape-ids)
-       (map (fn [family]
-              (->> (resolve-font family)
-                   (p/fmap (fn [bytes]
-                             (when bytes
-                               (store-font! family bytes)
-                               (when-let [url (when font-url (font-url family))]
-                                 (store-font-url! family url))))))))
-       (p/all)))
+  (let [uploads (for [family (fonts-for-shapes shape-ids)]
+                  (->> (resolve-font family)
+                       (p/fmap (fn [bytes]
+                                 (when bytes
+                                   (store-font! family bytes)
+                                   (when-let [url (when font-url (font-url family))]
+                                     (store-font-url! family url)))))))]
+    (p/all uploads :fail-in-order true)))
 
 ;; --- RENDER
 

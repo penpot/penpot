@@ -37,4 +37,4 @@ For component touched semantics and sync groups, read `mem:common/components`. F
 
 ## Inspection
 
-To inspect what a UI action emitted, use `mem:frontend/cljs-repl` with the snippets in `mem:common/component-debugging-recipes` rather than adding temporary source instrumentation.
+To inspect what a UI action emitted, use `mem:frontend/cljs-repl` to examine the workspace undo entries described in `mem:common/components` rather than adding temporary source instrumentation.

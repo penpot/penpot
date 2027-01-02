@@ -67,14 +67,16 @@
       first))
 
 (t/deftest job-table-exists-with-expected-columns
-  (t/is (= #{; dispatch/lifecycle columns
+  (t/is (= #{; lifecycle and attempt columns
              "id" "name" "tenant" "queue" "label" "priority" "scheduled_at"
              "retry_num" "max_retries" "status" "created_at" "modified_at"
              "started_at" "completed_at" "params"
+             "delivery_mode" "replay_safe" "attempt_no"
+             "attempt_token" "lease_until"
              ; the jobs that resolved their key in the database
              "exclusive" "dedupe"
              ; optional ledger columns
-             "profile_id" "error" "result"
+             "profile_id" "is_user_job" "error" "result"
              "resource_id" "expires_at"}
            (table-columns "job"))))
 
@@ -147,6 +149,7 @@
     (t/is (contains? (deferrable-foreign-keys "job_event") "job_event_job_id_fkey"))))
 
 (t/deftest job-table-has-expected-indexes
+  (t/is (not (contains? (table-indexes "job") "job__postgres_deadline__idx")))
   (t/is (contains? (table-indexes "job") "job__dispatcher__idx"))
   (t/is (contains? (table-indexes "job") "job__orphan__idx"))
   (t/is (contains? (table-indexes "job") "job__profile__idx"))
@@ -400,12 +403,14 @@
   (t/testing "jobs-GC expiration scan"
     (t/is (contains? (table-indexes "job") "job__expires__idx")))
   (t/testing "jobs-GC retention scan"
-    (t/is (contains? (table-indexes "job") "job__retention__idx"))))
+    (t/is (str/includes? (indexdef "job__retention__idx") "profile_id IS NULL"))
+    (t/is (str/includes? (indexdef "job__internal_retention__idx") "NOT is_user_job"))))
 
 (t/deftest job-table-has-expected-foreign-keys
-  (t/testing "profile_id keeps profile deletion explicit (no action)"
+  (t/testing "profile_id is set to null when the profile is deleted"
     (t/is (contains? (table-foreign-keys "job")
-                     ["job_profile_id_fkey" "a"])))
+                     ["job_profile_id_fkey" "n"]))
+    (t/is (contains? (deferrable-foreign-keys "job") "job_profile_id_fkey")))
 
   (t/testing "resource_id is set to null when the storage object is deleted"
     (t/is (contains? (table-foreign-keys "job")
@@ -443,7 +448,7 @@
       (t/is (some? modified-at))
       (th/db-force-delete :job {:id (th/mk-uuid "job-status" status)}))))
 
-(t/deftest job-has-only-the-deletion-protection-trigger
+(t/deftest job-has-expected-triggers
   (let [triggers (->> (th/db-exec! ["SELECT tgname FROM pg_trigger
                                      WHERE tgrelid = ?::regclass
                                        AND NOT tgisinternal" "job"])
@@ -451,8 +456,8 @@
                       set)]
     (t/testing "no modified-at trigger: the application updates it"
       (t/is (not (contains? triggers "job__modified_at__tgr"))))
-    (t/testing "deletion protection is the only trigger on job"
-      (t/is (= #{"deletion_protection__tgr"} triggers)))))
+    (t/testing "deletion protection and durable ownership classification"
+      (t/is (= #{"deletion_protection__tgr" "job_classify_user_job__tgr"} triggers)))))
 
 ;; --- File data storage reference (migration 0159)
 

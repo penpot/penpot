@@ -6,11 +6,32 @@ test.beforeEach(async ({ page }) => {
   await WasmWorkspacePage.mockConfigFlags(page, ["enable-token-lib-sync"]);
 });
 
+async function mockLinkedLibraryInventory(page) {
+  const inventory = { linked: false };
+  await page.route("**/api/main/methods/get-file-libraries?*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/transit+json",
+      path: `playwright/data/workspace/${
+        inventory.linked
+          ? "get-file-libraries-library.json"
+          : "get-file-libraries-empty.json"
+      }`,
+    }),
+  );
+  return inventory;
+}
+
 test("User adds a library and its automatically selected in the color palette", async ({
   page,
 }) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
+
+  // The workspace refreshes the linked-library inventory after linking and
+  // unlinking, so the mock follows the link state.
+  const inventory = await mockLinkedLibraryInventory(page);
+
   await workspacePage.mockRPC(
     "link-file-to-library",
     "workspace/link-file-to-library.json",
@@ -33,6 +54,7 @@ test("User adds a library and its automatically selected in the color palette", 
   await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-library.json");
   await workspacePage.openLibrariesModal();
   await workspacePage.librariesModal.getByRole("tab", { name: "Libraries" }).click();
+  inventory.linked = true;
   await workspacePage.clickLibrary("Testing library 1");
   await workspacePage.closeLibrariesModal();
 
@@ -43,6 +65,7 @@ test("User adds a library and its automatically selected in the color palette", 
   // Remove Testing library 1
   await workspacePage.openLibrariesModal();
   await workspacePage.librariesModal.getByRole("tab", { name: "This file" }).click();
+  inventory.linked = false;
   await workspacePage.clickLibrary("Testing library 1");
   await workspacePage.closeLibrariesModal();
 
@@ -87,6 +110,7 @@ test("A connected library shows the open library link tooltip", async ({
 }) => {
   const workspacePage = new WasmWorkspacePage(page);
   await workspacePage.setupEmptyFile();
+  const inventory = await mockLinkedLibraryInventory(page);
   await workspacePage.mockRPC(
     "link-file-to-library",
     "workspace/link-file-to-library.json",
@@ -97,11 +121,15 @@ test("A connected library shows the open library link tooltip", async ({
   );
   await workspacePage.goToWorkspace();
   await workspacePage.clickAssets();
+  await expect(
+    workspacePage.sidebar.getByRole("link", { name: "Open library file" }),
+  ).toHaveCount(0);
   await workspacePage.mockRPC(/get\-file\?/, "workspace/get-file-library.json");
   await workspacePage.openLibrariesModal();
   await workspacePage.librariesModal
     .getByRole("tab", { name: "Libraries" })
     .click();
+  inventory.linked = true;
   await workspacePage.clickLibrary("Testing library 1");
   await workspacePage.closeLibrariesModal();
 

@@ -214,10 +214,19 @@
            (t/testing "No crash when file has no tokens-lib"
              (t/is (some? file-data)))))))))
 
+(defn- setup-token-source
+  []
+  (ctho/sample-file-with-tokens
+   :file-id :library
+   :lib-fn #(ctob/add-set % (ctob/make-token-set :id (cthi/new-id! :library-set)
+                                                 :name "Library set"))
+   :status-fn #(ctos/set-tokens-status % #{} #{(cthi/id :library-set)})))
+
 (t/deftest ^:async set-tokens-source
   (let [file       (setup-file-with-token-lib)
-        store      (ths/setup-store file)
-        library-id (uuid/next)
+        library    (setup-token-source)
+        store      (ths/setup-store file {:libraries [library]})
+        library-id (:id library)
         source     #(-> @store ths/get-file-from-state :data :tokens-source)]
     (try
       (ptk/emit! store (tohs/watch-undo-stack) (dwtl/set-tokens-source library-id))
@@ -235,8 +244,9 @@
   (t/async
     done
     (let [file       (setup-file)
-          store      (ths/setup-store file)
-          library-id (uuid/next)]
+          library    (setup-token-source)
+          store      (ths/setup-store file {:libraries [library]})
+          library-id (:id library)]
 
       (tohs/run-store-async
        store done
@@ -913,6 +923,7 @@
         errors     (atom [])
         store      (ths/setup-store file {:libraries [source]
                                           :on-error #(swap! errors conj %)})
+        installed  (get-in @store [:files (:id source)])
         tokens-lib (ctho/get-tokens-lib source)
         set-id     (cthi/id :source-set)
         token-id   (cthi/id :source-token)
@@ -947,4 +958,4 @@
                  (map #(select-keys (ex-data %) [:type :code]) @errors)))))
     (await (async/settle))
     (t/is (= file (get-in @store [:files (:id file)])))
-    (t/is (= source (get-in @store [:files (:id source)])))))
+    (t/is (= installed (get-in @store [:files (:id source)])))))

@@ -363,7 +363,7 @@
 
         (jobs/submit cfg
                      {::jobs/name :process-webhook-event
-                      ::jobs/queue :webhooks
+                      ::jobs/queue :webhook-delivery
                       ::jobs/max-retries 0
                       ::jobs/delay (or batch-timeout 0)
                       ;; A batch slides its window with every event and
@@ -644,6 +644,18 @@
             (-> (event-from-rpc-params params)
                 (assoc :name event-name)
                 (assoc :props (d/without-nils props))))))
+
+(defn submit-hard-delete-event
+  "Record the IDs removed by the caller's hard-delete transaction.
+  Include the validated deletion source in full audit props, not telemetry.
+  The caller must not include secrets."
+  [cfg trigger ids-key ids deletion-source]
+  (when cf/audit-persist?
+    (submit cfg {:name "hard-delete-objects"
+                 :type "command"
+                 :props {:objects {ids-key (vec ids)}
+                         :deletion-source deletion-source}
+                 :context {:triggered-by trigger}})))
 
 (def ^:private sql:get-file-event-columns
   "SELECT id, name, project_id, created_at, modified_at, revn

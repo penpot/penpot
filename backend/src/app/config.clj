@@ -144,6 +144,38 @@
   (cond-> config
     (string? (:tenant config)) (update :tenant str/lower)))
 
+(def worker-queue-defaults
+  {:application 1 :webhook-delivery 1 :binfile-processing 1 :maintenance 4})
+
+(defn- parse-worker-queue-parallelism
+  [value]
+  (cond
+    (not (string? value))
+    value
+
+    (str/blank? value)
+    {}
+
+    :else
+    (reduce (fn [result entry]
+              (let [[_ route slots] (re-matches #"\s*([a-z-]+)\s*:\s*([0-9]+)\s*" entry)
+                    queue           (keyword route)
+                    capacity        (some-> slots parse-long)]
+                (when-not (and (contains? worker-queue-defaults queue)
+                               capacity (<= capacity Integer/MAX_VALUE)
+                               (not (contains? result queue)))
+                  (ex/raise :type :validation
+                            :code :invalid-worker-queue-parallelism
+                            :hint "PENPOT_WORKER_QUEUE_PARALLELISM expects unique internal queue names and non-negative integer slot counts, for example maintenance:4,application:2"))
+                (assoc result queue capacity)))
+            {}
+            (.split ^String value "," -1))))
+
+(def ^:private schema:worker-queue-parallelism
+  [:map-of {:decode/string parse-worker-queue-parallelism}
+   [::sm/one-of (set (keys worker-queue-defaults))]
+   [::sm/int {:min 0 :max Integer/MAX_VALUE}]])
+
 (def schema:config
   (do #_sm/optional-keys
    [:map {:title "config"}
@@ -231,7 +263,10 @@
 
     [:deletion-delay {:optional true} ::ct/duration]
     [:file-clean-delay {:optional true} ::ct/duration]
-    [:jobs-lease {:optional true} ::ct/duration]
+    [:jobs-lease {:optional true}
+     [:and ::ct/duration
+      [:fn {:error/message "should be at least one millisecond"}
+       #(pos? (inst-ms %))]]]
     [:jobs-retention {:optional true} ::ct/duration]
     [:jobs-user-ttl {:optional true} ::ct/duration]
     [:jobs-request-timeout {:optional true} ::ct/duration]
@@ -250,10 +285,7 @@
     [:audit-log-http-handler-concurrency {:optional true} ::sm/int]
 
     [:default-executor-parallelism {:optional true} ::sm/int] ;; REVIEW
-    [:worker-default-parallelism {:optional true} ::sm/int]
-    [:worker-webhook-parallelism {:optional true} ::sm/int]
-    [:worker-cron-parallelism {:optional true} ::sm/int]
-    [:worker-binfile-parallelism {:optional true} ::sm/int]
+    [:worker-queue-parallelism {:optional true} schema:worker-queue-parallelism]
 
     [:database-password {:optional true} [:maybe :string]]
     [:database-uri {:optional true} ::sm/uri]
@@ -636,12 +668,15 @@
   (apply join-uri (c/get config :public-uri) segments))
 
 (defn get-jobs-lease
-  "Max time a job can run without touching modified_at (heartbeat or
-  progress) before the dispatcher marks it as `aborted` (system-side
-  terminal, never retried, reported with an error log)."
+  "Time a job attempt is authorized to run without a heartbeat."
   []
   (or (c/get config :jobs-lease)
       (ct/duration {:minutes 30})))
+
+(defn get-worker-queue-parallelism
+  "Return the capacity per internal queue for this backend instance."
+  []
+  (merge worker-queue-defaults (:worker-queue-parallelism config)))
 
 (defn get-jobs-request-timeout
   "Default timeout for the ephemeral request! calls (waiting for the

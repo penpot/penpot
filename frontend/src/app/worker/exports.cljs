@@ -252,7 +252,7 @@
   [message _]
   (let [job-id (or (:job-id message) (uuid/next))
         msg    (assoc message :job-id job-id)]
-    (wwasm/submit #(run-local-export msg))))
+    (wwasm/submit job-id (:file-id msg) #(run-local-export msg))))
 
 (defmethod impl/handler :exports/cancel
   [{:keys [job-id]} _]

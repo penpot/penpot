@@ -5,7 +5,16 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.file-gc-scheduler
-  "Legacy file-gc scheduler, paused until the separate GC jobs are integrated."
+  "Keep the legacy `:file-gc-scheduler` job paused. Cron does not submit
+  it, and its registered handler lets queued runs finish without scanning
+  files or creating more jobs.
+
+  A direct call to `execute` still runs the old scan.
+  Use `:min-age` or the configured file clean delay to select unmarked
+  files last modified before the cutoff with `has_media_trimmed` false.
+  Skip locked files and submit a delayed `:file-gc` job with each file ID
+  and revision in the scan transaction. The count measures submissions,
+  not repairs: the registered `:file-gc` handler is also paused."
   (:require
    [app.common.logging :as l]
    [app.common.schema :as sm]
@@ -29,6 +38,10 @@
      SKIP LOCKED")
 
 (defn- schedule-files
+  "Submit work for idle files still awaiting cleanup. Skip locked files
+  rather than waiting on an edit and record the observed revision so the
+  repair can reject work made stale by a later edit. Count submissions,
+  not files the worker eventually processes."
   [{:keys [::db/conn] :as cfg} threshold]
   (let [total (reduce (fn [total {:keys [id modified-at revn]}]
                         (let [params {:file-id id :revn revn}]
@@ -38,6 +51,7 @@
                                  :modified-at (ct/format-inst modified-at))
                           (jobs/submit cfg
                                        {::jobs/name :file-gc
+                                        ::jobs/queue :maintenance
                                         ::jobs/params params
                                         ::jobs/priority 10
                                         ::jobs/delay 10000})
@@ -70,10 +84,11 @@
    ::jobs/decoder   (sm/decoder schema:file-gc-scheduler-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:file-gc-scheduler-params)})
 
-(defn execute-file-gc-scheduler
-  "Run the legacy scheduler: select the file gc candidates (media-trim pending
-  files before threshold) and schedule one file-gc job per file; no props
-  needed (min-age default from config; overridable for the repl runs)."
+(defn execute
+  "Run discovery directly without enabling the registered scheduler.
+  `:min-age` overrides the configured idle period for this pass only.
+  Selection and submission share a transaction so a rollback-only run
+  can report the count without leaving queued work."
   [cfg params]
   (let [threshold (-> (ct/duration (or (:min-age params) (::min-age cfg)))
                       (ct/in-past))]

@@ -103,6 +103,8 @@ docker exec -ti penpot-penpot-backend-1 python3 manage.py create-profile --skip-
 directly, without sending any invitation email, so SMTP is not required for this flow.
 Check the [Configuration][1] section for more detail.
 
+**Warning:** PostgreSQL blocks permanent profile deletion by default. Where it allows it, `manage.py delete-profile --force` deletes every profile with the specified email address, including any profiles already marked for deletion. The command does not disable PostgreSQL's deletion protection.
+
 **NOTE:** the exact container name depends on your docker version and platform.
 For example it could be <code class="language-bash">penpot-penpot-backend-1</code> or <code class="language-bash">penpot_penpot-backend-1</code>.
 You can check the correct name executing <code class="language-bash">docker ps</code>.

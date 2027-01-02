@@ -5,9 +5,20 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.telemetry
-  "A task that is responsible to collect anonymous statistical
-  information about the current instance and send it to the telemetry
-  server."
+  "Send the periodic `:telemetry-legacy-report` to `:telemetry-uri`.
+  Cron runs this job even when telemetry is off. `:send? false` suppresses
+  both report paths. The instance flag or `:enabled? true` enables the
+  full report with database totals, activity, email domains, authentication
+  counts, runtime details and the public URI.
+
+  Both paths include the instance ID and version and can include email
+  addresses of newsletter subscribers. With telemetry off, send only this
+  limited report, and only for a non-excluded instance with subscribers.
+  A short random delay spreads requests across instances.
+
+  Action counts cover only today's telemetry rows still in the audit
+  buffer. The separate audit consumer sends individual events; this job
+  neither drains the buffer nor advances a consumer cursor."
   (:require
    [app.common.data :as d]
    [app.common.exceptions :as ex]
@@ -24,6 +35,8 @@
    [promesa.exec :as px]))
 
 (defn- get-subscriptions
+  "Return addresses of profiles that opted into newsletter updates, or
+  nil so an empty subscription list cannot trigger a report on its own."
   [cfg]
   (let [sql "SELECT email FROM profile where props->>'~:newsletter-updates' = 'true'"]
     (db/run! cfg (fn [{:keys [::db/conn]}]
@@ -36,14 +49,17 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (defn- get-num-teams
+  "Count stored teams, including personal teams and teams still in trash."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM team"]) :count))
 
 (defn- get-num-projects
+  "Count all project rows, including default projects and pending deletes."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM project"]) :count))
 
 (defn- get-num-files
+  "Count file rows regardless of visibility, not branches or snapshots."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM file"]) :count))
 
@@ -54,6 +70,8 @@
       AND created_at > date_trunc('day', now())")
 
 (defn- get-num-file-changes
+  "Count history entries in the database's current day. Both revisions
+  and snapshots contribute, so this is not a count of save requests."
   [conn]
   (-> (db/exec-one! conn [sql:num-file-changes]) :count))
 
@@ -64,18 +82,23 @@
       AND created_at > date_trunc('day', now())")
 
 (defn- get-num-touched-files
+  "Count distinct files in the same daily window as the history total.
+  Repeated changes to one file contribute only once here."
   [conn]
   (-> (db/exec-one! conn [sql:num-touched-files]) :count))
 
 (defn- get-num-users
+  "Count stored profiles, not signed-in users or active sessions."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM profile"]) :count))
 
 (defn- get-num-fonts
+  "Count team font variants, not families or individual format files."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM team_font_variant"]) :count))
 
 (defn- get-num-comments
+  "Count individual comments, including replies within the same thread."
   [conn]
   (-> (db/exec-one! conn ["SELECT count(*) AS count FROM comment"]) :count))
 
@@ -111,17 +134,25 @@
           (SELECT max(num_users)::integer FROM users_by_team) AS max_users_on_team")
 
 (defn- get-team-averages
+  "Report averages and maxima for projects, files, threads and memberships.
+  Include parents with zero children so the averages describe the whole
+  instance rather than just teams, projects or files with activity."
   [conn]
   (->> [sql:team-averages]
        (db/exec-one! conn)))
 
 (defn- get-email-domains
+  "List each profile email domain once for the statistics section. Full
+  newsletter addresses travel separately and require an explicit opt-in."
   [conn]
   (let [sql "SELECT DISTINCT split_part(email, '@', 2) AS domain FROM profile ORDER BY 1"]
     (->> (db/exec! conn [sql])
          (mapv :domain))))
 
 (defn- get-enabled-auth-providers
+  "Count profiles by recorded authentication backend, not by providers
+  currently enabled in configuration. Use the legacy Penpot counter for
+  profiles without a backend."
   [conn]
   (let [sql  (str "SELECT auth_backend AS backend, count(*) AS total "
                   "  FROM profile GROUP BY 1")
@@ -134,6 +165,8 @@
          (into {}))))
 
 (defn- get-jvm-stats
+  "Describe the reporting worker's runtime, not the entire installation.
+  Current heap measures allocated heap space, not live object usage."
   []
   (let [^Runtime runtime (Runtime/getRuntime)]
     {:jvm-heap-current (.totalMemory runtime)
@@ -169,6 +202,9 @@
      :event-counters counters}))
 
 (defn- get-legacy-stats
+  "Build the optional statistics section of the legacy report. Preserve
+  the Taiga referer override for older configurations and omit unavailable
+  values rather than reporting them as zero."
   [{:keys [::db/conn]}]
   (let [referer (if (cf/get :telemetry-with-taiga)
                   "taiga"
@@ -192,6 +228,9 @@
         (d/without-nils))))
 
 (defn- make-legacy-request
+  "Post JSON to the configured telemetry endpoint. Treat response statuses
+  above 206 as failures so the caller can apply its report-specific error
+  handling even when the HTTP exchange itself succeeded."
   [cfg data]
   (let [request {:method :post
                  :uri (cf/get :telemetry-uri)
@@ -205,6 +244,9 @@
                 :response-body (:body response)))))
 
 (defn- send-legacy-data
+  "Build the same versioned instance envelope for both report paths.
+  Omit absent statistics and empty subscriptions so a newsletter-only
+  request does not need to collect usage data."
   [{:keys [::setup/props] :as cfg} stats subs]
   (let [data (cond-> {:type        :telemetry-legacy-report
                       :version     (:full cf/version)
@@ -221,7 +263,7 @@
 ;; TASK ENTRY POINT
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-(declare execute-telemetry)
+(declare execute)
 
 (defmethod ig/assert-key ::job-def
   [_ params]
@@ -240,12 +282,15 @@
    ::jobs/schema    schema:telemetry-params
    ::jobs/handler
    (fn [_context params]
-     (execute-telemetry cfg params))
+     (execute cfg params))
    ::jobs/decoder   (sm/decoder schema:telemetry-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:telemetry-params)})
 
-(defn execute-telemetry
-  "Plain job handler: send periodic telemetry data."
+(defn execute
+  "Choose whether to send statistics, subscriptions alone or nothing.
+  `:enabled?` can opt into statistics but cannot override an enabled
+  instance flag to turn them off. Use `:send? false` to suppress both
+  paths without querying subscriber addresses."
   [cfg params]
   (let [send?    (get params :send? true)
         enabled? (or (get params :enabled? false)
@@ -253,8 +298,6 @@
         ;; Deferred so the query runs only when a report is
         ;; actually going to be sent.
         subs     (delay (get-subscriptions cfg))]
-
-    (jobs/heartbeat cfg)
 
     ;; If we have telemetry enabled, then proceed the normal
     ;; operation sending legacy report
@@ -269,6 +312,7 @@
           (let [stats (db/run! cfg get-legacy-stats)]
             (send-legacy-data cfg stats @subs))
           (catch Exception cause
+            (ex/rethrow-interruption cause)
             (l/wrn :hint "unable to send legacy report"
                    :cause cause))))
 

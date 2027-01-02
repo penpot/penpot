@@ -81,9 +81,16 @@
   Returns a subject that mirrors `work` emissions and errors.
 
   Pushes onto the queue immediately (does not wait for a subscriber) so the
-  job starts even if the caller is slow to subscribe."
-  [work]
-  (ensure-executor!)
-  (let [bus (rx/subject)]
-    (rx/push! work-queue {:bus bus :work work})
-    bus))
+  job starts even if the caller is slow to subscribe. Only the queued work
+  owns the media context, not the caller listening to its results."
+  ([work]
+   (ensure-executor!)
+   (let [bus (rx/subject)]
+     (rx/push! work-queue {:bus bus :work work})
+     bus))
+  ([job-id file-id work]
+   (submit
+    (fn []
+      (cf/set-current-media-file-id job-id file-id)
+      (->> (rx/defer work)
+           (rx/finalize #(cf/clear-current-media-file-id job-id file-id)))))))

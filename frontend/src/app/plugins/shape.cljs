@@ -1652,6 +1652,9 @@
                  (or (nil? component) (:deleted component))
                  (u/not-valid plugin-id :updateMain "The main component does not exist or is deleted")
 
+                 (not (dwl/accessible-main-file? @st/state (:component-file shape)))
+                 (u/not-valid plugin-id :updateMain "The main component's library is in the trash")
+
                  :else
                  (st/emit! (-> (dwl/update-component-sync id (:component-file shape))
                                (se/add-event plugin-id))))))

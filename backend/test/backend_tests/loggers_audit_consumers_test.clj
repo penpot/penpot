@@ -2459,3 +2459,9 @@
         (run-nexus {:uri archive-uri})
         (t/is (= 2 (count (sent-event-names http-mock))))
         (t/is (= (str high) (:xid (cursor-of consumer/nexus))))))))
+
+(t/deftest audit-gc-propagates-wrapped-interruption
+  (let [cause (InterruptedException.)
+        batch #(throw (java.sql.SQLException. "checkout" cause))]
+    (t/is (identical? cause (try (#'gc/run-path th/*system* "full" batch)
+                                 (catch InterruptedException interrupted interrupted))))))

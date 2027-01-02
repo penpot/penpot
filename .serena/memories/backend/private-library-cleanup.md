@@ -1,0 +1,4 @@
+# Historical private library links
+
+- Migration `0166-cleanup-private-library-links` runs automatically with old writers stopped. The migration runner owns the transaction and registry entry. The SQL locks `file`, `file_library_rel` and `file_library_sync` against writes. Delete only direct links whose destination has `is_shared IS NOT TRUE` and their matching sync rows, regardless of `deleted_at`. Never copy assets or rewrite file payloads. Republishing cannot recover removed links.
+- Rolling upgrades follow “Remove private library links in batches” and “Finish private library link cleanup” in `operations/2.21.0-unified.md` instead: preregister `0166-cleanup-private-library-links`, clean up under row locks before target startup and repeat after all old writers and transactions have stopped. See `mem:prod-infra/core`. There is no separate manual script.

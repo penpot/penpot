@@ -6,9 +6,21 @@
 
 (ns frontend-tests.ui.workspace-libraries-test
   (:require
+   ["react-dom/server" :as rds]
    [app.common.data :as d]
+   [app.common.types.tokens-lib :as ctob]
+   [app.common.uuid :as uuid]
+   [app.config :as cf]
+   [app.main.refs :as refs]
+   [app.main.store :as st]
+   [app.main.ui.context :as ctx]
+   [app.main.ui.hooks :as hooks]
    [app.main.ui.workspace.libraries :as wl]
-   [cljs.test :as t :include-macros true]))
+   [app.util.i18n :as i18n]
+   [cljs.test :as t :include-macros true]
+   [cuerdas.core :as str]
+   [frontend-tests.helpers.mock :as mock]
+   [rumext.v2 :as mf]))
 
 (defn- lib
   "A linked library; `connected-to` lists the ids of the files using it."
@@ -201,3 +213,34 @@
             "Used by %s. To remove it, disconnect %s first."
             "a"
             ["b"]))))
+
+(defn- render-token-sources
+  [data library]
+  (let [previous @st/state
+        load-id  (uuid/next)
+        library  (merge {:library-of (:id data) :library-link-id [load-id (uuid/next)]} library)]
+    (try
+      (reset! st/state {:current-file-id (:id data) :workspace-load-id load-id})
+      (with-redefs [cf/flags #{:token-lib-sync}
+                    refs/workspace-data (atom data)
+                    hooks/use-portal-container (fn ([] nil) ([_] nil))
+                    i18n/tr (mock/stub (fn [key & _] key))]
+        (rds/renderToStaticMarkup
+         (mf/html [:> (mf/provider ctx/current-file-id) {:value (:id data)}
+                   [:> @#'wl/file-tab* {:linked-libraries {(:id library) library}
+                                        :shared-libraries {}}]])))
+      (finally (reset! st/state previous)))))
+
+(t/deftest marked-and-stale-sources-keep-the-label-and-local-switch-only
+  (let [id      (uuid/next)
+        local   {:id (uuid/next)}
+        tokens  (ctob/add-set (ctob/make-tokens-lib) (ctob/make-token-set :name "Brand"))
+        library {:id id :name "Library" :data {:id id :tokens-lib tokens}}
+        action  "workspace.libraries.set-as-tokens-source"]
+    (t/is (str/includes? (render-token-sources local library) action))
+    (doseq [unavailable [(assoc library :deleted-at (js/Date.))
+                         (assoc library :library-link-id [(uuid/next) (uuid/next)])]]
+      (let [configured (render-token-sources (assoc local :tokens-source id) unavailable)]
+        (t/is (not (str/includes? (render-token-sources local unavailable) action)))
+        (t/is (str/includes? configured "workspace.libraries.tokens-source"))
+        (t/is (str/includes? configured action))))))

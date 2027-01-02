@@ -6,19 +6,25 @@
 
 (ns backend-tests.storage-gc-deleted-test
   (:require
-   [app.common.logging :as l]
    [app.common.time :as ct]
    [app.common.uuid :as uuid]
    [app.db :as db]
+   [app.metrics :as mtx]
+   [app.metrics.definition :as-alias mdef]
    [app.storage :as sto]
+   [app.storage.fs :as-alias sfs]
+   [app.storage.gc-deleted :as gcd]
    [app.storage.impl :as impl]
    [backend-tests.helpers :as th]
-   [clojure.test :as t]))
+   [clojure.test :as t]
+   [datoteka.fs :as fs])
+  (:import
+   (io.prometheus.client Counter Counter$Child)))
 
 (t/use-fixtures :once th/state-init)
 (t/use-fixtures :each th/database-reset)
 
-;; The GC processes the pending objects in chunks of 25 (see `clean-deleted`), so
+;; The GC processes marked objects in chunks of 25 (see `clean-deleted`), so
 ;; a chunk boundary is what separates a blocked object from the objects of the
 ;; next chunk.
 
@@ -61,7 +67,7 @@
   [id]
   (th/db-get :storage-object {:id id} {::db/remove-deleted false}))
 
-(t/deftest deletes-the-pending-objects
+(t/deftest deletes-the-marked-objects
   (let [objects (mapv (fn [_] (put-object! (ct/in-past "10m"))) (range 3))
         result  (th/run-task! :storage-gc-deleted {})]
 
@@ -157,6 +163,79 @@
     (t/testing "the objects after the failed chunk are gone"
       (t/is (every? #(nil? (find-object (:id %))) recent)))))
 
+(defn- get-deleted-object-count
+  []
+  (let [metrics   (::mtx/metrics th/*system*)
+        collector (mtx/get-collector metrics :storage-gc-deleted-objects)
+        instance  (::mdef/instance collector)]
+    (.get ^Counter$Child (.labels ^Counter instance (into-array String ["fs"])))))
+
+(t/deftest partial-blob-deletion-rolls-back-and-is-retried-on-the-next-run
+  (let [storage (::sto/storage th/*system*)
+        first   (mapv (fn [_] (put-object! (ct/in-past "30m"))) (range chunk-size))
+        failed  (peek first)
+        removed (pop first)
+        later   (put-object! (ct/in-past "5m"))
+        live    (put-object! nil)
+        delete  impl/del-objects-in-bulk
+        before  (get-deleted-object-count)]
+    (th/db-update! :storage-object {:status "deleting"} {:id (:id failed)})
+    (th/db-update! :storage-object {:status "deleting"} {:id (:id later)})
+    (with-redefs [impl/del-objects-in-bulk
+                  (fn [backend ids]
+                    (if (contains? ids (:id failed))
+                      (do
+                        (delete backend (disj ids (:id failed)))
+                        #{(:id failed)})
+                      (delete backend ids)))]
+      (t/is (= {:deleted 1} (th/run-task! :storage-gc-deleted))))
+    (t/is (= (inc before) (get-deleted-object-count)))
+    (t/is (= "deleting" (:status (find-object (:id failed)))))
+    (t/is (sto/readable-object? storage failed))
+    (t/is (every? #(find-object (:id %)) removed))
+    (t/is (not-any? #(sto/readable-object? storage %) removed))
+    (t/is (nil? (find-object (:id later))))
+    (t/is (= {:deleted chunk-size} (th/run-task! :storage-gc-deleted)))
+    (t/is (= (+ before 1 chunk-size) (get-deleted-object-count)))
+    (t/is (not-any? #(find-object (:id %)) first))
+    (t/is (not (sto/readable-object? storage failed)))
+    (t/is (= "valid" (:status (find-object (:id live)))))
+    (t/is (sto/readable-object? storage live))))
+
+(t/deftest an-interrupt-flag-after-io-rolls-back-and-stops-the-sweep
+  (let [storage (::sto/storage th/*system*)
+        first   (mapv (fn [_] (put-object! (ct/in-past "30m"))) (range chunk-size))
+        later   (put-object! (ct/in-past "5m"))
+        delete  impl/del-objects-in-bulk
+        before  (get-deleted-object-count)]
+    (with-redefs [impl/del-objects-in-bulk
+                  (fn [backend ids]
+                    (let [failed (delete backend ids)]
+                      (.interrupt (Thread/currentThread))
+                      failed))]
+      (try
+        (t/is (thrown? InterruptedException (th/run-task! :storage-gc-deleted)))
+        (finally
+          (Thread/interrupted))))
+    (t/is (= before (get-deleted-object-count)))
+    (t/is (every? #(find-object (:id %)) first))
+    (t/is (not-any? #(sto/readable-object? storage %) first))
+    (t/is (some? (find-object (:id later))))
+    (t/is (sto/readable-object? storage later))))
+
+(t/deftest missing-filesystem-root-keeps-rows-for-retry
+  (let [storage (::sto/storage th/*system*)
+        object  (put-object! (ct/in-past "30m"))
+        root    (fs/path (th/get-test-tmp-dir) (str "missing-storage-" (uuid/random)))
+        broken  (assoc-in th/*system* [::sto/storage ::sto/backends :fs ::sfs/directory] (str root))]
+    (th/db-update! :storage-object {:status "deleting"} {:id (:id object)})
+    (t/is (= {:deleted 0} (gcd/execute-storage-gc-deleted broken)))
+    (t/is (= "deleting" (:status (find-object (:id object)))))
+    (t/is (sto/readable-object? storage object))
+    (t/is (= {:deleted 1} (th/run-task! :storage-gc-deleted)))
+    (t/is (nil? (find-object (:id object))))
+    (t/is (not (sto/readable-object? storage object)))))
+
 (defn- blocked-by-file-data!
   "Puts an object referenced by a `file_data` row, so the `NO ACTION`
   foreign key of `storage_object_id` refuses the physical delete."
@@ -171,44 +250,21 @@
                    {:file-id file-id :id file-id})
     blocked))
 
-(def ^:private blocked-chunk-hint
-  "chunk deletion blocked by a live reference; fix the reference and let the next run reclaim the chunk")
-
-(defn- blocked-chunk-log
-  "The first captured error record with the blocked-chunk hint, waiting for it
-  because logging is asynchronous."
-  [records]
-  (let [deadline (+ (System/currentTimeMillis) 30000)]
-    (loop []
-      (let [record (first (filter (fn [record]
-                                    (and (= :error (::l/level record))
-                                         (= blocked-chunk-hint
-                                            (get (::l/props record) :hint))))
-                                  @records))]
-        (cond
-          record record
-          (> (System/currentTimeMillis) deadline) nil
-          :else (do (Thread/sleep 10) (recur)))))))
-
-(t/deftest file-data-reference-blocks-its-chunk
-  (let [profile (th/create-profile* 1)
+(t/deftest file-data-reference-blocks-physical-io-for-every-backend-in-the-chunk
+  (let [storage (::sto/storage th/*system*)
+        profile (th/create-profile* 1)
         file    (th/create-file* 1 {:profile-id (:id profile)
                                     :project-id (:default-project-id profile)})
 
-        ;; The blocked object goes first in `deleted_at` order, so it lands in
-        ;; the first chunk with the objects that fill it up. The last object
-        ;; lands in the next chunk: it proves the run kept going.
+        ;; The first backend has no blocked rows, but must not delete any
+        ;; blobs if the second backend's SQL delete fails.
+        early   (put-object! (ct/in-past "40m"))
+        _       (th/db-update! :storage-object {:backend "assets-fs"} {:id (:id early)})
         blocked (blocked-by-file-data! (:id file))
-        others  (mapv (fn [_] (put-object! (ct/in-past "20m"))) (range (dec chunk-size)))
+        others  (mapv (fn [_] (put-object! (ct/in-past "20m"))) (range (- chunk-size 2)))
         last-id (:id (put-object! (ct/in-past "5m")))
 
-        records (atom [])
-        _       (add-watch l/log-record ::capture
-                           (fn [_ _ _ record] (swap! records conj record)))
-        result  (try
-                  (th/run-task! :storage-gc-deleted {})
-                  (finally
-                    (remove-watch l/log-record ::capture)))]
+        result  (th/run-task! :storage-gc-deleted {})]
 
     (t/testing "the run finishes and only the object of the second chunk is deleted"
       (t/is (= 1 (:deleted result))))
@@ -219,12 +275,9 @@
     (t/testing "the other objects of the failed chunk are still alive"
       (t/is (every? #(some? (find-object (:id %))) others)))
 
-    (t/testing "the blocked chunk names the constraint that blocks it"
-      (let [record (blocked-chunk-log records)]
-        (t/is (some? record))
-        (t/is (= "file_data_storage_object_id_fkey"
-                 (get (::l/props record) :constraint)))
-        (t/is (= "file_data" (get (::l/props record) :table)))))
+    (t/testing "no blob from the blocked chunk was removed"
+      (t/is (some? (find-object (:id early))))
+      (t/is (every? #(sto/readable-object? storage %) (conj others early blocked))))
 
     (t/testing "the object of the next chunk is gone"
       (t/is (nil? (find-object last-id))))))

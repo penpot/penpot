@@ -355,12 +355,17 @@
   (get-in state (get-live-file-path state file-id)))
 
 (defn library-link-current?
-  [state file-id {:keys [library-consumer load-id library-link-id]}]
+  "Checks a link scope and, for a load result, its optional load order."
+  [state file-id {:keys [library-consumer load-id library-link-id library-link-confirmation-id library-load-order] :as scope}]
   (let [file (get-live-file state file-id)]
     (and (some? library-consumer)
          (= library-consumer (:current-file-id state) (:library-of file))
          (= load-id (:workspace-load-id state))
-         (= library-link-id (:library-link-id file)))))
+         (= library-link-id (:library-link-id file))
+         (or (not (contains? scope :library-link-confirmation-id))
+             (= library-link-confirmation-id (get-in state [:workspace-library-link-confirmations file-id])))
+         (or (nil? library-load-order)
+             (= library-load-order (get-in state [:workspace-library-load-orders file-id] 0))))))
 
 (defn- update-file-revn
   [file-id revn]
@@ -428,11 +433,27 @@
                  :minimum (max revn (:minimum (get-library-observation state file-id) 0))})
       state)))
 
+(defn reconcile-inventory-metadata
+  [previous before after]
+  ;; Another inventory or sync may have changed the live entry during the read.
+  (reduce (fn [metadata k]
+            (assoc metadata k (if (= (get before k) (get previous k))
+                                (get after k)
+                                (get previous k))))
+          {}
+          [:is-indirect :synced-at :deleted-at]))
+
+(defn- get-refreshed-library-metadata
+  [previous file]
+  (when-let [{:keys [before after]} (::library-inventory (meta file))]
+    (reconcile-inventory-metadata previous before after)))
+
 (defn- get-linked-library-metadata
-  [state {:keys [id revn vern]}]
+  [state {:keys [id revn vern] :as file}]
   (let [previous    (get-live-file state id)
         observation (get-library-observation state id)]
-    (cond-> (select-keys previous [:library-of :library-link-id :synced-at :is-indirect])
+    (cond-> (merge (select-keys previous [:library-of :library-link-id :synced-at :is-indirect])
+                   (get-refreshed-library-metadata previous file))
       (and (= vern (:vern previous)) (::restored-library-at previous))
       (assoc ::restored-library-at (::restored-library-at previous))
 
@@ -801,9 +822,9 @@
   [state file-id]
   (get-in state [:persistence :reconciliations file-id]))
 
-(defn- retry-after-file-read
-  "Rechecks an expired backoff after installing the head's file, without
-  starting a new retry episode."
+(defn retry-after-file-read
+  "Recheck an expired backoff after installing the head's file or removing
+  its unavailable link, without starting a new retry episode."
   [{:keys [persistence]} file-id]
   (let [{:keys [queue index status suspended retry-token retry-for retry-after-read]} persistence]
     (when (and (= :retrying status)
@@ -1261,6 +1282,12 @@
   [file-id request file]
   (let [outcome (volatile! nil)]
     (ptk/reify ::reconciliation-result
+      IDeref
+      (-deref [_]
+        (when (and @outcome (not (:retry-library @outcome)))
+          {:file-id file-id :link-id (:library-link-id request)
+           :load-id (:load-id request) :installed (boolean (:installed @outcome))}))
+
       ptk/UpdateEvent
       (update [_ state]
         (let [{:keys [entry-id vern] :as pending} (get-reconciliation state file-id)
@@ -1481,6 +1508,20 @@
   [file-id features]
   (with-meta {:id file-id :features features} {::rp/cache "no-store"}))
 
+(defn- get-reconciliation-file
+  [file-id features {:keys [library-consumer linked-library-read]}]
+  (let [[cmd params resolve] (if linked-library-read
+                               [:get-linked-library
+                                {:file-id library-consumer :library-id file-id :features features}
+                                (partial fpmap/resolve-linked-library library-consumer)]
+                               [:get-file (reconciliation-params file-id features) fpmap/resolve-file])]
+    (->> (rx/defer #(rp/cmd! cmd params))
+         (rx/mapcat (fn [file]
+                      ;; The resolver substitutes an empty map for missing data.
+                      (if (and library-consumer (not (map? (:data file))))
+                        (rx/of nil)
+                        (resolve file)))))))
+
 (defn- reconcile-file
   "Reads the server state without resending a confirmed save. The read
   stays scoped to its file, version, and workspace opening."
@@ -1522,6 +1563,9 @@
           (cond
             (or (and load-id (not= load-id (:workspace-load-id state)))
                 (and rebase-scope (not= rebase-scope (get-rebase-scope rebase)))
+                (and (or (contains? options :library-link-confirmation-id)
+                         (contains? options :library-load-order))
+                     (not (library-link-current? state file-id options)))
                 (and (nil? token) (some? library-link-id) (not= library-link-id (:library-link-id file)))
                 (and token
                      (not (and (library-reconciliation? known) (not (:loading known))
@@ -1576,6 +1620,10 @@
                   trimmed     (if (or replacement restore-only)
                                 pstate
                                 (pcm/without-unsent-compensations pstate file-id vern (complement ::request-id)))
+                  inventory   (when (and start? consumer)
+                                (::library-inventory options))
+                  linked-read (when-let [{:keys [before after]} inventory]
+                                (some? (:deleted-at (reconcile-inventory-metadata file before after))))
                   request     (cond-> (assoc demand
                                              :entry-id entry-id
                                              :compensation-skipped (or (:compensation-skipped known)
@@ -1592,6 +1640,13 @@
                                               :loading true)
                                 (and consumer entry-id) (assoc :vern save-vern)
                                 (and consumer entry-id start?) (assoc :read-vern vern)
+                                ;; A confirmed POST can transfer, but the recovery read's scope cannot.
+                                (and start? library-save?
+                                     (not (library-link-current? state file-id known)))
+                                (dissoc :library-link-confirmation-id :linked-library-read ::library-inventory)
+                                inventory (merge (assoc (select-keys options [:library-link-confirmation-id])
+                                                        ::library-inventory inventory
+                                                        :linked-library-read linked-read))
                                 replacement (assoc :library-version-changed true))]
               (when start? (vreset! started request))
               (when transfer (vreset! retired file-id))
@@ -1611,17 +1666,20 @@
       ptk/WatchEvent
       (watch [_ state stream]
         (if-let [request @started]
-          (let [features (features/get-enabled-features state (:current-team-id state))]
+          (let [features  (features/get-enabled-features state (:current-team-id state))
+                inventory (when-let [inventory (::library-inventory request)]
+                            ;; Only the covering GET supplies the mark. Protect changes since it started.
+                            (assoc-in inventory [:before :deleted-at] (:deleted-at (get-live-file state file-id))))]
             (->> (if (and initial-file
                           (covers-library-restore? (get-library-restore state file-id) initial-file)
                           (>= (:revn initial-file) (:minimum request)))
                    (rx/of initial-file)
-                   (->> (rx/defer #(rp/cmd! :get-file (reconciliation-params file-id features)))
-                        (rx/mapcat (fn [file]
-                                     ;; The resolver substitutes an empty map for missing data.
-                                     (if (and (:library-consumer request) (not (map? (:data file))))
-                                       (rx/of nil)
-                                       (fpmap/resolve-file file))))))
+                   (->> (get-reconciliation-file file-id features request)
+                        (rx/map (fn [file]
+                                  (cond-> file
+                                    (and file inventory)
+                                    (vary-meta assoc ::library-inventory
+                                               (assoc-in inventory [:after :deleted-at] (:deleted-at file))))))))
                  (rx/map (fn [file]
                            (cond-> file
                              (catch-up-enabled?) (vary-meta assoc ::fresh-file-read true))))
@@ -1707,6 +1765,40 @@
             (rx/of (reconcile-file file-id (assoc (select-keys demand [:load-id :library-link-id])
                                                   :retry true)))))))))
 
+(defn- reconcile-library-load
+  [state stream scope id inventory initial-file]
+  (let [head    (get-save-head state id)
+        options (assoc (dissoc scope :link-result) :retry true ::library-inventory inventory)]
+    (if (and (nil? (:data (get-live-file state id)))
+             (contains? @active-requests (::request-id head)))
+      ;; Only this load knows which route the initial GET authorized. A
+      ;; failed POST stays queued, so resume after classification instead.
+      (->> stream
+           (rx/filter #(and (or (ptk/type? ::discard-commit %)
+                                (ptk/type? ::library-save-failed %))
+                            (= (:id head) @%)))
+           (rx/take 1)
+           (rx/take-until (rx/filter #(or (ptk/type? ::dw/finalize-workspace %)
+                                          (ptk/type? ::dw/initialize-workspace %)) stream))
+           (rx/take-until (or (:link-result scope) (rx/empty)))
+           (rx/map #(reconcile-file id (assoc options :completed-save (ptk/type? ::library-save-failed %)))))
+      (rx/of (reconcile-file id (assoc options :initial-file initial-file))))))
+
+(defn resume-unloaded-library-restore
+  "A failed load can leave a link with a restore notice but no read to release the save."
+  [scope id & [inventory]]
+  (ptk/reify ::resume-unloaded-library-restore
+    ptk/WatchEvent
+    (watch [_ state stream]
+      (let [file (get-live-file state id)]
+        (when (and (library-link-current? state id scope)
+                   (nil? (:data file))
+                   (get-library-restore state id)
+                   (not (:loading (get-reconciliation state id))))
+          ;; The link result belongs to the failed load, not this recovery.
+          (reconcile-library-load state stream (dissoc scope :link-result) id
+                                  (or inventory {:before file :after file}) nil))))))
+
 (defn linked-library-loaded
   "Install a library loaded for this opening, or settle its restore demand."
   [scope {:keys [id revn] :as file}]
@@ -1715,18 +1807,42 @@
       ptk/UpdateEvent
       (update [_ state]
         (let [previous (get-live-file state id)]
-          (if (and (current? state)
-                   (nil? (get-library-restore state id))
-                   (or (nil? (:data previous)) (> (or revn 0) (:revn previous 0))))
-            (-> state
-                (assoc-in [:files id]
-                          (merge file (get-linked-library-metadata state file)))
-                (file-base-loaded file))
+          (if (and (current? state) (nil? (get-library-restore state id)))
+            (cond
+              (or (nil? (:data previous)) (> (or revn 0) (:revn previous 0)))
+              (-> state
+                  (assoc-in [:files id] (merge file (get-linked-library-metadata state file)))
+                  (file-base-loaded file))
+
+              (and (= revn (:revn previous)) (= (:vern file) (:vern previous)))
+              (if-let [metadata (get-refreshed-library-metadata previous file)]
+                (update-in state (get-live-file-path state id) merge metadata)
+                state)
+
+              :else state)
             state)))
       ptk/WatchEvent
-      (watch [_ state _]
-        (when (and (current? state) (get-library-restore state id))
-          (rx/of (reconcile-file id (assoc scope :retry true :initial-file file))))))))
+      (watch [_ state stream]
+        (let [result (:link-result scope)
+              loaded (get-live-file state id)]
+          (if (and (current? state) (get-library-restore state id))
+            (rx/merge
+             (when result
+               (->> stream
+                    (rx/filter (ptk/type? ::reconciliation-result))
+                    (rx/map deref)
+                    (rx/filter #(and (= id (:file-id %))
+                                     (= (:load-id scope) (:load-id %))
+                                     (= (:library-link-id scope) (:link-id %))))
+                    (rx/take 1)
+                    (rx/take-until result)
+                    (rx/tap #(rx/push! result (:installed %)))
+                    (rx/ignore)))
+             (reconcile-library-load state stream scope id (::library-inventory (meta file)) file))
+            (when result
+              (rx/push! result (and (current? state) (some? (:data loaded))
+                                    (= (:vern file) (:vern loaded))))
+              (rx/empty))))))))
 
 (defn- catch-up-current?
   [state {:keys [file-id load-id vern base-id] :as request}]
@@ -2107,6 +2223,9 @@
   ([commit-id ready?]
    (let [discarded (volatile! nil)]
      (ptk/reify ::discard-commit
+       IDeref
+       (-deref [_] (when @discarded commit-id))
+
        ptk/UpdateEvent
        (update [_ state]
          (if (or (nil? ready?) (ready? state))
@@ -2623,8 +2742,8 @@
                   :remote-seq (dm/get-in state [:persistence :remote-seq] 0))]))))))
 
 (defn- reloaded-s
-  "Ends once the reload that follows a failed rebase of `file-ids` has put
-  the server data of those files in the state."
+  "Wait for the file bundle after a failed rebase. For library failures,
+  wait until the reload has attempted every dependency, even if some failed."
   [stream current-file-id file-ids]
   (let [loaded? (if (every? #(= current-file-id %) file-ids)
                   (ptk/type? ::dw/bundle-fetched)
@@ -2635,8 +2754,8 @@
          (rx/take-until (rx/filter (ptk/type? ::dw/finalize-workspace) stream)))))
 
 (defn- notify-rolled-back
-  "Emits `::rolled-back` with `targets` once the reverted data is in the
-  state: at once, or after the reload when a rebase of `rebases` failed.
+  "Emits `::rolled-back` with `targets` after local reversion or, when a
+  rebase failed, after the corresponding reload attempts finish.
   The reload replaces the whole file data, so other shapes may change too."
   [stream state rebases targets]
   (rx/defer
@@ -2880,9 +2999,12 @@
             (rx/of (commit-persisted commit))
 
             demand
-            (let [read (reconcile-file file-id (assoc (select-keys demand [:load-id :library-link-id])
-                                                      :retry true :completed-save true))]
-              (if (= request-id (:request-id (::failed-for-restore commit)))
+            (let [same-link? (= request-id (:request-id (::failed-for-restore commit)))
+                  read       (if (and (not same-link?) (nil? (:data (get-live-file state file-id))))
+                               (ptk/data-event ::library-save-failed commit-id)
+                               (reconcile-file file-id (assoc (select-keys demand [:load-id :library-link-id])
+                                                              :retry true :completed-save true)))]
+              (if same-link?
                 (rx/of read)
                 ;; The new link owns the read, but not the failed request.
                 ;; Classify the failure before the read can wake the runner.

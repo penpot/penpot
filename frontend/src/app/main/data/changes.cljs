@@ -628,7 +628,8 @@
         linked?  (and (some? consumer) (= consumer (:library-of file)))]
     (when (and file-id (some? file-vern) (= file-vern (:vern file)) (:data file)
                (or (= file-id consumer)
-                   (and linked? (not (false? (get-in file [:permissions :can-edit])))))
+                   (and linked? (nil? (:deleted-at file))
+                        (not (false? (get-in file [:permissions :can-edit])))))
                (not (and linked?
                          (= consumer (:library-consumer demand))
                          (= (:workspace-load-id state) (:load-id demand))
@@ -686,6 +687,19 @@
     (when-let [updated (cpc/process-changes data changes false nil valid-replay-target?)]
       (reduce ctst/update-object-indices updated (into #{} xf:map-page-id changes)))))
 
+(defn- replay-sources-allowed?
+  ;; A source need not be a write destination. The server checks every
+  ;; selection, even one superseded later in the same action.
+  [state {:keys [file-id redo-changes]}]
+  (every? (fn [{:keys [type library-id]}]
+            (or (not= :set-tokens-source type)
+                (nil? library-id)
+                (= file-id library-id)
+                (let [library (dsh/lookup-file state library-id)]
+                  (and (dsh/installed-library? state library)
+                       (nil? (:deleted-at library))))))
+          redo-changes))
+
 (defn- prepare-undo-replay
   [state steps bases {:keys [origin undo-group undo-index translation]}]
   (let [page-id       (:current-page-id state)
@@ -737,7 +751,8 @@
    that persistence and derived consumers can observe without applying again."
   [state steps ready? finish {:keys [after] :as options}]
   (let [bases    (into {} (map (fn [step] [(:file-id step) (get-undo-base state step)])) steps)
-        result   (when (and (seq steps) (every? some? (vals bases)))
+        result   (when (and (seq steps) (every? some? (vals bases))
+                            (every? #(replay-sources-allowed? state %) steps))
                    (try
                      (prepare-undo-replay state steps bases options)
                      (catch :default cause
@@ -753,7 +768,8 @@
                  (every? (fn [step]
                            (let [base (get bases (:file-id step))
                                  live (get-undo-base state step)]
-                             (and (identical? (:data live) (:data base))
+                             (and (replay-sources-allowed? state step)
+                                  (identical? (:data live) (:data base))
                                   (= live base))))
                          steps))
           (let [updated (-> (reduce-kv (fn [state file-id data]

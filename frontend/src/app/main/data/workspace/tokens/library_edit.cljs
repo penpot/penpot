@@ -497,13 +497,16 @@
   (ptk/reify ::set-tokens-source
     ptk/WatchEvent
     (watch [it state _]
-      (let [data    (dsh/lookup-file-data state)
-            library (dsh/lookup-file state library-id)
-            changes (-> (pcb/empty-changes it)
-                        (pcb/with-library-data data)
-                        (clo/generate-set-tokens-source library)
-                        (pcb/set-tokens-source library-id))]
-        (rx/of (dwtp/commit-token-changes changes))))))
+      (let [library (dsh/lookup-file state library-id)]
+        (if (or (nil? library-id)
+                (= library-id (:current-file-id state))
+                (and (dsh/installed-library? state library) (nil? (:deleted-at library))))
+          (let [changes (-> (pcb/empty-changes it)
+                            (pcb/with-library-data (dsh/lookup-file-data state))
+                            (clo/generate-set-tokens-source library)
+                            (pcb/set-tokens-source library-id))]
+            (rx/of (dwtp/commit-token-changes changes)))
+          (rx/empty))))))
 
 (defn delete-token-set
   [id]

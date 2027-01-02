@@ -12,6 +12,7 @@
    [clojure.tools.cli :refer [parse-opts]]
    [exporter-tests.browser-test]
    [exporter-tests.config-test]
+   [exporter-tests.export-failure-test]
    [exporter-tests.export-shapes-test]
    [exporter-tests.jobs-test]
    [exporter-tests.renderer-svg-test]
@@ -28,6 +29,7 @@
 (def test-namespaces
   ['exporter-tests.browser-test
    'exporter-tests.config-test
+   'exporter-tests.export-failure-test
    'exporter-tests.export-shapes-test
    'exporter-tests.jobs-test
    'exporter-tests.renderer-svg-test

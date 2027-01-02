@@ -18,6 +18,7 @@
    [app.metrics.definition :as-alias mdef]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
+   [backend-tests.job-attempt-fixture :as attempt]
    [backend-tests.storage-test :refer [configure-storage-backend]]
    [clojure.test :as t]
    [integrant.core :as ig])
@@ -53,24 +54,25 @@
                               :content-type "text/plain"})))
 
 (defn- mk-job
-  [{:keys [status profile-id resource-id expires-at modified-at]
+  [{:keys [status profile-id resource-id expires-at modified-at delivery-mode]
     :or   {status "new"}}]
   (let [id (uuid/next)]
-    (th/db-insert! :job {:id           id
-                         :name         "test-job"
-                         :tenant       (cf/get :tenant)
-                         :queue        "default"
-                         :params       (db/json {})
-                         :priority     100
-                         :max-retries  3
-                         :retry-num    0
-                         :status       status
-                         :profile-id   profile-id
-                         :resource-id  resource-id
-                         :expires-at   expires-at
-                         :scheduled-at (ct/now)
-                         :created-at   (ct/now)
-                         :modified-at  (or modified-at (ct/now))})
+    (th/db-insert! :job {:id            id
+                         :name          "test-job"
+                         :tenant        (cf/get :tenant)
+                         :queue         (if (= "postgres" delivery-mode) "application" "default")
+                         :delivery-mode delivery-mode
+                         :params        (db/json {})
+                         :priority      100
+                         :max-retries   3
+                         :retry-num     0
+                         :status        status
+                         :profile-id    profile-id
+                         :resource-id   resource-id
+                         :expires-at    expires-at
+                         :scheduled-at  (ct/now)
+                         :created-at    (ct/now)
+                         :modified-at   (or modified-at (ct/now))})
     id))
 
 (t/deftest gc-records-deleted-rows
@@ -94,7 +96,7 @@
     (t/is (= 1.0 (counter-value metrics ["expired" "deleted"])))))
 
 (t/deftest job-rows-are-protected-against-unintended-deletes
-  (let [job-id (mk-job {:expires-at (ct/in-past {:minutes 5})})]
+  (let [job-id (mk-job {:status "completed" :expires-at (ct/in-past {:minutes 5})})]
     (t/testing "a stray DELETE is blocked by the deletion protection trigger"
       (t/is (thrown-with-msg? Exception #"unable to proceed to delete row"
                               (th/db-exec! ["DELETE FROM job WHERE id = ?" job-id])))
@@ -156,13 +158,21 @@
                          :priority     100
                          :max-retries  3
                          :retry-num    0
-                         :status       "new"
+                         :status       "completed"
                          :expires-at   (ct/in-past {:minutes 5})
                          :scheduled-at (ct/now)
                          :created-at   (ct/now)
                          :modified-at  (ct/now)})
     (th/run-task! :jobs-gc {})
     (t/is (nil? (th/db-get :job {:id expired-id} :id :status)))))
+
+(t/deftest gc-keeps-recent-legacy-jobs-even-if-their-expiry-has-passed
+  (let [expires-at (ct/in-past "1m")
+        queued     (mk-job {:status "new" :expires-at expires-at})
+        scheduled  (mk-job {:status "scheduled" :expires-at expires-at})]
+    (th/run-task! :jobs-gc {})
+    (t/is (= "new" (:status (th/db-get :job {:id queued}))))
+    (t/is (= "scheduled" (:status (th/db-get :job {:id scheduled}))))))
 
 (t/deftest gc-params-accept-string-min-age
   (t/testing "duration strings validate like durations and millis"
@@ -314,6 +324,60 @@
           (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id object)}
                                                :id :touched-at)))))))))
 
+(t/deftest concurrent-sweeps-delete-expired-jobs-sharing-a-resource-only-once
+  (let [object  (mk-storage-object)
+        opts    {:status "completed" :expires-at (ct/in-past "1h") :resource-id (:id object)}
+        ids     [(mk-job opts) (mk-job opts)]
+        job-id  (attempt/claim-with-expired-lease :jobs-gc {})
+        touch   @#'gc/touch-resources
+        entered (promise)
+        release (promise)]
+    (with-redefs [gc/touch-resources
+                  (fn [conn resources]
+                    (let [n (touch conn resources)]
+                      (when (and (= jobs/*job-id* job-id) (pos? n))
+                        (deliver entered (:pid (db/exec-one! conn ["SELECT pg_backend_pid() AS pid"])))
+                        (when-not (deref release 10000 false)
+                          (throw (ex-info "timed out waiting for the second sweep" {}))))
+                      n))]
+      (let [worker (future (th/run-claimed-handler th/*system* job-id {}))]
+        (try
+          (let [pid   (deref entered 5000 nil)
+                other (future (th/run-task! :jobs-gc))]
+            (t/is (some? pid))
+            (t/is (th/wait-for
+                   #(:blocked (th/db-exec-one!
+                               ["SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                                 WHERE datname = current_database()
+                                                   AND ? = ANY(pg_blocking_pids(pid))) AS blocked" pid]))))
+            (t/is (nil? (:touched-at (th/db-get :storage-object {:id (:id object)}))))
+            (deliver release true)
+            (t/is (= {:deleted-expired 2 :touched-expired 1}
+                     (select-keys (deref worker 5000 {}) [:deleted-expired :touched-expired])))
+            (t/is (= 0 (:deleted-expired (deref other 5000 {})))))
+          (finally
+            (deliver release true)))))
+    (t/is (every? #(nil? (th/db-get :job {:id %})) ids))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id object)}))))
+    (t/is (= 0 (:deleted-expired (th/run-task! :jobs-gc))))))
+
+(t/deftest interrupted-sweep-touches-the-shared-resource-again-on-recovery
+  (let [object (mk-storage-object)
+        key    {:id (:id object)}
+        opts   {:status "completed" :expires-at (ct/in-past "1h") :resource-id (:id object)}
+        ids    [(mk-job opts) (mk-job opts)]
+        job-id (attempt/claim-with-expired-lease :jobs-gc {})]
+    (with-redefs [gc/gc-batch-size 1]
+      (attempt/interrupt-gc-after-first-batch job-id {}))
+    (t/is (= 1 (count (keep #(th/db-get :job {:id %}) ids))))
+    (t/is (some? (:touched-at (th/db-get :storage-object key))))
+    ;; Storage can clear the first touch while the remaining job still refers to the object.
+    (th/db-update! :storage-object {:touched-at nil} key)
+    (t/is (= {:deleted-expired 1 :touched-expired 1}
+             (select-keys (th/run-task! :jobs-gc) [:deleted-expired :touched-expired])))
+    (t/is (every? #(nil? (th/db-get :job {:id %})) ids))
+    (t/is (some? (:touched-at (th/db-get :storage-object key))))))
+
 (t/deftest gc-commits-each-batch-separately
   (let [total 2500
         calls (atom 0)
@@ -359,3 +423,39 @@
     (t/testing "active rows survive expiration"
       (t/is (some? (th/db-get :job {:id running-id} :id :status)))
       (t/is (some? (th/db-get :job {:id retry-id} :id :status))))))
+
+(t/deftest gc-preserves-postgres-jobs-with-stale-expiry-while-active
+  (let [object    (mk-storage-object)
+        options   {:expires-at (ct/in-past {:minutes 5}) :delivery-mode "postgres"}
+        queued-id (mk-job (assoc options :resource-id (:id object)))
+        handoff   (mk-job (assoc options :status "scheduled"))
+        running   (mk-job (assoc options :status "running"))
+        retrying  (mk-job (assoc options :status "retry"))]
+    (t/is (zero? (:deleted-expired (th/run-task! :jobs-gc {}))))
+    (t/is (= "new" (:status (th/db-get :job {:id queued-id}))))
+    (t/is (= "scheduled" (:status (th/db-get :job {:id handoff}))))
+    (t/is (= "running" (:status (th/db-get :job {:id running}))))
+    (t/is (= "retry" (:status (th/db-get :job {:id retrying}))))
+    (t/is (nil? (:touched-at (th/db-get :storage-object {:id (:id object)}))))))
+
+(t/deftest gc-expires-terminal-postgres-user-jobs-and-touches-resources
+  (let [profile-id (:id (th/create-profile* 1))
+        object     (mk-storage-object)
+        options    {:profile-id profile-id :delivery-mode "postgres" :status "completed"}
+        expired-id (mk-job (assoc options :expires-at (ct/in-past {:minutes 5})
+                                  :resource-id (:id object)))
+        recent-id  (mk-job (assoc options :expires-at (ct/in-future {:minutes 5})
+                                  :modified-at (ct/in-past {:days 10})))]
+    (t/is (= 1 (:deleted-expired (th/run-task! :jobs-gc {}))))
+    (t/is (nil? (th/db-get :job {:id expired-id})))
+    (t/is (some? (th/db-get :job {:id recent-id})))
+    (t/is (some? (:touched-at (th/db-get :storage-object {:id (:id object)}))))))
+
+(t/deftest gc-retains-its-age-based-policy-for-internal-postgres-terminal-jobs
+  (let [job-id (mk-job {:delivery-mode "postgres"
+                        :status        "failed"
+                        :modified-at   (ct/in-past {:days 10})})
+        result (th/run-task! :jobs-gc {})]
+    (t/is (zero? (:deleted-expired result)))
+    (t/is (= 1 (:deleted-retained result)))
+    (t/is (nil? (th/db-get :job {:id job-id})))))

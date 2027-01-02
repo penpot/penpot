@@ -5,8 +5,19 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.offload-file-data
-  "A maintenance task responsible of moving file data from hot
-  storage (the database row) to a cold storage (fs or s3)."
+  "Move one file's database payloads to object storage. The registered
+  `:offload-file-data` handler can run on explicit submission, but its
+  automatic producer, `:file-gc`, is paused. The query selects all live
+  database rows, without excluding metadata-only base revisions.
+
+  Given `:file-id`, skip a missing, marked or locked file. Otherwise hold
+  the file lock while streaming its unmarked `file_data` rows with backend
+  `db`. Decode metadata and call `fdata/upsert!` with backend `storage`
+  and the expected object pointer. The reference updates commit together
+  for the file; blob uploads have their own Storage lifecycle.
+
+  Signal progress per row and report rows and bytes by type, distinguishing
+  a skipped file from one with nothing left to move."
   (:require
    [app.common.logging :as l]
    [app.common.schema :as sm]
@@ -27,11 +38,8 @@
       AND fd.deleted_at IS NULL")
 
 (def ^:private sql:lock-file
-  ;; NOTE: SKIP LOCKED only serializes against writers that also lock
-  ;; the file row. Every file_data writer must therefore lock it too:
-  ;; the update RPC and the snapshot paths via `lock-for-update?`, and
-  ;; file-gc via FOR UPDATE. A writer skipping that lock would reopen
-  ;; the lost-update race this lock closes.
+  ;; This excludes saves that lock the file, not every snapshot writer.
+  ;; A busy file can wait for another pass rather than delaying an edit.
   "SELECT id FROM file WHERE id = ? AND deleted_at IS NULL FOR UPDATE SKIP LOCKED")
 
 (defn- decode-row
@@ -46,8 +54,9 @@
       (some? metadata) (assoc :metadata metadata))))
 
 (defn- offload-file-data
-  "Offload one hot-storage row to cold storage. Returns the row type
-  and the migrated bytes for the caller to aggregate."
+  "Move a row through the normal file-data writer so it checks the
+  expected Storage pointer before replacing it. Report the input byte
+  count by row type, not the size of the stored representation."
   [cfg {:keys [id file-id type data] :as fdata}]
   (jobs/heartbeat cfg)
   ;; The pointer key is normalized here because a NULL `storage_object_id`
@@ -99,8 +108,11 @@
              :file-id (str file-id))
       {:offloaded 0 :bytes 0 :by-type {} :skipped 1})))
 
-(defn execute-offload-file-data
-  "Plain job handler: offload the file data rows of one file."
+(defn execute
+  "Offload one file and report the outcome separately from the volume
+  moved. A locked or missing file is a skip; a live file with no database
+  payloads left is a successful pass with zero bytes. Record failures
+  without swallowing the exception the runner needs."
   [cfg params]
   (let [file-id (:file-id params)
         tpoint  (ct/tpoint)]
@@ -138,6 +150,6 @@
    ::jobs/schema    schema:offload-file-data-params
    ::jobs/handler
    (fn [_context params]
-     (execute-offload-file-data cfg params))
+     (execute cfg params))
    ::jobs/decoder   (sm/decoder schema:offload-file-data-params sm/json-transformer)
    ::jobs/validator (sm/validator schema:offload-file-data-params)})

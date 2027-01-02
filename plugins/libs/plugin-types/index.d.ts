@@ -922,8 +922,9 @@ export interface ProjectFile {
   /**
    * Whether the file is shared as a library with its team. Assigning requires
    * `library:write`. A shared file is listed by
-   * `penpot.library.availableLibraries()`; unsharing copies its assets into
-   * every file that uses it and disconnects them.
+   * `penpot.library.availableLibraries()`. Unsharing disconnects its consumers
+   * without copying assets and can affect designs that use them. Assignment
+   * does not ask for confirmation.
    */
   shared: boolean;
   /**

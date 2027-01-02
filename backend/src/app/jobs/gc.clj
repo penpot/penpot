@@ -7,17 +7,19 @@
 (ns app.jobs.gc
   "A maintenance cron task for the unified `job` table:
 
-  - expiration: deletes rows with `expires_at` in the past (any status,
-    user or internal). Expiration is the mechanism for user-facing jobs
-    and for jobs carrying volatile resources.
-  - retention: deletes internal terminal rows (no profile, status in
+  - expiration: deletes terminal jobs with `expires_at` in the past.
+  - retention: deletes internal terminal rows (is_user_job is false, status in
     completed/failed/cancelled/aborted) older than the `:jobs-retention` delay.
     The dormant legacy `task` table is cleaned by the parallel legacy
     version until the next release, which is what allows PRE and HOURLY to
     run side by side on the same database and the deploy to roll back.
-    User-facing terminal rows (profile_id NOT NULL) are
+    User-facing terminal rows (including those whose profile was deleted) are
     NOT swept by retention: they are governed by `expires_at` (or stay
     as ledger history).
+
+  Older GC binaries use profile_id instead of is_user_job and can delete
+  orphaned user jobs early. Replace them before allowing profile deletion
+  to detach jobs; rollback to those binaries is unsafe after detachment.
 
   Rows carrying a `resource_id` touch their storage object (touched_at
   set in the same transaction, mirroring `sto/touch-object!`) so
@@ -52,21 +54,24 @@
 
 (def ^:private gc-batch-size 1000)
 
+(def ^:private sql:expired-job
+  "expires_at < now()
+     AND status IN ('completed', 'failed', 'cancelled', 'aborted')")
+
 (def ^:private sql:delete-expired-jobs
-  "DELETE FROM job
-     WHERE id IN (SELECT id
-                    FROM job
-                   WHERE expires_at < now()
-                     AND status NOT IN ('running', 'retry')
-                   LIMIT ?)
-   RETURNING resource_id")
+  ;; Recheck on the target row: a claim can change its status after the
+  ;; subquery selects it and before the DELETE locks it.
+  (str "DELETE FROM job
+         WHERE id IN (SELECT id FROM job WHERE " sql:expired-job " LIMIT ?)
+           AND " sql:expired-job "
+       RETURNING resource_id"))
 
 (def ^:private sql:delete-retained-jobs
   "DELETE FROM job
      WHERE id IN (SELECT id
                     FROM job
                    WHERE status IN ('completed', 'failed', 'cancelled', 'aborted')
-                     AND profile_id IS NULL
+                     AND NOT is_user_job
                      AND modified_at < now() - ?::interval
                    LIMIT ?)
    RETURNING resource_id")
@@ -118,6 +123,7 @@
 (defmethod ig/init-key ::job-def
   [_ cfg]
   {::jobs/name      :jobs-gc
+   ::jobs/replay-safe true
    ::jobs/schema    schema:jobs-gc-params
    ::jobs/handler   (fn [_context params]
                       (execute-jobs-gc cfg params))
@@ -143,15 +149,21 @@
         [deleted-expired touched-expired]
         (delete-jobs cfg :expired sql:delete-expired-jobs)
 
+        expired-ms
+        (inst-ms (expired-tpoint))
+
         retained-tpoint
         (ct/tpoint)
 
         [deleted-retained touched-retained]
         (delete-jobs cfg :retained sql:delete-retained-jobs
-                     (db/interval min-age))]
+                     (db/interval min-age))
 
-    (metrics/record-gc-duration cfg :expired (inst-ms (expired-tpoint)))
-    (metrics/record-gc-duration cfg :retained (inst-ms (retained-tpoint)))
+        retained-ms
+        (inst-ms (retained-tpoint))]
+
+    (metrics/record-gc-duration cfg :expired expired-ms)
+    (metrics/record-gc-duration cfg :retained retained-ms)
     (l/dbg :hint "finished"
            :deleted-expired deleted-expired
            :touched-expired touched-expired

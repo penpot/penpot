@@ -473,6 +473,85 @@ describe('Management', () => {
   });
 
   describe.skipIfMocked('Shared libraries', () => {
+    test('connectLibrary rejects a cycle and preserves the original link', async (ctx) => {
+      const a = await temporaryFile(ctx, 'Cycle A');
+      const b = await temporaryFile(ctx, 'Cycle B');
+      a.shared = true;
+      b.shared = true;
+      await waitFor(() => a.shared && b.shared, { timeout: 5000 });
+      expect(a.shared && b.shared).toBe(true);
+
+      await inFile(ctx, a, async () => {
+        expect((await ctx.penpot.library.connectLibrary(b.id)).id).toBe(b.id);
+      });
+      await inFile(ctx, b, async () => {
+        await expectReject(
+          ctx.penpot.library.connectLibrary(a.id),
+          'Could not connect library',
+        );
+        expect(ctx.penpot.library.connected.map((l) => l.id)).not.toContain(
+          a.id,
+        );
+      });
+      await inFile(ctx, a, async () => {
+        const linked = () =>
+          ctx.penpot.library.connected.some((l) => l.id === b.id);
+        await waitFor(linked);
+        expect(linked()).toBe(true);
+      });
+    });
+
+    test('unpublishing disconnects consumers without copying assets or confirmation', async (ctx) => {
+      const library = await temporaryFile(ctx, 'Unpublished library');
+      const consumer = await temporaryFile(ctx, 'Library consumer');
+      let colorId = '';
+      let shapeId = '';
+
+      await inFile(ctx, library, async () => {
+        const color = ctx.penpot.library.local.createColor();
+        color.name = 'unpublished-color';
+        color.color = '#123456';
+        colorId = color.id;
+        await ctx.penpot.waitForSave();
+      });
+
+      library.shared = true;
+      await waitFor(() => library.shared, { timeout: 5000 });
+      expect(library.shared).toBe(true);
+
+      await inFile(ctx, consumer, async () => {
+        const connected = await ctx.penpot.library.connectLibrary(library.id);
+        const color = connected.colors.find((item) => item.id === colorId);
+        expect(color).toBeDefined();
+        const rect = ctx.penpot.createRectangle();
+        rect.fills = [color!.asFill()];
+        shapeId = rect.id;
+        await ctx.penpot.waitForSave();
+      });
+
+      library.shared = false;
+      await waitFor(() => !library.shared, { timeout: 5000 });
+      expect(library.shared).toBe(false);
+
+      await inFile(ctx, consumer, () => {
+        expect(
+          ctx.penpot.library.connected.some((item) => item.id === library.id),
+        ).toBe(false);
+        expect(
+          ctx.penpot.library.local.colors.some(
+            (item) => item.id === colorId || item.name === 'unpublished-color',
+          ),
+        ).toBe(false);
+        const shape = ctx.penpot.currentPage?.getShapeById(shapeId);
+        expect(shape).toBeDefined();
+        if (!shape || shape.type !== 'rectangle') {
+          throw new Error('Consumer rectangle not found');
+        }
+        expect(shape.fills[0]?.fillColorRefId).toBe(colorId);
+        expect(shape.fills[0]?.fillColorRefFile).toBe(library.id);
+      });
+    });
+
     test('assigning shared publishes and unpublishes a library', async (ctx) => {
       const file = await temporaryFile(ctx, 'Publishing');
       const isListed = async () =>
@@ -542,6 +621,103 @@ describe('Management', () => {
       expect(rect.fills[0]?.fillColor).toBe('#112233');
       expect(rect.fills[0]?.fillColorRefId).toBe(color!.id);
       expect(rect.fills[0]?.fillColorRefFile).toBe(library.file.id);
+    });
+
+    test('tokensSource keeps a trashed source readable but rejects selecting it again', async (ctx) => {
+      const source = await temporaryFile(ctx, 'Token source');
+      const consumer = await temporaryFile(ctx, 'Token consumer');
+      await inFile(ctx, source, async () => {
+        const set = ctx.penpot.library.local.tokens.addSet({
+          name: 'Brand',
+          active: true,
+        });
+        set.addToken({ type: 'color', name: 'accent', value: '#112233' });
+        await ctx.penpot.waitForSave();
+      });
+      source.shared = true;
+      await waitFor(() => source.shared, { timeout: 5000 });
+      expect(source.shared).toBe(true);
+      await inFile(ctx, consumer, async () => {
+        const library = ctx.penpot.library;
+        library.tokensSource = await library.connectLibrary(source.id);
+        await ctx.penpot.waitForSave();
+        expect(library.tokensSource.id).toBe(source.id);
+      });
+
+      await source.remove();
+      await inFile(ctx, consumer, async () => {
+        const library = ctx.penpot.library;
+        const connected = () =>
+          library.connected.find((l) => l.id === source.id);
+        await waitFor(() => !!connected(), { timeout: 5000 });
+        const marked = connected();
+        expect(marked).toBeDefined();
+        expect(library.tokensSource.id).toBe(source.id);
+        expect(library.tokensSource.tokens.sets.map((s) => s.name)).toContain(
+          'Brand',
+        );
+        library.tokensSource = library.local;
+        await ctx.penpot.waitForSave();
+        expect(library.tokensSource.id).toBe(consumer.id);
+        expect(() => {
+          library.tokensSource = marked!;
+        }).toThrow('Library is in the trash');
+        expect(library.tokensSource.id).toBe(consumer.id);
+        ctx.penpot.createRectangle().name = 'Independent edit';
+        await ctx.penpot.waitForSave();
+      });
+      await inFile(ctx, consumer, () => {
+        expect(ctx.penpot.library.tokensSource.id).toBe(consumer.id);
+      });
+    });
+
+    test('updateMain rejects a trashed library without losing the saved copy', async (ctx) => {
+      const library = await temporaryFile(ctx, 'Component source');
+      const consumer = await temporaryFile(ctx, 'Component consumer');
+      let copyId = '';
+      let componentId = '';
+      await inFile(ctx, library, async () => {
+        const component = ctx.penpot.library.local.createComponent([
+          ctx.penpot.createRectangle(),
+        ]);
+        componentId = component.id;
+        await ctx.penpot.waitForSave();
+      });
+      library.shared = true;
+      await waitFor(() => library.shared, { timeout: 5000 });
+      expect(library.shared).toBe(true);
+      await inFile(ctx, consumer, async () => {
+        const connected = await ctx.penpot.library.connectLibrary(library.id);
+        const copy = connected.components
+          .find((c) => c.id === componentId)!
+          .instance();
+        copy.name = 'Saved override';
+        copyId = copy.id;
+        await ctx.penpot.waitForSave();
+      });
+
+      await library.remove();
+      await inFile(ctx, consumer, async () => {
+        const loaded = () =>
+          ctx.penpot.library.connected.some(
+            (l) =>
+              l.id === library.id &&
+              l.components.some((c) => c.id === componentId),
+          );
+        await waitFor(loaded, { timeout: 5000 });
+        expect(loaded()).toBe(true);
+        const copy = ctx.penpot.currentPage!.getShapeById(copyId)!;
+        expect(() => copy.updateMain()).toThrow('library is in the trash');
+        expect(copy.component()?.id).toBe(componentId);
+        expect(copy.name).toBe('Saved override');
+        copy.name = 'Later edit';
+        await ctx.penpot.waitForSave();
+      });
+      await inFile(ctx, consumer, () => {
+        expect(ctx.penpot.currentPage?.getShapeById(copyId)?.name).toBe(
+          'Later edit',
+        );
+      });
     });
 
     test('connected library components create linked instances', async (ctx) => {

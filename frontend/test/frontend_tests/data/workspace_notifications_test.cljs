@@ -1082,13 +1082,21 @@
            (t/is (nil? (get-in @store [:files library-id])))
            (t/is (= file-id (:current-file-id @store)))))
        (fn [cmd _]
-         (if (= cmd :get-file)
+         (case cmd
+           :get-file
            (->> read
                 (rx/take 1)
                 (rx/mapcat #(if (keyword? %)
                               (rx/throw (ex-info "Library read failed" {:type %}))
                               (rx/of %)))
                 (rx/observe-on :async))
+
+           :unlink-file-from-library
+           (rx/of nil)
+
+           :get-file-libraries
+           (rx/of [])
+
            (rx/empty)))))))
 
 (t/deftest ^:async unlink-drops-an-ordinary-library-read-result
@@ -1225,7 +1233,7 @@
                loaded     (partial dps/linked-library-loaded scope)]
            (ptk/emit! store
                       #(assoc % :workspace-load-id load-id :current-team-id team-id)
-                      (dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id link-id}])
+                      (dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id link-id}] {})
                       (dwntf/handle-library-restored
                        {:topic team-id :file-id library-id :revn 2 :vern 1}))
            (ptk/emit! store (loaded (if initial-current? restored original)))
@@ -1275,7 +1283,7 @@
                                      :vern)))]
            (ptk/emit! store
                       #(assoc % :workspace-load-id load-id :current-team-id team-id)
-                      (dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id link-id}])
+                      (dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id link-id}] {})
                       (dwntf/handle-library-restored {:topic team-id :file-id library-id :revn 2 :vern 1}))
            (when during-read?
              (ptk/emit! store (dps/linked-library-loaded scope (version 1 0 "Original")))
@@ -1318,7 +1326,7 @@
                color-id   (uuid/next)
                link-id    [load-id (uuid/next)]
                register   (fn [link-id]
-                            (dwl/libraries-fetched file-id (first link-id) [{:id library-id :library-link-id link-id}]))
+                            (dwl/libraries-fetched file-id (first link-id) [{:id library-id :library-link-id link-id}] {}))
                scope      (fn [link-id] {:library-consumer file-id :load-id (first link-id) :library-link-id link-id})
                version    (fn [revn name]
                             {:id library-id :revn revn :vern 1
@@ -1337,7 +1345,7 @@
            (if (or relink reopen)
              (let [next-opening (if reopen (uuid/next) load-id)
                    next-link [next-opening (uuid/next)]]
-               (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library-id link-id} [])
+               (ptk/emit! store (dwl/cleanup-unlinked-libraries file-id load-id {library-id link-id} {} [])
                           #(assoc % :workspace-load-id next-opening)
                           (register next-link) notice (initial next-link))
                (await (async/wait-for-store store #(= 2 (get-in @store [:files library-id :revn]))
@@ -1374,8 +1382,10 @@
 
 (defn- ^:async relink-during-ordinary-library-read
   [old-outcome]
-  (let [reads [(rx/subject) (rx/subject)]
-        calls (atom 0)]
+  (let [reads      [(rx/subject) (rx/subject)]
+        calls      (atom 0)
+        linked     (atom nil)
+        link-file  (atom nil)]
     (await
      (thp/with-persistence
        (^:async fn [{:keys [file-id store requests requests$]}]
@@ -1387,28 +1397,30 @@
                             {:id library-id :revn revn :vern vern
                              :data (library-data library-id (library-color color-id name))})
                old-link   [load-id (uuid/next)]
-               new-link   [load-id (uuid/next)]
-               scope      (fn [link-id]
-                            {:library-consumer file-id :load-id load-id :library-link-id link-id})
-               register   #(dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id %}])
+               scope      {:library-consumer file-id :load-id load-id :library-link-id old-link}
                delta      (library-change-msg {:file-id library-id :revn 6 :changes []})
                path       [:persistence :reconciliations library-id]]
            (ptk/emit! store #(assoc % :workspace-load-id load-id :current-team-id team-id)
-                      (register old-link)
-                      (dps/linked-library-loaded (scope old-link) (file 5 0 "Before unlink"))
+                      (dwl/libraries-fetched file-id load-id [{:id library-id :library-link-id old-link}] {})
+                      (dps/linked-library-loaded scope (file 5 0 "Before unlink"))
                       (dwntf/handle-library-change (assoc delta :revn 7))
                       (dwntf/handle-library-change delta))
            (await (async/wait-for #(= 1 (count (get-file-reads requests)))
                                   "the original link starts an ordinary read" {:signal requests$}))
            (let [old-request (get-in @store path)]
-             (ptk/emit! store (dwl/unlink-file-from-library file-id library-id)
-                        (register new-link)
-                        (dps/linked-library-loaded (scope new-link) (file 8 0 "Relinked"))
-                        (dwntf/handle-library-restored
-                         {:topic team-id :file-id library-id :revn 9 :vern 1}))
-             (await (async/wait-for #(= 2 (count (get-file-reads requests)))
+             (ptk/emit! store (dwl/unlink-file-from-library file-id library-id))
+             (await (async/wait-for-store store #(nil? (get-in @store [:files library-id]))
+                                          "the old link is removed"))
+             (reset! link-file (file 8 0 "Relinked"))
+             (ptk/emit! store (dwl/link-file-to-library file-id library-id))
+             (await (async/wait-for-store store #(= "Relinked" (get-color-name store library-id color-id))
+                                          "the new link loads"))
+             (ptk/emit! store (dwntf/handle-library-restored
+                               {:topic team-id :file-id library-id :revn 9 :vern 1}))
+             (await (async/wait-for #(= 3 (count (get-file-reads requests)))
                                     "the new link starts its own restore read" {:signal requests$}))
-             (let [new-request (get-in @store path)
+             (let [new-link    (get-in @store [:files library-id :library-link-id])
+                   new-request (get-in @store path)
                    completed   (async/observe
                                 (->> (ptk/input-stream store)
                                      (rx/filter (ptk/type? ::dps/reconciliation-result))
@@ -1425,15 +1437,31 @@
                (await (async/wait-for-store store #(dps/terminal-status? (:persistence @store))
                                             "only the new read settles persistence"))
                (t/is (= "Restored" (get-color-name store library-id color-id)))
-               (t/is (= [library-id library-id] (get-file-reads requests)))))))
-       (fn [command _]
-         (if (= :get-file command)
-           (->> (nth reads (dec (swap! calls inc)))
-                (rx/take 1)
-                (rx/mapcat #(if (keyword? %)
-                              (rx/throw (ex-info "Obsolete library read failed" {:type %}))
-                              (rx/of %)))
-                (rx/observe-on :async))
+               (t/is (= [library-id library-id library-id] (get-file-reads requests)))))))
+       (fn [command params]
+         (case command
+           :get-file
+           (if (= "no-store" (::rp/cache (meta params)))
+             (->> (nth reads (dec (swap! calls inc)))
+                  (rx/take 1)
+                  (rx/mapcat #(if (keyword? %)
+                                (rx/throw (ex-info "Obsolete library read failed" {:type %}))
+                                (rx/of %)))
+                  (rx/observe-on :async))
+             (rx/observe-on :async (rx/of @link-file)))
+
+           :unlink-file-from-library
+           (rx/of nil)
+
+           :link-file-to-library
+           (do (reset! linked (:library-id params)) (rx/of []))
+
+           :get-file-libraries
+           (rx/of (if @linked [{:id @linked :is-indirect false}] []))
+
+           :get-file-object-thumbnails
+           (rx/of {})
+
            (rx/empty)))))))
 
 (t/deftest ^:async an-old-ordinary-read-cannot-install-after-relink

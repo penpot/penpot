@@ -5,12 +5,24 @@
 ;; Copyright (c) KALEIDOS SUBSIDIARY SL
 
 (ns app.tasks.export-binfile
-  "The `:export-binfile` job: it produces the `.penpot` artifact of the
-  set of files frozen in its params."
+  "Build the downloadable `.penpot` package requested through
+  `create-export-binfile-job`. The job fixes the requested file IDs,
+  library handling and optional layout variant, not the file contents.
+  Recheck the job owner and read permissions before running the v3 writer
+  through `app.binfile.jobs` with progress and cancellation checks.
+
+  A missing or detached owner at entry is not retryable. Write to a
+  temporary file and store the package as a profile-owned job resource,
+  using the saved public base URI when present for the download link.
+
+  Return the resource ID for the runner to attach at completion and a
+  descriptor with the URI, filename, media type and size for the caller.
+  Remove the temporary output on success or failure."
   (:require
    [app.binfile.common :as bfc]
    [app.binfile.jobs :as bfj]
    [app.binfile.v3 :as bf.v3]
+   [app.common.exceptions :as ex]
    [app.common.schema :as sm]
    [app.db :as db]
    [app.jobs :as jobs]
@@ -19,6 +31,7 @@
    [app.rpc.commands.files :as files]
    [app.storage :as sto]
    [app.storage.tmp :as tmp]
+   [app.worker :as-alias wrk]
    [datoteka.fs :as fs]
    [integrant.core :as ig]))
 
@@ -59,24 +72,25 @@
                :type :validation
                :code :invalid-result))
 
-(defn execute-export
-  "Plain handler, importable and testable without integrant.
-
-  The read permission is checked again here, and not only when the job was
-  created: it can be revoked while the job waits in its queue. The artifact
-  is stored as the resource of the job, and the completion envelope carries
-  its descriptor as the business result and its id for the runner to
-  associate."
+(defn execute
+  "Recheck read access because grants can change while the job waits.
+  Uploading does not publish the result. Completion checks the attempt
+  and owner association under the job lock before attaching the resource."
   [cfg context params]
   (let [profile-id (:profile-id context)
         file-ids   (:file-ids params)]
 
+    (when-not (and (uuid? profile-id)
+                   (= profile-id (jobs/get-job-owner-id cfg (:id context))))
+      (ex/raise :type :not-found :code :job-owner-unavailable
+                ::wrk/non-retryable true))
     (doseq [file-id file-ids]
       (files/check-read-permissions! cfg profile-id file-id))
 
     (let [output (tmp/tempfile* :suffix ".penpot")
           cfg    (bfc/export-cfg cfg {:file-ids    file-ids
                                       :export-type (:export-type params)
+                                      :profile-id  profile-id
                                       :variant     (:variant params)
                                       :output      output})]
       (try
@@ -105,6 +119,6 @@
    ::jobs/resource-role :output
    ::jobs/schema        schema:params
    ::jobs/handler       (fn [context params]
-                          (execute-export cfg context params))
+                          (execute cfg context params))
    ::jobs/decoder       (sm/decoder schema:params sm/json-transformer)
    ::jobs/validator     (sm/validator schema:params)})

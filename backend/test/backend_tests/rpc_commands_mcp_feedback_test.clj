@@ -107,10 +107,11 @@
 (t/deftest rejects-unavailable-profiles
   (doseq [changes [{:is-active false}
                    {:is-blocked true}
-                   {:deleted-at (ct/minus (ct/now) (ct/duration "1h"))}]]
+                   {:deleted-at (ct/in-past "1h")}
+                   {:deleted-at (ct/in-future (ct/duration {:days 7}))}]]
     (let [{:keys [token profile]} (create-identity)]
       (db/update! th/*system* :profile changes {:id (:id profile)})
-      (t/is (= (if (:deleted-at changes) 404 403)
+      (t/is (= (if (:deleted-at changes) 401 403)
                (::yres/status (request (:token token)))))))
   (t/is (empty? (emails))))
 

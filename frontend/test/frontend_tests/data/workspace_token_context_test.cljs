@@ -236,6 +236,7 @@
                                   (cond-> external?
                                     (assoc-in [:files library-id]
                                               {:id library-id :vern 7 :revn (if restore? 40 0) :data library
+                                               :library-link-id [load-id (uuid/next)]
                                                :library-of file-id :synced-at (ct/now) :modified-at (ct/now)})))
                              (dwntf/initialize (uuid/next) file-id))
                   (if restore?

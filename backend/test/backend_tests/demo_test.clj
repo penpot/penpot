@@ -10,7 +10,7 @@
    [app.db :as db]
    [app.jobs :as jobs]
    [app.rpc.commands.profile :as profile]
-   [app.tasks.demo-purge :as demo-purge]
+   [app.tasks.expire-demo-profile :as expire-demo-profile]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
    [integrant.core :as ig]))
@@ -32,46 +32,38 @@
     (t/is (some? found))
     (t/is (= (:id profile) (:id found)))))
 
-(t/deftest demo-purge-handler-submits-delete-object
-  (let [profile   (th/create-profile* 996 {:is-demo true})
-        handler   (ig/init-key :app.tasks.demo-purge/job-def
-                               {::db/pool th/*pool*
-                                ::jobs/defs {:delete-object {::jobs/name    :delete-object
-                                                             ::jobs/schema  [:map]
-                                                             ::jobs/handler (fn [_context params] params)
-                                                             ::jobs/decoder identity
-                                                             ::jobs/validator (fn [_] true)}}})
-        submitted (atom nil)]
-    (with-redefs [jobs/submit (fn [cfg options]
-                                (reset! submitted
-                                        {:name (get options ::jobs/name)
-                                         :params (get options ::jobs/params)}))]
-      ((::jobs/handler handler) nil {:profile-id (:id profile)}))
-    (t/is (= :delete-object (:name @submitted)))
-    (t/is (= :profile (:object (:params @submitted))))
-    (t/is (= (:id profile) (:id (:params @submitted))))
-    (t/is (some? (:deleted-at (:params @submitted))))))
+(t/deftest expire-demo-profile-handler-marks-only-profile
+  (let [profile (th/create-profile* 996 {:is-demo true})
+        handler (ig/init-key :app.tasks.expire-demo-profile/job-def {::db/pool th/*pool*})]
+    ((::jobs/handler handler) nil {:profile-id (:id profile)})
+    (t/is (some? (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id (:default-team-id profile)} {::db/remove-deleted false}))))
+    (t/is (empty? (th/db-query :job {:name "delete-object"})))))
 
 (t/deftest job-handler-uses-its-closed-cfg
   "The handler is [context params]: the job-def keeps the dependencies it
   closed over at init time, so it still reaches the database through its
   own pool and needs nothing from the caller."
-  (let [profile   (th/create-profile* 997 {:is-demo true})
-        handler   (ig/init-key :app.tasks.demo-purge/job-def
-                               {::db/pool th/*pool*
-                                ::jobs/defs {:delete-object {::jobs/name    :delete-object
-                                                             ::jobs/schema  [:map]
-                                                             ::jobs/handler (fn [_context params] params)
-                                                             ::jobs/decoder identity
-                                                             ::jobs/validator (fn [_] true)}}})
-        submitted (atom nil)]
-    (with-redefs [jobs/submit (fn [cfg options]
-                                (reset! submitted
-                                        {:pool (::db/pool cfg)
-                                         :params (get options ::jobs/params)}))]
-      ((::jobs/handler handler) nil {:profile-id (:id profile)})
+  (let [profile  (th/create-profile* 997 {:is-demo true})
+        cfg      {::db/pool th/*pool*}
+        handler  (ig/init-key :app.tasks.expire-demo-profile/job-def cfg)
+        execute  expire-demo-profile/execute
+        received (atom nil)]
+    (with-redefs [expire-demo-profile/execute
+                  (fn [closed-cfg params]
+                    (reset! received closed-cfg)
+                    (execute closed-cfg params))]
+      ((::jobs/handler handler) nil {:profile-id (:id profile)}))
+    (t/is (identical? cfg @received))
+    (t/is (some? (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))))
+    (t/is (empty? (th/db-query :job {:name "delete-object"})))))
 
-      (t/testing "the closed pool is the one the handler submitted with"
-        (t/is (db/pool? (:pool @submitted)))
-        (t/is (identical? th/*pool* (:pool @submitted)))
-        (t/is (= (:id profile) (:id (:params @submitted))))))))
+(t/deftest expire-demo-profile-retains-legacy-deletion
+  (let [profile (th/create-profile* 995 {:is-demo true})
+        handler (ig/init-key :app.tasks.expire-demo-profile/job-def th/*system*)
+        deleted-at (ct/truncate (ct/in-past "1h") :micros)]
+    (th/db-update! :profile {:deleted-at deleted-at} {:id (:id profile)})
+    ((::jobs/handler handler) nil {:profile-id (:id profile)})
+    (t/is (= deleted-at (:deleted-at (th/db-get :profile {:id (:id profile)} {::db/remove-deleted false}))))
+    (t/is (empty? (th/db-query :job {:name "delete-object" :status "new"})))
+    (t/is (nil? (:deleted-at (th/db-get :team {:id (:default-team-id profile)} {::db/remove-deleted false}))))))

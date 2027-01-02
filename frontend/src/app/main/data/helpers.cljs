@@ -39,12 +39,25 @@
   ([state file-id]
    (dm/get-in state [:files file-id :data])))
 
-;; TODOstatus perhaps this is not necessary, lookup-tokens-lib should be enough
+(defn installed-library?
+  "Reload keeps files with pending edits. Only the current opening's
+  links supply data, including marked libraries that remain readable."
+  [{:keys [current-file-id workspace-load-id]} library]
+  (and (some? workspace-load-id)
+       (= current-file-id (:library-of library))
+       (not= current-file-id (:id library))
+       (some? (:data library))
+       (= workspace-load-id (first (:library-link-id library)))))
+
 (defn lookup-tokens-source-data
   [state]
   (let [current-file-data (lookup-file-data state)
-        tokens-source-id (cfo/get-effective-tokens-source current-file-data)]
-    (lookup-file-data state tokens-source-id)))
+        tokens-source-id  (cfo/get-effective-tokens-source current-file-data)]
+    (if (= tokens-source-id (:current-file-id state))
+      current-file-data
+      (let [library (lookup-file state tokens-source-id)]
+        (when (installed-library? state library)
+          (:data library))))))
 
 (defn lookup-tokens-lib
   [state]

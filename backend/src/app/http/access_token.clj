@@ -29,12 +29,15 @@
     (catch Throwable _
       (l/trc :hint "exception on decoding token"))))
 
-(def sql:get-token-data
-  "SELECT perms, profile_id, expires_at, type
-     FROM access_token
-    WHERE id = ?
-      AND (expires_at IS NULL
-           OR (expires_at > now()));")
+(def ^:private sql:get-token-data
+  "Reject personal and MCP tokens as soon as the owner is marked for
+  deletion, even if the token itself has not expired."
+  "SELECT t.perms, t.profile_id, t.expires_at, t.type
+     FROM access_token AS t
+     JOIN profile AS p ON p.id = t.profile_id
+    WHERE t.id = ?
+      AND p.deleted_at IS NULL
+      AND (t.expires_at IS NULL OR t.expires_at > now())")
 
 (defn- get-token-data
   [pool claims]

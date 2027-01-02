@@ -75,3 +75,18 @@
      (let [full  (ex/format-throwable (ex-info "boom" {}))
            short (ex/format-throwable (ex-info "boom" {}) {:trace-length 1})]
        (t/is (< (count (str/lines short)) (count (str/lines full)))))))
+
+#?(:clj
+   (t/deftest rethrow-direct-interruption
+     (let [cause (InterruptedException.)]
+       (t/is (identical? cause (ex/try! (ex/rethrow-interruption cause)))))))
+
+#?(:clj
+   (t/deftest rethrow-wrapped-interruption
+     (let [cause   (InterruptedException.)
+           wrapped (ex-info "outer" {} (java.sql.SQLException. "inner" cause))]
+       (t/is (identical? cause (ex/try! (ex/rethrow-interruption wrapped)))))))
+
+#?(:clj
+   (t/deftest ignore-ordinary-failure
+     (t/is (nil? (ex/rethrow-interruption (ex-info "ordinary" {}))))))

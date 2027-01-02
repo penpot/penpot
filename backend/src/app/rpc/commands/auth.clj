@@ -106,11 +106,6 @@
                             :ttl (:ttl result))
                   (ex/raise :type :validation
                             :code :wrong-credentials))))
-            (when-let [deleted-at (:deleted-at profile)]
-              (when (ct/is-after? (ct/now) deleted-at)
-                (ex/raise :type :validation
-                          :code :wrong-credentials)))
-
             profile)
 
           (login [{:keys [::db/conn] :as cfg}]
@@ -196,9 +191,13 @@
               (:profile-id tdata)))
 
           (update-password [conn profile-id]
-            (let [pwd (auth/derive-password password)]
-              (db/update! conn :profile {:password pwd :is-active true} {:id profile-id})
-              (db/get-by-id conn :profile profile-id)))]
+            (let [profile (db/update! conn :profile
+                                      {:password (auth/derive-password password) :is-active true}
+                                      {:id profile-id :deleted-at nil}
+                                      {::db/return-keys [:id :email :fullname]})]
+              (when-not (:id profile)
+                (ex/raise :type :not-found :code :object-not-found :hint "not found"))
+              profile))]
 
     (passwords/validate-password password)
 

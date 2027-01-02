@@ -224,9 +224,9 @@
 ;; local (never the server API under wasm).
 (t/deftest ^:async wasm-simple-export-stays-local
   (let [cmd-calls   (atom [])
-        worker-kind (atom nil)
+        message     (atom nil)
         downloaded  (atom nil)
-        store       (export-store (wasm-state) (atom []))
+        store       (export-store (assoc (wasm-state) :current-file-id (uuid/next)) (atom []))
         page-id     (uuid/next)
         file-id     (uuid/next)
         one         (assoc export :enabled true :name "layer"
@@ -239,7 +239,7 @@
         wasm.api/export-target    (mock/stub (constantly :client))
         de/collect-export-objects (mock/stub (fn [_ _] {}))
         mw/ask-many!              (mock/stub (fn [msg]
-                                               (reset! worker-kind (:kind msg))
+                                               (reset! message msg)
                                                (rx/of {:type :done
                                                        :filename "layer.png"
                                                        :mtype "image/png"
@@ -251,7 +251,8 @@
        (ptk/emit! store (de/request-simple-export {:export one}))
        (await (async/wait-for #(some? @downloaded) "the file downloads"))
        (t/is (empty? @cmd-calls) "no exporter RPC")
-       (t/is (= :single @worker-kind))
+       (t/is (= :single (:kind @message)))
+       (t/is (= file-id (:file-id @message)))
        (t/is (= ["layer.png" "image/png" "blob:png"] @downloaded))))))
 
 ;; Scenario: WASM says the raster is too big for the GPU (legacy `:exporter`
@@ -310,16 +311,15 @@
 ;; hits the exporter; the worker builds a ZIP and the client downloads it.
 (t/deftest ^:async wasm-multiple-export-stays-local
   (let [cmd-calls  (atom [])
-        worker-cmd (atom nil)
+        message    (atom nil)
         downloaded (atom nil)
-        store      (export-store (wasm-state) (atom []))
         page-id    (uuid/next)
         file-id    (uuid/next)
-        exports    [(assoc export :enabled true :name "a" :page-id page-id :file-id file-id)
+        store      (export-store (assoc (wasm-state) :current-file-id file-id) (atom []))
+        exports    [(assoc export :enabled true :name "a" :page-id page-id)
                     (assoc export :id (uuid/next)
                            :object-id (uuid/next)
                            :page-id page-id
-                           :file-id file-id
                            :enabled true
                            :name "b")]]
     (await
@@ -329,7 +329,7 @@
                                               (rx/throw (ex-info "exporter must not run" {}))))
         de/collect-export-objects (mock/stub (fn [_ _] {}))
         mw/ask-many!             (mock/stub (fn [msg]
-                                              (reset! worker-cmd (:cmd msg))
+                                              (reset! message msg)
                                               (rx/of {:type :done
                                                       :filename "page.zip"
                                                       :mtype "application/zip"
@@ -341,7 +341,8 @@
        (ptk/emit! store (de/request-multiple-export {:exports exports :name "page"}))
        (await (async/wait-for #(some? @downloaded) "the zip downloads"))
        (t/is (empty? @cmd-calls) "no exporter RPC")
-       (t/is (= :exports/run-local @worker-cmd))
+       (t/is (= :exports/run-local (:cmd @message)))
+       (t/is (= file-id (:file-id @message)))
        (t/is (= ["page.zip" "application/zip" "blob:zip"] @downloaded))))))
 
 ;; Scenario: WASM is on and the user exports boards as PDF. Proves: worker

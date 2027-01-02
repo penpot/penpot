@@ -369,6 +369,12 @@ small. To delegate without switching models, delegate to `general`.
 > skill at `.agents/skills/implement-plan/SKILL.md` — it is
 > self-explanatory.
 
+### Handing a plan to another agent
+
+Give the agent the saved plan path, not the planning conversation. Each implementation task describes one outcome, where to make the change, what must stay unchanged, which earlier results it needs and how to verify it. `@review-plan` checks whether an agent could follow the plan with just the repository and its guidance.
+
+`@implement-plan` can adapt a renamed symbol or a necessary import. If the code contradicts a key assumption or the fix needs a wider scope, it stops and reports the discrepancy before proceeding. In both execution modes it checks each task's diff and test evidence against the intended outcome and exclusions.
+
 ### Big feature with multiple plans
 
 When the work is too large for a single plan, tell `@make-a-plan`
@@ -495,7 +501,7 @@ JSON, REPL access, and so on.
 
 | Skill | What it does |
 |---|---|
-| [`planner`](skills/planner/SKILL.md) | The spec of a good plan: context, architecture decisions, tasks with acceptance criteria, checkpoints. Used by `make-a-plan`. |
+| [`planner`](skills/planner/SKILL.md) | Defines task boundaries, dependencies, expected behavior, test cases and verification for an agent working without the original chat. Used by `make-a-plan`. |
 | [`create-issue`](skills/create-issue/SKILL.md) | Creates a GitHub issue that follows Penpot conventions. Used by `implement-plan`; also works on its own. |
 | [`create-commit`](skills/create-commit/SKILL.md) | Makes a commit the Penpot way: emoji subject, clear body, `AI-assisted-by` trailer. Used by `implement-plan`; also works alone when you say "commit this". |
 

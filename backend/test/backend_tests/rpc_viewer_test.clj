@@ -10,14 +10,19 @@
    [app.common.data :as d]
    [app.common.features :as cfeat]
    [app.common.thumbnails :as thc]
+   [app.common.time :as ct]
+   [app.common.transit :as tr]
    [app.common.types.file :as ctf]
    [app.common.types.shape :as cts]
    [app.common.types.tokens-lib :as ctob]
    [app.common.uuid :as uuid]
    [app.db :as db]
    [app.features.fdata :as fdata]
+   [app.http.content-negotiation :as cnegot]
    [app.rpc :as-alias rpc]
+   [app.rpc.commands.files :as files]
    [app.rpc.commands.viewer :as viewer]
+   [app.rpc.permissions :as perms]
    [app.util.pointer-map :as pmap]
    [backend-tests.helpers :as th]
    [clojure.datafy :refer [datafy]]
@@ -31,7 +36,7 @@
 (def ^:private safe-library-envelope-keys
   "Top-level keys a trimmed library may expose next to `:data`. Anything
    else is design content leaking through the envelope (see F3)."
-  #{:backend :comment-thread-seqn :created-at :features :has-media-trimmed
+  #{:backend :comment-thread-seqn :created-at :deleted-at :features :has-media-trimmed
     :id :is-indirect :is-shared :migrations :modified-at :name :project-id
     :revn :synced-at :team-id :vern :version})
 
@@ -67,6 +72,214 @@
   (t/is (= "****@****" (viewer/obfuscate-email "")))
   (t/is (= "r***@****" (viewer/obfuscate-email "root")))       ; no `@`, count > 3
   (t/is (= "****@****" (viewer/obfuscate-email "bob"))))       ; no `@`, count <= 3
+
+(defn- assert-share-link-rejects-marked-path
+  [marked-table]
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        file     (th/create-file* 1 {:profile-id (:id owner) :project-id (:default-project-id owner)})
+        link     (:result (th/command! {::th/type :create-share-link
+                                        ::rpc/profile-id (:id owner)
+                                        :file-id (:id file)
+                                        :pages #{(first (get-in file [:data :pages]))}
+                                        :who-comment "all" :who-inspect "all"}))
+        query    {::th/type :get-font-variants ::rpc/profile-id (:id stranger)
+                  :file-id (:id file) :share-id (:id link)}
+        comments (assoc query ::th/type :get-comment-threads)
+        bundle   (assoc query ::th/type :get-view-only-bundle)
+        marked-id (case marked-table
+                    :file (:id file)
+                    :project (:default-project-id owner)
+                    :team (:default-team-id owner))]
+    (t/is (= :share-link (:type (bfc/get-file-permissions th/*pool* nil (:id file) (:id link)))))
+    (t/is (nil? (:error (th/command! query))))
+    (t/is (nil? (:error (th/command! comments))))
+    (t/is (= :share-link (get-in (th/command! bundle) [:result :permissions :type])))
+    (th/db-update! marked-table {:deleted-at (ct/now)} {:id marked-id})
+    (t/is (nil? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link))))
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! bundle)) :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! comments)) :not-found))))
+
+(t/deftest share-link-rejects-marked-file
+  (assert-share-link-rejects-marked-path :file))
+
+(t/deftest share-link-rejects-marked-project
+  (assert-share-link-rejects-marked-path :project))
+
+(t/deftest share-link-rejects-marked-team
+  (assert-share-link-rejects-marked-path :team))
+
+(defn- assert-profile-root-file-permissions
+  [shared?]
+  (let [owner   (th/create-profile* 1 {:is-active true})
+        member  (th/create-profile* 2 {:is-active true})
+        team-id (:default-team-id owner)
+        file    (th/create-file* 1 {:profile-id (:id owner) :project-id (:default-project-id owner)})
+        link    (:result (th/command! {::th/type :create-share-link
+                                       ::rpc/profile-id (:id owner)
+                                       :file-id (:id file)
+                                       :pages #{(first (get-in file [:data :pages]))}
+                                       :who-comment "all" :who-inspect "all"}))]
+    (when shared?
+      (th/create-team-role* {:team-id team-id :profile-id (:id member) :role :editor}))
+    (t/is (some? (bfc/get-file-permissions th/*pool* (:id owner) (:id file))))
+    (t/is (some? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link))))
+    (let [query  {::th/type :get-view-only-bundle :file-id (:id file) :share-id (:id link)}
+          reader (:id (if shared? member owner))]
+      (th/db-update! :profile {:deleted-at (ct/in-future "1h")} {:id (:id owner)})
+      (t/is (= shared? (some? (bfc/get-file-permissions th/*pool* reader (:id file)))))
+      (t/is (= shared? (some? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link)))))
+      (t/is (= shared? (th/success? (th/command! query))))
+      (th/db-update! :profile {:deleted-at (ct/in-past "1h")} {:id (:id owner)})
+      (t/is (nil? (bfc/get-file-permissions th/*pool* reader (:id file))))
+      (t/is (nil? (bfc/get-file-permissions th/*pool* nil (:id file) (:id link))))
+      (t/is (th/ex-of-type? (:error (th/command! query)) :not-found)))))
+
+(t/deftest file-permissions-reject-sole-owner-profile-root
+  (assert-profile-root-file-permissions false))
+
+(t/deftest file-permissions-end-at-sole-owner-expiry
+  (assert-profile-root-file-permissions true))
+
+(t/deftest share-link-bundle-reuses-the-authorized-team-path
+  (let [owner (th/create-profile* 1 {:is-active true})
+        file  (th/create-file* 1 {:profile-id (:id owner)
+                                  :project-id (:default-project-id owner)})
+        link  (:result (th/command! {::th/type :create-share-link
+                                     ::rpc/profile-id (:id owner)
+                                     :file-id (:id file)
+                                     :pages #{(get-in file [:data :pages 0])}
+                                     :who-comment "team" :who-inspect "all"}))
+        query {::th/type :get-view-only-bundle
+               :file-id (:id file) :share-id (:id link)}]
+    (with-redefs [perms/resolve-team-id (fn [_ _] (throw (AssertionError. "Redundant team lookup")))]
+      (let [bundle (:result (th/command! query))]
+        (t/is (= :share-link (get-in bundle [:permissions :type])))
+        (t/is (= "no-store" (get-in (meta bundle) [:app.http/headers "cache-control"])))))
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:default-project-id owner)})
+    (t/is (th/ex-of-type? (:error (th/command! query)) :not-found))))
+
+(defn- cross-team-fixture
+  []
+  (let [owner (th/create-profile* 1 {:is-active true})
+        source (th/create-file* 1 {:profile-id (:id owner)
+                                   :project-id (:default-project-id owner)})
+        team (th/create-team* 2 {:profile-id (:id owner)})
+        project (th/create-project* 2 {:profile-id (:id owner) :team-id (:id team)})
+        foreign (th/create-file* 2 {:profile-id (:id owner) :project-id (:id project) :is-shared true})
+        local (th/create-file* 3 {:profile-id (:id owner) :project-id (:default-project-id owner) :is-shared true})
+        link (:result (th/command! {::th/type :create-share-link
+                                    ::rpc/profile-id (:id owner)
+                                    :file-id (:id source)
+                                    :pages #{(first (get-in source [:data :pages]))}
+                                    :who-comment "team" :who-inspect "all"}))
+        query {::th/type :get-view-only-bundle :file-id (:id source) :share-id (:id link)}]
+    {:owner owner :source source :foreign foreign :local local :query query}))
+
+(t/deftest viewer-rejects-direct-cross-team-library
+  (let [{:keys [source foreign query]} (cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
+
+(t/deftest viewer-rejects-cross-team-route-that-returns
+  (let [{:keys [source foreign local query]} (cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (th/db-insert! :file-library-rel {:file-id (:id foreign) :library-file-id (:id local)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
+
+(t/deftest viewer-migration-resolver-rejects-cross-team-route
+  (let [{:keys [source foreign local]} (cross-team-fixture)]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id foreign)})
+    (th/db-insert! :file-library-rel {:file-id (:id foreign) :library-file-id (:id local)})
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (let [libs (bfc/get-resolved-file-libraries cfg source)]
+                    (t/is (nil? (get libs (:id foreign))))
+                    (t/is (nil? (get libs (:id local)))))))))
+
+(t/deftest viewer-includes-marked-library-and-its-dependencies
+  (let [{:keys [owner source local query]} (cross-team-fixture)
+        bridge (th/create-file* 4 {:profile-id (:id owner)
+                                   :project-id (:project-id source) :is-shared true})]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id bridge)})
+    (th/db-insert! :file-library-rel {:file-id (:id bridge) :library-file-id (:id local)})
+    (th/db-update! :file {:deleted-at (ct/now)} {:id (:id bridge)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (= 2 (count (:libraries result))))
+      (t/is (= #{(:id bridge) (:id local)} (set (map :id (:libraries result))))))))
+
+(t/deftest viewer-keeps-unmarked-library-in-marked-project
+  (let [{:keys [owner source query]} (cross-team-fixture)
+        project (th/create-project* 3 {:profile-id (:id owner) :team-id (:default-team-id owner)})
+        library (th/create-file* 4 {:profile-id (:id owner) :project-id (:id project) :is-shared true})]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id library)})
+    (th/db-update! :project {:deleted-at (ct/now)} {:id (:id project)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (= [(:id library)] (mapv :id (:libraries result))))
+      (t/is (some? (get-in result [:libraries 0 :deleted-at]))))))
+
+(t/deftest viewer-uses-one-snapshot-when-library-moves
+  (let [{:keys [source foreign local query]} (cross-team-fixture)
+        reached       (promise)
+        resume        (promise)
+        get-libraries bfc/get-file-library-dependencies]
+    (th/db-insert! :file-library-rel {:file-id (:id source) :library-file-id (:id local)})
+    (with-redefs-fn {#'bfc/get-file-library-dependencies
+                     (fn [& args]
+                       (let [result (apply get-libraries args)]
+                         (deliver reached true)
+                         (t/is (true? (deref resume 10000 nil)))
+                         result))}
+      (fn []
+        (let [result (future (th/command! query))]
+          (try
+            (t/is (= true (deref reached 10000 nil)))
+            (th/db-update! :file {:project-id (:project-id foreign) :name "Moved"} {:id (:id local)})
+            (finally (deliver resume true)))
+          (let [{:keys [error result]} (deref result 10000 nil)]
+            (t/is (nil? error))
+            (t/is (= [(select-keys local [:id :name :project-id])]
+                     (mapv #(select-keys % [:id :name :project-id]) (:libraries result))))))))
+    (let [{:keys [error result]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:libraries result))))))
+
+(t/deftest viewer-migrates-the-source-and-library-in-memory-only
+  (let [{:keys [owner source local]} (cross-team-fixture)
+        migration  "0031-migrate-stroke-width-token-attr"
+        token-path (fn [file]
+                     [:data :pages-index (first (get-in file [:data :pages]))
+                      :objects uuid/zero :applied-tokens])
+        prepare    (fn [{:keys [id]}]
+                     (db/tx-run! th/*system*
+                                 (fn [cfg]
+                                   (fdata/with-tracked-pointers cfg id
+                                     (let [file (bfc/get-file cfg id :realize? true)]
+                                       (bfc/update-file! cfg (assoc-in file (token-path file)
+                                                                       {:stroke-width "width"}))))
+                                   (db/delete! cfg :file-migration {:file-id id :name migration}))))
+        check      (fn [file]
+                     (let [tokens (get-in file (token-path file))]
+                       (t/is (= "width" (:stroke-width-top tokens)))
+                       (t/is (not (contains? tokens :stroke-width))))
+                     (t/is (empty? (th/db-query :file-migration {:file-id (:id file) :name migration}))))]
+    (th/link-file-to-library* {:file-id (:id source) :library-id (:id local)})
+    (prepare source)
+    (prepare local)
+    (let [bundle (th/command-raw! {::th/type :get-view-only-bundle
+                                   ::rpc/profile-id (:id owner)
+                                   :file-id (:id source)})]
+      (t/is (= "no-store" (get-in (meta bundle) [:app.http/headers "cache-control"])))
+      (t/is (= [(:id local)] (mapv :id (:libraries bundle))))
+      (check (:file bundle))
+      (check (first (:libraries bundle))))))
 
 (t/deftest retrieve-bundle
   (let [prof     (th/create-profile* 1 {:is-active true})
@@ -434,6 +647,7 @@
             lib-pages (into #{} (mapcat #(get-in % [:data :pages] []))
                             (:libraries result))]
         (t/is (nil? (:error out)))
+        (t/is (= [(:id lib)] (mapv :id (:libraries result))))
         (t/is (not (contains? lib-pages canary)))
         (t/is (every? #(= #{:id :options :pages :pages-index :components}
                           (set (keys (:data %))))
@@ -538,9 +752,14 @@
                                 :who-inspect "all"})
             out   (th/command! {::th/type :get-view-only-bundle
                                 :share-id (get-in link [:result :id])
-                                :file-id (:id plain)})]
+                                :file-id (:id plain)})
+            member (th/command! {::th/type :get-view-only-bundle
+                                 ::rpc/profile-id (:id owner)
+                                 :file-id (:id plain)})]
         (t/is (nil? (:error out)))
-        (t/is (= [] (:libraries (:result out))))))))
+        (t/is (= [] (:libraries (:result out))))
+        (t/is (nil? (:error member)))
+        (t/is (= [] (get-in member [:result :libraries])))))))
 
 (t/deftest share-link-bundle-keeps-used-library-components
   (let [owner    (th/create-profile* 1 {:is-active true})
@@ -686,9 +905,48 @@
         (t/is (= 1 (count libs)))
         (t/is (= #{c-used c-nested}
                  (set (keys (get-in (first libs) [:data :components])))))
-        (t/is (= [] (get-in (first libs) [:data :pages])))))))
+        (t/is (= [] (get-in (first libs) [:data :pages])))))
 
-(t/deftest share-link-bundle-drops-components-from-disallowed-pages
+    (t/testing "member bundle includes the active library"
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              ::rpc/profile-id (:id owner)
+                              :file-id (:id file)})
+            library (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error out)))
+        (t/is (= (:id lib) (:id library)))
+        (fdata/with-pointers th/*system*
+          (t/is (= #{c-used c-nested c-unused}
+                   (set (keys (get-in library [:data :components]))))))
+        (t/is (= [lib-page] (get-in library [:data :pages])))))
+
+    (t/testing "the scoped bundle retains the same references after soft deletion"
+      (th/db-update! :file {:deleted-at (ct/now)} {:id (:id lib)})
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              :share-id slink-id
+                              :file-id (:id file)})
+            lib (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (count (get-in out [:result :libraries]))))
+        (t/is (= #{c-used c-nested} (set (keys (get-in lib [:data :components])))))
+        (t/is (= [] (get-in lib [:data :pages])))
+        (t/is (= {} (get-in lib [:data :pages-index])))))
+
+    (t/testing "member bundle retains the full marked library"
+      (let [query {::th/type :get-view-only-bundle
+                   ::rpc/profile-id (:id owner)
+                   :file-id (:id file)}
+            out     (th/command! query)
+            library (first (get-in out [:result :libraries]))]
+        (t/is (nil? (:error out)))
+        (t/is (= 1 (count (get-in out [:result :libraries]))))
+        (t/is (= (:id lib) (:id library)))
+        (fdata/with-pointers th/*system*
+          (t/is (= #{c-used c-nested c-unused}
+                   (set (keys (get-in library [:data :components]))))))
+        (t/is (= [lib-page] (get-in library [:data :pages])))))))
+
+(defn- create-page-scoped-library-share
+  [& {:keys [allow-reference retire-component]}]
   (let [owner   (th/create-profile* 1 {:is-active true})
         proj-id (:default-project-id owner)
 
@@ -767,23 +1025,75 @@
         _       (th/link-file-to-library* {:file-id (:id file)
                                            :library-id (:id lib)})
 
+        _       (when retire-component
+                  (update-file! :profile-id (:id owner)
+                                :file-id (:id lib)
+                                :changes [{:type :del-component :id comp}]))
+
         slink   (th/command! {::th/type :create-share-link
                               ::rpc/profile-id (:id owner)
                               :file-id (:id file)
-                              :pages #{page-a}
+                              :pages (if allow-reference #{page-a page-b} #{page-a})
                               :who-comment "team"
                               :who-inspect "all"})]
 
-    (t/testing "references from disallowed pages seed nothing"
-      (let [out    (th/command! {::th/type :get-view-only-bundle
-                                 :share-id (get-in slink [:result :id])
-                                 :file-id (:id file)})
-            result (:result out)
-            libs   (:libraries result)]
-        (t/is (nil? (:error out)))
-        (t/is (= 1 (count libs)))
-        (t/is (= {} (get-in (first libs) [:data :components])))
-        (t/is (= [] (get-in (first libs) [:data :pages])))))))
+    {:file-id (:id file)
+     :library-id (:id lib)
+     :share-id (get-in slink [:result :id])}))
+
+(t/deftest share-link-bundle-drops-components-from-disallowed-pages
+  (let [{:keys [file-id share-id]} (create-page-scoped-library-share)
+        out  (th/command! {::th/type :get-view-only-bundle
+                           :share-id share-id
+                           :file-id file-id})
+        libs (get-in out [:result :libraries])]
+    (t/is (nil? (:error out)))
+    (t/is (= 1 (count libs)))
+    (t/is (= {} (get-in (first libs) [:data :components])))
+    (t/is (= [] (get-in (first libs) [:data :pages])))))
+
+(t/deftest share-link-bundle-trims-a-deleted-library
+  (let [{:keys [file-id library-id share-id]} (create-page-scoped-library-share)
+        query {::th/type :get-view-only-bundle :file-id file-id :share-id share-id}]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (let [bundle (th/command-raw! (assoc query :include-deleted-libraries false))]
+      (t/is (= [library-id] (mapv :id (:libraries bundle)))))
+    (let [out (th/command! query)
+          lib (first (get-in out [:result :libraries]))]
+      (t/is (nil? (:error out)))
+      (t/is (= library-id (:id lib)))
+      (t/is (some? (:deleted-at lib)))
+      (t/is (= {} (get-in lib [:data :components])))
+      (t/is (= {} (get-in lib [:data :pages-index])))
+      (t/is (= [] (get-in lib [:data :pages]))))))
+
+(t/deftest share-link-bundle-omits-a-retired-component-from-a-deleted-library
+  (let [{:keys [file-id library-id share-id]}
+        (create-page-scoped-library-share :allow-reference true :retire-component true)]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (let [out (th/command! {::th/type :get-view-only-bundle
+                            :file-id file-id
+                            :share-id share-id})
+          lib (first (get-in out [:result :libraries]))]
+      (t/is (nil? (:error out)))
+      (t/is (= library-id (:id lib)))
+      (t/is (= {} (get-in lib [:data :components]))))))
+
+(t/deftest share-link-does-not-authorize-a-full-linked-library-read
+  (let [{:keys [file-id library-id share-id]} (create-page-scoped-library-share)
+        viewer (th/create-profile* 2)
+        query  {::rpc/profile-id (:id viewer)
+                :file-id file-id
+                :library-id library-id}
+        frag   (first (th/db-query :file-data {:file-id library-id :type "fragment"}))]
+    (th/db-update! :file {:deleted-at (ct/now)} {:id library-id})
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query ::th/type :get-linked-library)))
+                          :not-found))
+    (t/is (th/ex-of-code? (:error (th/command! (assoc query
+                                                      ::th/type :get-linked-library-fragment
+                                                      :share-id share-id
+                                                      :fragment-id (:id frag))))
+                          :params-validation))))
 
 (t/deftest share-link-bundle-keeps-cross-library-nested-components
   (let [owner   (th/create-profile* 1 {:is-active true})
@@ -990,31 +1300,40 @@
         (t/is (not (contains? result :tokens-resolved)))
         (t/is (= {page-id "Page 1"} (:page-names result)))))))
 
-(defn- token-changes
-  "Changes that add the active set `set-id` with `tokens`, a map of token
-  name to `[type value]`."
-  [set-id tokens]
+(defn- token-set-changes
+  "Changes that add the token set `set-id` named `set-name` with `tokens`,
+  a map of token name to `[type value]`."
+  [set-id set-name tokens]
   (concat
    [{:type :set-token-set
      :id set-id
-     :attrs (datafy (ctob/make-token-set :id set-id :name "base"))}]
+     :attrs (datafy (ctob/make-token-set :id set-id :name set-name))}]
    (for [[token-name [type value]] tokens]
      (let [token (ctob/make-token :id (uuid/next) :name token-name :type type :value value)]
        {:type :set-token
         :set-id set-id
         :token-id (:id token)
-        :attrs (datafy token)}))
-   [{:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]))
+        :attrs (datafy token)}))))
+
+(defn- token-changes
+  "Changes that add the active set `set-id` with `tokens`, a map of token
+  name to `[type value]`."
+  [set-id tokens]
+  (concat (token-set-changes set-id "base" tokens)
+          [{:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]))
 
 (defn- rect-change
-  [page-id rect-id applied-tokens]
-  {:type :add-obj
-   :page-id page-id
-   :id rect-id
-   :parent-id uuid/zero
-   :frame-id uuid/zero
-   :obj (-> (cts/setup-shape {:id rect-id :name "rect" :type :rect})
-            (assoc :applied-tokens applied-tokens))})
+  ([page-id rect-id applied-tokens]
+   (rect-change page-id rect-id applied-tokens {}))
+  ([page-id rect-id applied-tokens extra]
+   {:type :add-obj
+    :page-id page-id
+    :id rect-id
+    :parent-id uuid/zero
+    :frame-id uuid/zero
+    :obj (-> (cts/setup-shape {:id rect-id :name "rect" :type :rect})
+             (assoc :applied-tokens applied-tokens)
+             (merge extra))}))
 
 (def ^:private tokens
   {"radius"  [:border-radius "{base}"]
@@ -1103,21 +1422,24 @@
 (defn- frame-changes
   "Changes that add the frame `frame-id` with a rect inside that applies
   `applied-tokens`."
-  [page-id frame-id applied-tokens]
-  (let [rect-id (uuid/next)]
-    [{:type :add-obj
-      :page-id page-id
-      :id frame-id
-      :parent-id uuid/zero
-      :frame-id uuid/zero
-      :obj (cts/setup-shape {:id frame-id :name "frame" :type :frame})}
-     {:type :add-obj
-      :page-id page-id
-      :id rect-id
-      :parent-id frame-id
-      :frame-id frame-id
-      :obj (-> (cts/setup-shape {:id rect-id :name "rect" :type :rect})
-               (assoc :applied-tokens applied-tokens))}]))
+  ([page-id frame-id applied-tokens]
+   (frame-changes page-id frame-id applied-tokens {}))
+  ([page-id frame-id applied-tokens frame-attrs]
+   (let [rect-id (uuid/next)]
+     [{:type :add-obj
+       :page-id page-id
+       :id frame-id
+       :parent-id uuid/zero
+       :frame-id uuid/zero
+       :obj (-> (cts/setup-shape {:id frame-id :name "frame" :type :frame})
+                (merge frame-attrs))}
+      {:type :add-obj
+       :page-id page-id
+       :id rect-id
+       :parent-id frame-id
+       :frame-id frame-id
+       :obj (-> (cts/setup-shape {:id rect-id :name "rect" :type :rect})
+                (assoc :applied-tokens applied-tokens))}])))
 
 (defn- add-frame-thumbnail
   [prof file-id page-id frame-id]
@@ -1227,6 +1549,7 @@
                                                   :object-id frame-id})]
          (t/is (nil? error))
          (t/is (nil? (:tokens result)))
+         (t/is (not (contains? result :base-font-size)))
          (t/is (not (contains? (:objects result) uuid/zero)))))
 
      (t/testing "the frames keep their thumbnails"
@@ -1342,7 +1665,7 @@
                 (fn [cfg]
                   (let [file (bfc/get-file cfg (:id library))]
                     (bfc/update-file! cfg (assoc-in file [:data :tokens-source] (:id foreign))))))
-    {:library library :page-id page-id}))
+    {:library library :page-id page-id :foreign foreign}))
 
 (t/deftest get-page-carries-no-tokens-of-an-unlinked-tokens-source
   (let [prof                      (th/create-profile* 1 {:is-active true})
@@ -1368,6 +1691,25 @@
                                                 :file-id (:id library)})]
     (t/is (nil? error))
     (t/is (empty? (:tokens result)))))
+
+(t/deftest viewer-bundles-carry-no-tokens-from-a-cross-team-link
+  (let [prof    (th/create-profile* 1 {:is-active true})
+        {:keys [library page-id foreign]} (unlinked-tokens-source prof)
+        file-id (:id library)
+        link    (:result (th/command! {::th/type :create-share-link
+                                       ::rpc/profile-id (:id prof)
+                                       :file-id file-id
+                                       :pages #{page-id}
+                                       :who-comment "all"
+                                       :who-inspect "all"}))
+        query   {::th/type :get-view-only-bundle
+                 :file-id file-id
+                 :share-id (:id link)}]
+    (th/db-insert! :file-library-rel {:file-id file-id :library-file-id (:id foreign)})
+    (let [{:keys [result error]} (th/command! query)]
+      (t/is (nil? error))
+      (t/is (empty? (:tokens result)))
+      (t/is (empty? (:libraries result))))))
 
 (t/deftest library-summaries-carry-no-tokens-of-an-unlinked-tokens-source
   (let [prof              (th/create-profile* 1 {:is-active true})
@@ -1399,6 +1741,386 @@
     (t/is (nil? error))
     (t/is (= #{"radius" "base"} (set (keys (:tokens result)))))
     (t/is (= {page-id "Page 1"} (:page-names result)))))
+
+(t/deftest viewer-bundles-resolve-tokens-from-a-marked-library
+  (let [prof     (th/create-profile* 1 {:is-active true})
+        project  (:default-project-id prof)
+        library  (th/create-file* 1 {:profile-id (:id prof) :project-id project :is-shared true})
+        file     (th/create-file* 2 {:profile-id (:id prof) :project-id project})
+        file-id  (:id file)
+        page-id  (get-in file [:data :pages 0])
+        other-id (uuid/next)
+        set-id   (uuid/next)
+        query    {::th/type :get-view-only-bundle
+                  :file-id file-id}]
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id library)
+                  :changes (token-changes set-id tokens))
+    (th/link-file-to-library* {:file-id file-id :library-id (:id library)})
+    (update-file! :profile-id (:id prof)
+                  :file-id file-id
+                  :changes [{:type :set-tokens-source :file-id file-id :library-id (:id library)}
+                            {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}
+                            {:type :add-page :id other-id :name "Hidden"}
+                            (rect-change page-id (uuid/next) {:r1 "radius"})
+                            (rect-change other-id (uuid/next) {:fill "brand"})])
+    (let [link (:result (th/command! {::th/type :create-share-link
+                                      ::rpc/profile-id (:id prof)
+                                      :file-id file-id
+                                      :pages #{page-id}
+                                      :who-comment "all"
+                                      :who-inspect "all"}))]
+      (th/db-update! :file {:deleted-at (ct/now)} {:id (:id library)})
+      (t/testing "a share link selects only tokens used by its pages"
+        (let [{:keys [result error]} (th/command! (assoc query :share-id (:id link)))]
+          (t/is (nil? error))
+          (t/is (= {page-id "Page 1"} (:page-names result)))
+          (t/is (= #{"radius" "base"} (set (keys (:tokens result)))))
+          (t/is (= (:id library) (get-in result [:libraries 0 :id])))
+          (t/is (empty? (get-in result [:libraries 0 :data :pages-index])))
+          (t/is (not (contains? (get-in result [:libraries 0 :data]) :tokens-lib)))))
+      (t/testing "membership retains the active tokens and all page names"
+        (let [{:keys [result error]} (th/command! (assoc query ::rpc/profile-id (:id prof)))]
+          (t/is (nil? error))
+          (t/is (= {page-id "Page 1" other-id "Hidden"} (:page-names result)))
+          (t/is (= (set (keys tokens)) (set (keys (:tokens result))))))))))
+
+(defn- render-tokens-fixture
+  "An active consumer that takes its tokens from a shared library in another
+  project of the same team. The consumer activates a set whose values differ
+  from the library's own active set, and both files set a base font size.
+  The consumer's own inactive library keeps values that a fallback would
+  reveal."
+  []
+  (let [prof           (th/create-profile* 1 {:is-active true})
+        team-id        (:default-team-id prof)
+        source-project (:id (th/create-project* 1 {:profile-id (:id prof)
+                                                   :team-id team-id}))
+        source         (th/create-file* 1 {:profile-id (:id prof)
+                                           :project-id source-project
+                                           :is-shared true})
+        file           (th/create-file* 2 {:profile-id (:id prof)
+                                           :project-id (:default-project-id prof)})
+        page-id        (get-in file [:data :pages 0])
+        set-id         (uuid/next)
+        other-set-id   (uuid/next)
+        rect-id        (uuid/next)]
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id file)
+                  :changes (token-changes set-id {"radius" [:border-radius "777"]
+                                                  "base"   [:border-radius "777"]
+                                                  "brand"  [:color "#777777"]}))
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id source)
+                  :changes (concat
+                            (token-set-changes set-id "consumer-active"
+                                               {"radius" [:border-radius "{base}"]
+                                                "base"   [:border-radius "24"]
+                                                "brand"  [:color "#00ff00"]
+                                                "unused" [:color "#123456"]})
+                            (token-set-changes other-set-id "library-active"
+                                               {"radius" [:border-radius "{base}"]
+                                                "base"   [:border-radius "99"]})
+                            [{:type :set-tokens-status :theme-ids #{} :set-ids #{other-set-id}}
+                             {:type :set-base-font-size :base-font-size "10px"}]))
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id source)})
+    (update-file! :profile-id (:id prof)
+                  :file-id (:id file)
+                  :changes [{:type :set-tokens-source :file-id (:id file) :library-id (:id source)}
+                            {:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}
+                            {:type :set-base-font-size :base-font-size "20px"}
+                            (rect-change page-id rect-id {:r1 "radius"} {:token-values {:r1 "4"}})])
+    {:profile prof
+     :team-id team-id
+     :source-project source-project
+     :source source
+     :file file
+     :page-id page-id
+     :rect-id rect-id
+     :set-id set-id
+     :other-set-id other-set-id}))
+
+(defn- assert-render-tokens
+  [profile file-id rect-id base-font-size base-value]
+  (let [page (th/command-raw! {::th/type :get-page
+                               ::rpc/profile-id (:id profile)
+                               :file-id file-id})]
+    (t/is (= #{"radius" "base"} (set (keys (:tokens page)))))
+    (t/is (= {:name "radius" :type :border-radius :value "{base}"}
+             (get-in page [:tokens "radius"])))
+    (t/is (= base-value (get-in page [:tokens "base" :value])))
+    (t/is (= {:r1 "4"} (get-in page [:objects rect-id :token-values])))
+    (t/is (= base-font-size (:base-font-size page)))
+    (t/is (= "no-store" (get-in (meta page) [:app.http/headers "cache-control"]))))
+  (let [out  (th/command-raw! {::th/type :get-file-data-for-thumbnail
+                               ::rpc/profile-id (:id profile)
+                               :file-id file-id})
+        page (:page out)]
+    (t/is (= #{"radius" "base"} (set (keys (:tokens page)))))
+    (t/is (= {:name "radius" :type :border-radius :value "{base}"}
+             (get-in page [:tokens "radius"])))
+    (t/is (= base-value (get-in page [:tokens "base" :value])))
+    (t/is (= base-font-size (:base-font-size page)))
+    (t/is (= "no-store" (get-in (meta out) [:app.http/headers "cache-control"])))))
+
+(defn- assert-render-without-external-tokens
+  [profile file-id]
+  (let [page (th/command-raw! {::th/type :get-page
+                               ::rpc/profile-id (:id profile)
+                               :file-id file-id})]
+    (t/is (contains? page :objects))
+    (t/is (not (contains? page :tokens)))
+    (t/is (not (contains? page :base-font-size)))
+    (t/is (= "no-store" (get-in (meta page) [:app.http/headers "cache-control"]))))
+  (let [out  (th/command-raw! {::th/type :get-file-data-for-thumbnail
+                               ::rpc/profile-id (:id profile)
+                               :file-id file-id})
+        page (:page out)]
+    (t/is (contains? out :page))
+    (t/is (not (contains? page :tokens)))
+    (t/is (not (contains? page :base-font-size)))
+    (t/is (= "no-store" (get-in (meta out) [:app.http/headers "cache-control"])))))
+
+(defn- read-while-removing-the-route
+  "Run `request` and remove the consumer's direct tokens source route after
+  its permission check, before it resolves tokens. Returns the first
+  response with its ids so a second request can see the removal."
+  [request]
+  (let [{:keys [profile file source]} (render-tokens-fixture)
+        check     files/check-read-permissions!
+        entered   (promise)
+        resume    (promise)
+        response  (with-redefs-fn {#'files/check-read-permissions!
+                                   (fn [& args]
+                                     (let [result (apply check args)]
+                                       (deliver entered true)
+                                       (deref resume 10000 nil)
+                                       result))}
+                    (fn []
+                      (let [result (future
+                                     (th/command-raw!
+                                      (assoc request
+                                             ::rpc/profile-id (:id profile)
+                                             :file-id (:id file))))]
+                        (try
+                          (t/is (= true (deref entered 10000 nil)))
+                          (th/db-delete! :file-library-rel
+                                         {:file-id (:id file)
+                                          :library-file-id (:id source)})
+                          (finally
+                            (deliver resume true)))
+                        (deref result 10000 nil))))]
+    {:profile-id (:id profile)
+     :file-id (:id file)
+     :response response}))
+
+(t/deftest render-resolves-tokens-from-an-active-library
+  (let [{:keys [profile file rect-id]} (render-tokens-fixture)]
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")))
+
+(t/deftest render-resolves-tokens-from-a-marked-library-file
+  (let [{:keys [profile source file rect-id]} (render-tokens-fixture)]
+    (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id source)})
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")
+    (t/is (th/ex-of-type? (:error (th/command! {::th/type :get-file
+                                                ::rpc/profile-id (:id profile)
+                                                :id (:id source)}))
+                          :not-found))))
+
+(t/deftest render-resolves-tokens-from-a-library-in-a-marked-project
+  (let [{:keys [profile source-project file rect-id]} (render-tokens-fixture)]
+    (t/is (not= source-project (:project-id (th/db-get :file {:id (:id file)}))))
+    (th/db-update! :project {:deleted-at (ct/in-future "24h")} {:id source-project})
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")))
+
+(t/deftest render-tokens-follow-an-indirect-route-through-a-marked-library
+  (let [{:keys [profile source source-project file rect-id]} (render-tokens-fixture)
+        bridge (th/create-file* 3 {:profile-id (:id profile)
+                                   :project-id source-project
+                                   :is-shared true})]
+    (th/link-file-to-library* {:file-id (:id bridge) :library-id (:id source)})
+    (th/link-file-to-library* {:file-id (:id file) :library-id (:id bridge)})
+    (th/db-delete! :file-library-rel {:file-id (:id file) :library-file-id (:id source)})
+    (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id bridge)})
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")
+    (let [revn (:revn (th/db-get :file {:id (:id file)}))]
+      (th/db-delete! :file-library-rel {:file-id (:id bridge) :library-file-id (:id source)})
+      (assert-render-without-external-tokens profile (:id file))
+      (t/is (= revn (:revn (th/db-get :file {:id (:id file)}))))
+      (assert-render-without-external-tokens profile (:id file)))))
+
+(t/deftest render-tokens-handle-a-tokens-source-without-a-link
+  (let [{:keys [profile source file rect-id]} (render-tokens-fixture)]
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")
+    (let [revn (:revn (th/db-get :file {:id (:id file)}))]
+      (th/db-delete! :file-library-rel {:file-id (:id file) :library-file-id (:id source)})
+      (assert-render-without-external-tokens profile (:id file))
+      (t/is (= revn (:revn (th/db-get :file {:id (:id file)}))))
+      (assert-render-without-external-tokens profile (:id file)))))
+
+(t/deftest render-tokens-reject-a-direct-cross-team-route
+  (let [{:keys [profile source-project file rect-id]} (render-tokens-fixture)
+        other-team (:id (th/create-team* 2 {:profile-id (:id profile)}))]
+    (assert-render-tokens profile (:id file) rect-id "20px" "24")
+    (th/db-update! :project {:team-id other-team} {:id source-project})
+    (assert-render-without-external-tokens profile (:id file))))
+
+(t/deftest render-tokens-reject-a-legacy-route-that-leaves-and-returns-to-the-team
+  (let [{:keys [profile source file rect-id set-id]} (render-tokens-fixture)
+        other-team (:id (th/create-team* 2 {:profile-id (:id profile)}))
+        foreign-project (:id (th/create-project* 2 {:profile-id (:id profile)
+                                                    :team-id other-team}))
+        foreign (th/create-file* 4 {:profile-id (:id profile)
+                                    :project-id foreign-project
+                                    :is-shared true})
+        local   (th/create-file* 3 {:profile-id (:id profile)
+                                    :project-id (:default-project-id profile)
+                                    :is-shared true})]
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id foreign)
+                  :changes (concat
+                            (token-set-changes set-id "foreign"
+                                               {"radius" [:border-radius "{base}"]
+                                                "base"   [:border-radius "41"]})
+                            [{:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]))
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id local)
+                  :changes (concat
+                            (token-set-changes set-id "local"
+                                               {"radius" [:border-radius "{base}"]
+                                                "base"   [:border-radius "31"]})
+                            [{:type :set-tokens-status :theme-ids #{} :set-ids #{set-id}}]))
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id file)
+                  :changes [{:type :set-tokens-source :file-id (:id file) :library-id (:id local)}])
+    (th/db-delete! :file-library-rel {:file-id (:id file) :library-file-id (:id source)})
+    (th/db-insert! :file-library-rel {:file-id (:id file) :library-file-id (:id foreign)})
+    (th/db-insert! :file-library-rel {:file-id (:id foreign) :library-file-id (:id local)})
+    (assert-render-without-external-tokens profile (:id file))
+    (th/db-insert! :file-library-rel {:file-id (:id file) :library-file-id (:id local)})
+    (assert-render-tokens profile (:id file) rect-id "20px" "31")
+    (th/db-delete! :file-library-rel {:file-id (:id file) :library-file-id (:id local)})
+    (assert-render-without-external-tokens profile (:id file))))
+
+(t/deftest get-page-uses-one-snapshot-when-the-route-is-removed
+  (let [{:keys [profile-id file-id response]}
+        (read-while-removing-the-route {::th/type :get-page})]
+    (t/is (= #{"radius" "base"} (set (keys (:tokens response)))))
+    (t/is (= "24" (get-in response [:tokens "base" :value])))
+    (t/is (= "no-store" (get-in (meta response) [:app.http/headers "cache-control"])))
+    (let [next-response (th/command-raw! {::th/type :get-page
+                                          ::rpc/profile-id profile-id
+                                          :file-id file-id})]
+      (t/is (not (contains? next-response :tokens)))
+      (t/is (= "no-store" (get-in (meta next-response) [:app.http/headers "cache-control"]))))))
+
+(t/deftest thumbnail-uses-one-snapshot-when-the-route-is-removed
+  (let [{:keys [profile-id file-id response]}
+        (read-while-removing-the-route {::th/type :get-file-data-for-thumbnail})]
+    (t/is (= #{"radius" "base"} (set (keys (get-in response [:page :tokens])))))
+    (t/is (= "24" (get-in response [:page :tokens "base" :value])))
+    (t/is (= "no-store" (get-in (meta response) [:app.http/headers "cache-control"])))
+    (let [next-response (th/command-raw! {::th/type :get-file-data-for-thumbnail
+                                          ::rpc/profile-id profile-id
+                                          :file-id file-id})]
+      (t/is (not (contains? (:page next-response) :tokens)))
+      (t/is (= "no-store" (get-in (meta next-response) [:app.http/headers "cache-control"]))))))
+
+(t/deftest render-tokens-respect-share-link-scope-and-access
+  (let [{:keys [profile file page-id]} (render-tokens-fixture)
+        viewer     (th/create-profile* 2 {:is-active true})
+        other-page (uuid/next)
+        other-rect (uuid/next)]
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id file)
+                  :changes [{:type :add-page
+                             :id other-page
+                             :page {:id other-page :name "Hidden" :options {} :objects {}}}
+                            (rect-change other-page other-rect {:fill "brand"})])
+    (let [link     (th/command! {::th/type :create-share-link
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id (:id file)
+                                 :pages #{page-id}
+                                 :who-comment "all"
+                                 :who-inspect "all"})
+          share-id (get-in link [:result :id])]
+      (let [page (th/command-raw! {::th/type :get-page
+                                   ::rpc/profile-id (:id viewer)
+                                   :file-id (:id file)
+                                   :page-id page-id
+                                   :share-id share-id})]
+        (t/is (= #{"radius" "base"} (set (keys (:tokens page)))))
+        (t/is (not (contains? (:tokens page) "brand")))
+        (t/is (not (contains? (:tokens page) "unused")))
+        (t/is (= "20px" (:base-font-size page)))
+        (t/is (= "no-store" (get-in (meta page) [:app.http/headers "cache-control"])))
+        (t/is (not (contains? page :library)))
+        (t/is (not (contains? page :libraries)))
+        (t/is (not (contains? page :data))))
+      (let [out (th/command! {::th/type :get-page
+                              ::rpc/profile-id (:id viewer)
+                              :file-id (:id file)
+                              :page-id other-page
+                              :share-id share-id})]
+        (t/is (th/ex-of-type? (:error out) :not-found))
+        (t/is (th/ex-of-code? (:error out) :object-not-found)))
+      (let [out (th/command! {::th/type :get-page
+                              ::rpc/profile-id (:id viewer)
+                              :file-id (:id file)
+                              :page-id page-id})]
+        (t/is (th/ex-of-type? (:error out) :not-found)))
+      (let [out (th/command! {::th/type :get-file-data-for-thumbnail
+                              ::rpc/profile-id (:id viewer)
+                              :file-id (:id file)})]
+        (t/is (th/ex-of-type? (:error out) :not-found)))
+      (th/db-update! :file {:deleted-at (ct/in-future "24h")} {:id (:id file)})
+      (let [out (th/command! {::th/type :get-page
+                              ::rpc/profile-id (:id profile)
+                              :file-id (:id file)
+                              :page-id page-id})]
+        (t/is (th/ex-of-type? (:error out) :not-found))))))
+
+(t/deftest get-page-accepts-a-set-of-object-ids-without-features
+  (let [{:keys [profile file page-id rect-id]} (render-tokens-fixture)]
+    (let [page (th/command-raw! {::th/type :get-page
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id (:id file)
+                                 :page-id page-id
+                                 :object-id #{rect-id}})]
+      (t/is (= #{rect-id} (set (keys (:objects page)))))
+      (t/is (= #{"radius" "base"} (set (keys (:tokens page)))))
+      (t/is (= "24" (get-in page [:tokens "base" :value])))
+      (t/is (= "no-store" (get-in (meta page) [:app.http/headers "cache-control"]))))
+    (let [page (th/command-raw! {::th/type :get-page
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id (:id file)
+                                 :page-id page-id
+                                 :object-id #{rect-id}
+                                 :features cfeat/supported-features})]
+      (t/is (= #{rect-id} (set (keys (:objects page)))))
+      (t/is (= #{"radius" "base"} (set (keys (:tokens page)))))
+      (t/is (= "no-store" (get-in (meta page) [:app.http/headers "cache-control"]))))))
+
+(t/deftest thumbnails-resolve-only-the-chosen-frame-tokens
+  (let [{:keys [profile file page-id]} (render-tokens-fixture)
+        frame-a (uuid/next)
+        frame-b (uuid/next)]
+    (update-file! :profile-id (:id profile)
+                  :file-id (:id file)
+                  :changes (concat
+                            (frame-changes page-id frame-a {:r1 "radius"})
+                            (frame-changes page-id frame-b {:fill "brand"}
+                                           {:use-for-thumbnail true})))
+    (let [out  (th/command-raw! {::th/type :get-file-data-for-thumbnail
+                                 ::rpc/profile-id (:id profile)
+                                 :file-id (:id file)})
+          page (:page out)]
+      (t/is (= frame-b (:thumbnail-frame-id page)))
+      (t/is (= #{"brand"} (set (keys (:tokens page)))))
+      (t/is (= "#00ff00" (get-in page [:tokens "brand" :value])))
+      (t/is (= "20px" (:base-font-size page)))
+      (t/is (not (contains? (:tokens page) "radius")))
+      (t/is (= "no-store" (get-in (meta out) [:app.http/headers "cache-control"]))))))
 
 (t/deftest library-summaries-without-token-values-carry-no-tokens
   (without-token-values
@@ -1542,7 +2264,7 @@
         (t/is (nil? (:error out)))
         ;; The membership bundle carries lazy values; resolve the
         ;; components pointer with the file's own loader before checking.
-        (fdata/with-pointers th/*system* file-id
+        (fdata/with-pointers th/*system*
           (t/is (contains? comps comp)))))))
 
 (t/deftest share-link-bundle-keeps-referenced-components-and-nested-refs
@@ -2592,6 +3314,8 @@
                                 :file-id file-id})
             comps (get-in out [:result :file :data :components])]
         (t/is (nil? (:error out)))
+        (t/is (= {page-a "Page 1"} (get-in out [:result :page-names])))
+        (t/is (pmap/pointer-map? (get-in out [:result :file :data :pages-index page-a])))
         (t/is (pmap/pointer-map? comps))))
 
     (t/testing "a member can resolve the components fragment"
@@ -2601,6 +3325,144 @@
                               :fragment-id comp-ptr-id})]
         (t/is (nil? (:error out)))
         (t/is (= comp-ptr-id (get-in out [:result :id])))))))
+
+(defn- create-viewer-pointer-library
+  [owner project-id n]
+  (let [file    (th/create-file* n {:profile-id (:id owner)
+                                    :project-id project-id
+                                    :is-shared true})
+        file-id (:id file)
+        page-id (first (get-in file [:data :pages]))
+        shape   (uuid/random)
+        comp    (uuid/random)
+        name    (str "Library component " n)]
+    (update-file! :profile-id (:id owner)
+                  :file-id file-id
+                  :changes [{:type :add-obj
+                             :page-id page-id
+                             :id shape
+                             :parent-id uuid/zero
+                             :frame-id uuid/zero
+                             :components-v2 true
+                             :obj (cts/setup-shape
+                                   {:id shape :name name :type :frame
+                                    :frame-id uuid/zero :parent-id uuid/zero
+                                    :main-instance true :component-root true
+                                    :component-file file-id :component-id comp})}
+                            {:type :add-component
+                             :path "" :name name :id comp
+                             :main-instance-id shape :main-instance-page page-id
+                             :anotation nil}])
+    (db/tx-run! th/*system*
+                (fn [cfg]
+                  (fdata/with-tracked-pointers cfg file-id
+                    (bfc/update-file! cfg (fdata/enable-pointer-map
+                                           (bfc/get-file cfg file-id))))))
+    {:id file-id :page-id page-id :shape shape :component comp :name name}))
+
+(defn- assert-viewer-library-fragments
+  [owner-id source-id library bundle-library]
+  (let [{:keys [id page-id shape component name]} library
+        page-pointer (get-in bundle-library [:data :pages-index page-id])
+        comp-pointer (get-in bundle-library [:data :components])]
+    (t/is (tr/pointer? page-pointer))
+    (t/is (tr/pointer? comp-pointer))
+    (when (and (tr/pointer? page-pointer) (tr/pointer? comp-pointer))
+      (let [query {::th/type :get-linked-library-fragment
+                   ::rpc/profile-id owner-id
+                   :file-id source-id
+                   :library-id id}
+            page  (th/command! (assoc query :fragment-id @page-pointer))
+            comps (th/command! (assoc query :fragment-id @comp-pointer))
+            decode (fn [response]
+                     (tr/decode-str ((cnegot/resolve-encoder :transit) (:result response))))]
+        (t/is (nil? (:error page)))
+        (t/is (nil? (:error comps)))
+        (when (and (nil? (:error page)) (nil? (:error comps)))
+          (let [page-data (decode page)
+                comp-data (decode comps)]
+            (t/is (= @page-pointer (:id page-data)))
+            (t/is (= id (:file-id page-data)))
+            (t/is (= name (get-in page-data [:data :objects shape :name])))
+            (t/is (= @comp-pointer (:id comp-data)))
+            (t/is (= id (:file-id comp-data)))
+            (t/is (= name (get-in comp-data [:data component :name])))))))))
+
+(defn- assert-viewer-fragment-access-restrictions
+  [owner-id stranger-id source-id other-id library-id bundle-library share-id]
+  (let [ptr   (get-in bundle-library [:data :components])
+        query {::th/type :get-linked-library-fragment
+               ::rpc/profile-id owner-id
+               :file-id source-id :library-id library-id
+               :fragment-id (when (tr/pointer? ptr) @ptr)}]
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query :file-id other-id)))
+                          :not-found))
+    (t/is (th/ex-of-type? (:error (th/command! (assoc query ::rpc/profile-id stranger-id)))
+                          :not-found))
+    (t/is (th/ex-of-code? (:error (th/command! (assoc query
+                                                      ::rpc/profile-id stranger-id
+                                                      :share-id share-id)))
+                          :params-validation))))
+
+(t/deftest membership-viewer-linked-library-fragments-round-trip
+  (let [owner    (th/create-profile* 1 {:is-active true})
+        stranger (th/create-profile* 2 {:is-active true})
+        owner-id (:id owner)
+        proj-id  (:default-project-id owner)
+        source   (th/create-file* 1 {:profile-id owner-id :project-id proj-id})
+        other    (th/create-file* 2 {:profile-id owner-id :project-id proj-id})
+        active   (create-viewer-pointer-library owner proj-id 3)
+        marked   (create-viewer-pointer-library owner proj-id 4)
+        source-id (:id source)
+        _        (th/link-file-to-library* {:file-id source-id :library-id (:id active)})
+        _        (th/link-file-to-library* {:file-id source-id :library-id (:id marked)})
+        _        (th/db-update! :file {:deleted-at (ct/now)} {:id (:id marked)})
+        _        (th/db-update! :file-data {:deleted-at (ct/now)} {:file-id (:id marked)})
+        share    (th/command! {::th/type :create-share-link
+                               ::rpc/profile-id owner-id
+                               :file-id source-id
+                               :pages #{(first (get-in source [:data :pages]))}
+                               :who-comment "team" :who-inspect "all"})
+        share-id (get-in share [:result :id])
+        out      (th/command! {::th/type :get-view-only-bundle
+                               ::rpc/profile-id owner-id
+                               :file-id source-id})
+        bundle   (when-not (:error out)
+                   (tr/decode-str ((cnegot/resolve-encoder :transit) (:result out))))
+        libs     (into {} (map (juxt :id identity)) (:libraries bundle))]
+    (t/is (nil? (:error share)))
+    (t/is (nil? (:error out)))
+    (t/is (= :membership (get-in bundle [:permissions :type])))
+    (t/is (= #{(:id active) (:id marked)} (set (keys libs))))
+    (t/is (nil? (:deleted-at (get libs (:id active)))))
+    (t/is (some? (:deleted-at (get libs (:id marked)))))
+    (t/testing "active library"
+      (assert-viewer-library-fragments owner-id source-id active (get libs (:id active))))
+    (t/testing "marked library"
+      (assert-viewer-library-fragments owner-id source-id marked (get libs (:id marked))))
+    (t/testing "active library fragment access remains scoped"
+      (assert-viewer-fragment-access-restrictions owner-id (:id stranger) source-id (:id other)
+                                                  (:id active) (get libs (:id active)) share-id))
+    (t/testing "marked library fragment access remains scoped"
+      (assert-viewer-fragment-access-restrictions owner-id (:id stranger) source-id (:id other)
+                                                  (:id marked) (get libs (:id marked)) share-id))
+    (t/testing "share-link bundle does not expose library pages or unreferenced components"
+      (let [out (th/command! {::th/type :get-view-only-bundle
+                              :file-id source-id :share-id share-id})
+            libraries (get-in out [:result :libraries])]
+        (t/is (nil? (:error out)))
+        (t/is (= #{(:id active) (:id marked)} (set (map :id libraries))))
+        (t/is (every? #(= [] (get-in % [:data :pages])) libraries))
+        (t/is (every? #(= {} (get-in % [:data :pages-index])) libraries))
+        (t/is (every? #(= {} (get-in % [:data :components])) libraries))))
+    (let [ptr   (get-in libs [(:id marked) :data :components])
+          fragment-id (when (tr/pointer? ptr) @ptr)]
+      (t/testing "direct access to the marked fragment remains denied"
+        (t/is (th/ex-of-type? (:error (th/command! {::th/type :get-file-fragment
+                                                    ::rpc/profile-id owner-id
+                                                    :file-id (:id marked)
+                                                    :fragment-id fragment-id}))
+                              :not-found))))))
 
 (t/deftest same-file-component-ref-legacy-shapes
   ;; Legacy files omit `:component-file` on same-file references; the

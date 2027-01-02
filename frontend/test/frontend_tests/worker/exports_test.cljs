@@ -7,6 +7,7 @@
 (ns frontend-tests.worker.exports-test
   (:require
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.worker.exports :as wexports]
    [app.worker.wasm :as wwasm]
    [beicon.v2.core :as rx]
@@ -70,6 +71,55 @@
                           (rx/empty))))))))
     (t/is (= {:failed "boom" :next-ran true} @result)
           "the throwing job errors its own bus and the next job still runs")))
+
+(defn- get-media-consumer
+  []
+  (some->> (cf/resolve-file-media {:id (uuid/next)})
+           (re-find #"file-id=([^&]+)")
+           second
+           parse-uuid))
+
+(t/deftest ^:async cancelling-the-listener-does-not-release-the-running-consumer
+  (let [a        (uuid/next)
+        c        (uuid/next)
+        reading  (rx/subject)
+        next-job (rx/subject)
+        bus      (wwasm/submit (uuid/next) a (fn [] reading))
+        listener (rx/sub! bus identity)
+        pending  (wwasm/submit (uuid/next) c (fn [] next-job))
+        after    (atom :waiting)
+        last-bus (wwasm/submit (fn []
+                                 (reset! after (get-media-consumer))
+                                 (rx/empty)))]
+    (rx/dispose! listener)
+    (t/is (= a (get-media-consumer)))
+    (rx/end! reading)
+    (await (async/wait-for #(= c (get-media-consumer)) "the next job starts"))
+    (t/is (= :waiting @after))
+    (rx/end! next-job)
+    (await (async/observe pending))
+    (await (async/observe last-bus))
+    (t/is (nil? @after))
+    (t/is (nil? (get-media-consumer)))))
+
+(defn- ^:async check-failed-job
+  [work]
+  (let [file-id (uuid/next)
+        failure (atom nil)
+        bus     (wwasm/submit (uuid/next) file-id
+                              (fn []
+                                (t/is (= file-id (get-media-consumer)))
+                                (work)))]
+    (await (async/observe bus :on-error #(reset! failure (ex-message %))))
+    (t/is (= "failed" @failure))
+    (t/is (nil? (get-media-consumer)))))
+
+(t/deftest ^:async a-throw-while-building-the-job-clears-the-consumer
+  (await (check-failed-job #(throw (js/Error. "failed")))))
+
+(t/deftest ^:async an-async-error-clears-the-consumer
+  (await (check-failed-job #(->> (rx/throw (js/Error. "failed"))
+                                 (rx/observe-on :async)))))
 
 (t/deftest single-export-filename-does-not-repeat-suffix
   (t/is (= "Ellipseabc.svg"

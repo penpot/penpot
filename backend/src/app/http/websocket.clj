@@ -21,6 +21,7 @@
    [app.config :as cf]
    [app.db :as db]
    [app.db.sql :as sql]
+   [app.features.logical-deletion :as ldel]
    [app.http.content-negotiation :as cnegot]
    [app.http.session :as session]
    [app.metrics :as mtx]
@@ -29,6 +30,7 @@
    [app.rpc.commands.files :as files]
    [app.rpc.commands.teams :as teams]
    [app.rpc.notifications :as notifications]
+   [app.rpc.permissions :as perms]
    [app.util.websocket :as ws]
    [integrant.core :as ig]
    [promesa.exec.csp :as sp]
@@ -184,24 +186,28 @@
                :cause cause)
       true)))
 
+(def ^:private check-live-profile
+  (perms/make-check-fn ldel/live-profile?))
+
 (defn- file-readable?
   "Checks the same gates as `:subscribe-file`: the file must still exist
    and the profile must be able to read it. A missing file returns false;
    lookup errors propagate so callers can choose how to handle them."
   [cfg profile-id file-id]
-  (and (some? (bfc/get-minimal-file cfg file-id
+  (and (ldel/live-profile? cfg profile-id)
+       (some? (bfc/get-minimal-file cfg file-id
                                     {::db/throw-if-not-exists false}))
        (files/has-read-permissions? cfg profile-id file-id)))
 
 (defn- team-readable?
   "Same shape for teams: the team must still exist (a soft-deleted row
-  grants nothing) and the profile must read it. `:subscribe-team` has
-  no existence gate of its own; the re-check adds one, matching the
-  file side. Selects only `:id` and `:deleted-at` — `db/get*` filters
+  grants nothing) and the profile must read it. Check both before
+  starting the relay and on revalidation. `db/get*` filters
   soft-deleted rows through the `deleted_at` column, so it must be
   in the projection."
   [cfg profile-id team-id]
-  (and (some? (db/get* cfg :team {:id team-id}
+  (and (ldel/live-profile? cfg profile-id)
+       (some? (db/get* cfg :team {:id team-id}
                        {::sql/columns [:id :deleted-at]}))
        (teams/has-read-permissions? cfg profile-id team-id)))
 
@@ -285,24 +291,27 @@
             (publish-file-presence cfg wsp :presence (assoc subs :can-edit can-edit))
             true))))))
 
-(defn close-team-subscription
-  "Tears down the team subscription held by the connection `wsp`, if it
-  is subscribed to `team-id`.
+(defn- stop-team-relay
+  [msgbus channel]
+  (sp/close! channel)
+  (mbus/purge! msgbus [channel]))
 
-  Closing the channel is what stops the relay, so no further team or
-  organization traffic reaches this connection.
-
-  Does nothing when the connection is subscribed to a different team,
-  so it is safe to call for a subscription that is already gone."
-  [{:keys [::mbus/msgbus]} {:keys [::ws/state]} team-id]
-  (let [subs (::team-subscription @state)]
-    (when (= (:team-id subs) team-id)
-      (let [ch (:channel subs)]
-        (sp/close! ch)
-        (mbus/purge! msgbus [ch])
+(defn- close-team-subscription*
+  [{:keys [::mbus/msgbus]} {:keys [::ws/state]} team-id expected-channel]
+  (locking state
+    (when-let [{:keys [channel] :as subs} (::team-subscription @state)]
+      (when (and (= team-id (:team-id subs))
+                 (or (nil? expected-channel) (identical? expected-channel channel)))
         (swap! state dissoc ::team-subscription)
-        nil))))
+        (stop-team-relay msgbus channel)
+        true))))
 
+(defn close-team-subscription
+  "Close the current subscription to team-id. Deferred checks must pass
+  the channel they checked to close-team-subscription* instead."
+  [cfg wsp team-id]
+  (close-team-subscription* cfg wsp team-id nil)
+  nil)
 
 (defn- start-relay
   "Forwards `channel` into the client output channel of `wsp`, and keeps
@@ -441,10 +450,9 @@
     (mbus/sub! msgbus :topic (str uuid/zero) :chan ch)))
 
 (defmethod handle-message :close
-  [{:keys [::mbus/msgbus]} {:keys [::ws/id ::ws/state ::profile-id ::session-id]} _]
+  [{:keys [::mbus/msgbus] :as cfg} {:keys [::ws/id ::ws/state ::profile-id ::session-id] :as wsp} _]
   (l/trace :fn "handle-message" :event "close" :conn-id id)
   (let [psub (::profile-subscription @state)
-        tsub (::team-subscription @state)
         msg  {:type :disconnect
               :profile-id profile-id
               :session-id session-id}]
@@ -454,13 +462,9 @@
       (sp/close! ch)
       (mbus/purge! msgbus [ch]))
 
-    ;; Close team subscription if exists
-    (when-let [ch (:channel tsub)]
-      (sp/close! ch)
-      (mbus/purge! msgbus [ch]))
-
-    ;; Close file subscription if exists
     (locking state
+      (when-let [{:keys [team-id channel]} (::team-subscription @state)]
+        (close-team-subscription* cfg wsp team-id channel))
       (when-let [{:keys [topic] :as fsub} (::file-subscription @state)]
         (swap! state dissoc ::file-subscription)
         (stop-file-relay msgbus fsub)
@@ -482,36 +486,47 @@
 (defmethod handle-message :subscribe-team
   [cfg {:keys [::ws/id ::ws/state ::session-id ::profile-id] :as wsp} {:keys [team-id] :as params}]
   (l/trace :fn "handle-message" :event "subscribe-team" :team-id team-id :conn-id id)
+  (check-live-profile cfg profile-id)
   (teams/check-read-permissions! cfg profile-id team-id)
-  (let [prev-subs       (::team-subscription @state)
-        organization-id (get-team-organization-id cfg team-id)
+  (let [organization-id (get-team-organization-id cfg team-id)
         ;; Resolved server-side so a client only hears its readable team's org
         topics          (cond-> [team-id]
                           (some? organization-id)
                           (conj organization-id))
         channel         (sp/chan :buf (sp/dropping-buffer 64)
-                                 :xf  (remove #(= (:session-id %) session-id)))]
+                                 :xf  (remove #(= (:session-id %) session-id)))
+        check-access    #(team-readable? cfg profile-id team-id)
+        close           #(close-team-subscription* cfg wsp team-id channel)]
 
     ;; The team topic also carries library change diffs, so a
     ;; subscription that outlives access to the team leaks content, not
     ;; just presence.
-    (let [subs {:team-id team-id
-                :organization-id organization-id
-                :channel channel
-                :topic team-id}]
-      (swap! state assoc ::team-subscription subs))
+    (locking state
+      (let [subs       {:team-id team-id
+                        :organization-id organization-id
+                        :channel channel
+                        :topic team-id}
+            [previous] (swap-vals! state assoc ::team-subscription subs)
+            msgbus     (::mbus/msgbus cfg)]
+        ;; Queue the subscription before a concurrent close can queue its purge.
+        (mbus/sub! msgbus :topics topics :chan channel)
+        (when-let [ch (get-in previous [::team-subscription :channel])]
+          (stop-team-relay msgbus ch))))
 
-    (start-relay wsp channel
-                 #(team-readable? cfg profile-id team-id)
-                 #(close-team-subscription cfg wsp team-id)
-                 nil)
-
-    (mbus/sub! (::mbus/msgbus cfg) :topics topics :chan channel)
-
-    ;; Close previous subscription if exists
-    (when-let [ch (:channel prev-subs)]
-      (sp/close! ch)
-      (mbus/purge! (::mbus/msgbus cfg) [ch]))))
+    ;; A revocation during organization lookup may have seen only the
+    ;; previous channel. Recheck after registration, before forwarding.
+    (try
+      (if (check-access)
+        (locking state
+          (let [current (::team-subscription @state)]
+            (when (and (= team-id (:team-id current))
+                       (identical? channel (:channel current)))
+              (start-relay wsp channel check-access close nil))))
+        (close))
+      (catch Throwable cause
+        (close)
+        (throw cause)))
+    nil))
 
 (defn- start-file-relay
   [cfg {:keys [::profile-id ::ws/state] :as wsp} file-id channel]
@@ -568,6 +583,7 @@
     (ex/raise :type :validation
               :code :invalid-subscription-id
               :hint "subscription-id must be a UUID"))
+  (check-live-profile cfg profile-id)
   (bfc/check-file-exists cfg file-id)
   (files/check-read-permissions! cfg profile-id file-id)
   (let [channel      (sp/chan :buf (sp/dropping-buffer 64)
@@ -637,9 +653,8 @@
 ;; SUBSCRIPTION REVOCATION
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; A subscription is authorized once, when it is opened, and that single
-;; decision is then trusted for as long as the connection lives. The
-;; mutation that changes access announces it on
+;; In addition to the relay's periodic check, a mutation that changes
+;; access announces it on
 ;; `app.rpc.notifications/internal-revocation-topic`, and every backend
 ;; re-verifies the subscriptions it owns for that profile.
 ;;
@@ -677,11 +692,51 @@
               (when (close-file-subscription* cfg wsp file-id channel)
                 (vswap! closed inc))))
           (when (and tsub
-                     (not (team-readable? cfg profile-id
-                                          (:team-id tsub))))
-            (close-team-subscription cfg wsp (:team-id tsub))
+                     (not (team-readable? cfg profile-id (:team-id tsub)))
+                     (close-team-subscription* cfg wsp (:team-id tsub) (:channel tsub)))
             (vswap! closed inc)))))
     @closed))
+
+(defn- get-file-ids-in-teams
+  [cfg team-ids file-ids]
+  (if (and (seq team-ids) (seq file-ids))
+    (db/run! cfg
+             (fn [{:keys [::db/conn]}]
+               (into #{}
+                     (map :id)
+                     (db/exec! conn ["SELECT f.id FROM file AS f
+                                       JOIN project AS p ON p.id = f.project_id
+                                      WHERE f.id = ANY(?) AND p.team_id = ANY(?)"
+                                     (db/create-array conn "uuid" file-ids)
+                                     (db/create-array conn "uuid" team-ids)]))))
+    #{}))
+
+(defn- revalidate-team-subscriptions
+  "Recheck only local subscriptions to these teams and their current files.
+   Membership is not an index: an organization owner can read without it."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (let [team-ids (set team-ids)
+          connections (mapv (fn [wsp] [wsp (some-> wsp ::ws/state deref)])
+                            (vals (:connections @state)))
+          file-ids (into #{} (keep (comp :file-id ::file-subscription second)) connections)
+          affected-files (get-file-ids-in-teams cfg team-ids file-ids)
+          closed (volatile! 0)]
+      (doseq [[wsp subs] connections]
+        (let [profile-id (::profile-id wsp)
+              fsub       (::file-subscription subs)
+              tsub       (::team-subscription subs)
+              file-id    (:file-id fsub)
+              team-id    (:team-id tsub)]
+          (when (and (contains? affected-files file-id)
+                     (not (file-readable? cfg profile-id file-id))
+                     (close-file-subscription* cfg wsp file-id (:channel fsub)))
+            (vswap! closed inc))
+          (when (and (contains? team-ids team-id)
+                     (not (team-readable? cfg profile-id team-id))
+                     (close-team-subscription* cfg wsp team-id (:channel tsub)))
+            (vswap! closed inc))))
+      @closed)))
 
 (defn- watch-revocations
   "Consumes revocation events and applies them to the connections this
@@ -693,7 +748,7 @@
                :topic notifications/internal-revocation-topic
                :chan ch)
     (sp/go-loop []
-      (when-let [{:keys [type profile-id team-id]} (sp/take! ch)]
+      (when-let [{:keys [type profile-id team-id team-ids]} (sp/take! ch)]
         (try
           (cond
             (= :profile-permissions-changed type)
@@ -709,7 +764,10 @@
               (when (pos? revoked)
                 (l/debug :hint "revoked websocket subscriptions"
                          :team-id team-id
-                         :count revoked))))
+                         :count revoked)))
+
+            (= :teams-access-changed type)
+            (revalidate-team-subscriptions cfg team-ids))
           (catch Throwable cause
             (l/error :hint "cannot revalidate websocket subscriptions"
                      :profile-id profile-id

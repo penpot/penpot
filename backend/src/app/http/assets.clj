@@ -7,6 +7,7 @@
 (ns app.http.assets
   "Assets related handlers."
   (:require
+   [app.binfile.common :as bfc]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
    [app.common.time :as ct]
@@ -60,6 +61,15 @@
 (defn- get-file-media-object
   [pool id]
   (db/get* pool :file-media-object {:id id} {::db/remove-deleted false}))
+
+(defn- linked-media-readable?
+  [cfg profile-id share-id source-id file-id]
+  (when (and source-id (not= source-id file-id))
+    (let [permissions (perms/get-file-read-permissions cfg profile-id source-id share-id)]
+      (when (:can-read permissions)
+        (when-let [dependency (bfc/get-file-library-dependency* cfg source-id file-id)]
+          (or (= :share-link (:type permissions))
+              (some? (:deleted-at dependency))))))))
 
 (defn- result-label
   "Map a response status to the outcome label. A nil or non-number
@@ -215,30 +225,38 @@
 (defn- generic-handler
   "A generic handler helper/common code for file-media based handlers."
   [{:keys [::sto/storage] :as cfg} request route kf]
-  (let [pool       (::db/pool storage)
-        id         (get-id request)
-        mobj       (get-file-media-object pool id)]
-    (if (nil? mobj)
-      (do
-        (emit-asset! cfg route nil 404)
-        {::yres/status 404})
-      (let [file-id    (:file-id mobj)
-            profile-id (or (::session/profile-id request)
-                           (::actoken/profile-id request))
-            share-id   (get-share-id request)
-            perms      (perms/get-file-read-permissions pool profile-id file-id share-id)]
-        (if-not (:can-read perms)
-          ;; The response stays 404 to avoid leaking existence, but the
-          ;; metric records the internal 403 outcome.
-          (do
-            (emit-asset! cfg route nil 403)
-            {::yres/status 404})
-          (let [sobj (sto/get-object storage (kf mobj))]
-            (if sobj
-              (serve-object-measured cfg route sobj)
-              (do
-                (emit-asset! cfg route nil 404)
-                {::yres/status 404}))))))))
+  (let [pool (::db/pool storage)
+        id   (get-id request)]
+    (db/tx-run!
+     (assoc cfg ::db/pool pool ::db/read-only true ::db/isolation :repeatable-read)
+     (fn [cfg]
+       (let [mobj (get-file-media-object cfg id)]
+         (if (nil? mobj)
+           (do
+             (emit-asset! cfg route nil 404)
+             {::yres/status 404})
+           (let [file-id    (:file-id mobj)
+                 profile-id (or (::session/profile-id request)
+                                (::actoken/profile-id request))
+                 share-id   (get-share-id request)
+                 source-id  (some-> request :query-params :file-id d/parse-uuid)
+                 perms      (perms/get-file-read-permissions cfg profile-id file-id share-id)
+                 readable?  (or (:can-read perms)
+                                (linked-media-readable? cfg profile-id share-id source-id file-id))]
+             (if-not readable?
+               ;; The response stays 404 to avoid leaking existence, but the
+               ;; metric records the internal 403 outcome.
+               (do
+                 (emit-asset! cfg route nil 403)
+                 {::yres/status 404})
+               (let [storage (sto/resolve cfg ::db/reuse-conn true)
+                     sobj    (sto/get-object storage (kf mobj))]
+                 (if sobj
+                   (assoc-in (serve-object-measured cfg route sobj)
+                             [::yres/headers "cache-control"] "no-store")
+                   (do
+                     (emit-asset! cfg route nil 404)
+                     {::yres/status 404})))))))))))
 
 (defn file-objects-handler
   "Handler that serves storage objects by file media id."

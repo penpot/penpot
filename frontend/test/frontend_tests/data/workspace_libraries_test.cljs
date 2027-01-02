@@ -27,13 +27,20 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.tokens-lib :as ctob]
    [app.common.types.tokens-status :as ctos]
+   [app.common.uuid :as uuid]
+   [app.main.data.workspace :as dw]
    [app.main.data.workspace.libraries :as dwl]
    [app.main.data.workspace.selection :as dws]
    [app.main.data.workspace.shapes :as dwsh]
    [app.main.data.workspace.undo :as dwu]
+   [app.main.repo :as rp]
    [app.main.store :as st]
+   [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
-   [frontend-tests.composable-tests.interpreter :as ftm]))
+   [frontend-tests.composable-tests.interpreter :as ftm]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
+   [potok.v2.core :as ptk]))
 
 (t/use-fixtures :each ftm/fixture)
 
@@ -216,24 +223,28 @@
   (t/is (some? (shape :main1)))
   (t/is (= 1 (component-count))))
 
-(t/deftest ^:async update-component-of-a-library-main
+(defn- install-library-copy
+  []
   (let [library (-> (cthf/sample-file :library :is-shared true)
                     (ctho/add-simple-component :lib-c :lib-main :lib-main-child))
         file    (-> (cthf/sample-file :file1)
-                    (cthc/instantiate-component :lib-c :copy
-                                                :library library
+                    (cthc/instantiate-component :lib-c :copy :library library
                                                 :children-labels [:copy-child]))]
     (ftm/install-situation (-> (tm/make-situation file)
                                (tm/with-aux-files {(:id library) library})))
+    (:id library)))
+
+(t/deftest ^:async update-component-of-a-library-main
+  (let [library-id (install-library-copy)]
     (await (step (set-fill :copy-child)))
     (await (step (dwl/update-component (cthi/id :copy))))
-    (let [library' (get-in @st/state [:files (:id library)])]
+    (let [library' (get-in @st/state [:files library-id])]
       (t/is (= override (-> (cths/get-shape library' :lib-main-child) :fills first :fill-color))))
     (t/testing "a shape that is not a head pushes nothing"
       (await (step (dwsh/update-shapes #{(cthi/id :copy-child)}
                                        #(assoc % :fills (cths/sample-fills-color :fill-color "#333333")))))
       (await (step (dwl/update-component (cthi/id :copy-child))))
-      (let [library' (get-in @st/state [:files (:id library)])]
+      (let [library' (get-in @st/state [:files library-id])]
         (t/is (= override (-> (cths/get-shape library' :lib-main-child) :fills first :fill-color))))
       (t/is (= "#333333" (fill :copy-child))))))
 
@@ -296,6 +307,126 @@
                                                                  (fn [token] (assoc token :value 50)))))]
     (ftm/install-situation (-> (tm/make-situation file)
                                (tm/with-aux-files {(:id library') library'})))
+    (swap! st/state #(assoc-in % [:files (:id library') :library-link-id] [(:workspace-load-id %) (uuid/next)]))
     (await (step (dwl/restore-component (:id library') (cthi/id :lib-c))))
     (let [main (cths/get-shape (get-in @st/state [:files (:id library')]) :lib-main)]
       (t/is (= [50 50 50 50] ((juxt :r1 :r2 :r3 :r4) main))))))
+
+(defn- ^:async emitted-events
+  [state event]
+  (let [events (atom [])]
+    (await (async/observe (ptk/watch event state (rx/subject)) :on-next #(swap! events conj %)))
+    @events))
+
+(t/deftest ^:async marking-the-library-before-acceptance-preserves-overrides-and-history
+  (let [library-id (install-library-copy)
+        copy-id    (cthi/id :copy)
+        accepted   (dwl/update-component-sync copy-id library-id)]
+    (await (step (set-fill :copy-child)))
+    (swap! st/state assoc-in [:files library-id :deleted-at] (js/Date.))
+    (let [before (select-keys @st/state [:files :workspace-undo])]
+      (t/is (seq (:touched (shape :copy-child))))
+      (t/is (empty? (await (emitted-events @st/state accepted))))
+      (await (step accepted (dwl/update-component copy-id)))
+      (t/is (= before (select-keys @st/state [:files :workspace-undo]))))
+    (let [id-ref (atom nil)]
+      (await (step (dwl/instantiate-component library-id (cthi/id :lib-c)
+                                              (gpt/point 0 0) {:id-ref id-ref :origin "plugin"})))
+      (t/is (= library-id (:component-file (shape-by-id @id-ref)))))
+    (swap! st/state update-in [:files library-id] dissoc :deleted-at)
+    (await (step (dwl/update-component-sync copy-id library-id)))
+    (t/is (= override (-> (get-in @st/state [:files library-id])
+                          (cths/get-shape :lib-main-child) :fills first :fill-color)))))
+
+(t/deftest ^:async accepting-an-old-target-does-not-update-the-current-main
+  (let [library-id (install-library-copy)
+        copy-id    (cthi/id :copy)]
+    (await (step (set-fill :copy-child)))
+    (let [before (select-keys @st/state [:files :workspace-undo])]
+      (t/is (= library-id (:component-file (shape :copy))))
+      (await (step (dwl/update-component-sync copy-id (:current-file-id @st/state))))
+      (t/is (= before (select-keys @st/state [:files :workspace-undo]))))))
+
+(t/deftest ^:async a-failed-library-refresh-blocks-restore-before-undo
+  (let [library (-> (cthf/sample-file :library :is-shared true)
+                    (ctho/add-simple-component :lib-c :lib-main :lib-main-child))
+        file    (-> (two-components)
+                    (cthc/instantiate-component :lib-c :copy :library library)
+                    (delete-main :main1))
+        id      (:id library)
+        single  (dwl/restore-component id (cthi/id :lib-c))
+        mixed   (dwl/restore-components {(cthi/id :c1) (:id file) (cthi/id :lib-c) id})
+        lists   (atom 0)]
+    (ftm/install-situation (tm/make-situation file))
+    (await
+     (mock/with-mocks*
+       {rp/cmd! (mock/stub
+                 (fn [cmd _]
+                   (case cmd
+                     :get-file-libraries (if (= 1 (swap! lists inc))
+                                           (rx/of [{:id id :name "Library"}])
+                                           (rx/throw (ex-info "Refresh failed" {:type :network})))
+                     :get-file (rx/throw (ex-info "Unavailable" {:type :not-found}))
+                     :get-file-object-thumbnails (rx/of {}))))}
+       (await (step (#'dw/fetch-libraries (:id file) #{})))
+       (t/is (= 2 @lists))
+       (t/is (= id (get-in @st/state [:files id :id])))
+       (t/is (nil? (get-in @st/state [:files id :data])))
+       (let [before (select-keys @st/state [:files :workspace-undo])]
+         (t/is (empty? (await (emitted-events @st/state mixed))))
+         (t/is (empty? (await (emitted-events @st/state single))))
+         (await (step mixed single))
+         (t/is (= before (select-keys @st/state [:files :workspace-undo]))))))
+    (await (step (dwl/restore-component (:id file) (cthi/id :c1))))
+    (t/is (some? (shape :main1)))))
+
+(t/deftest ^:async a-marked-library-blocks-the-whole-restore-selection
+  (let [library (-> (cthf/sample-file :library :is-shared true)
+                    (ctho/add-simple-component :lib-c :lib-main :lib-main-child)
+                    (delete-main :lib-main)
+                    (assoc :deleted-at (js/Date.)))
+        file    (delete-main (two-components) :main1)
+        batch   {(cthi/id :c1) (:id file) (cthi/id :lib-c) (:id library)}]
+    (ftm/install-situation (-> (tm/make-situation file)
+                               (tm/with-aux-files {(:id library) library})))
+    (swap! st/state #(assoc-in % [:files (:id library) :library-link-id] [(:workspace-load-id %) (uuid/next)]))
+    (let [before (select-keys @st/state [:files :workspace-undo])]
+      (t/is (empty? (await (emitted-events @st/state (dwl/restore-components batch)))))
+      (await (step (dwl/restore-components batch)
+                   (dwl/restore-component (:id library) (cthi/id :lib-c))))
+      (t/is (= before (select-keys @st/state [:files :workspace-undo]))))))
+
+(t/deftest ^:async delayed-navigation-rechecks-the-library-after-restore
+  (let [library-id (install-library-copy)
+        state      @st/state
+        component  (get-in state [:files library-id :data :components (cthi/id :lib-c)])
+        event      (dwl/go-to-component-file library-id component true)
+        marked     (assoc-in state [:files library-id :deleted-at] (js/Date.))]
+    (t/is (empty? (await (emitted-events marked event))))
+    (t/is (= [:app.main.router/navigate] (mapv ptk/type (await (emitted-events state event)))))))
+
+(t/deftest ^:async marked-library-still-supplies-reset-and-sync
+  (let [library-id (install-library-copy)
+        page-id    (get-in @st/state [:files library-id :data :pages 0])
+        fills      (cths/sample-fills-color :fill-color main-color)]
+    (swap! st/state assoc-in [:files library-id :deleted-at] (js/Date.))
+    (await (step (set-fill :copy-child)))
+    (await (step (dwl/reset-component (cthi/id :copy))))
+    (t/is (empty? (:touched (shape :copy-child))))
+    (swap! st/state assoc-in [:files library-id :data :pages-index page-id :objects
+                              (cthi/id :lib-main-child) :fills] fills)
+    (await (step (dwl/sync-file (:current-file-id @st/state) library-id :components (cthi/id :lib-c))))
+    (t/is (= main-color (fill :copy-child)))))
+
+(t/deftest ^:async delegated-update-retains-the-accepted-file
+  (let [library-id (install-library-copy)
+        copy-id    (cthi/id :copy)
+        state      @st/state
+        events     (await (emitted-events state (dwl/update-component-sync copy-id library-id)))
+        delegated  (d/seek (ptk/type? ::dwl/update-component) events)
+        file-id    (:current-file-id state)
+        page-id    (:current-page-id state)
+        changed    (assoc-in state [:files file-id :data :pages-index page-id :objects copy-id :component-file]
+                             file-id)]
+    (t/is (some? delegated))
+    (t/is (empty? (await (emitted-events changed delegated))))))

@@ -16,6 +16,20 @@
   [m]
   (into [] (comp (filter (fn [[_ v]] (t/pointer? v))) (map key)) m))
 
+(defn- resolve-fragment
+  [file-id get-fragment [key pointer :as kv]]
+  (if (t/pointer? pointer)
+    (let [fragment-id @pointer]
+      (->> (get-fragment fragment-id)
+           (rx/map (fn [fragment] [key (:data fragment)]))
+           (rx/catch (fn [cause]
+                       (log/error :hint "unable to resolve file fragment"
+                                  :file-id (str file-id)
+                                  :fragment-id (str fragment-id)
+                                  :cause cause)
+                       (rx/throw cause)))))
+    (rx/of kv)))
+
 (defn resolve-pointer
   "Resolves a single [key pointer] entry into a [key data] pair against
   `get-file-fragment`. A failing fragment rejects with the original
@@ -24,27 +38,19 @@
   resolution, as the viewer does."
   ([file-id entry]
    (resolve-pointer file-id nil entry))
-  ([file-id share-id [key pointer :as kv]]
-   (if (t/pointer? pointer)
-     (let [params (cond-> {:file-id file-id :fragment-id @pointer}
-                    (uuid? share-id)
-                    (assoc :share-id share-id))]
-       (->> (rp/cmd! :get-file-fragment params)
-            (rx/map :data)
-            (rx/map #(vector key %))
-            (rx/catch (fn [cause]
-                        (log/error :hint "unable to resolve file fragment"
-                                   :file-id (str file-id)
-                                   :fragment-id (str @pointer)
-                                   :cause cause)
-                        (rx/throw cause)))))
-     (rx/of kv))))
+  ([file-id share-id kv]
+   (resolve-fragment file-id
+                     (fn [fragment-id]
+                       (let [params (cond-> {:file-id file-id :fragment-id fragment-id}
+                                      (uuid? share-id) (assoc :share-id share-id))]
+                         (rp/cmd! :get-file-fragment params)))
+                     kv)))
 
-(defn resolve-file
-  [{:keys [id data] :as file}]
+(defn- resolve-file-pointers
+  [{:keys [id data] :as file} resolve-entry]
   (letfn [(resolve-pointers [coll]
             (->> (rx/from (seq coll))
-                 (rx/merge-map (partial resolve-pointer id))
+                 (rx/merge-map resolve-entry)
                  (rx/reduce conj {})))]
 
     (->> (rx/zip (resolve-pointers data)
@@ -58,3 +64,16 @@
                        (throw (ex-info "unresolved file fragments after resolve"
                                        {:file-id id :keys pending})))
                      (assoc file :data data)))))))
+
+(defn resolve-file
+  [{:keys [id] :as file}]
+  (resolve-file-pointers file (partial resolve-pointer id)))
+
+(defn resolve-linked-library
+  "Resolve a library's pointers through the same source as its payload."
+  [source-id {:keys [id] :as file}]
+  (let [get-fragment (fn [fragment-id]
+                       (rp/cmd! :get-linked-library-fragment {:file-id source-id
+                                                              :library-id id
+                                                              :fragment-id fragment-id}))]
+    (resolve-file-pointers file (partial resolve-fragment id get-fragment))))

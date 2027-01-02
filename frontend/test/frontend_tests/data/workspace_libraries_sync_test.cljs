@@ -60,6 +60,55 @@
 
 (t/use-fixtures :each {:before cthi/reset-idmap!})
 
+(t/deftest ^:async unlink-saves-the-current-color-without-synchronizing-the-library
+  (let [library-id (uuid/next)
+        load-id    (uuid/next)
+        page-id    (uuid/next)
+        shape-id   (uuid/next)
+        color-id   (uuid/next)
+        original   {:fill-color "#123456" :fill-opacity 1
+                    :fill-color-ref-file library-id :fill-color-ref-id color-id}
+        detached   [{:fill-color "#123456" :fill-opacity 1}]]
+    (await
+     (thp/with-persistence
+       (^:async fn [{:keys [file-id requests requests$ store]}]
+         (let [data    (-> (thp/file-data page-id shape-id "Linked color")
+                           (assoc :id file-id)
+                           (assoc-in [:pages-index page-id :objects shape-id :fills] [original]))
+               library {:id library-id :library-of file-id :is-indirect false
+                        :library-link-id [load-id library-id]
+                        :data {:id library-id
+                               :colors {color-id {:id color-id :name "Changed color" :color "#fedcba" :opacity 1}}}}]
+           (ptk/emit! store (thp/open-file file-id page-id data)
+                      #(-> %
+                           (assoc :workspace-load-id load-id)
+                           (assoc-in [:files library-id] library))
+                      (dwl/unlink-file-from-library file-id library-id)
+                      (dwl/sync-file file-id library-id))
+           (await (async/wait-for-store store #(nil? (get-in @store [:files library-id]))
+                                        "unlink removes the library before sync"))
+           (ptk/emit! store ::dps/force-persist)
+           (await (async/wait-for #(some (comp #{:update-file-v2} first) @requests)
+                                  "the unlink cleanup is saved" {:signal requests$}))
+           (let [changes (into [] (comp (filter (comp #{:update-file-v2} first))
+                                        (mapcat (comp :commits second))
+                                        (mapcat :changes))
+                               @requests)
+                 fills   (->> changes
+                              (filter #(= shape-id (:id %)))
+                              (mapcat :operations)
+                              (filter #(= :fills (:attr %)))
+                              (mapv :val))]
+             (t/is (= detached (thp/shape-attr store file-id page-id shape-id :fills)))
+             (t/is (= [detached] fills))
+             (t/is (not-any? (comp #{:update-file-library-sync-status} first) @requests)))))
+       (fn [cmd {:keys [revn vern]}]
+         (rx/observe-on :asap
+                        (rx/of (case cmd
+                                 :unlink-file-from-library nil
+                                 :get-file-libraries []
+                                 :update-file-v2 (thp/save-response revn vern)))))))))
+
 (t/deftest ^:async follow-up-receives-the-published-commit
   (await
    (thp/with-persistence
@@ -389,30 +438,35 @@
      respond
      on-error)))
 
-(defn- with-external-library
+(defn- external-library-scenario
   [scenario]
-  (with-library-persistence
-    (^:async fn [{:keys [store file-id] :as fixture}]
-      (let [library  (-> (cthf/sample-file :library)
-                         (ctho/add-simple-component :component :main :main-child
-                                                    :child-params {:opacity 1}))
-            lib-id   (:id library)
-            lib-page (cthf/current-page-id library)
-            color-id (uuid/next)
-            library  (assoc-in library [:data :colors color-id] {:id color-id :color "#ff0000" :opacity 1})
-            file     (-> (cthf/sample-file nil :id file-id)
-                         (cthc/instantiate-component :component :copy
-                                                     {:library library :children-labels [:copy-child]})
-                         (cthc/instantiate-component :component :sibling
-                                                     {:library library :children-labels [:sibling-child]})
-                         (ctho/add-frame-with-child :frame :colored
-                                                    :child-params {:fills [{:fill-color "#000000" :fill-opacity 1
-                                                                            :fill-color-ref-id color-id
-                                                                            :fill-color-ref-file lib-id}]}))
-            page-id  (cthf/current-page-id file)]
-        (ptk/emit! store (thp/open-file-with-library file-id lib-id page-id (:data file) (:data library))
-                   #(update-in % [:files lib-id] assoc :library-of file-id :synced-at synced-at))
-        (await (scenario (assoc fixture :page-id page-id :lib-id lib-id :lib-page lib-page)))))))
+  (^:async fn [{:keys [store file-id] :as fixture}]
+    (let [library  (-> (cthf/sample-file :library)
+                       (ctho/add-simple-component :component :main :main-child
+                                                  :child-params {:opacity 1}))
+          lib-id   (:id library)
+          lib-page (cthf/current-page-id library)
+          color-id (uuid/next)
+          library  (assoc-in library [:data :colors color-id] {:id color-id :color "#ff0000" :opacity 1})
+          file     (-> (cthf/sample-file nil :id file-id)
+                       (cthc/instantiate-component :component :copy
+                                                   {:library library :children-labels [:copy-child]})
+                       (cthc/instantiate-component :component :sibling
+                                                   {:library library :children-labels [:sibling-child]})
+                       (ctho/add-frame-with-child :frame :colored
+                                                  :child-params {:fills [{:fill-color "#000000" :fill-opacity 1
+                                                                          :fill-color-ref-id color-id
+                                                                          :fill-color-ref-file lib-id}]}))
+          page-id  (cthf/current-page-id file)]
+      (ptk/emit! store (thp/open-file-with-library file-id lib-id page-id (:data file) (:data library))
+                 #(update-in % [:files lib-id] assoc :library-of file-id :synced-at synced-at))
+      (await (scenario (assoc fixture :page-id page-id :lib-id lib-id :lib-page lib-page))))))
+
+(defn- with-external-library
+  ([scenario]
+   (with-library-persistence (external-library-scenario scenario)))
+  ([scenario respond]
+   (with-library-persistence (external-library-scenario scenario) respond)))
 
 (defn- change-opacity
   [page-id shape-label from to params]
@@ -893,7 +947,7 @@
                                   (assoc :workspace-load-id load-id)
                                   (update :features (fnil conj #{}) "render-wasm/v1")
                                   (update-in [:files lib-id] assoc :library-of file-id :synced-at synced-at
-                                             :library-link-id (uuid/next)))
+                                             :library-link-id [load-id (uuid/next)]))
                              (when-not (= :buffer scenario) (dwsl/initialize-shape-layout))
                              (dwl/sync-file file-id lib-id nil nil local-group {:revision-undo-group revision-group}))
                   (await (async/wait-for-store store #(= [new-content 50] (text))
@@ -1697,3 +1751,244 @@
          (t/is (nil? (:undo-group (first touches))))
          (t/is (= [[(cthi/id :component)]]
                   (mapv #(mapv :id (:redo-changes %)) (get-touch-commits commits)))))))))
+
+(defn- ^:async check-sync-without-status-update
+  [disconnect?]
+  (await
+   (with-external-library
+     (^:async fn [{:keys [store file-id page-id lib-id lib-page requests requests$]}]
+       (let [timer$         (rx/subject)
+             timer-started? (atom false)
+             wait-called?   (atom false)
+             persisted?     (atom false)
+             timer          rx/timer
+             wait-persisted dps/wait-persisted
+             wait-stream    (fn
+                              ([] (reset! wait-called? true)
+                                  (rx/tap #(reset! persisted? true) (wait-persisted)))
+                              ([ms] (reset! wait-called? true)
+                                    (rx/tap #(reset! persisted? true) (wait-persisted ms))))]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub
+                       (fn [& args]
+                         (if (= [3000] (vec args))
+                           (rx/defer #(do (reset! timer-started? true)
+                                          (rx/take 1 timer$)))
+                           (apply timer args))))
+             dps/wait-persisted wait-stream}
+            (ptk/emit! store
+                       (change-opacity lib-page :main-child 1 0.5 {:file-id lib-id})
+                       (if disconnect? identity #(assoc-in % [:files lib-id :deleted-at] (js/Date. 5000)))
+                       (dwl/sync-file file-id lib-id))
+            (await (async/wait-for-store
+                    store
+                    #(= 0.5 (thp/shape-attr store file-id page-id (cthi/id :copy-child) :opacity))
+                    "the consumer copy receives the library change"))
+            (ptk/emit! store ::dps/force-persist)
+            (await (async/wait-for
+                    #(some (fn [[cmd params]]
+                             (and (= :update-file-v2 cmd)
+                                  (= file-id (:id params))))
+                           @requests)
+                    "the consumer save is sent" {:signal requests$}))
+            (await (async/wait-for (fn [] @timer-started?) "the sync save timer starts"))
+            (when disconnect?
+              (ptk/emit! store #(update % :files dissoc lib-id)))
+            (rx/push! timer$ :timer)
+            (await (async/wait-for (fn [] @wait-called?) "the sync waits for persistence"))
+            (await (async/wait-for (fn [] @persisted?) "the sync save is persisted"))
+            (await (async/settle))
+            (let [sent    (filter #(= file-id (:file-id %)) (get-sent-commits requests))
+                  changes (mapcat :changes sent)]
+              (t/is (seq sent))
+              (t/is (some (fn [change]
+                            (and (= :mod-obj (:type change))
+                                 (= (cthi/id :copy-child) (:id change))
+                                 (some #(and (= :opacity (:attr %)) (= 0.5 (:val %)))
+                                       (:operations change))))
+                          changes)))
+            (t/is (not-any? #(= :update-file-library-sync-status (first %)) @requests))
+            (t/is (dps/terminal-status? (:persistence @store)))
+            (t/is (not= synced-at (get-in @store [:files lib-id :synced-at])))))
+         (await (async/settle))
+         (t/is (not-any? #(= :update-file-library-sync-status (first %)) @requests)))))))
+
+(t/deftest ^:async a-marked-library-sync-saves-the-consumer-without-marking-the-library
+  (await (check-sync-without-status-update false)))
+
+(t/deftest ^:async a-library-disconnected-during-save-does-not-receive-a-sync-date
+  (await (check-sync-without-status-update true)))
+
+(t/deftest ^:async an-active-library-sync-marks-it-only-after-confirmation
+  (let [ack$            (rx/subject)
+        ack-subscribed? (atom false)
+        timer$          (rx/subject)
+        timer-started?  (atom false)
+        wait-called?    (atom false)
+        persisted?      (atom false)
+        timer           rx/timer
+        wait-persisted  dps/wait-persisted
+        wait-stream     (fn
+                          ([] (reset! wait-called? true)
+                              (rx/tap #(reset! persisted? true) (wait-persisted)))
+                          ([ms] (reset! wait-called? true)
+                                (rx/tap #(reset! persisted? true) (wait-persisted ms))))]
+    (await
+     (with-external-library
+       (^:async fn [{:keys [store file-id page-id lib-id lib-page requests requests$]}]
+         (await
+          (mock/with-mocks*
+            {rx/timer (mock/stub
+                       (fn [& args]
+                         (if (= [3000] (vec args))
+                           (rx/defer #(do (reset! timer-started? true)
+                                          (rx/take 1 timer$)))
+                           (apply timer args))))
+             dps/wait-persisted wait-stream}
+            (ptk/emit! store
+                       (change-opacity lib-page :main-child 1 0.5 {:file-id lib-id})
+                       (dwl/sync-file file-id lib-id))
+            (await (async/wait-for-store
+                    store
+                    #(= 0.5 (thp/shape-attr store file-id page-id (cthi/id :copy-child) :opacity))
+                    "the consumer copy receives the library change"))
+            (ptk/emit! store ::dps/force-persist)
+            (await (async/wait-for
+                    #(some (fn [[cmd params]]
+                             (and (= :update-file-v2 cmd)
+                                  (= file-id (:id params))))
+                           @requests)
+                    "the consumer save is sent" {:signal requests$}))
+            (await (async/wait-for (fn [] @timer-started?) "the sync save timer starts"))
+            (rx/push! timer$ :timer)
+            (await (async/wait-for (fn [] @wait-called?) "the sync waits for persistence"))
+            (await (async/wait-for (fn [] @ack-subscribed?) "the save response is subscribed"))
+            (await (async/settle))
+            (t/is (not @persisted?))
+            (t/is (not-any? #(= :update-file-library-sync-status (first %)) @requests))
+            (let [[_ {:keys [revn vern]}] (first (filter (fn [[cmd params]]
+                                                           (and (= :update-file-v2 cmd)
+                                                                (= file-id (:id params))))
+                                                         @requests))]
+              (rx/push! ack$ (thp/save-response revn vern)))
+            (await (async/wait-for
+                    #(some (fn [[cmd _]] (= :update-file-library-sync-status cmd)) @requests)
+                    "the confirmed save marks the library as synced"
+                    {:signal requests$}))
+            (await (async/settle))
+            (t/is (= [[:update-file-library-sync-status {:file-id file-id :library-id lib-id}]]
+                     (filterv #(= :update-file-library-sync-status (first %)) @requests)))
+            (t/is (true? @persisted?)))))
+       (fn [params]
+         (if (= (cthi/id :library) (:id params))
+           (rx/of (thp/save-response (:revn params) (:vern params)))
+           (rx/defer #(do (reset! ack-subscribed? true) ack$))))))))
+
+(t/deftest ^:async a-rejected-save-on-a-marked-library-waits-for-the-live-rollback-to-check-the-notice
+  (let [file-id    (uuid/next)
+        library-id (uuid/next)
+        undo-group (uuid/next)
+        store      (library-store file-id library-id)
+        calls      (atom [])
+        targets    {:file-ids #{file-id} :undo-groups #{undo-group}}]
+    (ptk/emit! store #(assoc-in % [:files library-id :deleted-at] (js/Date. 5000)))
+    (await
+     (mock/with-mocks*
+       {rx/timer             (mock/stub (fn [& _] (rx/of 0)))
+        dps/wait-persisted   (mock/stub (fn [& _] (rx/observe-on :async (rx/of :saved))))
+        dwl/notify-sync-file (mock/stub (fn [] #(update % ::notices (fnil inc 0))))
+        rp/cmd!              (mock/stub (fn [cmd _]
+                                          (swap! calls conj cmd)
+                                          (rx/of nil)))}
+       (->> (ptk/input-stream store)
+            (rx/filter (ptk/type? ::dwl/set-updating-library))
+            (rx/take 1)
+            (rx/subs! (fn [_]
+                        (ptk/emit! store
+                                   #(assoc-in % [:workspace-global :preview-id] (uuid/next))
+                                   (ptk/data-event ::dps/save-rejected targets)))))
+       (ptk/emit! store (dwl/sync-file file-id library-id nil nil undo-group))
+       (await (async/settle))
+       (t/is (= synced-at (get-in @store [:files library-id :synced-at])))
+       (t/is (empty? @calls))
+       (t/is (nil? (::notices @store)))
+
+       (ptk/emit! store
+                  (ptk/data-event ::dps/rolled-back (assoc targets :undo-groups #{(uuid/next)}))
+                  (ptk/data-event ::dps/rolled-back (assoc targets :file-ids #{(uuid/next)})))
+       (await (async/settle))
+       (t/is (nil? (::notices @store)))
+
+       (ptk/emit! store
+                  #(update % :workspace-global dissoc :preview-id)
+                  (ptk/data-event ::dps/rolled-back targets))
+       (await (async/wait-for-store store #(= 1 (::notices @store))
+                                    "the live rollback checks the notice"))
+       (t/is (= (js/Date. 5000) (get-in @store [:files library-id :deleted-at])))
+       (ptk/emit! store (ptk/data-event ::dps/rolled-back targets))
+       (await (async/settle))
+       (t/is (= 1 (::notices @store)))
+       (t/is (empty? @calls))))))
+
+(t/deftest ^:async a-saved-sync-of-a-marked-library-clears-the-same-restore-invalidation
+  (let [file-id    (uuid/next)
+        library-id (uuid/next)
+        store      (library-store file-id library-id)
+        first-at   (js/Date. 5000)
+        saved      (rx/subject)
+        wait-started? (atom false)
+        calls      (atom [])
+        wait-stream (fn
+                      ([] (rx/defer #(do (reset! wait-started? true) (rx/take 1 saved))))
+                      ([_] (rx/defer #(do (reset! wait-started? true) (rx/take 1 saved)))))]
+    (ptk/emit! store #(-> %
+                          (assoc-in [:files library-id :deleted-at] (js/Date. 4000))
+                          (assoc-in [:files library-id ::dps/restored-library-at] first-at)))
+    (await
+     (mock/with-mocks*
+       {rx/timer           (mock/stub (fn [& _] (rx/of 0)))
+        dps/wait-persisted wait-stream
+        rp/cmd!            (mock/stub (fn [cmd _]
+                                        (swap! calls conj cmd)
+                                        (rx/of nil)))}
+       (ptk/emit! store (dwl/sync-file file-id library-id))
+       (await (async/wait-for #(not= synced-at (get-in @store [:files library-id :synced-at]))
+                              "the sync date advances locally"))
+       (await (async/wait-for (fn [] @wait-started?) "the sync waits for persistence"))
+       (rx/push! saved :saved)
+       (await (async/settle))
+       (t/is (nil? (get-in @store [:files library-id ::dps/restored-library-at])))
+       (t/is (not-any? #(= :update-file-library-sync-status %) @calls))))))
+
+(t/deftest ^:async a-saved-sync-of-a-marked-library-keeps-a-later-restore-invalidation
+  (let [file-id    (uuid/next)
+        library-id (uuid/next)
+        store      (library-store file-id library-id)
+        first-at   (js/Date. 5000)
+        later-at   (js/Date. 6000)
+        saved      (rx/subject)
+        wait-started? (atom false)
+        calls      (atom [])
+        wait-stream (fn
+                      ([] (rx/defer #(do (reset! wait-started? true) (rx/take 1 saved))))
+                      ([_] (rx/defer #(do (reset! wait-started? true) (rx/take 1 saved)))))]
+    (ptk/emit! store #(-> %
+                          (assoc-in [:files library-id :deleted-at] (js/Date. 4000))
+                          (assoc-in [:files library-id ::dps/restored-library-at] first-at)))
+    (await
+     (mock/with-mocks*
+       {rx/timer           (mock/stub (fn [& _] (rx/of 0)))
+        dps/wait-persisted wait-stream
+        rp/cmd!            (mock/stub (fn [cmd _]
+                                        (swap! calls conj cmd)
+                                        (rx/of nil)))}
+       (ptk/emit! store (dwl/sync-file file-id library-id))
+       (await (async/wait-for #(not= synced-at (get-in @store [:files library-id :synced-at]))
+                              "the sync date advances locally"))
+       (await (async/wait-for (fn [] @wait-started?) "the sync waits for persistence"))
+       (ptk/emit! store #(assoc-in % [:files library-id ::dps/restored-library-at] later-at))
+       (rx/push! saved :saved)
+       (await (async/settle))
+       (t/is (= later-at (get-in @store [:files library-id ::dps/restored-library-at])))
+       (t/is (not-any? #(= :update-file-library-sync-status %) @calls))))))

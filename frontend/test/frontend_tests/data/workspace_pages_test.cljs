@@ -466,6 +466,7 @@
         library-id  (:id library)
         unrelated   (assoc (cthf/sample-file :unrelated) :library-of file-id :synced-at 1 :modified-at 1)
         store       (ths/setup-store file {:libraries [library unrelated]})
+        before      (get-in @store [:files (:id unrelated)])
         thumbnail   (thc/fmt-object-id library-id (cthf/current-page-id library) (uuid/next) "component")
         other-thumb (thc/fmt-object-id (:id unrelated) (cthf/current-page-id unrelated) (uuid/next) "component")
         original    {:uri "original-thumbnail" :rendered-at nil}]
@@ -478,9 +479,10 @@
                      (->> (rx/of {thumbnail "refreshed-thumbnail"})
                           (rx/observe-on :async))
                      (rx/throw (ex-info "Unexpected request" {:command command :params params})))))}
+       (t/is (= unrelated (dissoc before :library-link-id)))
        (ptk/emit! store #(assoc % :thumbnails {other-thumb original})
                   (ptk/event ::dw/reconciled-file {:file-id library-id :tokens-changed false}))
        (await (async/wait-for-store store #(= "refreshed-thumbnail" (get-in @store [:thumbnails thumbnail :uri]))
                                     "reconciled library thumbnail"))
        (t/is (= original (get-in @store [:thumbnails other-thumb])))
-       (t/is (= unrelated (get-in @store [:files (:id unrelated)])))))))
+       (t/is (= before (get-in @store [:files (:id unrelated)])))))))

@@ -439,6 +439,9 @@
        (or (nil? component)
            (true? (:deleted component)))))
 
+(def ^:private ref:workspace-load-id
+  (l/derived :workspace-load-id st/state))
+
 (defn use-components-menu-entries
   "The entries of the component menu of `shapes`: a hook, as it reads the
   current file and page from the context."
@@ -453,7 +456,7 @@
         current-file-id     (mf/use-ctx ctx/current-file-id)
         current-page-id     (mf/use-ctx ctx/current-page-id)
 
-        libraries           (deref refs/files)
+        libraries           (mf/deref refs/files)
         current-file        (get libraries current-file-id)
 
         objects             (-> (dsh/get-page (:data current-file) current-page-id)
@@ -463,14 +466,17 @@
                               (ctf/resolve-component
                                shape current-file libraries {:include-deleted? include-deleted?}))
 
-        local-or-exists     (fn [shape]
+        accessible-main?    (fn [shape]
                               (let [library-id (:component-file shape)]
                                 (or (= library-id current-file-id)
-                                    (some? (get libraries library-id)))))
+                                    (dwl/live-library? (get libraries library-id)))))
 
         dangling-copies     (filter #(broken-copy? % (find-component % true)) copies)
 
-        restorable-copies   (filter local-or-exists dangling-copies)
+        opening             {:current-file-id current-file-id
+                             :workspace-load-id (mf/deref ref:workspace-load-id)
+                             :files libraries}
+        restorable-copies   (filter #(dwl/restorable-main-file? opening (:component-file %)) dangling-copies)
 
         ;; A selection only gets the actions that every component in it
         ;; allows. Mains and copies share none, and a broken copy nested
@@ -506,10 +512,12 @@
         is-dangling?        (nil? component)
 
         can-show-component? (and (not multi)
+                                 (accessible-main? shape)
                                  (not main-instance?)
                                  (not is-dangling?))
 
         can-update-main?    (and (not multi)
+                                 (accessible-main? shape)
                                  (not is-dangling?)
                                  (and (not main-instance?)
                                       (not (ctn/has-any-copy-parent? objects shape))

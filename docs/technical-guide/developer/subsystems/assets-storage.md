@@ -57,9 +57,7 @@ representing that the object may be being used in other files.
 
 ## Serving objects
 
-Stored objects are always served by Penpot (even if they have a public URL,
-like when <code class="language-clojure">:s3</code> storage are used). We have an endpoint <code class="language-text">/assets</code> with three
-variants:
+The `/assets` endpoint has three variants:
 
 ```bash
 /assets/by-id/<uuid>
@@ -67,12 +65,13 @@ variants:
 /assets/by-file-media-id/<uuid>/thumbnail
 ```
 
-They take an object and retrieve its data to the user. For <code class="language-clojure">:db</code> backend, the
-data is extracted from the database and served by the app. For the other ones,
-we calculate the real url of the object, and pass it to our **nginx** server,
-via special HTTP headers, for it to retrieve the data and serve it to the user.
+The `by-id` route takes a storage object ID. The file-media routes take a file-media-object ID and check access to its file. A valid share link grants access to the file's media by ID, even if the viewer excludes the page that uses the media or the link selects no pages. The `file-media-object` and `file-object-thumbnail` storage buckets remain publicly accessible through `by-id` when the storage object ID is known; the file-media route is not a restriction on that separate route.
 
-This is the same in all environments (devenv, production or on premise).
+If direct access fails, the caller can supply a live consumer's `file-id`. In one database snapshot, the handler checks read access to that consumer and looks up only the library that owns the media. A direct or indirect path within the consumer's team must still exist. Members and organization owners can use this path when the library or its project is marked for deletion. A consumer share link also covers live libraries. A marked library's own share link grants no access.
+
+Both file-media routes authorize by file, without loading documents or checking page, component or media references. Anyone with a valid consumer share link and a linked media ID can retrieve that media even if the consumer never uses it. Successful responses carry `Cache-Control: no-store`.
+
+For filesystem storage the handler returns an `X-Accel-Redirect` header for nginx. For S3 storage it returns a redirect to a signed URL. New requests recheck access, but a signed URL already issued stays usable until it expires.
 
 ## Object buckets
 

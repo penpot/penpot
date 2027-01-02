@@ -31,6 +31,7 @@
   The consumer framework (ids, flags and cursor helpers) lives in
   `app.loggers.audit.consumers`."
   (:require
+   [app.common.exceptions :as ex]
    [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
@@ -203,11 +204,8 @@
               (jobs/heartbeat cfg)
               (Thread/sleep 100)
               (recur)))))
-      (catch InterruptedException cause
-        (throw cause))
       (catch Exception cause
-        (when (= :interrupt (:type (ex-data cause)))
-          (throw cause))
+        (ex/rethrow-interruption cause)
         (check-interrupted)
         (l/err :hint "audit log GC path failed" :path path :cause cause)))
     @total))

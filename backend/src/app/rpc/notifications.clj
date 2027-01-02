@@ -129,3 +129,16 @@
                   :topic internal-revocation-topic
                   :message {:type :team-permissions-changed
                             :team-id team-id})))))
+
+(defn notify-teams-access-changed
+  "Ask every backend to revalidate subscriptions to these teams and files.
+   Publish only after the mark or child admission commits."
+  [cfg team-ids]
+  (when (seq team-ids)
+    (db/after-commit
+     (fn []
+       (let [msgbus (::mbus/msgbus cfg)]
+         (mbus/pub! msgbus
+                    :topic internal-revocation-topic
+                    :message {:type :teams-access-changed
+                              :team-ids (vec team-ids)}))))))

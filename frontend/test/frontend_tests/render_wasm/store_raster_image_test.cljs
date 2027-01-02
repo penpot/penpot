@@ -10,9 +10,20 @@
   exports keep the full resolution."
   (:require
    [app.common.render-wasm.wasm :as wasm]
+   [app.config :as cf]
+   [app.main.data.exports.wasm :as exports]
+   [app.main.render :as render]
    [app.render-wasm.api :as wasm.api]
+   [app.util.http :as http]
+   [app.worker.exports]
+   [app.worker.impl :as impl]
+   [app.worker.thumbnails]
+   [app.worker.wasm :as wwasm]
    [beicon.v2.core :as rx]
    [cljs.test :as t :include-macros true]
+   [clojure.string :as str]
+   [frontend-tests.helpers.async :as async]
+   [frontend-tests.helpers.mock :as mock]
    [promesa.core :as p]))
 
 (def ^:private max-texture-size 8192)
@@ -83,6 +94,100 @@
   [from to]
   (let [heap (unchecked-get wasm/internal-module "HEAPU8")]
     (.decode (js/TextDecoder.) (.subarray heap from to))))
+
+(defn- ^:async render-linked-image
+  [kind & {:keys [cancel]}]
+  (let [file-id     (random-uuid)
+        job-id      (random-uuid)
+        shape-id    (random-uuid)
+        media-id    (random-uuid)
+        library-id  (random-uuid)
+        objects     {shape-id {:id shape-id :type :rect
+                               :component-file library-id
+                               :component-id (random-uuid)
+                               :fills [{:fill-image {:id media-id :width 1 :height 1}}]}}
+        message     (if (= kind :thumbnail)
+                      {:cmd :thumbnails/generate-for-file-wasm :file-id file-id :width 150 :revn 1}
+                      {:cmd :exports/run-local :job-id job-id :file-id file-id
+                       :kind kind :objects objects
+                       :exports [{:object-id shape-id :name "shape" :type :png}]})
+        module      wasm/internal-module
+        initialized wasm/context-initialized?
+        lost        @wasm/context-lost?
+        disabled    @wasm/disable-request-render?
+        canvas      js/globalThis.OffscreenCanvas
+        fetch       js/globalThis.fetch
+        calls       (atom [])
+        result      (atom nil)
+        url         (atom nil)
+        payload     "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+        rendered    (atom nil)
+        render      (fn []
+                      (when (some #{:store-image} @calls)
+                        (reset! rendered (heap-text 36 (+ 36 (count payload)))))
+                      (js/Uint8Array. 1))]
+    (try
+      (install-live-module calls)
+      (set! js/globalThis.OffscreenCanvas
+            (fn [_ _] #js {:convertToBlob (fn [_] (js/Promise.resolve (js/Blob.)))}))
+      ;; A marked library's media is only available through the consumer.
+      (set! js/globalThis.fetch
+            (fn [uri]
+              (reset! url uri)
+              (when cancel
+                (impl/handler {:cmd :exports/cancel :job-id job-id} nil))
+              (let [body (if (str/includes? uri (str "file-id=" file-id)) payload "denied")]
+                (js/Promise.resolve (js/Response. (js/Blob. #js [body] #js {:type "image/svg+xml"}))))))
+      (await
+       (mock/with-mocks*
+         {wwasm/module (delay (js/Promise.resolve nil))
+          http/send! (mock/stub (fn [_] (rx/of {:status 200 :body {:page {:objects objects}}})))
+          render/calculate-dimensions (mock/stub (fn [_ _] {:width 100}))
+          wasm.api/init-canvas-context (mock/stub (constantly true))
+          wasm.api/clear-canvas (mock/stub (fn []))
+          wasm.api/initialize-viewport
+          (fn [shapes _ _ & {:keys [on-render]}]
+            (let [fills   (get-in shapes [shape-id :fills])
+                  pending (wasm.api/set-shape-fills shape-id fills false false)]
+              (wasm.api/process-pending (vals shapes) [] pending {} on-render)))
+          wasm.api/render-sync (mock/stub render)
+          exports/export-bytes (mock/stub (fn [_] (render)))
+          wasm.api/pdf-export-begin! (mock/stub (fn []))
+          wasm.api/pdf-export-add-page! (mock/stub (fn [_] (render)))
+          wasm.api/pdf-export-finish (mock/stub (fn [] (js/Uint8Array. 1)))
+          wasm.api/pdf-export-abort! (mock/stub (fn []))}
+         (await (async/observe (impl/handler message nil) :on-next #(reset! result %)))))
+      (t/is (str/includes? (str @url) (str media-id "?file-id=" file-id)))
+      (if cancel
+        (do
+          (t/is (= :cancelled (:type @result)))
+          (t/is (some #{:store-image} @calls))
+          (t/is (nil? @rendered)))
+        (do
+          (t/is (some? (:blob @result)) (pr-str @result))
+          (t/is (= payload @rendered))))
+      (t/is (not (str/includes? (cf/resolve-file-media {:id media-id}) "file-id=")))
+      (finally
+        (wwasm/clear-cancel job-id)
+        (set! js/globalThis.OffscreenCanvas canvas)
+        (set! js/globalThis.fetch fetch)
+        (reset! wasm/disable-request-render? disabled)
+        (restore-module module initialized lost)))))
+
+(t/deftest ^:async single-export-loads-linked-image-before-rendering
+  (await (render-linked-image :single)))
+
+(t/deftest ^:async zip-export-loads-linked-image-before-rendering
+  (await (render-linked-image :zip)))
+
+(t/deftest ^:async pdf-export-loads-linked-image-before-rendering
+  (await (render-linked-image :pdf-frames)))
+
+(t/deftest ^:async file-thumbnail-loads-linked-image-before-rendering
+  (await (render-linked-image :thumbnail)))
+
+(t/deftest ^:async cancelling-during-image-load-releases-the-consumer-without-exporting
+  (await (render-linked-image :single :cancel true)))
 
 (t/deftest fit-to-max-side-keeps-the-aspect-ratio
   (let [fit @#'wasm.api/fit-to-max-side]

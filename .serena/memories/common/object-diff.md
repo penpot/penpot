@@ -54,7 +54,7 @@ A **group** collects several operations that share one container path, and store
 - `emit-groups` assumes `(not= old new)`: `diff` checks the root and every recursive site checks before descending. Keep it that way; see the cost below.
 - `apply-add` uses the private `insert-at` (`subvec` + `into`) instead of `app.common.data/add-at-index`, which builds two lazy seqs through `split-at`; `apply-del` and vector groups keep `d/remove-at-index`.
 - `edit-at` + `update-in` resolves the container and rebuilds the path in one pass, for both an operation's parent path and a group's own path; do not add a separate `path-exists?`/`get-in` walk.
-- Throwers are named `raise-mismatch` / `raise-invalid`, without `!` (`mem:clojure/design-rules`). Helpers are named without `!` even when they use transients.
+- Throwers are named `raise-mismatch` / `raise-invalid`, without `!` (`mem:clojure/core`). Helpers are named without `!` even when they use transients.
 - `apply-op` and every apply helper stay private: the only entry points are `diff` and `apply-diff`.
 
 ## Performance invariants (measured)
